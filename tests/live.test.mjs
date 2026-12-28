@@ -583,6 +583,9 @@ async function makeTempRoot({ feedSources = null, feedOnly = false } = {}) {
     for (const s of cfg.sources) if (s.adapter === 'arxiv' && isLive(s)) s.modes = ['demo'];
   } else cfg.sources = cfg.sources.filter((s) => !(isLive(s) && s.adapter === 'feeds'));
   if (Array.isArray(feedSources)) cfg.sources.push(...feedSources);
+  // 生产配置把 site.figures.baseUrl 指向 GitHub Pages 绝对地址；测试默认用站内相对路径，
+  // 避免断言依赖线上域名（图床绝对路径模式在图表本地化用例的复跑阶段单独覆盖）。
+  cfg.site.figures = { delivery: 'external', baseUrl: '' };
   await fs.writeFile(configPath, JSON.stringify(cfg, null, 2), 'utf8');
   return tempRoot;
 }
@@ -1702,8 +1705,14 @@ test('live 模式论文图表本地化：下载 LaTeXML HTML 图表、保留出�
           '图片只应下载一次',
         );
 
-        // 5) 复跑：全文与图表都命中本地缓存，不再请求图片，原始出处与抓取时间不丢
+        // 5) 复跑：全文与图表都命中本地缓存，不再请求图片，原始出处与抓取时间不丢；
+        //    同时把 baseUrl 设为 GitHub Pages 图床绝对地址，验证 HTML / Markdown 外链与站点校验
         const metaBefore = await fs.readFile(figuresMetaPath, 'utf8');
+        const figureHostConfigPath = path.join(tempRoot, 'config', 'config.json');
+        const figureHostConfig = JSON.parse(await fs.readFile(figureHostConfigPath, 'utf8'));
+        const PAGES_FIGURE_BASE = 'https://kuzmaaai.github.io/ai-research-radar/downloads/figures';
+        figureHostConfig.site.figures = { delivery: 'external', baseUrl: PAGES_FIGURE_BASE };
+        await fs.writeFile(figureHostConfigPath, JSON.stringify(figureHostConfig, null, 2), 'utf8');
         const second = await runDaily({ root: tempRoot, date: DATE, live: true, build: true });
         assert.equal(second.validation.ok, true, `复跑校验应通过：${second.validation.errors.join('；')}`);
         assert.equal(
@@ -1722,7 +1731,19 @@ test('live 模式论文图表本地化：下载 LaTeXML HTML 图表、保留出�
         assert.equal(cachedPaper.figures[0].fetchedAt, figure.fetchedAt);
         assert.equal(await fs.readFile(figuresMetaPath, 'utf8'), metaBefore, '命中缓存不应改写 figures.meta.json');
         const cachedHtml = await fs.readFile(path.join(tempRoot, 'dist', 'single', paperId, 'index.html'), 'utf8');
-        assert.ok(cachedHtml.includes('src="../../downloads/figures/arxiv-2612.50001/fig-01.png"'));
+        const hostedFigureSrc = `src="${PAGES_FIGURE_BASE}/arxiv-2612.50001/fig-01.png"`;
+        assert.ok(cachedHtml.includes(hostedFigureSrc), 'baseUrl 非空时 HTML 应以 GitHub Pages 图床绝对地址外链');
+        assert.ok(!cachedHtml.includes('src="../../downloads/figures/'), 'baseUrl 非空时不应再输出站内相对路径');
+        const cachedDownloadHtml = await fs.readFile(
+          path.join(tempRoot, 'dist', 'downloads', 'html', `single-${paperId}.html`),
+          'utf8',
+        );
+        assert.ok(cachedDownloadHtml.includes(hostedFigureSrc));
+        const cachedMd = await fs.readFile(path.join(tempRoot, 'dist', 'downloads', 'md', `single-${paperId}.md`), 'utf8');
+        assert.ok(
+          cachedMd.includes(`![ISAC harness overview](${PAGES_FIGURE_BASE}/arxiv-2612.50001/fig-01.png)`),
+          'baseUrl 非空时 Markdown 图片应使用绝对外链',
+        );
 
         // 6) TRACKER_FIGURES_FORCE=1：全文仍走缓存，但按需重取 HTML 并重新下载图表
         await withEnv({ TRACKER_FIGURES_FORCE: '1' }, async () => {

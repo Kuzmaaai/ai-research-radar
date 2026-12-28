@@ -452,8 +452,12 @@ export async function validateSite(outDir, generated, options = {}) {
       if (singleMd) {
         for (const fig of savedFigures) {
           const base = path.basename(fig.savedPath);
-          if (!singleMd.includes(`../figures/${paper.id}/${base}`)) {
-            errors.push(`single-${paper.id}.md 缺图表引用 ${base}`);
+          const expectedRef =
+            figurePolicy.mode !== 'inline' && figurePolicy.baseUrl
+              ? `${figurePolicy.baseUrl}/${paper.id}/${base}`
+              : `../figures/${paper.id}/${base}`;
+          if (!singleMd.includes(expectedRef)) {
+            errors.push(`single-${paper.id}.md 缺图表引用 ${expectedRef}`);
           }
         }
       }
