@@ -1588,7 +1588,7 @@ test('live 模式串讲综合校验失败：跳过该组并留痕，不阻断整
   }
 });
 
-test('live 模式论文图表本地化：下载 LaTeXML HTML 图表、保留出处、内嵌自包含 HTML、复制给 Markdown、复跑走缓存', async () => {
+test('live 模式论文图表本地化：下载 LaTeXML HTML 图表、保留出处、外链引用独立图片、复制给 Markdown、复跑走缓存', async () => {
   const entries = [ENTRIES[0], ENTRIES[1]];
   const fake = await createFakeArxiv({ entries, htmlIds: new Set(['2612.50001v1']) });
   const llm = await createFakeLlm(({ body }) => {
@@ -1667,19 +1667,23 @@ test('live 模式论文图表本地化：下载 LaTeXML HTML 图表、保留出�
         assert.equal(pdfPaper.figureExtraction.status, 'not_supported_pdf');
         assert.match(pdfPaper.figureExtraction.note, /PDF 版论文不提取图表/);
 
-        // 3) 自包含 HTML：图片以 data URI 内嵌、带图注与出处、不引用远程图片
+        // 3) 图表外链：HTML 以独立图片 URL 引用（不再内嵌 base64）、带图注与出处、不引用远程图片
         const singleHtml = await fs.readFile(path.join(tempRoot, 'dist', 'single', paperId, 'index.html'), 'utf8');
+        const figureSrcAttr = `src="../../downloads/figures/${paperId}/fig-01.png"`;
         assert.ok(singleHtml.includes('论文图表：原文图表本地化'));
-        assert.ok(singleHtml.includes(`data:image/png;base64,${TEST_PNG.toString('base64')}`));
+        assert.ok(singleHtml.includes(figureSrcAttr));
+        assert.ok(!singleHtml.includes('data:image/png;base64,'));
         assert.ok(singleHtml.includes(figure.caption));
         assert.ok(singleHtml.includes(figureSourceUrl));
         assert.ok(singleHtml.includes(`#figures-${paperId}`), '单篇页目录应包含论文图表入口');
         assert.ok(!/<img\b[^>]*\ssrc=["']https?:\/\//i.test(singleHtml));
+        assert.ok(singleHtml.includes('下载 HTML'));
         const downloadHtml = await fs.readFile(path.join(tempRoot, 'dist', 'downloads', 'html', `single-${paperId}.html`), 'utf8');
-        assert.ok(downloadHtml.includes('data:image/png;base64,'));
+        assert.ok(downloadHtml.includes(figureSrcAttr));
+        assert.ok(!downloadHtml.includes('data:image/png;base64,'));
         const radarHtml = await fs.readFile(path.join(tempRoot, 'dist', 'radar', DATE, 'index.html'), 'utf8');
         assert.ok(radarHtml.includes('论文图表：原文图表本地化'));
-        assert.ok(radarHtml.includes(`data:image/png;base64,${TEST_PNG.toString('base64')}`));
+        assert.ok(radarHtml.includes(figureSrcAttr));
 
         // 4) 下载包：图片本地副本供 Markdown 相对引用，图注保留出处链接
         const distFigure = path.join(tempRoot, 'dist', 'downloads', 'figures', paperId, 'fig-01.png');
@@ -1718,7 +1722,7 @@ test('live 模式论文图表本地化：下载 LaTeXML HTML 图表、保留出�
         assert.equal(cachedPaper.figures[0].fetchedAt, figure.fetchedAt);
         assert.equal(await fs.readFile(figuresMetaPath, 'utf8'), metaBefore, '命中缓存不应改写 figures.meta.json');
         const cachedHtml = await fs.readFile(path.join(tempRoot, 'dist', 'single', paperId, 'index.html'), 'utf8');
-        assert.ok(cachedHtml.includes('data:image/png;base64,'));
+        assert.ok(cachedHtml.includes('src="../../downloads/figures/arxiv-2612.50001/fig-01.png"'));
 
         // 6) TRACKER_FIGURES_FORCE=1：全文仍走缓存，但按需重取 HTML 并重新下载图表
         await withEnv({ TRACKER_FIGURES_FORCE: '1' }, async () => {

@@ -131,6 +131,54 @@ export async function loadSiteData(root) {
   return { config, issues, papersById, seriesById, readings, runs };
 }
 
+/**
+ * 站点保留策略：只把最近 site.retention.maxIssues 期构建进站点（控制 Pages 体积）。
+ * 只影响 dist 渲染，不删除 content/ 中的历史数据；把上限调大或设为 0 即可重新发布旧期。
+ */
+export function applyRetention(data, config) {
+  const raw = config?.site?.retention?.maxIssues;
+  const parsed = Number(raw);
+  const maxIssues = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+  const totalIssues = data.issues.length;
+  const baseRetention = {
+    maxIssues,
+    totalIssues,
+    keptIssues: totalIssues,
+    droppedIssues: 0,
+    oldestKept: data.issues[totalIssues - 1]?.date || null,
+    droppedDates: [],
+  };
+  if (!maxIssues || totalIssues <= maxIssues) {
+    return { ...data, retention: baseRetention };
+  }
+  const keptIssues = data.issues.slice(0, maxIssues);
+  const droppedIssues = data.issues.slice(maxIssues);
+  const keptPaperIds = new Set(keptIssues.flatMap((issue) => issue.paperIds || []));
+  const keptSeriesIds = new Set(keptIssues.flatMap((issue) => issue.seriesIds || []));
+  const keptDates = new Set(keptIssues.map((issue) => issue.date));
+  const papersById = new Map([...data.papersById].filter(([id]) => keptPaperIds.has(id)));
+  const seriesById = new Map([...data.seriesById].filter(([id]) => keptSeriesIds.has(id)));
+  const readings = {
+    single: Object.fromEntries(Object.entries(data.readings.single).filter(([id]) => keptPaperIds.has(id))),
+    radar: Object.fromEntries(Object.entries(data.readings.radar).filter(([id]) => keptPaperIds.has(id))),
+  };
+  return {
+    ...data,
+    issues: keptIssues,
+    papersById,
+    seriesById,
+    readings,
+    runs: data.runs.filter((run) => keptDates.has(run.issueDate)),
+    retention: {
+      ...baseRetention,
+      keptIssues: keptIssues.length,
+      droppedIssues: droppedIssues.length,
+      oldestKept: keptIssues[keptIssues.length - 1]?.date || null,
+      droppedDates: droppedIssues.map((issue) => issue.date),
+    },
+  };
+}
+
 export function buildIssueView(data, issue) {
   const papers = issue.paperIds.map((id) => data.papersById.get(id)).filter(Boolean);
   const series = [];
@@ -185,7 +233,8 @@ export function buildIssueView(data, issue) {
 }
 
 export async function loadLatestView(root) {
-  const data = await loadSiteData(root);
+  const rawData = await loadSiteData(root);
+  const data = applyRetention(rawData, rawData.config);
   return { data, view: buildIssueView(data, data.issues[0]) };
 }
 

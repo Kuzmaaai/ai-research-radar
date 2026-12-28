@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { loadSiteData, buildIssueView } from '../pipeline/store.mjs';
+import { applyRetention, loadSiteData, buildIssueView } from '../pipeline/store.mjs';
 import { validateSite } from '../pipeline/validate.mjs';
 import {
   INTEL_KIND,
@@ -97,10 +97,23 @@ function writeFile(outDir, relative, content) {
   return writeFileAtomic(path.join(outDir, relative), content);
 }
 
-/** 读取已本地化的论文图表（仅取 status='saved' 且文件可读的），生成 data URI 供自包含 HTML 内嵌 */
-async function loadPaperFigures(root, data) {
+/** 图表交付策略：external=独立图片 URL 外链（默认，减小体积）；inline=data URI 内嵌（自包含离线） */
+function figureOptionsFromConfig(config) {
+  const cfg = config?.site?.figures || {};
+  const mode = String(cfg.delivery || 'external').trim().toLowerCase() === 'inline' ? 'inline' : 'external';
+  const baseUrl = mode === 'external' ? String(cfg.baseUrl || '').trim().replace(/\/+$/, '') : '';
+  return { mode, baseUrl };
+}
+
+function htmlDownloadLabel(config) {
+  return figureOptionsFromConfig(config).mode === 'inline' ? '下载自包含 HTML' : '下载 HTML';
+}
+
+/** 读取已本地化的论文图表（仅取 status='saved' 且文件可读的）；仅 inline 模式生成 data URI */
+async function loadPaperFigures(root, data, options = {}) {
   const map = new Map();
   if (!root) return map;
+  const inline = options.mode === 'inline';
   for (const paper of data.papersById.values()) {
     const saved = Array.isArray(paper.figures)
       ? paper.figures.filter((fig) => fig && fig.status === 'saved' && fig.savedPath)
@@ -115,7 +128,9 @@ async function loadPaperFigures(root, data) {
           ...fig,
           file,
           buffer,
-          dataUri: `data:${fig.contentType || 'image/png'};base64,${buffer.toString('base64')}`,
+          ...(inline
+            ? { dataUri: `data:${fig.contentType || 'image/png'};base64,${buffer.toString('base64')}` }
+            : {}),
         });
       } catch {
         // 图片文件缺失时不渲染这张图（不写坏链接）
@@ -152,11 +167,11 @@ function singleMarkdown({ paper, reading, config, issueDate, figures = [] }) {
     '---',
     '',
     renderReadingMarkdown(reading, { headingLevel: 2 }),
-    ...(figures.length ? ['', renderFiguresMarkdown(figures, { headingLevel: 2, paperId: paper.id })] : []),
+    ...(figures.length ? ['', renderFiguresMarkdown(figures, { headingLevel: 2, paperId: paper.id, baseUrl: figureOptionsFromConfig(config).baseUrl })] : []),
     '',
     '---',
     '',
-    '> 本文由「研究方向雷达」单篇精读模式生成，默认同时产出可长期保存的自包含 HTML 与适配公众号编辑器的 Markdown。',
+    `> 本文由「研究方向雷达」单篇精读模式生成，同时产出可长期保存的${figureOptionsFromConfig(config).mode === 'inline' ? '自包含 HTML' : '独立 HTML'} 与适配公众号编辑器的 Markdown。`,
     '',
   ];
   return lines.join('\n');
@@ -165,6 +180,7 @@ function singleMarkdown({ paper, reading, config, issueDate, figures = [] }) {
 function singlePageHtml({ paper, reading, config, issueDate, relatedSeries, figures = [] }) {
   const root = '../../';
   const meta = READING_MODES.single;
+  const figureOptions = figureOptionsFromConfig(config);
   const seriesButtons = relatedSeries
     .map(
       (series) =>
@@ -180,7 +196,7 @@ ${paper.isFixture ? '<div class="fixture-banner"><strong>演示 fixture：</stro
 <div class="article-meta">${modeBadge('single')}${paper.isFixture ? fixtureBadge() : ''}${statusBadge(reading.readingStatus)}${paper.directionIds.map((id) => directionBadge(config, id)).join('')}</div>
 <p class="article-meta">${escapeHtml(papersMetaLine(paper))}</p>
 <div class="btn-row">
-<a class="btn btn-primary" href="../../downloads/html/single-${escapeHtml(paper.id)}.html" download="single-${escapeHtml(paper.id)}.html">下载自包含 HTML</a>
+<a class="btn btn-primary" href="../../downloads/html/single-${escapeHtml(paper.id)}.html" download="single-${escapeHtml(paper.id)}.html">${escapeHtml(htmlDownloadLabel(config))}</a>
 <a class="btn" href="../../downloads/md/single-${escapeHtml(paper.id)}.md" download="single-${escapeHtml(paper.id)}.md">下载公众号 Markdown</a>
 <a class="btn" href="../../radar/${escapeHtml(issueDate)}/">返回本期雷达</a>
 <a class="btn" href="${escapeHtml(paper.links?.paper || '#')}" target="_blank" rel="noopener noreferrer">原文链接</a>
@@ -195,7 +211,7 @@ ${renderTocHtml(reading, {
 })}
 <div class="reading-body">
 ${renderReadingSectionsHtml(reading, { prefix: paper.id })}
-${renderFiguresHtml(paper.id, figures)}
+${renderFiguresHtml(paper.id, figures, figureOptions)}
 ${renderEvidencePanelHtml(reading, { prefix: paper.id })}
 </div>
 </div>
@@ -215,6 +231,7 @@ ${renderEvidencePanelHtml(reading, { prefix: paper.id })}
 /* ------------------------------------------------------------------ */
 
 function seriesMarkdown({ series, papersById, readings, config, figuresByPaper = new Map() }) {
+  const figureOptions = figureOptionsFromConfig(config);
   const lines = [
     `# ${series.title}`,
     '',
@@ -266,7 +283,7 @@ function seriesMarkdown({ series, papersById, readings, config, figuresByPaper =
     const figures = figuresByPaper.get(paperId) || [];
     if (figures.length) {
       lines.push('');
-      lines.push(renderFiguresMarkdown(figures, { headingLevel: 4, paperId }));
+      lines.push(renderFiguresMarkdown(figures, { headingLevel: 4, paperId, baseUrl: figureOptions.baseUrl }));
     }
   }
   lines.push('---');
@@ -298,6 +315,7 @@ function seriesMarkdown({ series, papersById, readings, config, figuresByPaper =
 
 function seriesPageHtml({ series, papersById, readings, config, issueDate, figuresByPaper = new Map() }) {
   const root = '../../';
+  const figureOptions = figureOptionsFromConfig(config);
   const members = series.paperIds.map((paperId, index) => ({
     paper: papersById.get(paperId),
     reading: readings[paperId],
@@ -338,7 +356,7 @@ function seriesPageHtml({ series, papersById, readings, config, issueDate, figur
 <p class="article-meta">${escapeHtml(papersMetaLine(member.paper))}</p>
 <div class="subnav"><a class="pill-link" href="../../single/${escapeHtml(member.paper.id)}/">打开单篇精读</a><a class="pill-link" href="../../radar/${escapeHtml(issueDate)}/#paper-${escapeHtml(member.paper.id)}">在雷达中查看</a><a class="pill-link" href="${escapeHtml(member.paper.links?.paper || '#')}" target="_blank" rel="noopener noreferrer">原文链接</a></div>
 <div style="height:14px"></div>
-${renderFiguresHtml(member.paper.id, figuresByPaper.get(member.paper.id) || [])}
+${renderFiguresHtml(member.paper.id, figuresByPaper.get(member.paper.id) || [], figureOptions)}
 ${renderInlineReadingHtml(member.reading, { prefix })}
 </article>`;
     })
@@ -360,7 +378,7 @@ ${series.papersFixture ? '<div class="fixture-banner"><strong>演示 fixture：<
 <p class="deck">${inlineHtml(series.sharedProblem)}</p>
 <div class="article-meta">${modeBadge('series')}${series.papersFixture ? fixtureBadge() : ''}<span class="badge badge-neutral">${series.paperIds.length} 篇工作</span><span class="badge badge-neutral">不画无证据继承箭头</span><span class="badge badge-neutral">不排统一榜</span></div>
 <div class="btn-row">
-<a class="btn btn-primary" href="../../downloads/html/series-${escapeHtml(series.id)}.html" download="series-${escapeHtml(series.id)}.html">下载自包含 HTML</a>
+<a class="btn btn-primary" href="../../downloads/html/series-${escapeHtml(series.id)}.html" download="series-${escapeHtml(series.id)}.html">${escapeHtml(htmlDownloadLabel(config))}</a>
 <a class="btn" href="../../downloads/md/series-${escapeHtml(series.id)}.md" download="series-${escapeHtml(series.id)}.md">下载公众号 Markdown</a>
 <a class="btn" href="../../radar/${escapeHtml(issueDate)}/">返回本期雷达</a>
 </div>
@@ -400,6 +418,7 @@ ${synthesisSection}
 
 function radarMarkdown({ view, config, data, figuresByPaper = new Map() }) {
   const issue = view.issue;
+  const figureOptions = figureOptionsFromConfig(config);
   const lines = [
     `# ${issue.title}`,
     '',
@@ -455,7 +474,7 @@ function radarMarkdown({ view, config, data, figuresByPaper = new Map() }) {
     const figures = figuresByPaper.get(paper.id) || [];
     if (figures.length) {
       lines.push('');
-      lines.push(renderFiguresMarkdown(figures, { headingLevel: 4, paperId: paper.id }));
+      lines.push(renderFiguresMarkdown(figures, { headingLevel: 4, paperId: paper.id, baseUrl: figureOptions.baseUrl }));
     }
   });
 
@@ -530,6 +549,7 @@ function sourceTableHtml(view) {
 function radarPageHtml({ view, config, data, figuresByPaper = new Map() }) {
   const root = '../../';
   const issue = view.issue;
+  const figureOptions = figureOptionsFromConfig(config);
   const tocItems = [
     ['#sources-issue', '来源与候选记录', '01'],
     ['#papers-issue', '本期论文与 Top picks', '02'],
@@ -562,7 +582,7 @@ ${pickIndex >= 0 ? `<span class="badge badge-warn">建议先读 ${pad2(pickIndex
 <p class="article-meta">${escapeHtml(papersMetaLine(paper))}</p>
 <div class="subnav"><a class="pill-link" href="../../single/${escapeHtml(paper.id)}/">打开单篇精读</a><a class="pill-link" href="${escapeHtml(paper.links?.paper || '#')}" target="_blank" rel="noopener noreferrer">原文链接</a>${paper.links?.code ? `<a class="pill-link" href="${escapeHtml(paper.links.code)}" target="_blank" rel="noopener noreferrer">代码链接</a>` : ''}</div>
 <div style="height:14px"></div>
-${renderFiguresHtml(paper.id, figuresByPaper.get(paper.id) || [])}
+${renderFiguresHtml(paper.id, figuresByPaper.get(paper.id) || [], figureOptions)}
 ${renderInlineReadingHtml(reading, { prefix: paper.id })}
 </article>`;
     })
@@ -597,7 +617,7 @@ ${fixtureBanner(view)}
 <p class="deck">${inlineHtml(issue.summary)}</p>
 <div class="article-meta">${modeBadge('radar')}${view.isFixture ? fixtureBadge() : ''}<span class="badge badge-neutral">候选 ${view.manifest.candidatesIn ?? 0}</span><span class="badge badge-ok">正式解读 ${view.papers.length}</span><span class="badge badge-missing">待处理 ${view.unresolvedCandidates.length}</span><span class="badge badge-neutral">情报 ${view.intel.length}</span></div>
 <div class="btn-row">
-<a class="btn btn-primary" href="../../downloads/html/radar-${escapeHtml(issue.date)}.html" download="radar-${escapeHtml(issue.date)}.html">下载自包含 HTML</a>
+<a class="btn btn-primary" href="../../downloads/html/radar-${escapeHtml(issue.date)}.html" download="radar-${escapeHtml(issue.date)}.html">${escapeHtml(htmlDownloadLabel(config))}</a>
 <a class="btn" href="../../downloads/md/radar-${escapeHtml(issue.date)}.md" download="radar-${escapeHtml(issue.date)}.md">下载公众号 Markdown</a>
 <a class="btn" href="../../sources/">来源与运行状态</a>
 </div>
@@ -656,6 +676,7 @@ function paperCardHtml({ paper, issueDate, config, root = './' }) {
 
 function homePageHtml({ latest, data, config }) {
   const root = './';
+  const inlineFigures = figureOptionsFromConfig(config).mode === 'inline';
   const meta = READING_MODES;
   const formal = latest.papers;
   const stats = [
@@ -738,9 +759,9 @@ ${latest.series.length > 0 ? `<section><div class="section-heading"><h2>本期�
 ${intelSection}
 </section>
 <section>
-<div class="section-heading"><h2>下载与归档</h2><p>自包含 HTML 可断网长期阅读；Markdown 适配公众号编辑器</p></div>
+<div class="section-heading"><h2>下载与归档</h2><p>${inlineFigures ? '自包含 HTML 可断网长期阅读；Markdown 适配公众号编辑器' : 'HTML 可长期保存（论文图表以独立文件外链，按需加载）；Markdown 适配公众号编辑器'}</p></div>
 <div class="download-grid">
-<div class="card download-card"><h3>本期雷达</h3><p>完整覆盖本期全部正式论文、未完成候选与情报，附带来源状态和候选记录。</p><div class="card-actions"><a class="btn btn-primary" href="./downloads/html/radar-${escapeHtml(latest.date)}.html" download>自包含 HTML</a><a class="btn" href="./downloads/md/radar-${escapeHtml(latest.date)}.md" download>公众号 Markdown</a></div></div>
+<div class="card download-card"><h3>本期雷达</h3><p>完整覆盖本期全部正式论文、未完成候选与情报，附带来源状态和候选记录。</p><div class="card-actions"><a class="btn btn-primary" href="./downloads/html/radar-${escapeHtml(latest.date)}.html" download>${inlineFigures ? '自包含 HTML' : 'HTML'}</a><a class="btn" href="./downloads/md/radar-${escapeHtml(latest.date)}.md" download>公众号 Markdown</a></div></div>
 <div class="card download-card"><h3>单篇与串讲</h3><p>每篇单篇精读和每组同方向串讲都各有独立 HTML 与 Markdown 下载入口，版本与站点一致。</p><div class="card-actions"><a class="btn" href="./single/">浏览单篇精读</a><a class="btn" href="./series/">浏览同方向串讲</a></div></div>
 </div>
 </section>
@@ -774,6 +795,7 @@ function radarIndexHtml({ data, config }) {
 <p class="kicker">RADAR · 雷达发现</p>
 <h1 class="page-title">每日雷达归档</h1>
 <p class="page-lead">主动发现，或整理给定候选集合。每期记录来源成功/失败/未配置状态；给定候选不额外加篇；证据不足保留明确状态，不冒充完整精读。</p>
+${data.retention?.droppedIssues > 0 ? `<p class="note-line">站点按体积保留策略只展示最近 ${data.retention.maxIssues} 期（当前最早 ${escapeHtml(data.retention.oldestKept || '')}），更早的 ${data.retention.droppedIssues} 期已从站点下线；历史内容仍保存在仓库 content/ 中。</p>` : ''}
 <div class="paper-grid">${cards}</div>
 </div></main>`;
   return renderSiteDocument({
@@ -996,7 +1018,8 @@ async function renderAll(outDir, data, root = null) {
   const config = data.config;
   await writeFile(outDir, 'assets/site.css', BASE_CSS);
   await writeFile(outDir, 'assets/site.js', SITE_JS);
-  const figuresByPaper = await loadPaperFigures(root, data);
+  const figureOptions = figureOptionsFromConfig(config);
+  const figuresByPaper = await loadPaperFigures(root, data, figureOptions);
   for (const [paperId, figures] of figuresByPaper) {
     for (const fig of figures) {
       await writeFile(outDir, `downloads/figures/${paperId}/${fig.file}`, fig.buffer);
@@ -1272,7 +1295,8 @@ async function swapDirectory(staged, target) {
 }
 
 export async function buildSite({ root = process.cwd(), outDir = null } = {}) {
-  const data = await loadSiteData(root);
+  const rawData = await loadSiteData(root);
+  const data = applyRetention(rawData, rawData.config);
   const latestIssue = data.issues[0];
   const latestView = buildIssueView(data, latestIssue);
   const target = path.resolve(outDir || path.join(root, data.config.runtime.siteOutputDir || 'dist'));
@@ -1283,7 +1307,7 @@ export async function buildSite({ root = process.cwd(), outDir = null } = {}) {
 
   try {
     await renderAll(staging, data, root);
-    const validation = await validateSite(staging, latestView);
+    const validation = await validateSite(staging, latestView, { config: data.config });
     if (!validation.ok) {
       throw new Error(`站点校验失败，已放弃发布并保留旧版 dist：\n- ${validation.errors.join('\n- ')}`);
     }

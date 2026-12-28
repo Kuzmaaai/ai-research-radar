@@ -185,38 +185,60 @@ function mdImageText(value = '') {
   return String(value).replace(/\r?\n+/g, ' ').replace(/\[/g, '（').replace(/\]/g, '）').trim();
 }
 
-/** 论文图表（本地化）：只渲染已保存且成功内嵌的图表；自包含 HTML 用 data URI，不引用远程图片 */
-export function renderFiguresHtml(paperId, figures = []) {
+function figureExternalSrc(paperId, fig, baseUrl = '') {
+  if (!fig?.file) return '';
+  const base = String(baseUrl || '').replace(/\/+$/, '');
+  if (base) return `${base}/${paperId}/${fig.file}`;
+  return `../../downloads/figures/${paperId}/${fig.file}`;
+}
+
+/** 论文图表（本地化）：支持两种交付——外链独立图片文件（默认，显著减小页面体积）或 data URI 内嵌（自包含离线） */
+export function renderFiguresHtml(paperId, figures = [], options = {}) {
   if (!Array.isArray(figures) || figures.length === 0) return '';
+  const inline = options.mode === 'inline';
+  const baseUrl = inline ? '' : String(options.baseUrl || '').replace(/\/+$/, '');
   const items = figures
-    .map(
-      (fig) => `<figure class="paper-figure" id="figure-${escapeHtml(paperId)}-${escapeHtml(fig.id || '')}">
-<img src="${escapeHtml(fig.dataUri)}" alt="${escapeHtml(fig.alt || fig.caption || fig.label || '论文图表')}" loading="lazy"${fig.width ? ` width="${Number(fig.width)}"` : ''}${fig.height ? ` height="${Number(fig.height)}"` : ''}>
-<figcaption><strong>${escapeHtml(fig.label || '图')}</strong>${fig.caption ? `：${inlineHtml(fig.caption)}` : '（原文未提供图注）'}<span class="figure-source">出处：<a href="${escapeHtml(fig.sourceUrl || fig.pageUrl || '#')}" target="_blank" rel="noopener noreferrer">原图地址</a>${fig.pageUrl ? ` · <a href="${escapeHtml(fig.pageUrl)}" target="_blank" rel="noopener noreferrer">论文 HTML</a>` : ''} · 本地副本已内嵌</span></figcaption>
-</figure>`,
-    )
+    .map((fig) => {
+      const src = inline ? fig.dataUri : figureExternalSrc(paperId, fig, baseUrl);
+      if (!src) return '';
+      const sourceNote = inline ? '本地副本已内嵌' : '图片以独立文件外链';
+      return `<figure class="paper-figure" id="figure-${escapeHtml(paperId)}-${escapeHtml(fig.id || '')}">
+<img src="${escapeHtml(src)}" alt="${escapeHtml(fig.alt || fig.caption || fig.label || '论文图表')}" loading="lazy"${fig.width ? ` width="${Number(fig.width)}"` : ''}${fig.height ? ` height="${Number(fig.height)}"` : ''}>
+<figcaption><strong>${escapeHtml(fig.label || '图')}</strong>${fig.caption ? `：${inlineHtml(fig.caption)}` : '（原文未提供图注）'}<span class="figure-source">出处：<a href="${escapeHtml(fig.sourceUrl || fig.pageUrl || '#')}" target="_blank" rel="noopener noreferrer">原图地址</a>${fig.pageUrl ? ` · <a href="${escapeHtml(fig.pageUrl)}" target="_blank" rel="noopener noreferrer">论文 HTML</a>` : ''} · ${sourceNote}</span></figcaption>
+</figure>`;
+    })
+    .filter(Boolean)
     .join('\n');
+  if (!items) return '';
+  const note = inline
+    ? '以下图表从论文公开 HTML 版下载到本地，并以 data URI 内嵌在本页（自包含 HTML 断网可读、不依赖远程图片）；每张图保留原始图注与出处链接，未做重绘或修改。'
+    : baseUrl
+      ? '以下图表托管在外部图床 / 对象存储，以独立图片 URL 外链引用（不再内嵌 base64，显著减小页面体积）；每张图保留原始图注与出处链接，未做重绘或修改。'
+      : '以下图表从论文公开 HTML 版下载到本地，以独立图片文件外链引用（不再内嵌 base64，显著减小页面体积；图片位于站内 downloads/figures/）；每张图保留原始图注与出处链接，未做重绘或修改。';
   return `<section class="reading-section figures-section" id="figures-${escapeHtml(paperId)}">
 <h2><span class="sec-num">图</span><span>论文图表：原文图表本地化</span></h2>
-<p class="figures-note">以下图表从论文公开 HTML 版下载到本地，并以 data URI 内嵌在本页（自包含 HTML 断网可读、不依赖远程图片）；每张图保留原始图注与出处链接，未做重绘或修改。</p>
+<p class="figures-note">${note}</p>
 ${items}
 </section>`;
 }
 
-export function renderFiguresMarkdown(figures = [], { headingLevel = 2, paperId = '' } = {}) {
+export function renderFiguresMarkdown(figures = [], { headingLevel = 2, paperId = '', baseUrl = '' } = {}) {
   if (!Array.isArray(figures) || figures.length === 0) return '';
   const h = '#'.repeat(headingLevel);
+  const base = String(baseUrl || '').replace(/\/+$/, '');
   const lines = [
     `${h} 论文图表`,
     '',
-    '> 下列图表已从论文 HTML 版下载为本地副本（下载包内相对路径）。发布到公众号等平台前，请按目标编辑器要求上传或替换图片；出处见每张图下方链接。',
+    base
+      ? '> 下列图表以外部图片 URL 外链引用（发布前请确认图床 / 对象存储可公开访问）；出处见每张图下方链接。'
+      : '> 下列图表已从论文 HTML 版下载为本地副本（下载包内相对路径）。发布到公众号等平台前，请按目标编辑器要求上传或替换图片；出处见每张图下方链接。',
     '',
   ];
   for (const fig of figures) {
     const label = mdImageText(fig.label || '图');
     const alt = mdImageText(fig.alt || fig.caption || label);
-    const rel = fig.file ? `../figures/${paperId}/${fig.file}` : '';
-    lines.push(`![${alt}](${rel})`);
+    const src = fig.file ? (base ? `${base}/${paperId}/${fig.file}` : `../figures/${paperId}/${fig.file}`) : '';
+    lines.push(`![${alt}](${src})`);
     lines.push('');
     lines.push(`*${label}${fig.caption ? `：${fig.caption}` : '（原文未提供图注）'} ｜ 出处：${fig.sourceUrl || fig.pageUrl || '论文原文'}*`);
     lines.push('');

@@ -10,7 +10,7 @@ import { loadLatestView } from '../src/pipeline/store.mjs';
 import { ABLATION_STATUS, FLOOR_KEYS, SOURCE_STATUS } from '../src/lib/schema.mjs';
 import { escapeHtml } from '../src/lib/util.mjs';
 import { startStaticServer } from '../src/serve.mjs';
-import { syncDirectoryContents } from '../src/render/site.mjs';
+import { buildSite, syncDirectoryContents } from '../src/render/site.mjs';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATE = '2026-12-28';
@@ -182,7 +182,7 @@ test('自包含 HTML 可离线阅读；公众号 Markdown 覆盖同一批论文�
     assert.ok(!/<script[^>]+src=/i.test(html));
     assert.ok(!/@import\s+/i.test(html));
     assert.ok(!/url\(\s*["']?https?:\/\//i.test(html));
-    assert.ok(html.includes('下载自包含 HTML'));
+    assert.ok(html.includes('下载 HTML'));
     assert.ok(html.includes('证据与限制'));
     for (const section of generated.readings.single[paper.id].sections) {
       assert.ok(html.includes(escapeHtml(section.title)));
@@ -354,5 +354,92 @@ test('目标目录被占用无法整体替换时，逐文件同步发布让目�
     await assert.rejects(fs.access(path.join(target, 'single', 'gone')));
   } finally {
     await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
+
+test('图表外链与自包含两种交付：支持站内独立图片路径、外部图床 baseUrl 与 data URI 回退', async () => {
+  const { renderFiguresHtml, renderFiguresMarkdown } = await import('../src/render/reading.mjs');
+  const figures = [
+    {
+      id: 'fig-01',
+      file: 'fig-01.png',
+      dataUri: 'data:image/png;base64,AAAA',
+      label: '图 1',
+      caption: '示例图注',
+      sourceUrl: 'https://arxiv.org/html/2612.50001v1/x1.png',
+      pageUrl: 'https://arxiv.org/html/2612.50001v1',
+    },
+  ];
+  const localHtml = renderFiguresHtml('arxiv-2612.50001', figures, { mode: 'external', baseUrl: '' });
+  assert.ok(localHtml.includes('src="../../downloads/figures/arxiv-2612.50001/fig-01.png"'));
+  assert.ok(!localHtml.includes('data:image/png;base64,AAAA'));
+  assert.ok(localHtml.includes('独立文件外链'));
+
+  const cdnHtml = renderFiguresHtml('arxiv-2612.50001', figures, { mode: 'external', baseUrl: 'https://cdn.example.com/radar/' });
+  assert.ok(cdnHtml.includes('src="https://cdn.example.com/radar/arxiv-2612.50001/fig-01.png"'));
+  assert.ok(!cdnHtml.includes('data:image/png;base64,AAAA'));
+
+  const inlineHtml = renderFiguresHtml('arxiv-2612.50001', figures, { mode: 'inline' });
+  assert.ok(inlineHtml.includes('src="data:image/png;base64,AAAA"'));
+  assert.ok(inlineHtml.includes('data URI 内嵌'));
+
+  const localMd = renderFiguresMarkdown(figures, { paperId: 'arxiv-2612.50001' });
+  assert.ok(localMd.includes('![示例图注](../figures/arxiv-2612.50001/fig-01.png)'));
+  const cdnMd = renderFiguresMarkdown(figures, { paperId: 'arxiv-2612.50001', baseUrl: 'https://cdn.example.com/radar' });
+  assert.ok(cdnMd.includes('![示例图注](https://cdn.example.com/radar/arxiv-2612.50001/fig-01.png)'));
+});
+
+test('站点保留策略：超过 maxIssues 的旧期从站点下线，但 content/ 历史数据保留且可恢复', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'research-radar-retention-'));
+  const exists = async (file) => {
+    try {
+      await fs.access(file);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    await fs.cp(path.join(PROJECT_ROOT, 'config'), path.join(root, 'config'), { recursive: true });
+    await fs.cp(path.join(PROJECT_ROOT, 'fixtures'), path.join(root, 'fixtures'), { recursive: true });
+    const configPath = path.join(root, 'config', 'config.json');
+    const cfg = JSON.parse(await fs.readFile(configPath, 'utf8'));
+    cfg.site.retention = { maxIssues: 2 };
+    await fs.writeFile(configPath, JSON.stringify(cfg, null, 2), 'utf8');
+
+    await runDaily({ root, date: DATE, demo: true, build: true });
+    const issuePath = path.join(root, 'content', 'issues', `${DATE}.json`);
+    const issue = JSON.parse(await fs.readFile(issuePath, 'utf8'));
+    issue.date = '2026-12-20';
+    issue.issueId = 'issue-2026-12-20';
+    issue.title = '2026-12-20 研究方向雷达';
+    await fs.writeFile(path.join(root, 'content', 'issues', '2026-12-20.json'), JSON.stringify(issue, null, 2), 'utf8');
+
+    await buildSite({ root });
+    const dist = path.join(root, 'dist');
+    assert.equal(await exists(path.join(dist, 'radar', '2026-12-28', 'index.html')), true);
+    assert.equal(await exists(path.join(dist, 'radar', '2026-12-20', 'index.html')), true);
+    let archive = await fs.readFile(path.join(dist, 'radar', 'index.html'), 'utf8');
+    assert.ok(archive.includes('2026-12-28') && archive.includes('2026-12-20'));
+
+    cfg.site.retention = { maxIssues: 1 };
+    await fs.writeFile(configPath, JSON.stringify(cfg, null, 2), 'utf8');
+    const pruned = await buildSite({ root });
+    assert.equal(pruned.validation.ok, true, pruned.validation.errors.join('\n'));
+    assert.equal(await exists(path.join(dist, 'radar', '2026-12-28', 'index.html')), true);
+    assert.equal(await exists(path.join(dist, 'radar', '2026-12-20', 'index.html')), false, '超出保留上限的旧期页面应已下线');
+    archive = await fs.readFile(path.join(dist, 'radar', 'index.html'), 'utf8');
+    assert.ok(archive.includes('2026-12-28'));
+    assert.ok(!archive.includes('2026-12-20'));
+    assert.ok(archive.includes('保留策略') && archive.includes('最近 1 期'));
+    assert.equal(await exists(path.join(root, 'content', 'issues', '2026-12-20.json')), true, 'content/ 中的旧期数据不应被删除');
+
+    cfg.site.retention = { maxIssues: 0 };
+    await fs.writeFile(configPath, JSON.stringify(cfg, null, 2), 'utf8');
+    await buildSite({ root });
+    assert.equal(await exists(path.join(dist, 'radar', '2026-12-20', 'index.html')), true, '把 maxIssues 设为 0 应恢复发布全部往期');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
   }
 });

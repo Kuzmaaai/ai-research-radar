@@ -89,7 +89,7 @@ async function cmdDaily(args) {
   for (const warning of warnings) console.log(`  ! ${warning}`);
   if (site) {
     const relative = path.relative(ROOT, site.outDir) || '.';
-    console.log(`[daily] 站点已发布：${relative}/（自包含 HTML、公众号 Markdown、来源状态页）`);
+    console.log(`[daily] 站点已发布：${relative}/（站内页面、HTML 下载、公众号 Markdown、来源状态页）`);
     if (site.mode === 'sync') {
       console.log('[daily] 目标目录正被其他进程占用、无法整体替换，已改为逐文件同步发布（目录内容与新构建一致）。');
     }
@@ -113,7 +113,7 @@ async function cmdValidate() {
   const { data, view } = await loadLatestView(ROOT);
   const contentResult = validateGenerated(view);
   const outDir = path.join(ROOT, data.config.runtime.siteOutputDir || 'dist');
-  const siteResult = await validateSite(outDir, view);
+  const siteResult = await validateSite(outDir, view, { config: data.config });
   const all = [...contentResult.errors, ...siteResult.errors];
   const warnings = [...contentResult.warnings, ...siteResult.warnings];
   console.log(`[validate] 期号 ${view.date} · 论文 ${view.papers.length} 篇 · 串讲 ${view.series.length} 组 · 情报 ${view.intel.length} 条`);
@@ -124,7 +124,7 @@ async function cmdValidate() {
     process.exitCode = 1;
     return;
   }
-  console.log('[validate] 通过：信息底线、严格候选、来源状态、自包含 HTML 与 Markdown 覆盖均满足。');
+  console.log('[validate] 通过：信息底线、严格候选、来源状态、HTML 与 Markdown 覆盖均满足。');
 }
 
 async function cmdServe(args) {

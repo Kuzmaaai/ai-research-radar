@@ -337,19 +337,39 @@ async function pathExists(filePath) {
   }
 }
 
-function assertSelfContained(html, label, errors) {
+function figurePolicyFromOptions(options = {}) {
+  const cfg = options.config?.site?.figures || options.figures || {};
+  const mode = String(cfg.delivery || 'external').trim().toLowerCase() === 'inline' ? 'inline' : 'external';
+  const baseUrl = mode === 'external' ? String(cfg.baseUrl || '').trim().replace(/\/+$/, '') : '';
+  return { mode, baseUrl };
+}
+
+function isAllowedImageSrc(src, policy) {
+  if (/^data:/i.test(src)) return true;
+  if (policy.mode !== 'external' || !src) return false;
+  if (src.startsWith('../../downloads/figures/')) return true;
+  if (policy.baseUrl && src.startsWith(`${policy.baseUrl}/`)) return true;
+  return false;
+}
+
+function assertSelfContained(html, label, errors, policy) {
   if (!html.includes('<style>')) errors.push(`${label} 未内联样式`);
   if (/<link[^>]+rel=["']stylesheet["']/i.test(html)) errors.push(`${label} 引用了外部样式表`);
   if (/<script[^>]+\bsrc=/i.test(html)) errors.push(`${label} 引用了外部脚本`);
   if (/@import\s+/i.test(html)) errors.push(`${label} 含 CSS @import`);
   if (/url\(\s*["']?https?:\/\//i.test(html)) errors.push(`${label} 含远程 CSS 资源`);
-  if (/<(?:img|script|iframe)[^>]+src=["']https?:\/\//i.test(html)) errors.push(`${label} 含远程运行时资源`);
-  if (/<img\b[^>]*\ssrc=["'](?!data:)/i.test(html)) errors.push(`${label} 含非内嵌图片（自包含 HTML 的图表必须是 data URI）`);
+  if (/<(?:script|iframe)[^>]+src=["']https?:\/\//i.test(html)) errors.push(`${label} 含远程运行时资源`);
+  for (const match of html.matchAll(/<img\b[^>]*\bsrc=["']([^"']*)["']/gi)) {
+    if (!isAllowedImageSrc(match[1], policy)) {
+      errors.push(`${label} 含不允许的图片地址（应为 data URI 或外链图表文件）：${match[1].slice(0, 80)}`);
+    }
+  }
 }
 
-export async function validateSite(outDir, generated) {
+export async function validateSite(outDir, generated, options = {}) {
   const errors = [];
   const warnings = [];
+  const figurePolicy = figurePolicyFromOptions(options);
   const issue = generated.issue;
   if (!issue) return { ok: false, errors: ['validateSite 需要 generated.issue'], warnings };
   const read = async (relative) => {
@@ -375,16 +395,17 @@ export async function validateSite(outDir, generated) {
     const singleHtml = await read(`single/${paper.id}/index.html`);
     const radarHtml = await read(`radar/${issue.date}/index.html`);
     if (singleHtml) {
-      assertSelfContained(singleHtml, `single/${paper.id}`, errors);
+      assertSelfContained(singleHtml, `single/${paper.id}`, errors, figurePolicy);
       for (const section of generated.readings.single[paper.id].sections) {
         if (!singleHtml.includes(escapeHtml(section.title))) errors.push(`single/${paper.id} 缺章节：${section.title}`);
       }
       if (!singleHtml.includes('证据与限制')) errors.push(`single/${paper.id} 缺证据与限制区`);
-      if (!singleHtml.includes('下载自包含 HTML')) errors.push(`single/${paper.id} 缺 HTML 下载按钮`);
+      const htmlLabel = figurePolicy.mode === 'inline' ? '下载自包含 HTML' : '下载 HTML';
+      if (!singleHtml.includes(htmlLabel)) errors.push(`single/${paper.id} 缺 HTML 下载按钮`);
     }
     const downloadHtml = await read(`downloads/html/single-${paper.id}.html`);
     if (downloadHtml) {
-      assertSelfContained(downloadHtml, `下载 single-${paper.id}.html`, errors);
+      assertSelfContained(downloadHtml, `下载 single-${paper.id}.html`, errors, figurePolicy);
       if (!downloadHtml.includes(escapeHtml(paper.title))) errors.push(`下载 single-${paper.id}.html 未覆盖论文标题`);
     }
     const singleMd = await read(`downloads/md/single-${paper.id}.md`);
@@ -404,7 +425,21 @@ export async function validateSite(outDir, generated) {
     }
     if (savedFigures.length > 0) {
       if (singleHtml) {
-        if (!singleHtml.includes('data:image/')) errors.push(`single/${paper.id} 未内嵌论文图表`);
+        const externalSrc = (fig) => {
+          const base = path.basename(fig.savedPath);
+          return escapeHtml(figurePolicy.baseUrl ? `${figurePolicy.baseUrl}/${paper.id}/${base}` : `../../downloads/figures/${paper.id}/${base}`);
+        };
+        if (figurePolicy.mode === 'inline') {
+          if (!singleHtml.includes('data:image/')) errors.push(`single/${paper.id} 未内嵌论文图表`);
+        } else {
+          for (const fig of savedFigures) {
+            const src = externalSrc(fig);
+            const needle = `src="${src}"`;
+            if (!singleHtml.includes(needle)) errors.push(`single/${paper.id} 图表 ${fig.id} 未外链引用 ${src}`);
+            if (radarHtml && !radarHtml.includes(needle)) errors.push(`radar/${issue.date} 图表 ${fig.id} 未外链引用 ${src}`);
+            if (downloadHtml && !downloadHtml.includes(needle)) errors.push(`下载 single-${paper.id}.html 图表 ${fig.id} 未外链引用 ${src}`);
+          }
+        }
         for (const fig of savedFigures) {
           if (fig.caption && !singleHtml.includes(escapeHtml(fig.caption))) {
             errors.push(`single/${paper.id} 图表 ${fig.id} 缺图注`);
@@ -431,7 +466,7 @@ export async function validateSite(outDir, generated) {
 
   const radarHtml = await read(`radar/${issue.date}/index.html`);
   if (radarHtml) {
-    assertSelfContained(radarHtml, `radar/${issue.date}`, errors);
+    assertSelfContained(radarHtml, `radar/${issue.date}`, errors, figurePolicy);
     for (const candidate of generated.unresolvedCandidates) {
       if (!radarHtml.includes(escapeHtml(candidate.title))) errors.push(`radar 页面未展示材料不足候选 ${candidate.paperId}`);
     }
@@ -456,12 +491,12 @@ export async function validateSite(outDir, generated) {
     }
   }
   const radarDownload = await read(`downloads/html/radar-${issue.date}.html`);
-  if (radarDownload) assertSelfContained(radarDownload, `radar-${issue.date}.html`, errors);
+  if (radarDownload) assertSelfContained(radarDownload, `radar-${issue.date}.html`, errors, figurePolicy);
 
   for (const series of generated.series) {
     const html = await read(`series/${series.id}/index.html`);
     if (html) {
-      assertSelfContained(html, `series/${series.id}`, errors);
+      assertSelfContained(html, `series/${series.id}`, errors, figurePolicy);
       if (!html.includes(escapeHtml(series.title))) errors.push(`series/${series.id} 缺标题`);
       for (const paperId of series.paperIds) {
         const paper = generated.papers.find((entry) => entry.id === paperId);
@@ -480,7 +515,7 @@ export async function validateSite(outDir, generated) {
       }
     }
     const download = await read(`downloads/html/series-${series.id}.html`);
-    if (download) assertSelfContained(download, `series-${series.id}.html`, errors);
+    if (download) assertSelfContained(download, `series-${series.id}.html`, errors, figurePolicy);
   }
 
   return { ok: errors.length === 0, errors, warnings };
