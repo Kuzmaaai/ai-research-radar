@@ -773,11 +773,6 @@ function homePageHtml({ latest, data, config }) {
       icon: directionIcon(direction.id),
     }));
 
-  const primaryLinks = [
-    dirItem({ href: './radar/', icon: '📡', title: '每日雷达', en: 'Daily Radar', desc: '每天的新论文速读与进展', count: data.issues.length }),
-    dirItem({ href: './series/', icon: '🗺️', title: '同方向串讲', en: 'Series', desc: '同一问题下的多篇比较', count: seriesDocs.length }),
-    dirItem({ href: './single/', icon: '🔬', title: '单篇精读', en: 'Single', desc: '一篇论文的完整理解', count: singleDocs.length }),
-  ].join('\n');
   const issueLinks = [
     dirItem({ href: '#home-overview', icon: '🧭', title: '本期导览', en: 'Overview', count: latest.date }),
     dirItem({ href: '#home-modes', icon: '🚪', title: '三个内容入口', en: 'Modes', count: '3' }),
@@ -806,7 +801,6 @@ function homePageHtml({ latest, data, config }) {
   const sidebarHtml = `<aside class="sidebar">
 <div class="directory-heading"><h2>阅读目录</h2><span>EXPLORE</span></div>
 <nav class="directory-links" aria-label="站点阅读目录">
-${primaryLinks}
 <p class="directory-divider">本期导览 · This Issue</p>
 ${issueLinks}
 ${topicLinks ? `<p class="directory-divider">研究方向 · Topics</p>\n${topicLinks}` : ''}
@@ -924,25 +918,73 @@ ${intelSection}
 
 function radarIndexHtml({ data, config }) {
   const root = '../';
-  const cards = data.issues
-    .map((issue) => {
-      const view = buildIssueView(data, issue);
-      return `<article class="card paper-card">
+  const issueEntries = data.issues.map((issue) => ({ issue, view: buildIssueView(data, issue) }));
+  const cards = issueEntries
+    .map(({ issue, view }) => `<article class="card paper-card">
 <div class="card-topline">${view.isFixture ? fixtureBadge() : ''}<span class="badge badge-neutral">${escapeHtml(issue.date)}</span><span class="badge badge-ok">正式解读 ${view.papers.length}</span>${view.unresolvedCandidates.length ? `<span class="badge badge-missing">待处理 ${view.unresolvedCandidates.length}</span>` : ''}<span class="badge badge-neutral">情报 ${view.intel.length}</span></div>
 <h3><a href="./${escapeHtml(issue.date)}/">${escapeHtml(issue.title)}</a></h3>
 <p>${inlineHtml(issue.summary)}</p>
 <div class="card-actions"><a class="btn btn-primary" href="./${escapeHtml(issue.date)}/">阅读本期雷达</a><a class="btn" href="../downloads/md/radar-${escapeHtml(issue.date)}.md">公众号 Markdown</a></div>
+</article>`)
+    .join('\n');
+
+  // 按方向分组各期雷达：一个方向 → 出现过该方向论文的各期（含该期该方向论文直达）
+  const directionFolders = (config.directions || [])
+    .map((direction) => {
+      const entries = issueEntries
+        .map(({ issue, view }) => {
+          const papers = view.papers
+            .map((paper, index) => ({ paper, index }))
+            .filter(({ paper }) => (paper.directionIds || []).includes(direction.id));
+          return papers.length ? { date: issue.date, title: issue.title, papers } : null;
+        })
+        .filter(Boolean);
+      if (entries.length === 0) return null;
+      const issueCount = entries.length;
+      const paperCount = entries.reduce((sum, entry) => sum + entry.papers.length, 0);
+      const issueLinks = entries
+        .map(
+          (entry) => `<li><a class="issue-date" href="./${escapeHtml(entry.date)}/" title="${escapeHtml(entry.title)}">${escapeHtml(entry.date)} 期</a><span class="issue-paper-links">${entry.papers
+            .map(
+              ({ paper, index }) =>
+                `<a href="./${escapeHtml(entry.date)}/#paper-${escapeHtml(paper.id)}" title="${escapeHtml(paper.title)}">${pad2(index + 1)} ${escapeHtml(shortTitle(paper.title, 16))}</a>`,
+            )
+            .join('')}</span></li>`,
+        )
+        .join('\n');
+      return `<article class="card direction-folder" id="dir-${escapeHtml(direction.id)}">
+<div class="folder-head"><span class="dir-icon" aria-hidden="true">${directionIcon(direction.id)}</span><div><h3>${escapeHtml(direction.name)}<small>${issueCount} 期 · ${paperCount} 篇</small></h3><p>${escapeHtml(direction.description || '')}</p></div><a class="btn" href="../single/?dir=${encodeURIComponent(direction.id)}">该方向单篇精读 →</a></div>
+<ul class="issue-links">
+${issueLinks}
+</ul>
 </article>`;
     })
-    .join('\n');
+    .filter(Boolean);
+  const directionSection = directionFolders.length
+    ? `<section class="content-section" id="radar-by-direction">
+<div class="section-heading"><h2>按方向浏览 · 各期雷达</h2><p>${directionFolders.length} 个方向 · ${data.issues.length} 期</p></div>
+<p class="note-line">期数增多后可按方向查找：下面按方向列出出现过该方向论文的各期，点击论文直达该期对应段落；同一个方向可在同一期出现多篇，各篇同等覆盖。</p>
+<div class="direction-folders">
+${directionFolders.join('\n')}
+</div>
+</section>`
+    : '';
+
+  const quickNav = `<ul class="mini-nav"><li><a href="#issues-chronicle">按时间看全部 ${data.issues.length} 期</a></li>${directionSection ? '<li><a href="#radar-by-direction">按方向浏览各期雷达</a></li>' : ''}</ul>`;
+
   const body = `<main class="page-main"><div class="container">
 <section class="archive-hero">
 <p class="kicker">RADAR · 雷达发现</p>
 <h1 class="page-title">每日雷达归档</h1>
 <p class="page-lead">主动发现，或整理给定候选集合。每期记录来源成功/失败/未配置状态；给定候选不额外加篇；证据不足保留明确状态，不冒充完整精读。</p>
 </section>
+${quickNav}
 ${data.retention?.droppedIssues > 0 ? `<p class="note-line">站点按体积保留策略只展示最近 ${data.retention.maxIssues} 期（当前最早 ${escapeHtml(data.retention.oldestKept || '')}），更早的 ${data.retention.droppedIssues} 期已从站点下线；历史内容仍保存在仓库 content/ 中。</p>` : ''}
-<div class="paper-grid">${cards}</div>
+<section class="content-section" id="issues-chronicle">
+<div class="section-heading"><h2>按时间 · 全部期数</h2><p>最近在前 · 共 ${data.issues.length} 期</p></div>
+<div class="paper-grid">${cards || '<div class="empty-state">还没有雷达期数。</div>'}</div>
+</section>
+${directionSection}
 </div></main>`;
   return renderSiteDocument({
     title: '雷达发现',

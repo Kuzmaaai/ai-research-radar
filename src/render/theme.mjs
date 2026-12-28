@@ -371,6 +371,25 @@ strong { font-weight: 700; }
 .figure-source { display: block; margin-top: 4px; font-size: 12px; color: var(--faint); word-break: break-all; }
 .figures-note { font-size: 12.5px; color: var(--muted); margin: 0 0 8px; }
 
+/* ---------- Radar archive: grouped by direction ---------- */
+.direction-folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 18px; margin-top: 14px; }
+.direction-folder { padding: 18px 20px; scroll-margin-top: 92px; }
+.folder-head { display: flex; align-items: flex-start; gap: 11px; margin-bottom: 12px; }
+.folder-head .dir-icon { width: 32px; height: 32px; font-size: 16px; border-radius: 10px; }
+.folder-head > div { flex: 1 1 auto; min-width: 0; }
+.folder-head h3 { margin: 0; font-family: var(--display); font-size: 17px; font-weight: 800; line-height: 1.35; letter-spacing: -0.01em; }
+.folder-head h3 small { margin-left: 7px; font-family: var(--mono); font-size: 10.5px; font-weight: 500; color: var(--faint); letter-spacing: 0.02em; }
+.folder-head p { margin: 3px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+.folder-head .btn { margin-left: auto; flex: none; align-self: center; font-size: 12px; min-height: 32px; padding: 4px 11px; }
+.issue-links { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
+.issue-links li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding-top: 9px; border-top: 1px dashed var(--line); }
+.issue-links li:first-child { border-top: 0; padding-top: 0; }
+.issue-date { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--ink); text-decoration: none; white-space: nowrap; }
+.issue-date:hover { color: var(--accent); }
+.issue-paper-links { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.issue-paper-links a { font-family: var(--mono); font-size: 11px; color: var(--accent); text-decoration: none; padding: 1px 7px; border-radius: 6px; background: var(--paper-2); border: 1px solid var(--line); }
+.issue-paper-links a:hover { border-color: var(--accent); }
+
 /* ---------- Reading navigation (issue / paper) ---------- */
 .mini-nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; padding: 0; list-style: none; }
 .mini-nav a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--paper-2); color: var(--muted); font-size: 12.5px; font-weight: 600; text-decoration: none; }
@@ -410,6 +429,9 @@ strong { font-weight: 700; }
 }
 @media (max-width: 600px) {
   .container, .article-shell, .home-layout { padding-left: 16px; padding-right: 16px; }
+  .direction-folders { grid-template-columns: 1fr; }
+  .folder-head { flex-wrap: wrap; }
+  .folder-head .btn { margin-left: 43px; }
   .header-inner { padding: 10px 16px; gap: 8px; }
   .nav { margin-left: 0; order: 3; width: 100%; }
   .header-tools { margin-left: 0; }
