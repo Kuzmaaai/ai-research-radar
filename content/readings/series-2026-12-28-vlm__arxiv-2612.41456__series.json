@@ -4,8 +4,8 @@
   "seriesId": "series-2026-12-28-vlm",
   "reader": "llm:deepseek-v4.1-flash-1214",
   "readingStatus": "full",
-  "generatedAt": "2026-12-28T05:18:17.881Z",
-  "deck": "本篇主线：Uspace让单个因果MLLM在一次前向中同时输出逐帧深度与相机位姿并回答流式空间问题。",
+  "generatedAt": "2026-12-28T07:33:46.107Z",
+  "deck": "本篇主线：Uspace让单个因果MLLM在流式视频中同时输出深度、相机位姿并回答空间问题。",
   "sections": [
     {
       "id": "background",
@@ -16,15 +16,15 @@
       "blocks": [
         {
           "type": "p",
-          "text": "这篇论文面对的现实问题是：在具身感知等流式场景中，视频帧一帧一帧到达，问题也可能随时提出，系统需要一边理解场景几何（每个物体相对相机在哪、相机怎么动），一边回答空间问题。论文指出，回答这类问题需要知道每帧的深度和相机位姿，因为“显式恢复稠密深度和相机位姿让这种理解可直接监督、可度量”，而不是把几何隐含在文本答案里。"
+          "text": "对一段视频流回答空间问题——比如“两个物体相距多远”“相机朝哪个方向转”——本质上需要理解场景的3D几何。论文指出，显式恢复每帧的稠密深度和相机位姿，能把这种几何理解变成可直接监督、可测量的输出，而不是藏在文本答案里。在具身感知等流式场景中，几何还必须随着帧到达在线重建，问题也可能随时插入。"
         },
         {
           "type": "p",
-          "text": "但现有工具是分裂的：3D重建模型能恢复稠密深度和相机位姿（甚至在线），却不能推理回答空间问题；MLLM能回答复杂空间问题，却大多不输出几何，或只输出部分几何（单图深度、仅相机位姿），或依赖外部3D模块。论文的出发点是：既然因果MLLM处理流的方式与流式重建模型相同（每帧编码一次、历史留在KV cache里），那么MLLM本身就可以充当在线3D重建器。"
+          "text": "但现实是3D重建和空间推理长期由两套模型分别处理：重建模型能恢复深度和位姿却不会推理，MLLM能回答空间问题却不输出几何、只输出部分几何，或者依赖一个独立的3D模块。论文的动机就是看能否让一个原生MLLM在一次因果前向中同时做这两件事，从而去掉外部几何模块。"
         },
         {
           "type": "p",
-          "text": "这篇论文值得读的地方在于它把“几何输出”和“空间问答”放进同一个模型、同一次因果前向里，并且用实验检验了几何监督是否反过来帮助空间推理。它不引入外部3D网络，而是从MLLM自己的隐藏状态解码几何，这为“一个模型同时做重建和推理”提供了一条具体路线。"
+          "text": "这篇论文值得读的地方在于它把“几何作为MLLM的原生输出”做成了一个可运行的完整系统，并给出了重建与推理互相促进的实证：几何监督反过来提升空间推理，同一套权重在重建基准和空间推理基准上都有竞争力。"
         }
       ]
     },
@@ -37,7 +37,7 @@
       "blocks": [
         {
           "type": "p",
-          "text": "它属于“MLLM中的几何”这条研究线，具体落在“几何作为输出”这一类：模型自己预测几何，而不是把几何当输入或只当训练监督。同时它面向流式（online）设定：帧按时间顺序到达，模型只能用已经看到的帧回答。"
+          "text": "这篇工作属于“MLLM中的几何”这条线，具体落在流式（online）设定：视频帧按时间顺序一帧一帧到达，模型只能用已经看到的帧做判断，并且要在问题出现时决定是否已经看到足够证据再回答。"
         },
         {
           "type": "table",
@@ -49,29 +49,21 @@
           "rows": [
             [
               "输入",
-              "按时间顺序到达的视频帧流 I1, I2, …；每帧后跟一个可学习的 <camera> 查询；对话 token（可能为空）与帧交错"
+              "按时间顺序到达的视频帧流 I_1, I_2, …；每帧后跟一个可学习的 <camera> 查询；可穿插对话/问题 token"
             ],
             [
               "输出",
-              "每帧的稠密深度图、相机位姿（camera-to-world 平移、单位四元数旋转、视场角）、尺度；以及对话回答和状态 token（<silence>/<standby>/<response>）"
+              "每帧的稠密深度图、相机位姿（camera-to-world 平移、单位四元数旋转、视场角）、尺度；以及对话回答和回答时机状态 token（<silence>/<standby>/<response>）"
             ],
             [
-              "成功标准（几何）",
-              "在 Co3Dv2 相机位姿、ScanNet/KITTI 视频深度、ScanNet/Sintel 视频位姿、ETH3D/7-Scenes 点图等基准上误差低"
-            ],
-            [
-              "成功标准（空间理解）",
-              "在流式 OST-Bench、Stream3D-Bench（含回答时机准确率 ATA）和离线 VSI-Bench、MindCube-Tiny 上得分高"
-            ],
-            [
-              "约束",
-              "所有输出在帧 t 只能依赖 I1:t 和此前的对话；每帧只编码一次，不重处理历史帧"
+              "成功标准",
+              "在线3D重建指标（深度 AbsRel/δ1、相机位姿 AUC/RRA/RTA、轨迹 ATE、点图 Acc/Comp）与空间理解指标（OST-Bench、Stream3D-Bench 含回答时机准确率 ATA、VSI-Bench、MindCube-Tiny）同时有竞争力，且保持流式效率"
             ]
           ]
         },
         {
           "type": "p",
-          "text": "材料没有给出“成功标准”的显式定义，上表是根据论文的评测基准和流式设定归纳的。需要强调：这是一个“单检查点、同权重”同时服务重建与推理的任务设定，论文用同一个 checkpoint 在两类基准上评测。"
+          "text": "与离线空间MLLM不同，这里的核心约束是因果性：第 t 帧的所有输出只能依赖 I_{1:t} 和此前的对话。论文用“单次因果前向 + KV cache 复用”来满足这一约束，并额外要求模型自己判断何时回答。"
         }
       ]
     },
@@ -84,17 +76,16 @@
       "blocks": [
         {
           "type": "p",
-          "text": "论文把现有做法分成几类，并指出每一类都卡在某个环节。3D重建模型（VGGT、π³、CUT3R、StreamVGGT）能恢复几何，但不能推理回答空间问题。MLLM中，大多数不输出几何，即使训练时用3D教师监督内部表示，学到的几何也从不作为输出产生；另一些只解码部分几何（单图深度或仅相机位姿）；剩下的依赖外部模块——要么每帧在MLLM旁边跑一个独立3D骨干（几何容量有限），要么调用重型多视图几何模块（妨碍高效流式推理）。"
+          "text": "论文把现有做法分成几类，并指出它们各自卡在哪里。3D重建模型（如 CUT3R、StreamVGGT）能在线恢复几何，但不会推理、不能回答空间问题。MLLM 一侧则要么完全不输出几何（即使训练时用3D教师监督内部表示），要么只输出部分几何（单图深度或仅相机位姿），要么依赖外部模块——每帧跑一个独立3D骨干，或调用重型多视图几何模块，后者会拖慢流式推理。"
         },
         {
           "type": "list",
           "title": "既有路线及其局限",
           "items": [
-            "3D重建模型（VGGT、π³、CUT3R、StreamVGGT）：只恢复几何，不能回答空间问题。",
-            "几何作为输入（VLM-3R、Spatial-MLLM、Stream3D-VLM、SpaTime）：每帧在MLLM旁跑独立3D编码器，几何容量受限；Stream3D-VLM 用冻结的 1.2B StreamVGGT。",
-            "几何作为监督（GeoVR、3DRS、SpatioLM、Ross3D）：只在训练时用3D教师监督表示，几何从不作为输出产生。",
-            "几何作为输出但只部分（DepthLM、DepthVLM、Cambrian-P）：只预测单图深度或仅相机位姿，不预测两者。",
-            "几何作为输出但离线（G2VLM、Omni-View）：用专用几何专家或模块一次看所有视图，不是因果逐帧。"
+            "3D重建模型（VGGT、π³、CUT3R、StreamVGGT）：只恢复几何，不能推理回答空间问题。",
+            "几何作为输入（VLM-3R、Spatial-MLLM、Stream3D-VLM、SpaTime）：每帧在MLLM旁跑独立3D编码器，几何容量受限且增加开销。",
+            "几何作为监督（GeoVR、3DRS、SpatioLM、Ross3D）：只在训练时用3D教师监督表示，学到的几何从不作为输出产生。",
+            "几何作为输出（DepthLM、DepthVLM、Cambrian-P、G2VLM、Omni-View）：只输出单图深度或仅位姿，或依赖看到全部视图的专用几何专家/模块，没有模型在每帧到达时因果地同时预测稠密深度和相机位姿。"
           ],
           "ordered": false
         },
@@ -102,7 +93,7 @@
           "type": "callout",
           "tone": "warn",
           "title": "缺口一句话",
-          "text": "现有MLLM没有一个能在每帧到达时因果地同时预测稠密深度和相机位姿，同时回答流式空间问题——要么缺几何输出，要么缺推理，要么依赖外部3D模块。"
+          "text": "现有MLLM没有一个能在每帧到达时、不借助外部3D模块、因果地同时输出稠密深度和相机位姿，并用同一套隐藏状态回答流式空间问题。"
         }
       ]
     },
@@ -115,23 +106,23 @@
       "blocks": [
         {
           "type": "p",
-          "text": "论文选择改的环节是“几何从哪里来”：不引入外部3D模块，而是让MLLM自己的隐藏状态直接解码几何。理由是因果MLLM处理流的方式与流式重建模型相同——每帧编码一次，历史留在KV cache里，所以新帧的几何可以从所有先前帧推断而无需重处理。这样，同一个隐藏状态既用于生成文本答案，也用于解码深度和位姿，模型自己就是在线的3D重建器。"
+          "text": "论文选择改的环节是“几何从哪里来”：不让外部3D模块提供几何，而是直接从MLLM自己的隐藏状态解码。理由是因果MLLM处理视频流的方式与流式重建模型一致——每帧编码一次、历史留在KV cache里，新帧的几何可以从所有先前帧推断而无需重处理。既然MLLM已经具备这种因果状态，几何头就可以挂在它的隐藏状态上。"
         },
         {
           "type": "callout",
           "tone": "insight",
           "title": "改动逻辑",
-          "text": "如果几何必须由外部模块提供，那么流式推理就要每帧多跑一个网络，且几何与语言表示是分离的。把几何解码挂到MLLM自己的隐藏状态上，等于让“理解几何”和“用几何推理”共享同一套表示，几何监督也就能直接作用于语言模型。"
+          "text": "把深度头和相机头接到MLLM隐藏状态上，让同一份表示既生成文本又解码几何；再用一个可学习的 <camera> 查询给相机头一个固定的读取位置。这样不需要外部几何模块，MLLM本身就是在线重建器。"
         },
         {
           "type": "p",
-          "text": "但这条路线有一个关键约束：在线几何依赖跨帧对应，而标准ViT独立处理每帧，且2×2 merger把每个视觉token压到覆盖32×32像素区域，跨帧对应在LLM里只能在这个粗分辨率上进行。论文因此引入StreamLink，在视觉编码器内部、merger之前、16×16 patch分辨率上把每帧与过去帧链接起来。"
+          "text": "但只改输出端还不够。论文观察到在线几何依赖跨帧对应，而标准ViT独立编码每帧，且2×2 merger把每个视觉token压到覆盖32×32像素的区域，跨帧对应在LLM里只剩粗分辨率。因此第二个改动是 StreamLink：在视觉编码器内部、merger之前，以16×16 patch分辨率把当前帧与过去帧链接起来。"
         },
         {
           "type": "callout",
           "tone": "note",
           "title": "借力点、代价与适用边界",
-          "text": "借力点：复用MLLM自己的视觉编码器权重和因果LLM的KV cache，不引入独立几何编码器；StreamLink的线性层零初始化，使预训练MLLM在初始化时保持不变。代价：全注意力层的KV cache仍随流增长；跨大视角变化的相对位姿仍是主要误差来源。适用边界：流式、因果、帧按时间顺序到达的设定；离线基准上也能用，但论文的流式优势主要体现在在线场景。"
+          "text": "借力点：复用MLLM自身的视觉编码器权重和因果KV cache，StreamLink输出层零初始化，初始时不改变预训练MLLM。代价：全注意力层的KV cache随流增长；跨大视角变化的相对位姿仍是主要误差源。适用边界：需要每帧有几何真值可监督的训练数据；绝对尺度通过首帧平均深度归一化，单帧尺度本身不可辨识。"
         }
       ]
     },
@@ -144,7 +135,7 @@
       "blocks": [
         {
           "type": "p",
-          "text": "Uspace建立在Qwen3.5系列原生MLLM上，其因果LLM交替使用全注意力层和Gated DeltaNet层。方法的核心是：把视频流组织成一个交错的因果序列，让LLM一次前向同时产出几何和对话。下面按输入到输出拆解。"
+          "text": "Uspace 建立在 Qwen3.5 系列原生MLLM上，其因果LLM交替使用全注意力层和 Gated DeltaNet 层。整体流程是：每帧独立编码成视觉token，后接一个 <camera> 查询，再跟可选的对话token，组成一条交错序列送入LLM；深度头从视觉token的隐藏状态解码稠密深度，相机头从 <camera> 查询的隐藏状态解码位姿，尺度头回归首帧尺度；对话部分用状态token决定何时回答。"
         },
         {
           "type": "table",
@@ -155,32 +146,28 @@
           ],
           "rows": [
             [
-              "视觉编码器 + merger",
-              "每帧独立编码，产出视觉token v_t（与原生视频格式不同，不把两帧合并成一个时间patch）"
+              "视觉编码器 + StreamLink",
+              "每帧独立编码，StreamLink在merger前以patch分辨率链接当前帧与锚帧、最近窗口帧、过去相机token"
             ],
             [
-              "<camera> 查询 c_t",
-              "紧跟每帧视觉token之后；首帧一个嵌入，后续帧共享一个嵌入"
+              "<camera> 查询",
+              "每帧后追加的可学习token，首帧一个嵌入、后续帧共享一个嵌入，供相机头读取"
             ],
             [
               "深度头（DPT）",
-              "从视觉token在LLM多个中间层和最后一层的隐藏状态解码稠密深度 D̂_t"
+              "从视觉token在LLM多个中间层和最后一层的隐藏状态解码稠密深度"
             ],
             [
               "相机头（VGGT风格）",
-              "从 c_t 的最后隐藏状态预测相机位姿 ĝ_t（平移、单位四元数旋转、视场角），带因果跨帧注意力"
+              "从 <camera> 查询最后隐藏状态预测平移、单位四元数旋转、视场角，带因果跨帧注意力"
             ],
             [
               "尺度头",
-              "在 c_t 上回归 log ŝ_t，辅助损失拉向首帧平均有效深度 log σ0"
-            ],
-            [
-              "StreamLink",
-              "在视觉编码器最后一个block与merger之间插入4个transformer block，在patch分辨率上做跨帧链接"
+              "在 <camera> 查询上回归 log ŝ_t 逼近 log σ_0，作为辅助损失"
             ],
             [
               "状态token",
-              "<silence>/<standby>/<response>，决定何时回答"
+              "<silence>/<standby>/<response> 决定是否回答"
             ]
           ]
         },
@@ -189,46 +176,46 @@
           "title": "从输入到输出的操作步骤",
           "items": [
             {
-              "title": "逐帧编码并交错序列",
-              "text": "每帧 I_t 经视觉编码器得到视觉token v_t，后接 <camera> 查询 c_t，再接对话token d_t（可为空），形成单一因果序列 x=[v1,c1,d1,…,vt,ct,dt,…]。"
-            },
-            {
-              "title": "StreamLink 在编码器内链接过去帧",
-              "text": "在merger之前，帧 t 的patch token和StreamLink相机token作为查询，attend到一个流式几何KV cache：锚帧 P1、最近 W=8 帧的窗口、以及过去所有帧的相机token。帧内双向、帧间因果。"
+              "title": "逐帧编码与StreamLink链接",
+              "text": "第 t 帧 I_t 经视觉编码器得到patch token P_t；StreamLink的4个transformer块（从视觉编码器最后4块复制初始化）让当前帧的patch和相机token q_t 去注意一个流式几何KV cache：锚帧 P_1、最近 W=8 帧的patch、以及过去所有相机token。帧内双向、帧间因果。"
             },
             {
               "title": "零初始化注入原路径",
-              "text": "StreamLink输出经两个零初始化线性层 Z 和 Z_c 加回原patch token和 <camera> 查询嵌入，使预训练MLLM在初始化时不变。"
+              "text": "StreamLink输出经两个零初始化线性层 Z 和 Z_c 加回原patch token和 <camera> 查询嵌入，保证初始时预训练MLLM不变。"
             },
             {
-              "title": "LLM 因果前向并解码几何",
-              "text": "LLM读取交错序列，在每帧处从隐藏状态解码 (D̂_t, ĝ_t, ŝ_t)=Φ(H(x_{≤c_t}))；深度头读视觉token多层隐藏状态，相机头读 c_t 最后隐藏状态。"
+              "title": "组成交错序列送入LLM",
+              "text": "每帧的视觉token v_t 后接 <camera> 查询 c_t，再跟对话token d_t，形成 x=[v_1,c_1,d_1,…,v_t,c_t,d_t,…]。LLM一次因果前向处理，全注意力层复用KV cache，线性注意力层携带循环状态。"
             },
             {
-              "title": "决定何时回答",
-              "text": "每个助手回合以状态token开头：无待答问题用 <silence>，有问题但证据未到用 <standby>，可回答用 <response> 后接答案。推理时只在 <response> 后生成答案。"
+              "title": "解码几何与回答",
+              "text": "在每帧，深度头从视觉token隐藏状态解码 D̂_t，相机头从 c_t 最后隐藏状态解码 ĝ_t，尺度头回归 ŝ_t；对话部分生成状态token，只有 <response> 后才生成答案。"
+            },
+            {
+              "title": "尺度归一化与训练",
+              "text": "所有几何相对首帧平均有效深度 σ_0 归一化；训练损失为深度L1、相机损失加成对相对位姿项、尺度L1、辅助位姿头损失和语言损失之和，几何项只用有真值的帧。"
             }
           ]
         },
         {
           "type": "formula",
           "expression": "K_t = P_1 ∪ {P_τ}_{τ=t-W+1}^{t} ∪ {q_τ}_{τ=1}^{t},  W=8",
-          "plain": "白话解释：帧 t 的查询能看到三类键——锚帧 P1（定义全局坐标系）、最近 W=8 帧的patch（细粒度对应）、以及从第1帧到当前帧的所有StreamLink相机token（概括轨迹）。帧内双向、跨帧因果。"
+          "plain": "白话解释：第 t 帧在StreamLink里能注意到的键集合由三部分组成——第一帧的patch（锚帧，定义全局坐标系）、最近8帧的patch（滑动窗口，提供细粒度对应）、以及从第1帧到第t帧的所有相机token（相机记忆，概括轨迹）。"
         },
         {
           "type": "formula",
           "expression": "P_t ← P_t + Z(P̃_t − P_t),  e(c_t) ← e(c_t) + Z_c(LN(q̃_t))",
-          "plain": "白话解释：StreamLink精炼后的patch P̃_t 和相机token q̃_t 通过零初始化线性层 Z、Z_c 加回原路径。零初始化意味着训练开始时模型与预训练MLLM完全一致，StreamLink是渐进接入的。"
+          "plain": "白话解释：StreamLink细化后的patch P̃_t 和相机token q̃_t 不直接替换原输入，而是通过零初始化线性层 Z、Z_c 以残差方式加回。初始化时 Z=Z_c=0，所以模型起点与预训练MLLM完全一致，训练中再逐步学会利用跨帧信息。"
         },
         {
           "type": "formula",
           "expression": "L = L_depth + L_cam + L_scale + λ_aux L_aux + L_LM,  λ_aux=0.3",
-          "plain": "白话解释：深度用log尺度归一化后的ℓ1损失；相机用VGGT损失加成对相对位姿项；尺度用log ŝ_t 与 log σ0 的ℓ1；L_aux 是辅助位姿头（只在训练时监督StreamLink）的相机损失（不含成对项）；L_LM 是状态token的focal损失加答案的next-token损失。几何项只用有真值的帧。"
+          "plain": "白话解释：总损失是五项之和——对数尺度归一化深度上的L1、VGGT相机损失加成对相对位姿项、尺度头对 log σ_0 的L1、辅助位姿头（只训练时用，直接监督StreamLink）的相机损失、以及状态token的focal损失和答案的下一token损失。"
         },
         {
           "type": "example",
-          "title": "贯穿例子：一段室内视频流",
-          "text": "假设帧1到帧t依次到达。帧1编码后得到 v1 和 c1，StreamLink的KV cache里只有锚帧 P1；深度头从 v1 的隐藏状态解出深度图，相机头从 c1 解出首帧位姿，尺度头回归 log ŝ1 拉向首帧平均深度。帧2到达时，StreamLink让帧2的patch attend到 P1 和帧1的相机token q1，在16×16 patch分辨率上建立对应；随后 v2、c2 进入LLM，深度头解出帧2深度，相机头因果地attend到帧1的相机状态解出帧2位姿。若此时没有提问，助手输出 <silence>；若问题问“8秒前相机移动了多少”，模型先输出 <standby> 等待证据，证据到达后输出 <response> 并作答。整个过程每帧只编码一次，历史留在KV cache。"
+          "title": "贯穿例子：一段室内视频流中的一帧",
+          "text": "假设相机在房间里移动，第 t 帧到达时用户问“相机相对8秒前转了多少度”。Uspace先把第 t 帧编码成patch token，StreamLink让它注意锚帧（第1帧）、最近8帧和过去所有相机token，得到细化后的patch和相机token；这些token与 <camera> 查询、问题一起送入LLM。深度头从视觉token隐藏状态输出这一帧的稠密深度图，相机头从 <camera> 查询输出这一帧的位姿。对话部分先输出 <standby> 如果证据还没到，等看到足够帧后输出 <response> 再作答。所有几何相对首帧平均深度归一化，所以深度和位姿在同一尺度下可比。"
         }
       ]
     },
@@ -241,16 +228,16 @@
       "blocks": [
         {
           "type": "p",
-          "text": "实验设置：Uspace-4B 基于 Qwen3.5-4B，在64张H100上训练41K步，覆盖约86M几何帧和1M语言样本各一次；Uspace-9B 用 Qwen3.5-9B 同配方训练。几何监督来自36个公开数据集的190.8K序列（2到32帧窗口），语言样本主要是流式和离线空间问题。所有评测基准的场景都从训练源中移除。几何结果用官方checkpoint在同一评分框架下由作者重测；空间理解用官方推理代码在同一协议下重测，VSI-Bench用32帧。"
+          "text": "实验设置：Uspace-4B 基于 Qwen3.5-4B，在64张H100上训练41K步，覆盖约86M几何帧和1M语言样本各一次；Uspace-9B 用同一配方在 Qwen3.5-9B 上训练。几何监督来自36个公开数据集的190.8K序列，语言样本以流式和离线空间问题为主。所有评估基准的场景都从训练源中移除。几何结果用官方checkpoint在同一评分框架下由作者统一测量；空间理解用官方推理代码在同一协议下评估，VSI-Bench 用32帧。"
         },
         {
           "type": "table",
-          "caption": "主结果摘录（数字来自材料表1、表2）",
+          "caption": "主结果摘录（数字均来自材料表1、表2）",
           "headers": [
             "基准/指标",
             "Uspace-4B",
             "Uspace-9B",
-            "对照"
+            "最强对比（材料所列）"
           ],
           "rows": [
             [
@@ -299,7 +286,7 @@
               "VSI-Bench Avg ↑",
               "74.2",
               "74.0",
-              "Cambrian-P-7B 67.2；SenseNova-SI-1.5-8B 67.1"
+              "Cambrian-P-7B 67.2；Cambrian-S-7B 63.5"
             ],
             [
               "MindCube-Tiny Avg ↑",
@@ -308,22 +295,16 @@
               "SenseNova-SI-1.5-8B 92.0；Cambrian-P-7B 35.1"
             ],
             [
-              "每帧延迟（单GPU）",
+              "单帧处理延迟",
               "约33 ms",
               "—",
-              "Stream3D-VLM-4B 慢4.7–5.7倍"
+              "Stream3D-VLM-4B 慢4.7–5.7倍（材料§5.2）"
             ]
           ]
         },
         {
           "type": "p",
-          "text": "数字解读：在相机位姿上，Uspace-4B 的 75.80 AUC@30 与专用流式重建模型 CUT3R（75.35）和 StreamVGGT（75.26）持平，同时同一组权重还能回答空间问题。在 KITTI 视频深度上，Uspace-4B 的 AbsRel 0.077 低于 CUT3R 的 0.111；但在 ScanNet 视频深度上，StreamVGGT 的 0.054 略优于 Uspace-4B 的 0.056，论文的表述是“在 ScanNet 和 KITTI 上比 CUT3R 低”，并未声称在所有深度指标上超过 StreamVGGT。在空间理解上，Uspace-4B 在 OST-Bench（65.9）、Stream3D-Bench（67.5）、VSI-Bench（74.2）上领先所比较的空间MLLM，回答时机准确率 96.1% 对 Stream3D-VLM-4B 的 68.5%。Uspace-9B 在 MindCube-Tiny 上达到 92.5，为表2最高。"
-        },
-        {
-          "type": "callout",
-          "tone": "warn",
-          "title": "读数字前先看条件",
-          "text": "这些数字有几个条件：几何结果由作者用同一评分代码重测，帧按时间顺序输入；空间理解用官方推理代码在同一协议下重测，VSI-Bench 用32帧；Stream3D-Bench 中部分对照方法没有 ATA（离线回答）。离线 VGGT 和 π³ 在 Co3Dv2 位姿和 ETH3D 点图上仍领先，论文把这一差距归因于在线与离线设定的差别，以及跨大视角相对位姿的误差。"
+          "text": "数字解读：在相机位姿上，Uspace-4B 的 Co3Dv2 AUC@30 为75.80，与专门做流式重建的 CUT3R（75.35）和 StreamVGGT（75.26）持平，同时同一套权重还能回答空间问题。在 KITTI 视频深度上 AbsRel 0.077 优于 CUT3R 的0.111。在空间理解上，Uspace-4B 在 OST-Bench 65.9、Stream3D-Bench 67.5、VSI-Bench 74.2，均高于材料所列的对比MLLM；回答时机准确率96.1%对 Stream3D-VLM-4B 的68.5%。Uspace-9B 在 MindCube-Tiny 达到92.5，为表2最高。效率上每帧约33 ms，延迟从第32帧到第360帧只从31 ms增到40 ms，峰值内存从11 GiB增到14 GiB。"
         },
         {
           "type": "evidence",
@@ -332,7 +313,13 @@
             "S2",
             "S3"
           ],
-          "note": "支持主结果中“与CUT3R位姿持平、KITTI深度更低、空间理解领先、ATA 96.1%、每帧约33ms”的结论。"
+          "note": "S1支持“Uspace-4B在Co3Dv2位姿上与CUT3R持平、在KITTI视频深度上超过CUT3R”；S2支持“同一权重在VSI-Bench达到74.2、Stream3D-Bench回答时机准确率96.1%”；S3支持“每帧约33 ms的单GPU处理速度”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字有几个前提：几何结果由作者用官方checkpoint在同一评分框架下统一测量；空间理解用官方推理代码在同一协议下评估，VSI-Bench 固定32帧；所有评估基准场景已从训练源移除。离线 VGGT 和 π³ 在部分几何指标上仍领先，论文把这一差距归因于在线与离线设定的差异。与同方向其他论文的比较需与其他篇的证据对照后再进行。"
         }
       ]
     },
@@ -349,58 +336,65 @@
             {
               "name": "训练哪些部分来计算几何（ViT vs LLM）",
               "setup": "从预训练基础MLLM出发，用相同数据和步数（20.7K步、64 GPU）训练仅几何变体，分别冻结视觉编码器或LLM（LLM用LoRA）。",
-              "result": "冻结ViT：Co3Dv2 AUC@30 61.5，Sintel RPE_r 1.509，NYU-v2 AbsRel 0.084；冻结LLM：70.0、2.402、0.080；两者都训练：73.8、1.431、0.089。",
-              "conclusion": "冻结任一部分都会降低所有多帧指标，说明整个MLLM都参与几何计算；只有单帧任务（单目深度）不获益。",
+              "result": "冻结ViT：Co3Dv2 AUC@30 61.5，Sintel RPE_r 1.509，NYU-v2 AbsRel 0.084；冻结LLM：70.0 / 2.402 / 0.080；两者都训练：73.8 / 1.431 / 0.089。",
+              "conclusion": "冻结任一部分都会降低所有多帧指标，说明整个MLLM都参与几何计算；只有单帧深度（NYU-v2）不获益。",
               "status": "reported"
             },
             {
               "name": "StreamLink 的跨帧链接",
-              "setup": "把“两者都训练”变体继续训练12K步（8 GPU），比较无StreamLink、StreamLink仅限当前帧（W=1，无锚帧和相机记忆）、完整StreamLink（零初始化起步）。",
-              "result": "无StreamLink：Co3Dv2 74.0，Sintel RPE_r 1.497，Sintel视频深度AbsRel 0.380，NYU-v2 0.090；W=1：74.3、1.481、0.366、0.088；完整：74.4、1.483、0.322、0.089。",
-              "conclusion": "仅精炼当前帧的patch和相机查询已改善四项指标；完整跨帧链接进一步把Sintel视频深度AbsRel降低12%到0.322，而单目深度和相机位姿基本持平。StreamLink主要改善视频深度的时间一致性。",
+              "setup": "从“两者都训练”变体继续12K步（8 GPU），对比无StreamLink、StreamLink仅限当前帧（W=1，无锚帧和相机记忆）、完整StreamLink（零初始化起点相同）。",
+              "result": "无StreamLink：Co3Dv2 74.0，Sintel RPE_r 1.497，Sintel视频深度AbsRel 0.380，NYU-v2 0.090；W=1：74.3 / 1.481 / 0.366 / 0.088；完整：74.4 / 1.483 / 0.322 / 0.089。",
+              "conclusion": "仅细化当前帧就改善四项指标；完整StreamLink进一步把Sintel视频深度AbsRel降低12%到0.322，而单帧深度和相机位姿基本持平，说明StreamLink主要提升视频深度的时间一致性。",
               "status": "reported"
             },
             {
-              "name": "几何监督对空间理解的帮助",
-              "setup": "在100K语言样本上比较：直接微调基础MLLM（Base）、先做几何阶段再微调（Geo）、以及是否联合监督几何（Joint）；最后两行用全部1M语言样本。",
-              "result": "Base+100K：VSI 54.2，OST 47.9；Base+100K+Joint：63.8，60.6；Geo+100K：56.0，53.7；Geo+100K+Joint：63.3，59.4；Base+1M：66.1，63.6；Uspace（full）：74.2，65.9。",
-              "conclusion": "学习几何无论哪种方式都提升空间理解；但强几何只在联合监督下保留，纯语言训练会抹掉几何。Uspace因此把几何和语言步骤混合训练。由于预测几何从不反馈给LLM，这些增益来自训练时的几何监督。",
+              "name": "几何监督对空间理解的贡献",
+              "setup": "在100K语言样本上对比：直接微调基础MLLM（Base）、先做纯几何阶段再微调（Geo）、以及是否联合监督几何（Joint）；最后两行用全部1M语言样本。",
+              "result": "Base+100K：VSI 54.2，OST 47.9；Base+100K+Joint：63.8 / 60.6；Geo+100K：56.0 / 53.7；Geo+100K+Joint：63.3 / 59.4；Base+1M：66.1 / 63.6；Uspace完整：74.2 / 65.9。",
+              "conclusion": "学习几何无论哪种方式都提升空间理解；但强几何只在联合监督下保留，纯语言训练会抹掉几何。由于预测几何从不反馈给LLM，增益来自训练时的几何监督。",
               "status": "reported"
             },
             {
-              "name": "显式利用学到的几何（插入几何文本行）",
-              "setup": "两行都用相同数据和步数微调Uspace，第二行在问题帧的<camera>查询后插入由自身相机位姿渲染的一行文本（如“9s ago: path 2.6 m, net 1.7 m at 11 o'clock, turned 70 degrees counter-clockwise”）。",
-              "result": "Stream3D-Bench：Cam. 73.6→78.6（+5.0），Desc. 53.6→74.2（+20.6），Ctrl. 66.4→66.1（−0.3），Obj. 70.3→70.3（0.0）；VSI 73.9→74.6（+0.7），MC 89.2→89.5（+0.3）。",
-              "conclusion": "把学到的几何显式文本化能提升相机运动类问题，且模型结合自身几何与视觉证据（78.6 高于规则直接作用于同一位姿的 75.8）；其他题型和离线基准基本保持。",
+              "name": "显式利用学到的几何（插入相机轨迹文本行）",
+              "setup": "两行都用相同数据和步数微调Uspace，第二行在问题帧的 <camera> 查询后插入由自身相机位姿渲染的一行文本（如“9s ago: path 2.6 m, net 1.7 m at 11 o'clock, turned 70 degrees counter-clockwise”）。",
+              "result": "Stream3D-Bench：Cam. 73.6→78.6（+5.0），Desc. 53.6→74.2（+20.6），Ctrl 66.4→66.1（−0.3），Obj. 70.3→70.3（0.0）；VSI 73.9→74.6（+0.7），MC 89.2→89.5（+0.3）。",
+              "conclusion": "把学到的几何显式转成文本能提升相机运动和相机描述类问题，其他题型和离线基准基本保持；在相机运动上模型结合自身几何与视觉证据，优于对同一批位姿直接套规则（78.6 vs 75.8）。",
               "status": "reported"
             },
             {
               "name": "通用多模态能力保持",
-              "setup": "在LongVideoBench、StreamingBench、BLINK、POPE上与基础Qwen3.5-4B及Cambrian-P-7B、Stream3D-VLM-4B比较。",
-              "result": "Uspace-4B：61.0（+2.5）、74.5（−0.1）、55.6（+2.0）、87.7（−1.0）；Qwen3.5-4B：58.5、74.6、53.6、88.7。",
+              "setup": "在LongVideoBench、StreamingBench、BLINK、POPE上与基础Qwen3.5-4B及对比MLLM比较。",
+              "result": "Uspace-4B：61.0（+2.5）、74.5（−0.1）、55.6（+2.0）、87.7（−1.0）；Qwen3.5-4B：58.5、74.6、53.6、88.7；Stream3D-VLM-4B：40.4、59.6、43.7、68.8。",
               "conclusion": "Uspace基本保持基础模型的通用能力，在StreamingBench和POPE上差距在1.0分以内，在LongVideoBench和BLINK上超过基础模型。",
               "status": "reported"
             },
             {
-              "name": "尺度头与度量几何",
-              "setup": "论文提到尺度头给出无需对齐的度量几何，并报告未对齐ScanNet ATE比CUT3R低36%（见附录）。",
-              "result": "材料正文只给出“36% lower unaligned ScanNet ATE than CUT3R”，具体数值在附录，材料未提供。",
-              "conclusion": "尺度头带来度量几何优势，但具体数值需查附录；现有材料不足以核对细节。",
-              "status": "missing_material"
+              "name": "StreamLink 各组成部分（锚帧、窗口、相机记忆）的单独消融",
+              "setup": "材料只报告了无StreamLink、W=1（无锚帧和相机记忆）、完整StreamLink三档，没有分别去掉锚帧或相机记忆的单独实验。",
+              "result": "材料未提供各组成部分的单独结果。",
+              "conclusion": "无法从现有材料判断锚帧与相机记忆各自的贡献，需补充实验。",
+              "status": "not_reported"
+            },
+            {
+              "name": "外部3D模块的消融",
+              "setup": "Uspace的设计本身不使用外部3D模块，因此不存在“去掉外部模块”的组件消融。",
+              "result": "不适用。",
+              "conclusion": "该组件在Uspace设定下不存在。",
+              "status": "not_applicable"
             }
           ]
         },
         {
           "type": "p",
-          "text": "分析段落：消融的主线是“几何必须由整个MLLM计算，且跨帧对应要在编码器早期建立”。表3说明冻结ViT或LLM都会损害多帧几何，因此论文选择训练视觉编码器、StreamLink、各头和LLM上的rank-16 LoRA。表4说明StreamLink的收益集中在视频深度的时间一致性（Sintel视频深度AbsRel从0.380降到0.322），而单目深度和相机位姿基本不变——这与StreamLink“在merger之前建立patch级跨帧对应”的设计目标一致。表5说明几何监督与空间理解是相互促进的，但纯语言训练会抹掉几何，所以训练配方必须混合几何和语言步骤。表6说明学到的几何可以被显式利用，但收益集中在相机运动类问题。"
+          "text": "分析段落：消融整体支持论文的两个核心设计判断。第一，几何必须由整个MLLM共同计算——冻结ViT或LLM都会让多帧指标明显下降，这解释了为什么论文选择训练视觉编码器和LLM（LoRA）而不是只挂一个头。第二，StreamLink的收益集中在视频深度的时间一致性上（Sintel视频深度AbsRel从0.380降到0.322），而单帧深度和相机位姿基本不变，这与它“在merger前以patch分辨率建立跨帧对应”的设计目标一致。几何监督对空间理解的增益在表5中清楚可见，且论文明确指出预测几何从不反馈给LLM，所以增益来自训练时的监督而非推理时的几何输入。"
         },
         {
           "type": "list",
           "title": "论文自述局限",
           "items": [
-            "全注意力层的KV cache仍随流增长。",
-            "跨非常大视角变化的相对位姿仍是主要误差来源（限制ETH3D点图；用真值相机时ETH3D completeness从0.847改善到0.192，替换预测的旋转和相机位置可恢复97%的增益）。",
-            "论文提出用有界视觉记忆和把早期帧检索进StreamLink来缓解，但这是建议而非已验证方案。"
+            "全注意力层的KV cache仍随视频流增长。",
+            "跨非常大视角变化的相对位姿仍是主要误差源，限制了ETH3D点图；用真值相机时ETH3D completeness从0.847改善到0.192，仅替换预测的旋转和相机位置就恢复了97%的增益。",
+            "论文提出有界视觉记忆和把早期帧检索进StreamLink作为可能的改进方向。"
           ],
           "ordered": false
         }
@@ -417,11 +411,10 @@
           "type": "list",
           "title": "论文主张（限定在材料证据内）",
           "items": [
-            "一个原生MLLM可以在单次因果前向中从自身隐藏状态解码逐帧稠密深度和相机位姿，同时回答流式空间问题，无需外部3D模块。",
-            "Uspace-4B在Co3Dv2相机位姿上与CUT3R、StreamVGGT持平，在KITTI视频深度上低于CUT3R，在ScanNet和Sintel视频位姿上ATE低于CUT3R。",
-            "同一组权重在OST-Bench、Stream3D-Bench、VSI-Bench上领先所比较的空间MLLM，Stream3D-Bench回答时机准确率96.1%，每帧约33 ms（单GPU）。",
-            "StreamLink在视觉编码器内建立patch级跨帧对应，主要改善视频深度的时间一致性。",
-            "几何监督在训练时提升空间推理；纯语言训练会抹掉几何，因此需要联合监督。"
+            "一个原生MLLM可以在单次因果前向中同时解码每帧稠密深度和相机位姿，并回答流式空间问题，无需外部3D模块。",
+            "StreamLink在视觉编码器内、merger前以patch分辨率建立跨帧对应，提升视频深度的时间一致性。",
+            "几何监督在训练中提升空间推理；预测几何从不反馈给LLM。",
+            "Uspace-4B在Co3Dv2相机位姿上与CUT3R持平、在KITTI视频深度上超过CUT3R；同一权重在VSI-Bench达到74.2，Stream3D-Bench回答时机准确率96.1%，每帧约33 ms。"
           ],
           "ordered": false
         },
@@ -429,11 +422,11 @@
           "type": "list",
           "title": "结论成立的条件",
           "items": [
-            "流式、因果、帧按时间顺序到达的设定；所有输出只依赖已见帧。",
-            "几何结果由作者用同一评分代码重测；空间理解用官方推理代码在同一协议下重测，VSI-Bench用32帧。",
-            "训练数据覆盖36个公开数据集的190.8K几何序列和1M语言样本，评测场景从训练源移除。",
-            "与离线重建模型（VGGT、π³）的比较中，后者在Co3Dv2位姿和ETH3D点图上仍领先；论文把差距归因于在线/离线设定和跨大视角相对位姿。",
-            "尺度头给出度量几何的细节在附录，现有材料只给出“未对齐ScanNet ATE比CUT3R低36%”的表述。"
+            "流式因果设定：帧按时间顺序到达，每帧只编码一次，历史靠KV cache保留。",
+            "几何监督需要带相机位姿和深度真值的训练数据（36个公开数据集、190.8K序列）。",
+            "绝对尺度通过首帧平均有效深度归一化，单帧尺度本身不可辨识。",
+            "评估基准场景已从训练源移除；几何结果由作者在同一评分框架下统一测量。",
+            "离线VGGT和π³在部分几何指标上仍领先，论文将差距归因于在线与离线设定。"
           ],
           "ordered": false
         },
@@ -441,11 +434,10 @@
           "type": "list",
           "title": "仍不确定或未覆盖的部分",
           "items": [
-            "全注意力层KV cache随流增长的问题未解决，论文只提出有界视觉记忆和检索早期帧的建议。",
-            "跨非常大视角变化的相对位姿仍是主要误差来源，ETH3D点图受此限制。",
-            "StreamLink的消融只报告了Sintel视频深度等四项指标，其他视频基准的细节在附录，材料未提供。",
-            "与同方向其他工作的比较需与其他篇的证据对照后再比较；本篇材料不足以做统一排名。",
-            "Uspace-9B的每帧延迟和内存未在材料中给出。"
+            "StreamLink中锚帧、滑动窗口、相机记忆各自的单独贡献未报告。",
+            "跨大视角变化的相对位姿误差仍是主要失败模式，论文未给出解决后的结果。",
+            "KV cache随流增长的问题只提出方向，未给出有界记忆的实验结果。",
+            "与同方向其他论文的比较需与其他篇的证据对照后再进行。"
           ],
           "ordered": false
         },
@@ -453,7 +445,7 @@
           "type": "callout",
           "tone": "insight",
           "title": "带走一句话",
-          "text": "Uspace表明：因果MLLM的隐藏状态和KV cache本身就可以充当流式3D重建器，几何监督不仅让空间理解可度量，还能反过来提升空间推理——但代价是KV cache随流增长，且跨大视角相对位姿仍是短板。"
+          "text": "Uspace表明，因果MLLM的隐藏状态和KV cache本身就可以充当流式重建器：把深度和位姿头直接挂在上面，再用StreamLink补上视觉编码器里的跨帧对应，一个模型就能同时重建和推理。"
         }
       ]
     }
@@ -461,122 +453,121 @@
   "evidence": [
     {
       "id": "S1",
-      "locator": "摘要",
+      "locator": "摘要第5句",
       "quote": "Uspace-4B matches the streaming reconstruction model CUT3R in Co3Dv2 pose and surpasses it in KITTI video depth",
-      "supports": "主结果中与CUT3R位姿持平、KITTI视频深度更低的结论。"
+      "supports": "Uspace-4B在Co3Dv2相机位姿上与CUT3R持平、在KITTI视频深度上超过CUT3R。"
     },
     {
       "id": "S2",
-      "locator": "摘要",
-      "quote": "the same weights reach 74.2 on VSI-Bench, the best among the compared spatial MLLMs",
-      "supports": "主结果中VSI-Bench 74.2领先所比较空间MLLM的结论。"
+      "locator": "摘要第5句",
+      "quote": "the same weights reach 74.2 on VSI-Bench, the best among the compared spatial MLLMs. It further attains an answer-timing accuracy of 96.1% on Stream3D-Bench",
+      "supports": "同一套权重在VSI-Bench达到74.2，在Stream3D-Bench回答时机准确率96.1%。"
     },
     {
       "id": "S3",
-      "locator": "摘要",
-      "quote": "It further attains an answer-timing accuracy of 96.1% on Stream3D-Bench and processes each streamed frame in about 33 ms on a single GPU.",
-      "supports": "主结果中ATA 96.1%和每帧约33ms的结论。"
+      "locator": "摘要第5句",
+      "quote": "processes each streamed frame in about 33 ms on a single GPU",
+      "supports": "单GPU上每帧流式处理约33 ms。"
     },
     {
       "id": "S4",
-      "locator": "§1 Introduction 第3段",
-      "quote": "no existing MLLM natively predicts both dense depth and camera pose for each incoming frame while answering questions over the stream.",
-      "supports": "缺口一句话：现有MLLM没有因果地同时预测深度和位姿并回答流式问题。"
+      "locator": "§1 Introduction 第2段",
+      "quote": "no existing MLLM natively predicts both dense depth and camera pose for each incoming frame while answering questions over the stream",
+      "supports": "现有MLLM没有一个能在每帧到达时因果地同时预测稠密深度和相机位姿并回答流式问题。"
     },
     {
       "id": "S5",
-      "locator": "§3.3 StreamLink 公式(1)后",
-      "quote": "so attention is bidirectional within a frame and causal across frames.",
-      "supports": "方法中StreamLink的帧内双向、帧间因果的注意力设定。"
+      "locator": "§3.3 StreamLink 第1段",
+      "quote": "its $2{\\times}2$ merger compresses the patches so that every visual token already covers a $32{\\times}32$ -pixel region when it reaches the LLM",
+      "supports": "标准MLLM的merger把视觉token压到32×32像素区域，跨帧对应在LLM里只剩粗分辨率。"
     },
     {
       "id": "S6",
-      "locator": "§3.3 StreamLink 公式(2)后",
+      "locator": "§3.3 StreamLink 公式(1)后",
       "quote": "StreamLink thus leaves the pretrained MLLM unchanged at initialization, and inherits the weights of the MLLM’s own vision encoder instead of introducing a separate geometry encoder.",
-      "supports": "解决思路中零初始化注入、复用MLLM自身视觉编码器权重的设计。"
+      "supports": "StreamLink零初始化注入，初始时不改变预训练MLLM，并复用MLLM自身视觉编码器权重。"
     },
     {
       "id": "S7",
       "locator": "§4.4 表3",
       "quote": "Freezing either part degrades all multi-frame metrics, so the whole MLLM takes part in computing geometry.",
-      "supports": "消融中冻结ViT或LLM都损害多帧几何的结论。"
+      "supports": "冻结视觉编码器或LLM都会降低所有多帧几何指标，整个MLLM都参与几何计算。"
     },
     {
       "id": "S8",
       "locator": "§4.4 表4后",
       "quote": "Full StreamLink, which links each frame to past frames, further lowers it by $12\\%$ to $0.322$, whereas monocular depth on NYU-v2 and camera pose stay on par.",
-      "supports": "消融中StreamLink主要改善视频深度时间一致性、单目深度和位姿持平的结论。"
+      "supports": "完整StreamLink把Sintel视频深度AbsRel进一步降低12%到0.322，单帧深度和相机位姿基本持平。"
     },
     {
       "id": "S9",
       "locator": "§5.1 表5后",
       "quote": "Since predicted geometry is never fed back to the LLM, these gains come from geometric supervision during training.",
-      "supports": "消融中几何监督提升空间理解、且增益来自训练时监督而非推理时反馈的结论。"
+      "supports": "预测几何从不反馈给LLM，空间理解增益来自训练时的几何监督。"
     },
     {
       "id": "S10",
-      "locator": "§6 Limitations",
-      "quote": "The KV cache of the full-attention layers still grows with the stream, and relative pose across very large viewpoint changes remains the main source of error",
-      "supports": "论文自述局限：KV cache随流增长、跨大视角相对位姿是主要误差来源。"
+      "locator": "§5.1 表6后",
+      "quote": "this line improves camera-motion questions by $5.0$ over fine-tuning without it, and camera descriptions, which are scored on the quantities stated in the line, by $20.6$",
+      "supports": "插入由自身相机位姿渲染的文本行使相机运动问题提升5.0、相机描述提升20.6。"
     },
     {
       "id": "S11",
       "locator": "§5.2 Failure cases",
-      "quote": "With ground-truth cameras, the ETH3D completeness of Uspace improves from $0.847$ to $0.192$, better than the $0.214$ of $\\pi^{3}$",
-      "supports": "失败案例分析中ETH3D点图受相对位姿限制的结论。"
+      "quote": "The main failure is relative pose across very different viewpoints, which limits the ETH3D point maps of Tab. 1.",
+      "supports": "跨大视角变化的相对位姿是主要失败模式，限制了ETH3D点图。"
     },
     {
       "id": "S12",
+      "locator": "§6 Limitations",
+      "quote": "The KV cache of the full-attention layers still grows with the stream, and relative pose across very large viewpoint changes remains the main source of error",
+      "supports": "论文自述局限：全注意力层KV cache随流增长，跨大视角相对位姿仍是主要误差源。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.1 Training data",
+      "quote": "Every scene of the evaluation benchmarks is removed from all training sources.",
+      "supports": "所有评估基准场景都从训练源中移除。"
+    },
+    {
+      "id": "S14",
       "locator": "§4.2 Comparison with 3D reconstruction models",
-      "quote": "The scale head of Uspace further gives metric geometry without alignment, with a $36\\%$ lower unaligned ScanNet ATE than CUT3R",
-      "supports": "尺度头带来度量几何优势的表述，具体数值在附录。"
+      "quote": "The offline VGGT and $\\pi^{3}$ remain ahead, but this gap also separates them from the online CUT3R and StreamVGGT",
+      "supports": "离线VGGT和π³在部分几何指标上仍领先，论文将差距归因于在线与离线设定。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.2 Efficiency",
+      "quote": "Its per-frame latency grows only from $31$ to $40$ ms between frames $32$ and $360$, and its peak memory only from $11$ to $14$ GiB",
+      "supports": "延迟从第32帧到第360帧只从31 ms增到40 ms，峰值内存从11 GiB增到14 GiB。"
     }
   ],
   "limits": [
-    "全注意力层的KV cache仍随流增长。",
-    "跨非常大视角变化的相对位姿仍是主要误差来源，限制ETH3D点图。",
-    "论文提出用有界视觉记忆和把早期帧检索进StreamLink来缓解，但这是建议而非已验证方案。"
+    "全注意力层的KV cache仍随视频流增长。",
+    "跨非常大视角变化的相对位姿仍是主要误差源，限制了ETH3D点图；用真值相机时ETH3D completeness从0.847改善到0.192，仅替换预测的旋转和相机位置就恢复了97%的增益。",
+    "论文提出有界视觉记忆和把早期帧检索进StreamLink作为可能的改进方向，但未给出实验结果。"
   ],
   "suggestedValidation": [
-    "在更长视频流上验证KV cache增长对延迟和内存的实际影响，并测试有界视觉记忆或检索早期帧的方案。",
-    "在跨大视角变化的场景中验证相对位姿误差的改进，例如替换预测旋转和相机位置后的ETH3D点图恢复程度。",
-    "核对附录中尺度头的未对齐ScanNet ATE具体数值，以及StreamLink在其他视频基准上的消融细节。",
-    "在更多流式空间问答基准上验证回答时机准确率（ATA）的泛化性，并测试Uspace-9B的每帧延迟和内存。",
-    "与同方向其他工作在同一协议下对照后再比较，本篇材料不足以做统一排名。"
+    "分别去掉StreamLink的锚帧、滑动窗口、相机记忆，验证各组成部分的单独贡献。",
+    "在更长视频流上测量KV cache增长对延迟和内存的实际影响，并验证有界视觉记忆方案。",
+    "在跨大视角变化的场景上验证相对位姿误差的改进方案。",
+    "在更多流式空间推理基准和不同基础MLLM上复现几何监督对空间理解的增益。",
+    "与同方向其他论文在统一协议下对照后再比较，当前材料不足以做跨论文排名。"
   ],
   "generation": {
     "readerKind": "llm",
     "model": "deepseek-v4.1-flash-1214",
     "promptVersion": "paper-reader-protocol-v1",
-    "attempts": 3,
+    "attempts": 2,
     "materialKind": "fulltext",
     "materialSource": "file:content/fulltext/arxiv-2612.41456.txt",
     "materialChars": 104889,
     "materialTruncated": true,
     "usage": {
-      "prompt_tokens": 73571,
-      "completion_tokens": 23605,
-      "total_tokens": 97176
+      "prompt_tokens": 46457,
+      "completion_tokens": 15909,
+      "total_tokens": 62366
     },
-    "generatedAt": "2026-12-28T05:18:17.881Z",
-    "cached": true,
-    "cachedAt": "2026-12-28T05:39:42.001Z",
-    "cacheKey": "5786c3dfc82ccaac7ef728438dae9d6d331f1571d974dde7822708acd19a128b",
-    "cacheSavedPath": "content/llm-cache/series-2026-12-28-vlm__arxiv-2612.41456__series.json",
-    "cacheAttempts": [
-      {
-        "kind": "cache",
-        "url": "content/llm-cache/series-2026-12-28-vlm__arxiv-2612.41456__series.json",
-        "status": "success",
-        "message": "复用已保存的 LLM 阅读稿（原始来源：模型 deepseek-v4.1-flash-1214 / paper-reader-protocol-v1，生成于 2026-12-28T05:18:17.881Z）"
-      }
-    ],
-    "materialOrigin": {
-      "source": "arxiv-html",
-      "url": "https://arxiv.org/html/2612.41456v1",
-      "fetchedAt": "2026-12-28T03:10:22.147Z",
-      "cached": true,
-      "path": "content/fulltext/arxiv-2612.41456.txt"
-    }
+    "generatedAt": "2026-12-28T07:33:46.107Z"
   }
 }

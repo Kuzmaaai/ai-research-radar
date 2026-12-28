@@ -4,8 +4,8 @@
   "seriesId": "series-2026-12-28-vlm",
   "reader": "llm:deepseek-v4.1-flash-1214",
   "readingStatus": "full",
-  "generatedAt": "2026-12-28T05:18:37.188Z",
-  "deck": "本篇主线：StreamFork用无解码监控器与共享缓存私有分支，把流式视频助手的等待成本压到最低。",
+  "generatedAt": "2026-12-28T07:34:51.283Z",
+  "deck": "本篇主线：StreamFork用免解码监控器、共享编码与私有分支并行读缓存，压低流式视频助手的等待成本。",
   "sections": [
     {
       "id": "background",
@@ -16,15 +16,15 @@
       "blocks": [
         {
           "type": "p",
-          "text": "流式视频助手要一边看直播一边决定：此刻是保持沉默、把看到的内容记下来，还是回复某个待处理请求。这类决策在每个更新（每一帧/音频块）都要做一次，而真正的回复很少。论文指出，效率瓶颈因此不在“回答”，而在“等待”——如果每次等待都要调用答案生成器，成本就被等待主导。"
+          "text": "流式视频助手要一边看直播一边决定：此刻是保持沉默、把看到的内容记下来，还是回复某个待处理请求。这类决策在每个更新（每帧/每段音视频到达）都要做一次，而真正回复很少发生。论文指出，效率瓶颈因此不在“回答”，而在“等待”——如果每次等待都要调用答案生成器，成本就被等待主导。"
         },
         {
           "type": "p",
-          "text": "论文用两个具体数字把问题摆出来：在 OmniMMI-PA 上，OneStreamer-4B 为了给 200 个请求交付 377 条回复，做了 29,955 次生成器调用；在 ProactiveVideoQA 的一个子集上，它的服务时间在 90.19% 的更新上超过了 500 ms 的帧间隔，也就是说助手跟不上它要跟随的流。"
+          "text": "论文用两个具体数字说明这个瓶颈有多严重：在 OmniMMI-PA 上，OneStreamer-4B 为 200 个请求交付 377 条回复，却做了 29,955 次生成器调用；在 ProactiveVideoQA 的一个子集上，它的服务时间在 90.19% 的更新上超过 500 ms 的帧间隔，也就是助手跟不上它要跟随的流。"
         },
         {
           "type": "p",
-          "text": "这篇论文值得读的地方在于，它把“等待成本”拆成两个可分别处理的环节：一是每个等待决策不必调用生成器，二是多个请求看同一条流时不必重复编码同一批帧。它给出的方案同时改这两处，并报告了调用次数、首警准确率、服务时间和并发监控速度四类结果。"
+          "text": "第二个现实问题是并发：多个请求常常看同一条流（比如一个用户要“哨声响起时提醒”，另一个要“火车进入画面时提醒”）。如果每个请求各跑一个监控器，同一帧会被重复编码，监控成本随请求数增长；如果把所有请求拼成一次联合前向，后面的提示又能读到前面的提示，一个请求的加入可能改变另一个请求的触发时机。这篇论文值得读的地方在于，它同时处理“等待太贵”和“并发共享但不串扰”这两个约束，并给出可核对的机制与实测。"
         }
       ]
     },
@@ -37,37 +37,37 @@
       "blocks": [
         {
           "type": "p",
-          "text": "它属于“流式视频理解与主动响应”这条线：模型只使用截至当前时刻看到的帧（以及可选的音频），在事件展开过程中决定何时回复。与离线模型不同，离线模型拿着完整录像和问题一起读，而流式助手必须在每个更新上做“沉默/记录/回复”的决策。"
+          "text": "它属于“流式视频理解与主动响应（proactive streaming video understanding）”这条线：模型只使用到目前为止看到的帧（以及可选的音频），在每个更新上判断是否该说话、何时该说话，而不是像离线模型那样拿着完整录像和问题一次性作答。"
         },
         {
           "type": "table",
           "caption": "任务设定：输入、输出与成功标准",
           "headers": [
             "维度",
-            "设定"
+            "内容"
           ],
           "rows": [
             [
               "输入",
-              "实时视频流（可选音频），按更新 Δ_t 到达；请求在用户提交时进入、完成或取消时离开"
+              "实时流 Δ_t（帧、音频块、对齐文本）；用户请求在提交时进入、完成或取消时离开；监控器不知道流的总时长，也不知道目标响应窗口"
             ],
             [
               "输出",
-              "每个更新上对每个活跃请求的决策：沉默、记录或回复；回复由冻结的响应器生成"
+              "每个请求在每个更新上的决策：沉默 / 记录 / 回复；回复由冻结的响应器按需生成；另有记忆写入与检索"
             ],
             [
               "成功标准",
-              "主动响应基准上的首警准确率、及时性、F1、ViSpeak 分数；感知与记忆基准上的准确率；以及调用次数与服务时间"
+              "主动响应基准上的首次提醒准确率与及时性（OmniMMI-PA、OVO-Timing、ViSpeak、ProactiveVideoQA），以及感知与记忆基准（OVO-Bench、StreamingBench、OVBench、ODV-Bench）；同时看调用次数与服务时间"
             ],
             [
-              "关键约束",
-              "监控器不知道流的时长，也不知道目标响应窗口；只能用已见证据"
+              "并发设定",
+              "同一流上多个请求共享每次更新的编码，但每个请求的决策互不干扰"
             ]
           ]
         },
         {
           "type": "p",
-          "text": "论文把“多个请求同时看同一条流”作为任务设定的一部分：一个用户要求哨声响起时提醒，另一个要求火车进入画面时提醒。第二个请求在每个更新上都需要自己的决策，但不带来新的帧或音频。"
+          "text": "论文把系统分成双系统：System 1 是轻量监控器，负责所有等待决策；System 2 是冻结的响应器（实验中用 OneStreamer-4B），只在需要记录事件、验证线索或回复时才被调用。这个分工是整篇论文的骨架。"
         }
       ]
     },
@@ -80,16 +80,21 @@
       "blocks": [
         {
           "type": "p",
-          "text": "现有做法卡在两处。第一处是“用答案生成器做等待决策”：OneStreamer 在每个更新上运行自回归生成器，输出一个控制 token 表示等待、记录或回复。但等待只是从几个预定义选项里选一个，本可以用一次前向传播打分而不生成文本。第二处是“并发请求重复编码”：为每个请求单独跑一个监控器，会把同一份观测重复编码，监控成本随请求数增长；而把所有请求放进一次联合前向传播，又会让后面的提示注意到前面的提示，导致新增一个请求可能改变另一个请求的触发时机。"
+          "text": "现有做法卡在两处。第一处是“用答案生成器做等待决策”：OneStreamer 在每个更新上跑自回归生成器，输出一个控制 token 表示等待、记录或回复。但等待决策本质上只是从几个预定义选项里选一个，一次前向打分就能完成，不需要解码文本；把生成器用在等待上，导致绝大多数调用花在沉默上。"
+        },
+        {
+          "type": "p",
+          "text": "第二处是“并发请求的共享与隔离不可兼得”。为单个请求加独立监控器能减少生成器调用，但多个请求看同一条流时，每个监控器都要重新编码同一观测；把所有请求放进一次联合前向能省掉重复编码，却让后面的提示 attend 到前面的提示，于是“加一个哨声请求”可能改变“火车请求”的触发时间。论文在表 1 里把这条张力摆得很清楚：VideoJev 的 Cached 模式逐查询打分（隔离但不共享一次前向），Joint 模式一起打分（共享但互相可见），Flide 用共享前缀加私有分支，但论文说 StreamFork 是把这种隔离用到“随新音视频到达而变化的缓存”上。"
         },
         {
           "type": "list",
           "title": "前作/既有路线及其局限",
           "items": [
-            "OneStreamer：用自回归生成器在每个更新上输出控制 token；等待决策也要调用生成器，成本被等待主导。",
-            "StreamOV / WatchWeave / BLIP-Live-Jev：用隐藏状态触发、事件转移或动作分数减少生成器调用，但面向单请求；WatchWeave 在表中被标为不支持多查询隔离。",
-            "VideoJev（Cached）：对多个查询分别打分，隔离性好但不共享一次前向；VideoJev（Joint）：一次前向打分多个查询，但后查询可读前查询提示，隔离性差。",
-            "Flide：用共享前缀树给每个查询私有分支，但针对的是静态前缀；StreamFork 要把这种隔离用到随音视频到达而变化的缓存上。"
+            "OneStreamer：每个更新调用自回归生成器输出控制 token；等待决策也付生成器成本，OmniMMI-PA 上 29,955 次调用只换来 377 条回复。",
+            "StreamOV / WatchWeave / BLIP-Live-Jev 等：用隐藏状态触发、事件转移或动作分数决定何时回复/通知；表 1 显示它们未同时给出“一次前向”与“多查询隔离”两项。",
+            "VideoJev（Cached）：逐查询打分，隔离好但不共享一次前向；VideoJev（Joint）：一起打分，但后查询能读前查询提示。",
+            "Flide：共享前缀 + 每查询私有分支，但针对的是静态前缀；StreamFork 要处理的是随更新增长、需要淘汰的流式缓存。",
+            "Visual Jev：在一张图上批量隔离查询，是 StreamFork 选项打分方式的直接来源，但不是流式多更新场景。"
           ],
           "ordered": false
         },
@@ -97,7 +102,7 @@
           "type": "callout",
           "tone": "warn",
           "title": "缺口一句话",
-          "text": "流式主动响应需要同时做到“等待决策不调用生成器”和“多请求共享一次编码但互不干扰”，现有路线要么牺牲隔离性，要么牺牲共享性。"
+          "text": "等待决策被生成器成本拖住，而并发请求又无法在“共享一次编码”和“决策互不干扰”之间同时满足——StreamFork 要补的正是这两点。"
         }
       ]
     },
@@ -110,23 +115,19 @@
       "blocks": [
         {
           "type": "p",
-          "text": "论文选择改“等待决策”这个环节，而不是改响应器本身。理由是：等待决策在每个更新上都要做，而回复很少；把等待决策从生成器里拿出来，用一次前向传播读选项分数，就能把最频繁的成本压下去。响应器保持冻结、按需调用，回答质量的上界不变，但调用次数大幅下降。"
-        },
-        {
-          "type": "p",
-          "text": "第二个改动针对并发：每个更新只编码一次，放进一个有界的共享 KV 缓存；每个请求通过一个临时私有分支读这份缓存。私有分支之间互相屏蔽，因此在精确算术下，每个请求得到的分数与单独跑一遍相同。这样既共享了编码，又不让请求互相影响。"
+          "text": "论文选择改“等待决策怎么做”和“多个请求怎么读同一份观测”这两个环节，而不是去改响应器本身。理由来自成本结构：等待在每个更新都发生、回复很少发生，所以把等待从生成器里拿出来，收益最大；而并发请求的重复编码发生在监控器内部，改监控器的读缓存方式就能省掉，不必动冻结的响应器。"
         },
         {
           "type": "callout",
           "tone": "insight",
           "title": "改动逻辑",
-          "text": "把“决策”和“生成”拆成两个系统：轻量监控器（System 1）只做无解码的选项打分，冻结响应器（System 2）只在需要时被调用；再把“编码”和“读取”拆开：编码一次进共享缓存，读取按请求分私有分支。两处拆分分别对应等待成本和并发成本。"
+          "text": "把“决策”和“生成”拆开：System 1 只做一次前向、读选项标签的 logits 打分，不解码；System 2 冻结、按需调用。再把“编码”和“读”拆开：每次更新只编码一次进有界缓存，每个请求用私有分支读同一份快照，精确算术下等价于单独跑一遍。最后用 CUSUM 累积证据 + 回合级调参决定“第一次提醒”的时机，因为单帧很难区分事件起点和前兆。"
         },
         {
           "type": "callout",
           "tone": "note",
           "title": "借力点、代价与适用边界",
-          "text": "借力点：选项打分沿用 Visual Jev 的思路，私有分支沿用 Flide 的思路，缓存有界化沿用 StreamingLLM 的思路，首警时机用 CUSUM 和可微首达时间目标。代价：监控器只能在预定义选项里选，开放式需求仍依赖响应器；回答质量受冻结响应器上界约束；精确等价只在精确算术下成立，舍入可能改变阈值附近的决策。适用边界：论文主要在公开基准上评估，每条流服务的并发请求很少，大规模多用户部署未研究。"
+          "text": "借力点：Visual Jev 的选项标签打分、Flide 的私有分支打包、StreamingLLM 的缓存淘汰、CUSUM 与可微首次命中时间目标。代价：监控器只能在预定义选项里选，开放式需求仍要靠响应器；答案质量受冻结响应器上界约束；分支隔离只在精确算术下成立，舍入可能改变阈值附近的决策；效率测量只在单 GPU 配置下做。适用边界：每个流服务少量并发请求的公开基准；大规模多用户部署未研究。"
         }
       ]
     },
@@ -139,7 +140,7 @@
       "blocks": [
         {
           "type": "p",
-          "text": "StreamFork 是一个双系统框架。System 1 是轻量监控器，在每个更新上对每个活跃请求做等待决策；System 2 是冻结的响应器，只在需要记录事件、验证线索或回复时被调用。下面按一次更新从输入到输出讲清楚。"
+          "text": "从输入到输出，一次更新 Δ_t（帧、音频块、对齐文本）到达后：监控器把它编码一次并加入共享缓存，得到快照 P_t；每个活跃请求通过一个私有分支读 P_t 并打分；控制器按请求维护历史，用 CUSUM 判断是否提议回复；需要时调用冻结响应器。下面按步骤展开。"
         },
         {
           "type": "table",
@@ -152,81 +153,81 @@
           "rows": [
             [
               "System 1 监控器",
-              "更新 Δ_t（帧、音频块、对齐文本）+ 各请求提示",
-              "每个请求的选项分数与决策（沉默/记录/回复）"
+              "更新 Δ_t、请求提示、共享缓存 P_t",
+              "每个请求的选项分数、是否提议回复"
             ],
             [
-              "共享缓存 P_t",
-              "编码后的 Δ_t",
-              "有界 KV 缓存，所有分支读取"
+              "共享缓存",
+              "Δ_t 的编码",
+              "有界 KV 缓存：C_sys 提示槽 + C_v 视频 + C_a 音频 + C_w 工作文本"
             ],
             [
               "AV-Fork Attention",
-              "P_t + 各请求后缀 token",
-              "每个请求的私有分支，互不干扰"
+              "P_t 与 B_t 个分支后缀",
+              "每个分支只读 P_t 和自身因果前缀，互不可见"
             ],
             [
               "控制器",
               "选项分数序列",
-              "CUSUM 累积证据，决定是否调用 System 2"
+              "CUSUM 累积、冷却、L2 验证、决定调用 System 2"
             ],
             [
               "System 2 响应器",
               "按需调用",
-              "记录、验证或生成回复"
+              "记录事件、验证线索、生成回复"
             ]
           ]
         },
         {
           "type": "steps",
-          "title": "一次更新的操作步骤",
+          "title": "一次更新的处理流程",
           "items": [
             {
               "title": "编码一次",
-              "text": "监控器把更新 Δ_t 编码一次，加入共享 KV 缓存，得到快照 P_t。缓存有界：固定 C_sys 个提示槽，视频、音频、工作文本各有环形槽，各自淘汰最旧 token，音频突发不会挤掉帧。"
+              "text": "监控器把 Δ_t 编码一次并写入共享缓存；缓存按媒体类型分环淘汰最旧 token（音频突发不会挤掉帧），工作文本只在哈希变化时替换，得到快照 P_t。"
             },
             {
-              "title": "私有分支读取",
-              "text": "每个活跃请求的后缀 token 打包在一起但不加填充，每个后缀从 P_t 之后的同一逻辑位置开始。AV-Fork Attention 用块稀疏掩码，让每个 token 只能看到 P_t 和本分支到当前位置的 token，屏蔽其他分支。读取后丢弃分支的键值，下一次更新不残留私有提示。"
+              "title": "私有分支读缓存",
+              "text": "每个活跃请求对应一个分支，所有分支后缀打包在一起但不加填充或分隔符，每个后缀从 P_t 之后的同一逻辑位置开始；块稀疏 kernel 只暴露 P_t 与自身分支的因果前缀，其他分支在 softmax 前被屏蔽，读完即丢弃分支 KV。"
             },
             {
-              "title": "无解码选项打分",
-              "text": "每个选项分配一个单 token 标签，把分支最终隐藏状态投影到冻结输出头的对应行，得到选项分数并归一化。不采样标签、不回馈。Trigger 用 onset 对 silent 和 precursor 的对数几率 ℓ_t 作为证据。"
+              "title": "免解码打分",
+              "text": "每个选项分配一个单 token 标签，把分支最终隐藏状态投影到冻结输出头的对应行，在允许标签集合内归一化得到选项概率；不采样、不回喂。"
             },
             {
-              "title": "累积证据与首警",
-              "text": "控制器为每个请求维护 ℓ_t 的基线、运行和、上次回复时间和观测缓冲。用 CUSUM 规则累积证据：基线 m_t 自适应，运行和 G_t 在超过阈值 θ 且冷却期 τ_cool 结束后提议回复并清零。L2 验证器可拒绝提议。"
+              "title": "累积证据并触发",
+              "text": "对 Trigger 的 onset 对数几率做 CUSUM：维护基线 m_t 与运行和 G_t，超过阈值 θ 且冷却期已过则提议回复并重置；L2 验证器可拒绝提议；一次性请求首次回复即结束，计数/步骤类请求等待新的上升。"
             },
             {
               "title": "按需调用响应器",
-              "text": "只有提议通过时才调用冻结的 System 2 做记录、验证或回复。一次性请求在首次回复后结束；计数和步骤类请求在回复后等待 onset 概率再次上升。"
+              "text": "只有提议通过时才调用冻结的 System 2 做 probe、write 或 reply；记忆写入由 WriteGate 在流到达时决定，检索在问题到来时由响应器读记忆库与最近帧。"
             }
           ]
         },
         {
           "type": "formula",
           "expression": "C_total = Σ_t [C_encode(t) + C_score(t, B_t)] + C_probe + C_write + C_reply",
-          "plain": "白话解释：总成本 = 每个更新上编码一次的成本 + 对 B_t 个分支打分的成本（这两项是 System 1 每更新都付的），再加上按需发生的探测、写入和回复成本（System 2）。探测后跟一次回复算两次调用。"
+          "plain": "白话：总成本 = 每个更新上“编码一次 + 给 B_t 个分支打分”的监控成本，加上按需发生的探测、写入、回复成本。关键点是编码项不随分支数 B_t 增长，只有打分项随分支数增长。"
         },
         {
           "type": "formula",
-          "expression": "K_t(b,i) = P_t ∪ {(b,j) : 1 ≤ j ≤ i}",
-          "plain": "白话解释：分支 b 的第 i 个 token 能看到的键，只有共享快照 P_t 和本分支从 1 到 i 的 token；其他分支在 softmax 前被屏蔽。这就是“共享缓存 + 私有分支”的隔离规则。"
+          "expression": "K_t(b,i) = P_t ∪ {(b,j): 1 ≤ j ≤ i}",
+          "plain": "白话：分支 b 的第 i 个 token 能看到的键，只有共享快照 P_t 和它自己分支里位置不超过 i 的 token；别的分支不在集合里，所以不会互相影响。"
         },
         {
           "type": "formula",
           "expression": "z_a = w_a^T h_t(b),  p_t(a|b) = exp(z_a) / Σ_{u∈A(b)} exp(z_u)",
-          "plain": "白话解释：把分支最终隐藏状态 h_t(b) 投影到选项标签 a 的输出头行 w_a 上得到分数 z_a，再在允许的选项集合 A(b) 内做 softmax。不需要生成任何 token，一次前向传播就得到选项概率。"
+          "plain": "白话：把分支最终隐藏状态 h_t(b) 投影到选项标签 a 的输出头行 w_a 上得到分数 z_a，再在允许的选项集合 A(b) 内做 softmax。全程不生成 token，所以“决策”只需一次前向。"
         },
         {
           "type": "formula",
-          "expression": "m_t = (1-α)m_{t-1} + α min(0, ℓ_t),  G̃_t = max{0, G_{t-1} + ℓ_t - m_{t-1} - δ}",
-          "plain": "白话解释：m_t 是 onset 对数几率的慢速基线，α 控制适应速度；G̃_t 是累积证据，δ 折扣掉小波动。当 G̃_t 超过阈值 θ 且冷却期结束后提议回复，并把 G_t 清零。"
+          "expression": "m_t = (1-α)m_{t-1} + α·min(0, ℓ_t),  G̃_t = max{0, G_{t-1} + ℓ_t - m_{t-1} - δ}",
+          "plain": "白话：ℓ_t 是“onset 相对沉默/前兆”的对数几率；m_t 是缓慢跟随的基线（只吸收负证据），δ 折扣小波动；G̃_t 是累积证据，超过阈值 θ 且冷却期 τ_cool 已过就提议回复并清零。α 控制基线适应速度。"
         },
         {
           "type": "example",
-          "title": "贯穿例子：同一段视频上的两个请求",
-          "text": "假设一条直播流上同时有两个请求：请求 A 要“哨声响起时提醒”，请求 B 要“火车进入画面时提醒”。在时刻 t，更新 Δ_t 到达，监控器只编码一次，加入共享缓存 P_t。请求 A 和 B 各有一个私有分支读 P_t：A 的分支看到哨声相关证据，ℓ_t 上升；B 的分支看到火车尚未出现，ℓ_t 保持低。两个分支互相屏蔽，所以 A 的证据不会让 B 提前触发。控制器对 A 的 CUSUM 运行和超过阈值，提议回复，调用冻结响应器生成提醒；对 B 继续沉默。下一次更新时，分支键值已丢弃，只有共享缓存保留。"
+          "title": "贯穿例子：同一条流上的两个请求",
+          "text": "假设一条直播流上同时有两个请求：请求 A 要“哨声响起时提醒”，请求 B 要“火车进入画面时提醒”。在时刻 t，更新 Δ_t 到达，监控器只编码一次并写入共享缓存 P_t。请求 A 和 B 各有一个私有分支读 P_t：A 的分支看到的是“哨声”相关的选项分数，B 的分支看到的是“火车”相关的选项分数，两者在 softmax 前互相屏蔽，所以加入 A 不会改变 B 的触发时机。若某一帧哨声刚出现但还不确定，A 的 onset 对数几率 ℓ_t 为正但未过阈值，CUSUM 把它累积起来；下一帧哨声持续，G_t 越过 θ，控制器提议回复，调用冻结响应器生成“哨声已响”的回复。与此同时 B 的 G_t 仍接近 0，保持沉默。整个过程里，编码只做了一次，两个分支各做一次读。"
         }
       ]
     },
@@ -239,11 +240,11 @@
       "blocks": [
         {
           "type": "p",
-          "text": "实验设置：用 OneStreamer-4B 在每个更新上运行作为基线，再用 Qwen3-VL-4B 监控器重放同一条流、按需调用 OneStreamer-4B。主动响应基准包括 OmniMMI-PA（首回复）、OVO-Timing（两秒内匹配事件）、ViSpeak（及时回答评分）和 ProactiveVideoQA（窗口内累积证据）。感知与记忆基准包括 OVO-Bench、StreamingBench、OVBench 和 ODV-Bench。只训练监控器适配器。"
+          "text": "实验设置：用 OneStreamer-4B 在每个更新上跑一遍作为基线，再用 Qwen3-VL-4B 监控器重放同一条流、按需调用 OneStreamer-4B。主动响应用 OmniMMI-PA（首次回复）、OVO-Timing（两秒内匹配事件）、ViSpeak（及时回答评分）、ProactiveVideoQA（窗口内累积证据）；感知与记忆用 OVO-Bench、StreamingBench、OVBench、ODV-Bench。只训练监控器适配器，响应器冻结。"
         },
         {
           "type": "table",
-          "caption": "主结果（Table 2 节选，视觉 4B 监控器 + OneStreamer-4B 响应器）",
+          "caption": "主结果（表 2 节选，视觉 4B 监控器 + OneStreamer-4B 响应器）",
           "headers": [
             "配置",
             "OVO-B",
@@ -277,12 +278,23 @@
               "64.0",
               "45.6",
               "3.24"
+            ],
+            [
+              "StreamFork（Qwen3-Omni-30B-A3B AV 监控器）",
+              "72.0",
+              "86.3",
+              "64.8",
+              "72.6",
+              "56.4",
+              "73.0",
+              "44.7",
+              "3.22"
             ]
           ]
         },
         {
           "type": "p",
-          "text": "数字解读：在 OmniMMI-PA 上，首警准确率从 50.5% 升到 64.0%，早期回复从 64 降到 37；ViSpeak 从 3.00 升到 3.24（满分 5）；PVQA 多覆盖 114 个窗口、少发 4,024 条回复；OVO-Timing 漏掉的事件多 16 个，但未匹配回复少 222 条，F1 从 42.14 升到 45.60。调用次数方面，视觉 4B 监控器把对 OneStreamer-4B 的调用减少 41.4% 到 99.4%：OmniMMI-PA 从 29,955 降到 171，OVO-Timing 从 15,982 降到 9,362，ViSpeak 从 5,417 降到 2,436，PVQA 从 237,218 降到 35,714。服务时间方面，PVQA 子集上每次更新平均从 1,046.8 ms 降到 296.6 ms（3.53 倍）；16 个并发请求时共享编码让监控快 8.36 倍（1,885.4 ms 降到 225.6 ms）。"
+          "text": "数字解读：视觉 4B 监控器下，四个主动响应分数都高于本地 OneStreamer-4B 重放——OmniMMI-PA 首次提醒准确率从 50.5% 升到 64.0%（早回复从 64 降到 37），ViSpeak 从 3.00 升到 3.24，PVQA 多覆盖 114 个窗口且少 4,024 条回复，OVO-Timing 平均 F1 从 42.14 升到 45.60（漏掉 16 个事件但少了 222 条未匹配回复）。感知与记忆分数基本持平或略降（OVO-B 72.1 持平，StreamB 86.9→86.4，OVBench 66.8→64.6，ODV-B 71.3→72.7）。调用次数方面，表 6 显示对 OneStreamer-4B 的调用减少 41.4% 到 99.4%（OmniMMI-PA 从 29,955 降到 171）。服务时间在 PVQA 子集上从 1,046.8 ms 降到 296.6 ms（3.53×）；16 个并发请求下共享编码让监控从 1,885.4 ms 降到 225.6 ms（8.36×）。"
         },
         {
           "type": "evidence",
@@ -291,13 +303,13 @@
             "S2",
             "S3"
           ],
-          "note": "支持主结果中的调用次数、首警准确率和服务时间数字。"
+          "note": "S1 支持“等待成本主导”的问题陈述；S2 支持主结果中首次提醒准确率与调用减少；S3 支持服务时间与并发监控加速。"
         },
         {
           "type": "callout",
           "tone": "warn",
           "title": "读数字前先看条件",
-          "text": "这些数字是在特定条件下测的：监控器是 Qwen3-VL-4B（视觉）或 Qwen3-Omni-30B-A3B（视觉/音视频），响应器是冻结的 OneStreamer-4B；服务时间在单张 NVIDIA H20、bfloat16 下测，且只计监控、控制和串行生成，不含加载、排队和评判；PVQA 子集上仍有超过五分之一的更新超过 500 ms 帧间隔。并发加速是在单独构造的并发测试里测的，基准重放中大多数更新只服务一个请求，共享只省下 1.54% 的编码。"
+          "text": "这些数字有明确条件：响应器固定为 OneStreamer-4B，监控器是 Qwen3-VL-4B（或 Omni 30B）；效率测量在单张 NVIDIA H20、bfloat16 下完成；PVQA 服务时间测量的是每次更新的服务时间，不含排队延迟，且仍有超过五分之一的更新超过 500 ms 帧间隔；并发加速是在单独构造的并发测试里测的，基准重放中大多数更新只服务一个请求（共享只省了 1.54% 的编码）。"
         }
       ]
     },
@@ -314,72 +326,72 @@
             {
               "name": "帧选择（OVO-Bench 前向响应）",
               "setup": "保留最近 8 帧，另外 8 帧分别用均匀采样或 Trigger 分数选峰；1,567 个检查点、134 个视频",
-              "result": "均匀采样整体 70.51%，最近 16 帧 70.61%，Trigger 选峰 72.12%；前向响应准确率从 52.06% 升到 56.89%，线索类问题（CRR）从 48.75% 升到 60.83%",
-              "conclusion": "用 Trigger 分数选早期帧对前向响应有效，尤其对线索类问题；最近 16 帧在步骤类问题（SSR）上多答对 3 个",
+              "result": "Recent-16 总体 70.61%，Recent-8+Uniform-8 70.51%，Recent-8+Peak-8 72.12%；FAR 从 52.06% 升到 56.89%，CRR 从 48.75 升到 60.83",
+              "conclusion": "按 Trigger 分数选早期帧对前向响应有效，最大增益在“线索”类问题；但 Recent-16 在 SSR 上多答对 3 题",
               "status": "reported"
             },
             {
-              "name": "Stage I 训练目标（选项顺序鲁棒性与校准）",
-              "setup": "1,600 个开发样本，三个种子；比较交叉熵、完整 SFT、去掉类别权重、去掉 RD-SKL、去掉 Brier、去掉 CORA",
-              "result": "完整 SFT 把选项顺序翻转率从 11.25% 降到 5.90%，但综合分从 66.11 降到 65.06；去掉 RD-SKL 翻转率从 5.00% 升到 17.94%；去掉类别权重分数升到 66.33 但 Trigger F1 降到 63.08",
-              "conclusion": "RD-SKL 对顺序鲁棒性贡献最大；类别权重和校准项在分数与 F1 之间有取舍",
+              "name": "Stage I 训练目标（RD-SKL、类别权重、校准项）",
+              "setup": "1,600 个开发样本，三个种子均值 ± 标准差，另有一组固定种子的逐项消融",
+              "result": "完整 SFT 把选项顺序翻转率从 11.25% 降到 5.90%，但 Score 从 66.11 降到 65.06；去掉 RD-SKL 翻转率从 5.00% 升到 17.94%；去掉类别权重 Score 升到 66.33 但 Trigger F1 降到 63.08",
+              "conclusion": "RD-SKL 主要保顺序不变性，类别权重保 Trigger F1，校准项影响较小；存在准确率与稳定性的取舍",
               "status": "reported"
             },
             {
-              "name": "Stage II 回合调优（首警时机）",
-              "setup": "固定 SFT+FHT 分数，先比较停止规则，再固定 CUSUM 漂移并在负例上匹配误报，比较调优前后",
-              "result": "直接按 p_on=0.5 行动得 87 次命中、13 次误报；CUSUM 得 85 次命中、2 次误报。调优后及时警报从 55 升到 89，39 个共享命中的延迟减少 0.74 s，但早期警报从 16 升到 37",
-              "conclusion": "CUSUM 大幅降低误报；回合调优提高及时性但增加早期警报，存在取舍",
+              "name": "Stage II 回合调参（FHT 目标）",
+              "setup": "固定 CUSUM 漂移、在负样本上匹配误报，比较调参前后；321 个正样本、191 个负样本",
+              "result": "调参后及时提醒从 55 升到 89，39 个共享命中上延迟减少 0.74 s，但早提醒从 16 升到 37",
+              "conclusion": "回合调参提升及时性，代价是更多早提醒；这是论文明确报告的取舍",
               "status": "reported"
             },
             {
-              "name": "音频的作用",
-              "setup": "同一个冻结 Omni 监控器，在 3,760 个决策和 622 个正例回合上比较视频、音频、视频+音频；负例上匹配误报",
-              "result": "视频+音频在四个任务上准确率都最高（冲突检测 67.4% 对 53.4%）；及时首警占比从 44.9% 升到 64.8%，早期警报从 47 降到 17；但 PVQA 上平均 PAUC 只升 0.69 点，配对 95% 区间为 -0.13 到 +1.49，且多出 4,102 次响应器调用",
-              "conclusion": "音频对监控器决策有帮助，但在基准重放中整体收益不确定，且增加调用次数",
+              "name": "音频的作用（Omni 监控器）",
+              "setup": "同一冻结 Omni 监控器，输入分别为视频、音频、视频+音频；3,760 个决策、622 个正回合，负回合上匹配 3 个误报",
+              "result": "视频+音频在四个任务上准确率都最高（冲突检测 53.4→67.4）；及时首次提醒占比从 44.9% 升到 64.8%，早提醒从 47 降到 17；但 PVQA 上平均 PAUC 只升 0.69 点，配对 95% 区间 -0.13 到 +1.49，且多 4,102 次响应器调用",
+              "conclusion": "音频对监控器决策有帮助，但在端到端基准上的收益不确定，且增加调用",
               "status": "reported"
             },
             {
-              "name": "共享编码与打包读取（并发监控）",
-              "setup": "单张 H20、bfloat16；16 个 watch 加 L2 和 WriteGate 共 18 个分支；比较共享编码与不共享，比较填充批处理与 AV-Fork 打包",
-              "result": "共享编码把每次更新监控时间从 1,885.4 ms 降到 225.6 ms（8.36 倍）；16 个相似 watch 时填充批处理 226.2 ms、打包 216.9 ms；32 个分支时打包把中位读取时间从 675.2 ms 降到 303.7 ms；64 个不等长分支时打包少用 1,553 MiB 峰值内存；配对选项分布最大总变差距离 0.0165",
-              "conclusion": "共享编码是并发加速的主要来源；打包读取在分支多且不等长时收益明显，且数值上接近精确等价",
+              "name": "AV-Fork 打包 vs 填充批处理",
+              "setup": "同一 1,110 token 前缀，16 个相似 watch 与 32 个分支；64 个不等长分支测峰值内存",
+              "result": "16 个相似 watch 时 226.2 vs 216.9 ms；32 个分支时中位读时间 675.2 vs 303.7 ms；64 个不等长分支省 1,553 MiB 峰值内存；配对选项分布最大总变差 0.0165",
+              "conclusion": "打包在分支多且长度不齐时收益明显，相似短分支时几乎持平；数值上接近但不完全等价",
               "status": "reported"
             },
             {
-              "name": "端到端服务时间（PVQA 子集）",
-              "setup": "6,197 个更新、103 个请求、51 个视频；相同帧和 32 轮历史；比较 OneStreamer-4B 基线与 StreamFork",
-              "result": "每次更新平均时间从 1,046.8 ms 降到 296.6 ms（3.53 倍）；填充批处理平均 295.3 ms，与打包几乎持平；两者都减少约 80% 响应器调用，但仍有超过五分之一的更新超过 500 ms",
-              "conclusion": "服务时间显著下降，但尚未在所有更新上满足 500 ms 帧间隔",
+              "name": "分支隔离的精确性",
+              "setup": "命题 A.1 给出精确算术下的等价性证明；附录 C.2 提到舍入可能改变阈值附近决策",
+              "result": "材料给出证明与“舍入可能改变阈值附近决策”的说明，但未给出系统性的舍入误差统计",
+              "conclusion": "精确算术下等价有证明；实际数值误差的影响材料未充分量化",
+              "status": "missing_material"
+            },
+            {
+              "name": "监控器规模/类型消融（4B vs 30B）",
+              "setup": "表 2B 比较 Qwen3-VL-4B 与 Qwen3-Omni-30B-A3B 监控器，响应器固定",
+              "result": "30B AV 监控器在 PVQA PAUC 56.4、PA 73.0，高于 4B 的 53.8、64.0；OVO-B 等感知分数接近",
+              "conclusion": "更大/多模态监控器在主动响应上更强，但论文未做同规模受控消融",
               "status": "reported"
             },
             {
-              "name": "AV-Fork Attention 的精确等价性",
-              "setup": "Proposition A.1 给出精确算术下的等价性证明；附录 C.2 报告舍入影响",
-              "result": "精确算术下每个分支与单独跑一遍相同；舍入可能改变阈值附近的决策",
-              "conclusion": "隔离性在精确算术下成立，实际数值实现存在边界情况",
+              "name": "响应器替换消融",
+              "setup": "表 2C 固定 Omni AV 监控器，换 Qwen3-VL-4B、Qwen3-VL-8B、Qwen3-Omni-30B-A3B 响应器",
+              "result": "不同响应器下感知与主动分数差异明显（如 OVO-B 62.2/62.7/67.5）",
+              "conclusion": "答案质量受冻结响应器上界约束，这是论文自述局限",
               "status": "reported"
-            },
-            {
-              "name": "大规模多用户并发下的行为",
-              "setup": "论文自述主要在每条流服务少量并发请求的公开基准上评估",
-              "result": "材料未报告大规模多用户部署实验",
-              "conclusion": "该设定下的表现未知",
-              "status": "not_reported"
             }
           ]
         },
         {
           "type": "p",
-          "text": "分析：消融显示几个设计各自解决不同问题。Trigger 选峰主要改善前向响应的线索类问题；RD-SKL 主要改善选项顺序鲁棒性；CUSUM 主要降低误报；回合调优提高及时性但以更多早期警报为代价；共享编码是并发加速的主要来源，打包读取在分支多且不等长时才有明显收益。音频的作用是条件性的：对监控器决策有帮助，但在基准重放中整体收益不确定，且增加调用次数。"
+          "text": "分析：消融显示三个设计各自解决不同问题。帧选择解决“看哪些历史帧”，Trigger 选峰在 FAR 上有效但 Recent-16 在计数类问题上更好，说明没有单一最优。Stage I 的 RD-SKL 主要买顺序不变性，代价是 Score 略降；类别权重买 Trigger F1。Stage II 的回合调参买及时性，代价是早提醒增加——论文没有把它写成“无效”，而是明确报告了取舍。音频的消融最值得注意：在匹配误报的受控设置下音频明显帮助监控器，但在端到端 PVQA 重放中收益的置信区间跨过 0，且增加调用，所以“音频有用”是有条件的结论。AV-Fork 的打包收益在分支多、长度不齐时最大，相似短分支时与填充批处理几乎持平。"
         },
         {
           "type": "list",
           "title": "论文自述局限",
           "items": [
-            "主要在每条流服务少量并发请求的公开基准上评估，大规模多用户部署行为未研究。",
-            "监控器只在预定义选项里选择，开放式需求仍依赖响应器，回答质量受冻结响应器上界约束。",
-            "效率测量使用单一 GPU 配置，实际实时性能还取决于硬件、调度和工作负载。",
+            "主要在公开基准上评估，每个流服务少量并发请求；大规模多用户部署下的行为仍待研究。",
+            "监控器只在预定义选项里选择，开放式需求仍依赖响应器，答案质量受冻结响应器上界约束。",
+            "效率测量使用单 GPU 配置，实际实时性能还取决于硬件、调度和工作负载。",
             "扩展到更长流、更丰富模态和自适应调度是未来工作。"
           ],
           "ordered": false
@@ -397,10 +409,11 @@
           "type": "list",
           "title": "论文主张（限定在材料证据内）",
           "items": [
-            "在生成器驱动的主动流式设定中，大多数调用花在等待而非回答上；把等待决策交给无解码的轻量监控器、按需调用冻结响应器，可大幅减少调用。",
-            "AV-Fork Attention 让并发请求共享一次编码的缓存，同时在精确算术下保持每个请求单独运行时的分数。",
-            "视觉 4B 监控器在四个主动基准上都有提升，对 OneStreamer-4B 的调用减少 41.4% 到 99.4%，OmniMMI-PA 首警准确率从 50.5% 升到 64.0%。",
-            "PVQA 子集上每次更新服务时间降低 3.53 倍；16 个并发请求时共享编码让监控快 8.36 倍。"
+            "在生成器驱动的主动流式场景中，大多数调用花在等待而非回答上（OmniMMI-PA 上 29,955 次调用对 377 条回复）。",
+            "双系统拆分（免解码监控器 + 按需冻结响应器）在四个主动基准上提升分数，同时把对 OneStreamer-4B 的调用减少 41.4% 到 99.4%。",
+            "AV-Fork Attention 让并发请求共享一次编码并保持私有分支，精确算术下等价于单独跑一遍。",
+            "CUSUM 累积证据加回合级调参能改善首次提醒的及时性，代价是早提醒增加。",
+            "共享编码在 16 个并发请求下把监控时间从 1,885.4 ms 降到 225.6 ms（8.36×）；PVQA 子集上每次更新服务时间从 1,046.8 ms 降到 296.6 ms（3.53×）。"
           ],
           "ordered": false
         },
@@ -408,11 +421,11 @@
           "type": "list",
           "title": "结论成立的条件",
           "items": [
-            "监控器是 Qwen3-VL-4B（视觉）或 Qwen3-Omni-30B-A3B（视觉/音视频），响应器是冻结的 OneStreamer-4B；只训练监控器适配器。",
-            "服务时间在单张 NVIDIA H20、bfloat16 下测，只计监控、控制和串行生成，不含加载、排队和评判。",
-            "并发加速在单独构造的并发测试中测得；基准重放中大多数更新只服务一个请求。",
-            "精确等价性只在精确算术下成立；舍入可能改变阈值附近的决策。",
-            "音频收益在基准重放中不确定（PVQA 配对区间跨零），且会增加调用次数。"
+            "响应器固定为 OneStreamer-4B（或表 2C 中的其他冻结响应器），监控器为 Qwen3-VL-4B 或 Qwen3-Omni-30B-A3B。",
+            "效率数字在单张 NVIDIA H20、bfloat16 下测得；PVQA 服务时间不含排队延迟，且仍有超过五分之一的更新超过 500 ms。",
+            "并发加速来自单独构造的并发测试；基准重放中大多数更新只服务一个请求，共享编码只省了 1.54% 的编码。",
+            "分支隔离的等价性在精确算术下成立；舍入可能改变阈值附近的决策。",
+            "音频收益在匹配误报的受控设置下明显，但在端到端 PVQA 重放中置信区间跨过 0。"
           ],
           "ordered": false
         },
@@ -421,10 +434,10 @@
           "title": "仍不确定或未覆盖的部分",
           "items": [
             "大规模多用户部署下的行为未研究。",
-            "监控器只能选预定义选项，开放式需求仍依赖响应器。",
-            "回答质量受冻结响应器上界约束。",
-            "实际实时性能还取决于硬件、调度和工作负载；PVQA 子集上仍有超过五分之一的更新超过 500 ms。",
-            "与其他同方向工作的比较需与其他篇的证据对照后再比较。"
+            "开放式需求超出预定义选项时的表现未覆盖。",
+            "舍入误差对决策的系统性影响材料未充分量化。",
+            "更长流、更丰富模态和自适应调度未覆盖。",
+            "与其他同方向工作的比较需与其他篇的证据对照后再比较，本篇材料不足以给出统一排名。"
           ],
           "ordered": false
         },
@@ -432,7 +445,7 @@
           "type": "callout",
           "tone": "insight",
           "title": "带走一句话",
-          "text": "StreamFork 的贡献是把流式助手的等待成本拆成“无解码决策”和“共享编码私有分支”两件事分别压低；它的收益在单 GPU、少量并发、冻结响应器的条件下测得，大规模部署和开放式需求仍未覆盖。"
+          "text": "StreamFork 的贡献不是让响应器更强，而是把“等待”从生成器里拿出来、把“编码”从请求里拿出来：一次前向打分、一次编码共享、私有分支读缓存，再用 CUSUM 决定第一次提醒——这些收益在单 GPU、少量并发、冻结响应器的条件下成立。"
         }
       ]
     }
@@ -440,159 +453,104 @@
   "evidence": [
     {
       "id": "S1",
-      "locator": "摘要",
-      "quote": "With a visual 4B monitor, StreamFork improved all four proactive benchmarks with 41.4% to 99.4% fewer calls to OneStreamer-4B",
-      "supports": "主结果中的调用次数减少幅度。"
+      "locator": "§4 Introduction 第 2 段",
+      "quote": "On OmniMMI-PA (Wang et al., 2025d), OneStreamer-4B made 29,955 generator calls to deliver 377 replies to 200 requests.",
+      "supports": "等待成本主导的问题陈述：绝大多数生成器调用花在等待而非回复上。"
     },
     {
       "id": "S2",
-      "locator": "摘要",
-      "quote": "raised OmniMMI-PA first-alert accuracy from 50.5% to 64.0%",
-      "supports": "主结果中的首警准确率提升。"
+      "locator": "§9.2 Main Results 第 1 段",
+      "quote": "On OmniMMI-PA, early replies fell from 64 to 37 and first-alert accuracy rose from 50.5% to 64.0%",
+      "supports": "视觉 4B 监控器下首次提醒准确率提升、早回复减少的主结果。"
     },
     {
       "id": "S3",
-      "locator": "摘要",
-      "quote": "It cut service time per update by 3.53$\\times$ on ProactiveVideoQA, and shared encoding made monitoring 8.36$\\times$ faster with 16 concurrent requests.",
-      "supports": "主结果中的服务时间与并发监控加速。"
+      "locator": "§9.5.3 Sharing the observation and packing the reads 第 1 段",
+      "quote": "sharing the encoding across all 18 branches cut monitor time per update from 1,885.4 to 225.6 ms",
+      "supports": "共享编码在 16 个并发请求下的监控加速。"
     },
     {
       "id": "S4",
-      "locator": "§4 Introduction 第 2 段",
-      "quote": "On OmniMMI-PA (Wang et al., 2025d), OneStreamer-4B made 29,955 generator calls to deliver 377 replies to 200 requests.",
-      "supports": "背景中等待成本主导的量化证据。"
+      "locator": "§9.5.3 End-to-end service",
+      "quote": "Mean time per update fell from 1,046.8 to 296.6 ms",
+      "supports": "PVQA 子集上每次更新服务时间的下降。"
     },
     {
       "id": "S5",
-      "locator": "§4 Introduction 第 2 段",
-      "quote": "its service time exceeded the 500 ms frame interval on 90.19% of updates",
-      "supports": "背景中基线跟不上帧间隔的证据。"
+      "locator": "§9.3 Ablation 第 1 段",
+      "quote": "Selecting earlier frames by Trigger score raised forward responding accuracy from 52.06% to 56.89% (Table 3).",
+      "supports": "按 Trigger 分数选早期帧对前向响应有效。"
     },
     {
       "id": "S6",
-      "locator": "§6.3 AV-Fork Attention",
-      "quote": "In exact arithmetic, each branch matches a separate pass over the same post-eviction snapshot (Proposition A.1).",
-      "supports": "方法中私有分支在精确算术下等价于单独运行。"
+      "locator": "§9.3 Ablation 第 2 段",
+      "quote": "Across three seeds, full SFT cut flips from 11.25% to 5.90% versus cross-entropy, though the score fell from 66.11 to 65.06 (Table 4).",
+      "supports": "Stage I 训练目标在顺序不变性与分数之间的取舍。"
     },
     {
       "id": "S7",
-      "locator": "§9.3 Ablation 帧选择段",
-      "quote": "Selecting earlier frames by Trigger score raised forward responding accuracy from 52.06% to 56.89% (Table 3).",
-      "supports": "消融中 Trigger 选峰对前向响应的效果。"
+      "locator": "§9.3 Ablation 第 3 段",
+      "quote": "After full SFT, tuning raised timely alerts from 55 to 89 and cut delay by 0.74 s on the 39 shared hits. It also raised early alerts from 16 to 37.",
+      "supports": "Stage II 回合调参提升及时性但增加早提醒的取舍。"
     },
     {
       "id": "S8",
-      "locator": "§9.3 Ablation Stage I 段",
-      "quote": "Across three seeds, full SFT cut flips from 11.25% to 5.90% versus cross-entropy, though the score fell from 66.11 to 65.06 (Table 4).",
-      "supports": "消融中 Stage I 训练目标的取舍。"
+      "locator": "§9.4 When does audio help? 第 2 段",
+      "quote": "The mean rose by 0.69 points, but the paired 95% interval across source videos ranged from $-0.13$ to $+1.49$, leaving the overall benefit uncertain.",
+      "supports": "音频在端到端 PVQA 重放中的收益不确定。"
     },
     {
       "id": "S9",
-      "locator": "§9.3 Ablation Stage II 段",
-      "quote": "After full SFT, tuning raised timely alerts from 55 to 89 and cut delay by 0.74 s on the 39 shared hits. It also raised early alerts from 16 to 37.",
-      "supports": "消融中回合调优的及时性与早期警报取舍。"
+      "locator": "§9.5.1 表 6",
+      "quote": "OmniMMI-PA | 29,955 | 0 | 171 | 171 | 99.4%",
+      "supports": "视觉 4B 监控器把对 OneStreamer-4B 的调用从 29,955 降到 171。"
     },
     {
       "id": "S10",
-      "locator": "§9.4 When does audio help? 段",
-      "quote": "The mean rose by 0.69 points, but the paired 95% interval across source videos ranged from $-0.13$ to $+1.49$, leaving the overall benefit uncertain.",
-      "supports": "消融中音频在 PVQA 上整体收益不确定。"
+      "locator": "§6.3 AV-Fork Attention",
+      "quote": "In exact arithmetic, each branch matches a separate pass over the same post-eviction snapshot (Proposition A.1).",
+      "supports": "私有分支在精确算术下等价于单独跑一遍。"
     },
     {
       "id": "S11",
-      "locator": "§9.5.3 Sharing the observation and packing the reads 段",
-      "quote": "With 16 watches, L2 and WriteGate, sharing the encoding across all 18 branches cut monitor time per update from 1,885.4 to 225.6 ms ( $8.36\\times$ , Figure 7a).",
-      "supports": "消融中共享编码的并发加速。"
+      "locator": "§9.5.3 Sharing the observation and packing the reads 第 2 段",
+      "quote": "At 32 branches, packing cut median read time from 675.2 to 303.7 ms (Figure 7b).",
+      "supports": "AV-Fork 打包在分支多时相对填充批处理的读时间收益。"
     },
     {
       "id": "S12",
-      "locator": "§9.5.3 End-to-end service 段",
-      "quote": "Mean time per update fell from 1,046.8 to 296.6 ms ( $3.53\\times$ ).",
-      "supports": "主结果中的端到端服务时间。"
-    },
-    {
-      "id": "S13",
-      "locator": "§9.5.3 End-to-end service 段",
-      "quote": "yet more than one in five updates still took longer than the 500 ms between frames.",
-      "supports": "主结果条件中仍有超过五分之一更新超时。"
-    },
-    {
-      "id": "S14",
       "locator": "Limitations",
       "quote": "StreamFork is evaluated mainly on public benchmarks in which each stream serves few concurrent requests, and its behavior under large-scale, multi-user deployment remains to be studied.",
-      "supports": "论文自述局限中的并发规模限制。"
-    },
-    {
-      "id": "S15",
-      "locator": "Limitations",
-      "quote": "The monitor chooses among predefined options, so open-ended needs still rely on the responder, and answer quality is bounded by the frozen responder.",
-      "supports": "论文自述局限中的选项与响应器上界。"
-    },
-    {
-      "id": "S16",
-      "locator": "§6.1 One update, multiple decisions",
-      "quote": "A probe asks System 2 whether to speak. A probe followed by a reply counts as two calls.",
-      "supports": "方法中调用计数的定义。"
-    },
-    {
-      "id": "S17",
-      "locator": "§6.3 AV-Fork Attention",
-      "quote": "We discard branch keys and values after the read so that the next update contains no private prompts.",
-      "supports": "方法中分支读取后丢弃私有键值。"
-    },
-    {
-      "id": "S18",
-      "locator": "§6.5 From evidence to an alert",
-      "quote": "Once the cooldown $\\tau_{\\rm cool}$ expires, $\\widetilde{G}_{t}\\geq\\theta$ proposes a reply and resets $G_{t}$ to zero.",
-      "supports": "方法中 CUSUM 触发规则。"
+      "supports": "论文自述局限：大规模多用户部署未研究。"
     }
   ],
   "limits": [
-    "主要在每条流服务少量并发请求的公开基准上评估，大规模多用户部署行为未研究。",
-    "监控器只在预定义选项里选择，开放式需求仍依赖响应器，回答质量受冻结响应器上界约束。",
-    "效率测量使用单一 GPU 配置，实际实时性能还取决于硬件、调度和工作负载。",
+    "主要在公开基准上评估，每个流服务少量并发请求；大规模多用户部署下的行为仍待研究。",
+    "监控器只在预定义选项里选择，开放式需求仍依赖响应器，答案质量受冻结响应器上界约束。",
+    "效率测量使用单 GPU 配置，实际实时性能还取决于硬件、调度和工作负载。",
     "扩展到更长流、更丰富模态和自适应调度是未来工作。"
   ],
   "suggestedValidation": [
-    "在多用户、高并发部署下验证共享缓存与私有分支的隔离性和吞吐，包括请求动态加入和离开的场景。",
-    "在不同 GPU 型号和调度策略下复测服务时间，确认超过 500 ms 帧间隔的更新比例能否进一步降低。",
-    "用非冻结或更强的响应器验证回答质量上界是否限制整体收益。",
-    "在更多音频相关基准上重复音频收益实验，确认 PVQA 上不确定的收益是否稳定。",
-    "验证舍入对阈值附近决策的影响，以及 AV-Fork 打包读取在更多分支数和不等长提示下的数值稳定性。"
+    "在多用户、高并发部署下验证共享编码与私有分支的扩展性，以及调度和排队对端到端延迟的影响。",
+    "在开放式、非预定义选项的请求上验证监控器与响应器的分工是否仍成立。",
+    "系统量化舍入误差对阈值附近决策的影响，验证 AV-Fork 在真实数值精度下的等价性边界。",
+    "在更多硬件配置和更长流上复现服务时间与并发加速数字。",
+    "与其他同方向工作在同一基准和同一响应器条件下做受控对照后再比较。"
   ],
   "generation": {
     "readerKind": "llm",
     "model": "deepseek-v4.1-flash-1214",
     "promptVersion": "paper-reader-protocol-v1",
-    "attempts": 1,
+    "attempts": 3,
     "materialKind": "fulltext",
     "materialSource": "file:content/fulltext/arxiv-2612.41453.txt",
     "materialChars": 96190,
     "materialTruncated": true,
     "usage": {
-      "prompt_tokens": 19003,
-      "completion_tokens": 7737,
-      "total_tokens": 26740
+      "prompt_tokens": 73049,
+      "completion_tokens": 23254,
+      "total_tokens": 96303
     },
-    "generatedAt": "2026-12-28T05:18:37.188Z",
-    "cached": true,
-    "cachedAt": "2026-12-28T05:39:42.006Z",
-    "cacheKey": "f54d7e944c5e242c91a2f5f8a67cbdeb2ccbfeb6c726dd2b64c4685443c872c9",
-    "cacheSavedPath": "content/llm-cache/series-2026-12-28-vlm__arxiv-2612.41453__series.json",
-    "cacheAttempts": [
-      {
-        "kind": "cache",
-        "url": "content/llm-cache/series-2026-12-28-vlm__arxiv-2612.41453__series.json",
-        "status": "success",
-        "message": "复用已保存的 LLM 阅读稿（原始来源：模型 deepseek-v4.1-flash-1214 / paper-reader-protocol-v1，生成于 2026-12-28T05:18:37.188Z）"
-      }
-    ],
-    "materialOrigin": {
-      "source": "arxiv-html",
-      "url": "https://arxiv.org/html/2612.41453v1",
-      "fetchedAt": "2026-12-28T03:13:35.085Z",
-      "cached": true,
-      "path": "content/fulltext/arxiv-2612.41453.txt"
-    }
+    "generatedAt": "2026-12-28T07:34:51.283Z"
   }
 }
