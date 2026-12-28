@@ -116,6 +116,7 @@ function rewriteRawHtml(html, options) {
     }
     const target = options.resolveLink ? options.resolveLink(value) : null;
     if (!target) return full;
+    if (target.plain) return '';
     const extra = target.external ? ' target="_blank" rel="noopener noreferrer"' : '';
     return `href="${escapeHtml(target.href)}"${extra}`;
   });
@@ -181,7 +182,15 @@ function createInline(options, state) {
       if (ch === '[') {
         const parsed = parseLinkSyntax(src, i);
         if (parsed) {
-          const target = (options.resolveLink ? options.resolveLink(parsed.href) : null) || {
+          const resolvedTarget = options.resolveLink ? options.resolveLink(parsed.href) : null;
+          const label = renderInline(parsed.text);
+          if (resolvedTarget && resolvedTarget.plain) {
+            // 未收录/站外引用降级为纯文本：保留文字（或嵌套图片），不输出 <a>
+            out += push(label);
+            i = parsed.end;
+            continue;
+          }
+          const target = resolvedTarget || {
             href: parsed.href,
             external: /^[a-z][a-z0-9+.-]*:/i.test(parsed.href),
           };
@@ -189,7 +198,6 @@ function createInline(options, state) {
           const titleAttr = parsed.title ? ` title="${escapeHtml(parsed.title)}"` : '';
           const isExternal = Boolean(target.external) && !href.startsWith('#');
           const extra = isExternal ? ' class="md-link-ext" target="_blank" rel="noopener noreferrer"' : '';
-          const label = renderInline(parsed.text);
           out += push(`<a href="${escapeHtml(href)}"${titleAttr}${extra}>${label}</a>`);
           i = parsed.end;
           continue;

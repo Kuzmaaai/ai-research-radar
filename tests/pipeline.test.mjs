@@ -509,6 +509,21 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     const modelsSpecDetail = await fs.readFile(path.join(outDir, 'library', 'vla', 'models-spec', 'index.html'), 'utf8');
     assert.ok(modelsSpecDetail.includes('lib-dir-link') && modelsSpecDetail.includes('../../embodied-dynamics/'), 'models-spec 应归档到具身智能动态方向');
 
+    // 正文里的参考站外链全部移除：未收录页面降级为纯文本，封面图链接改写为本地资源
+    const cosmos3 = await fs.readFile(path.join(outDir, 'library', 'wam', 'cosmos3', 'index.html'), 'utf8');
+    assert.ok(!cosmos3.includes('zhuyun97.github.io'), 'cosmos3 不应再有指向参考站的外链');
+    assert.ok(cosmos3.includes('分档榜'), '未收录页面的引用文字应保留为纯文本');
+    const gettingStarted = await fs.readFile(path.join(outDir, 'library', 'vla', 'getting-started', 'index.html'), 'utf8');
+    assert.ok(!gettingStarted.includes('zhuyun97.github.io') && gettingStarted.includes('具身智能新闻'), 'getting-started 的未收录引用应降级为纯文本');
+    const guidePage = await fs.readFile(path.join(outDir, 'library', 'vla', 'guide', 'index.html'), 'utf8');
+    assert.ok(!guidePage.includes('zhuyun97.github.io') && guidePage.includes('../../assets/figures/guide-cover-gpt-image2.jpg'), 'guide 封面链接应指向本地资源且无参考站外链');
+    const roadmapRefPage = await fs.readFile(path.join(outDir, 'library', 'vla', 'roadmap', 'index.html'), 'utf8');
+    assert.ok(!roadmapRefPage.includes('zhuyun97.github.io') && !roadmapRefPage.includes('↗ 参考站') && roadmapRefPage.includes('lib-road-node--plain'), '路线图未收录节点应改为纯文本卡片');
+    const benchmarksPage = await fs.readFile(path.join(outDir, 'library', 'vla', 'benchmarks', 'index.html'), 'utf8');
+    assert.ok(benchmarksPage.includes('href="../../assets/figures/benchmarks-cover-gpt-image2.jpg"') && !benchmarksPage.includes('zhuyun97.github.io'), '封面图外链应改写为本地资源');
+    const codebasesPage = await fs.readFile(path.join(outDir, 'library', 'vla', 'codebases', 'index.html'), 'utf8');
+    assert.ok(!codebasesPage.includes('zhuyun97.github.io') && codebasesPage.includes('href="../../assets/figures/codebases-cover-gpt-image2.jpg"'), '原始 HTML 中的封面链接也应指向本地资源');
+
     // 研究方向归档页：按内容从资料库归档到 vlm / llm-foundations / agentic-ai / embodied-dynamics
     const vlmArchive = await fs.readFile(path.join(outDir, 'library', 'vlm', 'index.html'), 'utf8');
     for (const needle of ['<style>', '--accent: #125e9e', 'radar-library-read', '研究方向归档', 'data-filter-card', 'data-filter-scope', '../vla/robovlms/', 'single/?dir=vlm', 'radar/#dir-vlm']) {
@@ -533,6 +548,7 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     assert.ok(single.includes('data-directions="vla vlm"') && single.includes('data-filter-chip="vlm"'), '按内容归档的资料库卡片应参与归档方向筛选');
     assert.ok(single.includes('../library/vlm/') && single.includes('data-filter-chip="embodied-dynamics"'), '单篇精读索引应给出归档方向入口与筛选');
     assert.ok((single.match(/lib-embed-card/g) || []).length >= 100, '同方向资料库卡片应直接列出');
+    assert.ok(!single.includes('<a class="card paper-card lib-embed-card"') && single.includes('class="lib-embed-main"'), '内嵌资料库卡片不应嵌套 <a>，改用 article + 主链接');
 
     const radar = await fs.readFile(path.join(outDir, 'radar', 'index.html'), 'utf8');
     assert.ok(radar.includes('../library/vla/') && radar.includes('该方向学习资料库'), '雷达方向文件夹应指向同方向资料库');

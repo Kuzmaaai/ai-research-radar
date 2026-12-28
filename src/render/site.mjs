@@ -299,7 +299,7 @@ function seriesLibrarySection({ dirId, config, library }) {
       return `<a class="card series-lib-card" href="${escapeHtml(href)}">
 <div class="card-topline"><span class="badge badge-neutral">${escapeHtml(LIB_KIND_LABEL[doc.kind] || doc.kind)}</span>${groupBadge}</div>
 <h3>${escapeHtml(doc.title)}</h3>
-<p>${escapeHtml(clipText(doc.description || '', 92))}</p>
+<p>${escapeHtml(clipText(doc.description || '', 140))}</p>
 </a>`;
     })
     .join('\n');

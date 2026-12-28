@@ -11,7 +11,8 @@
  * 设计约束：
  *  · 站点零依赖：Markdown 由 markdown-lite.mjs 渲染，参考站的 Vue 组件（谱系图 / 基准榜 /
  *    数据集图鉴 / 学习路线图）用其数据层快照渲染为静态 HTML。
- *  · 归属明确：每页页头页脚都标注来源与快照日期，正文链接在主站内互链、未收录页面回链参考站。
+ *  · 归属明确：每页页头页脚都只以纯文本标注来源与快照日期；正文链接全部在主站内互链，
+ *    未收录页面与站外引用一律降级为纯文本，不产生指向参考站的外链。
  *  · 诚实呈现：⚠️ 自评 / ✅ 已核 / 待核 标记保留，并提供「可信度透镜」弱化或隐藏存疑内容；
  *    Mermaid 图因零依赖约束以源码块展示。
  */
@@ -153,6 +154,19 @@ function joinExternalUrl(base, query, anchor) {
 
 function createDocTools(library, doc, pageUrl) {
   const trackSet = new Set(library.trackIds);
+  // 指向参考站的地址：先尝试映射到本地已镜像的图片资源，否则降级为纯文本（不输出 <a>）
+  const refSiteFallback = (rawUrl) => {
+    const clean = String(rawUrl || '').split(/[?#]/)[0];
+    if (clean.startsWith(REF_SITE_BASE)) {
+      const rest = clean.slice(REF_SITE_BASE.length).replace(/^\/+/, '');
+      const mediaRel = rest.replace(/^public\//, '');
+      if (mediaRel && library.mediaFiles.has(mediaRel)) {
+        const assetRel = assetRelFromSourceKey(`public/${mediaRel}`) || `assets/${mediaRel}`;
+        return { href: relativeUrl(pageUrl, `library/${assetRel}`) };
+      }
+    }
+    return { href: '#', plain: true };
+  };
   const resolveLink = (rawHref) => {
     const target = resolveRefTarget(rawHref, {
       origDir: doc.origDir,
@@ -160,7 +174,11 @@ function createDocTools(library, doc, pageUrl) {
       docKeys: library.docKeys,
       trackIds: library.trackIds,
     });
-    if (!target) return { href: rawHref, external: /^https?:/i.test(rawHref) };
+    if (!target) {
+      const fallback = refSiteFallback(rawHref);
+      if (fallback.plain) return fallback;
+      return { href: rawHref, external: /^https?:/i.test(rawHref) };
+    }
     if (target.kind === 'anchor') return { href: target.anchor || '#' };
     if (target.kind === 'doc') {
       const suffix = `${target.query || ''}${target.anchor || ''}`;
@@ -168,7 +186,7 @@ function createDocTools(library, doc, pageUrl) {
     }
     if (target.kind === 'track') {
       if (!trackSet.has(target.track)) {
-        return { href: joinExternalUrl(`${REF_SITE_BASE}/${target.track}/`, target.query, target.anchor), external: true };
+        return refSiteFallback(`${REF_SITE_BASE}/${target.track}/`);
       }
       return { href: relativeUrl(pageUrl, `library/${target.track}/`) + (target.anchor || '') };
     }
@@ -178,6 +196,7 @@ function createDocTools(library, doc, pageUrl) {
       let rest = url.slice(REF_SITE_BASE.length);
       rest = rest.replace(/\.md(?=$|[#?])/i, '').replace(/\/index(?=$|[#?])/i, '/');
       url = `${REF_SITE_BASE}${rest}`;
+      return refSiteFallback(url);
     }
     return { href: joinExternalUrl(url, target.query, target.anchor), external: true };
   };
@@ -228,7 +247,7 @@ function lineageHtml(library, trackId, pageUrl) {
     rows.push(`<div class="lib-line-row"><span class="lib-line-route">${escapeHtml(route)}</span><div class="lib-line-track">${nodes}</div></div>`);
   }
   return `<div class="lib-chart" role="group" aria-label="${upper} 论文谱系总览">
-<p class="lib-chart-title">${upper} 论文谱系总览 · 按技术路线分行，线内按 arXiv 提交时间排列；点击节点进入细读（静态版，交互谱系见参考站原页）</p>
+<p class="lib-chart-title">${upper} 论文谱系总览 · 按技术路线分行，线内按 arXiv 提交时间排列；点击节点进入细读</p>
 ${rows.join('\n')}
 </div>`;
 }
@@ -260,7 +279,7 @@ function leaderboardHtml(library, pageUrl) {
     .join('');
   const tables = [...byBenchmark].map(([benchmark, entries]) => tableFor(benchmark, entries)).join('\n');
   return `<div class="lib-comp lib-comp-leaderboard">
-<p class="lib-chart-title">VLA 基准成绩榜 · 共 ${stat.total ?? board.entries.length} 条成绩、${stat.benchmarks ?? byBenchmark.size} 个基准、${stat.models ?? '—'} 个模型；严格按 split 展示，跨行不可直接比较（静态版，交互筛选见参考站原页）</p>
+<p class="lib-chart-title">VLA 基准成绩榜 · 共 ${stat.total ?? board.entries.length} 条成绩、${stat.benchmarks ?? byBenchmark.size} 个基准、${stat.models ?? '—'} 个模型；严格按 split 展示，跨行不可直接比较</p>
 ${tables}
 <h3 class="lib-comp-h3">基准目录（${(board.catalog || []).length} 个评测入口）</h3>
 <div class="table-wrap"><table class="md-table"><thead><tr><th>基准</th><th>类别</th><th>年份</th><th>覆盖规模</th><th>指标</th><th>成熟度</th></tr></thead><tbody>${catalogRows}</tbody></table></div>
@@ -290,7 +309,7 @@ function datasetsHtml(library) {
       return `<h3 class="lib-comp-h3">${escapeHtml(type)}（${byType.get(type).length} 条）</h3><div class="table-wrap"><table class="md-table"><thead><tr><th>名称</th><th>年份</th><th>机构</th><th>本体 / 形态</th><th>规模</th><th>模态</th><th>许可</th><th>被谁使用</th><th>可信度</th><th>来源</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     })
     .join('\n');
-  return `<div class="lib-comp lib-comp-datasets"><p class="lib-chart-title">具身数据集与仿真环境图鉴 · 共 ${dataset.entries.length} 条（真机 ${byType.get('真机')?.length || 0} / 人类视频 ${byType.get('人类视频')?.length || 0} / 仿真环境 ${byType.get('仿真环境')?.length || 0} / 合成工具 ${byType.get('合成工具')?.length || 0}）；静态表按类型分组，交互筛选见参考站原页</p>${sections}</div>`;
+  return `<div class="lib-comp lib-comp-datasets"><p class="lib-chart-title">具身数据集与仿真环境图鉴 · 共 ${dataset.entries.length} 条（真机 ${byType.get('真机')?.length || 0} / 人类视频 ${byType.get('人类视频')?.length || 0} / 仿真环境 ${byType.get('仿真环境')?.length || 0} / 合成工具 ${byType.get('合成工具')?.length || 0}）；静态表按类型分组</p>${sections}</div>`;
 }
 
 const ROADMAP_TRACK_KEY = { 通用: 'general', VLA: 'vla', WAM: 'wam', 数据: 'data', 训练评测: 'eval', 工程: 'eng' };
@@ -301,13 +320,13 @@ function roadmapHtml(library, pageUrl) {
   const stages = ['基础', '核心', '进阶', '前沿'];
   const resolveNode = (node) => {
     const link = String(node.link || '');
-    const external = () => ({ href: `${REF_SITE_BASE}${link || '/'}`, readKey: '', external: true });
+    const plain = () => ({ plain: true, readKey: '', external: false });
     let m;
     let key = null;
     if ((m = /^\/(vla|wam)\/papers\/([\w.-]+)/.exec(link))) key = `${m[1]}/${m[2]}`;
     else if ((m = /^\/(vla|wam)\/guide\/?$/.exec(link))) key = `${m[1]}/guide`;
     else if ((m = /^\/(vla|wam)\/?$/.exec(link))) key = `${m[1]}/index`;
-    if (!key || !library.docByKey.has(key)) return external();
+    if (!key || !library.docByKey.has(key)) return plain();
     const route = key.endsWith('/index') ? `library/${key.split('/')[0]}/` : `library/${key}/`;
     return { href: relativeUrl(pageUrl, route), readKey: `library/${key}/`, external: false };
   };
@@ -322,13 +341,16 @@ function roadmapHtml(library, pageUrl) {
           const target = resolveNode(node);
           const prereq = (node.prereq || []).map((id) => labelById.get(id) || id).join('、');
           const trackKey = ROADMAP_TRACK_KEY[node.track] || 'general';
-          const extra = target.external ? ' target="_blank" rel="noopener noreferrer"' : '';
           const readKey = target.readKey ? ` data-read-key="${escapeHtml(target.readKey)}"` : '';
-          return `<a class="lib-road-node lib-road-track--${trackKey}" href="${escapeHtml(target.href)}"${readKey}${extra}>
-<span class="lib-road-node-top"><span class="lib-road-stage">${escapeHtml(node.track)}</span>${target.external ? '<span class="lib-road-ext">↗ 参考站</span>' : ''}</span>
+          const inner = `<span class="lib-road-node-top"><span class="lib-road-stage">${escapeHtml(node.track)}</span></span>
 <strong>${escapeHtml(node.label)}</strong>
 <span class="lib-road-desc">${escapeHtml(node.description || '')}</span>
-${prereq ? `<span class="lib-road-prereq">← 前置：${escapeHtml(prereq)}</span>` : ''}
+${prereq ? `<span class="lib-road-prereq">← 前置：${escapeHtml(prereq)}</span>` : ''}`;
+          if (target.plain) {
+            return `<div class="lib-road-node lib-road-node--plain lib-road-track--${trackKey}">${inner}</div>`;
+          }
+          return `<a class="lib-road-node lib-road-track--${trackKey}" href="${escapeHtml(target.href)}"${readKey}>
+${inner}
 </a>`;
         })
         .join('');
@@ -339,7 +361,7 @@ ${prereq ? `<span class="lib-road-prereq">← 前置：${escapeHtml(prereq)}</sp
     })
     .filter(Boolean)
     .join('\n');
-  return `<div class="lib-comp lib-comp-roadmap"><p class="lib-chart-title">具身智能学习路线图 · 共 ${roadmap.nodes.length} 个节点，按 4 个阶段（基础 → 核心 → 进阶 → 前沿）分列、按 6 条轨道着色，箭头为学习推进方向，节点标注前置依赖并指向站内资料库页面（静态版，交互依赖图见参考站原页）</p>
+  return `<div class="lib-comp lib-comp-roadmap"><p class="lib-chart-title">具身智能学习路线图 · 共 ${roadmap.nodes.length} 个节点，按 4 个阶段（基础 → 核心 → 进阶 → 前沿）分列、按 6 条轨道着色，箭头为学习推进方向，节点标注前置依赖并指向站内资料库页面；未收录在本资料库内的节点不再外链，以纯文本卡片展示</p>
 <div class="lib-road-legend">${legend}</div>
 <div class="lib-road-board">${columns}</div>
 </div>`;
@@ -658,7 +680,7 @@ ${trackSections}
 <div class="card card-pad lib-about">
 <ul class="rule-list">
 <li><strong>与每日更新的关系</strong>：资料库是独立的长期阅读区（学习资料 + 速查对照），不参与每日 08:00 的雷达抓取与生成；雷达发现 / 同方向串讲 / 单篇精读仍由每日流程产出。</li>
-<li><strong>收录范围</strong>：参考站「VLA 调研」「WAM 调研」两条主线的总览、阅读指南与全部细读 / 专题页，共 ${stats.docs} 篇；参考站的每日论文雷达（/papers/latest）、新闻动态、生态地图、自动调研与小红书内容快照依赖其独立采集数据，未纳入本资料库，相关链接会回链参考站原页。</li>
+<li><strong>收录范围</strong>：参考站「VLA 调研」「WAM 调研」两条主线的总览、阅读指南与全部细读 / 专题页，共 ${stats.docs} 篇；参考站的每日论文雷达（/papers/latest）、新闻动态、生态地图、自动调研与小红书内容快照依赖其独立采集数据，未纳入本资料库，正文中指向这些页面的引用已降级为纯文本。</li>
 <li><strong>呈现差异</strong>：参考站的交互式组件（谱系图、基准榜筛选、数据集图鉴、学习路线图）在本站以静态表格 / 分组列表呈现；Mermaid 图渲染为静态图示并保留可展开源码。功能取舍是为了坚持本站零依赖、无外部脚本的静态构建。</li>
 <li><strong>可信度</strong>：正文保留参考站 ⚠️（提出方/厂商自评）、✅（经核查）、待核（一手来源未给出）三级标注，页头「可信度透镜」可弱化或仅显示已核内容——镜片只作用于展示，不改变原文。</li>
 </ul>
@@ -721,12 +743,12 @@ export function renderLibraryEmbedHtml(library, config) {
                 `<a class="badge badge-blue lib-dir-link" href="../${escapeHtml(libraryDirectionPath(id))}" title="按内容归档的研究方向">${LIBRARY_DIRECTION_ICONS[id] || '📄'} ${escapeHtml(directionNameOf(config, id))}</a>`,
             )
             .join('');
-          return `<a class="card paper-card lib-embed-card" href="${escapeHtml(href)}" data-filter-card data-directions="${escapeHtml(dirs.join(' '))}" data-search="${escapeHtml(searchText)}">
+          return `<article class="card paper-card lib-embed-card" data-filter-card data-directions="${escapeHtml(dirs.join(' '))}" data-search="${escapeHtml(searchText)}">
 <div class="card-topline"><span class="badge ${TRACK_BADGE[doc.track] || 'badge-neutral'}">${TRACK_TOKEN[doc.track]} · 资料库</span><span class="badge badge-neutral">${escapeHtml(KIND_LABEL[doc.kind] || doc.kind)}</span>${groupBadge}${archiveBadges}</div>
-<h3>${escapeHtml(doc.title)}</h3>
+<h3><a class="lib-embed-main" href="${escapeHtml(href)}">${escapeHtml(doc.title)}</a></h3>
 <p>${escapeHtml(truncate(doc.description || '', 110))}</p>
 <div class="meta-row"><span>${escapeHtml(metaParts.join(' · '))}</span></div>
-</a>`;
+</article>`;
         })
         .join('\n');
       return `<div class="lib-embed-block" data-embed-block><div class="lib-embed-head"><h3>${track.icon} ${escapeHtml(track.name)}</h3><small>${track.docCount} 篇 · 论文细读 ${track.paperGroups.reduce((sum, group) => sum + group.docs.length, 0)} · 专题速查 ${track.topicGroups.reduce((sum, group) => sum + group.docs.length, 0)}</small><a class="lib-embed-more" href="../library/${escapeHtml(track.id)}/">进入 ${escapeHtml(track.name)} 资料库 →</a></div>

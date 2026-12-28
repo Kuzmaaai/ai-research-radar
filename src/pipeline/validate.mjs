@@ -558,6 +558,7 @@ export async function validateSite(outDir, generated, options = {}) {
       for (const needle of ['学习资料库', 'href="./vla/"', 'href="./wam/"', 'data-filter-scope', '具身星图', 'id="lib-directions"', '按研究方向浏览']) {
         if (!libHome.includes(needle)) errors.push(`资料库首页缺少内容：${needle}`);
       }
+      if (libHome.includes('zhuyun97.github.io')) errors.push('资料库首页仍含指向参考站的外链');
     }
     if (home && !home.includes('href="./library/"')) errors.push('首页缺少学习资料库入口链接 href="./library/"');
     const llms = await read('llms.txt');
@@ -573,6 +574,7 @@ export async function validateSite(outDir, generated, options = {}) {
           if (!overview.includes(needle)) errors.push(`资料库 ${trackId} 总览页缺少内容：${needle}`);
         }
         if (overview.includes('<link rel="stylesheet"')) errors.push(`资料库 ${trackId} 总览页仍引用外链样式表（应内联样式，避免子资源加载失败时掉样式）`);
+        if (overview.includes('zhuyun97.github.io')) errors.push(`资料库 ${trackId} 总览页仍含指向参考站的外链`);
       }
     }
     const libraryDir = path.join(outDir, 'library');
@@ -596,6 +598,7 @@ export async function validateSite(outDir, generated, options = {}) {
               errors.push(`${archiveRelative} 缺少资料库文档链接`);
             }
             if (archiveHtml.includes('<link rel="stylesheet"')) errors.push(`${archiveRelative} 仍引用外链样式表（应内联样式）`);
+            if (archiveHtml.includes('zhuyun97.github.io')) errors.push(`${archiveRelative} 仍含指向参考站的外链`);
           }
         }
         for (const sub of await fs.readdir(trackDir, { withFileTypes: true })) {
@@ -613,6 +616,7 @@ export async function validateSite(outDir, generated, options = {}) {
           if (html.includes('打开参考站原文') || html.includes('打开参考站原页') || html.includes('>来源：<a ')) {
             errors.push(`${relative} 仍含跳转参考站的外链按钮`);
           }
+          if (html.includes('zhuyun97.github.io')) errors.push(`${relative} 仍含指向参考站的外链（正文引用应降级为纯文本）`);
           if (html.includes('<link rel="stylesheet"')) errors.push(`${relative} 仍引用外链样式表（应内联样式）`);
           if (html.includes('<div class="md-mermaid-wrap"')) errors.push(`${relative} 含未渲染为图示的 Mermaid 源码块`);
           if (relative === 'library/vla/models-spec/index.html') {
@@ -625,10 +629,11 @@ export async function validateSite(outDir, generated, options = {}) {
           }
           if (relative === 'library/vla/pi07/index.html' && !html.includes('mmd-seq-fig')) errors.push(`${relative} 缺少时序图步骤视图 mmd-seq-fig`);
           if (relative === 'library/vla/roadmap/index.html') {
-            for (const needle of ['lib-road-board', 'lib-road-col', 'lib-road-legend', '前置：']) {
+            for (const needle of ['lib-road-board', 'lib-road-col', 'lib-road-legend', '前置：', 'lib-road-node--plain']) {
               if (!html.includes(needle)) errors.push(`${relative} 路线图缺少内容：${needle}`);
             }
             if (html.includes('data-read-key="library//"')) errors.push(`${relative} 路线图存在未解析的节点链接 data-read-key="library//"`);
+            if (html.includes('↗ 参考站')) errors.push(`${relative} 路线图仍含指向参考站的节点标记`);
           }
         }
       }

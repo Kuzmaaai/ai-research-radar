@@ -115,8 +115,7 @@ body.focus-mode .lib-layout { grid-template-columns: minmax(0, 1fr); max-width: 
 .md-body .lib-chart-title { font-size: 12.5px; color: var(--muted); margin: 0 0 12px; line-height: 1.7; }
 .md-body .lib-table-note { font-size: 11px; color: var(--faint); margin-top: 3px; }
 
-/* 参考站组件静态版：谱系图 / 学习路线图 */
-.lib-chart { border: 1px solid var(--line); background: var(--paper); border-radius: 14px; padding: 16px 18px; margin: 18px 0; }
+/* 参考站组件静态版：谱系图 / 学习路线图 */.lib-chart { border: 1px solid var(--line); background: var(--paper); border-radius: 14px; padding: 16px 18px; margin: 18px 0; }
 .lib-line-row { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 10px; align-items: start; padding: 8px 0; border-top: 1px dashed var(--line); }
 .lib-line-row:first-of-type { border-top: 0; }
 .lib-line-route { font-size: 12px; font-weight: 700; color: var(--accent-strong); background: var(--accent-soft); border-radius: 8px; padding: 4px 8px; text-align: center; line-height: 1.4; }
@@ -223,12 +222,16 @@ body.focus-mode .lib-layout { grid-template-columns: minmax(0, 1fr); max-width: 
 .lib-embed-card[hidden] h3 { color: var(--ink); }
 .lib-dir-link { text-decoration: none; }
 .lib-dir-link:hover { filter: brightness(0.96); }
+.lib-embed-card { position: relative; }
+.lib-embed-main { color: inherit; text-decoration: none; }
+.lib-embed-main::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.lib-embed-card .lib-dir-link { position: relative; z-index: 1; }
 .dir-folder-lib { margin-top: 13px; padding-top: 11px; border-top: 1px dashed var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 7px 8px; }
-.dir-folder-lib-label { font-size: 11.5px; font-weight: 700; letter-spacing: .04em; color: var(--faint); text-transform: uppercase; }
+.dir-folder-lib-label { flex: 1 0 100%; font-size: 11.5px; font-weight: 700; letter-spacing: .04em; color: var(--faint); text-transform: uppercase; }
 .dir-folder-lib a { font-size: 12px; }
-.folder-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; flex: none; align-self: center; }
+.folder-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px; flex: 1 0 100%; margin: 0 0 0 43px; }
 .folder-head .folder-actions .btn { margin-left: 0; }
-@media (max-width: 600px) { .folder-actions { margin-left: 0; justify-content: flex-start; width: 100%; } }
+@media (max-width: 600px) { .folder-actions { margin-left: 0; } }
 
 /* ---------- Mermaid 图示（资料库文档，运行期由 mermaid-runtime.js 布局为分层图 + SVG 连线） ---------- */
 .md-body .mmd { margin: 18px 0; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); overflow: hidden; box-shadow: var(--shadow-sm); }
@@ -315,6 +318,8 @@ body.focus-mode .lib-layout { grid-template-columns: minmax(0, 1fr); max-width: 
 .lib-road-node:hover { border-color: var(--accent); border-left-color: var(--track-color); transform: translateY(-1px); box-shadow: var(--shadow-sm); }
 .lib-road-node-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .lib-road-ext { font-size: 10px; color: var(--faint); }
+.lib-road-node--plain { cursor: default; }
+.lib-road-node--plain:hover { border-color: var(--line); border-left-color: var(--track-color); transform: none; box-shadow: none; }
 .lib-road-stage { font-family: var(--mono); font-size: 9.5px; font-weight: 700; letter-spacing: .06em; color: var(--track-color); }
 .lib-road-track--vla { --track-color: #2563eb; border-left-color: #2563eb; }
 .lib-road-track--wam { --track-color: #7c3aed; border-left-color: #7c3aed; }
