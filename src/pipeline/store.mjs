@@ -204,6 +204,7 @@ export function buildIssueView(data, issue) {
     series: series.map((entry) => ({
       id: entry.id,
       title: entry.title,
+      directionId: entry.directionId || null,
       sharedProblem: entry.sharedProblem,
       paperIds: entry.paperIds,
       comparisonRows: entry.comparisonRows,

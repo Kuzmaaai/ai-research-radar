@@ -555,7 +555,7 @@ export async function validateSite(outDir, generated, options = {}) {
   if (options.library) {
     const libHome = await read('library/index.html');
     if (libHome) {
-      for (const needle of ['学习资料库', 'href="./vla/"', 'href="./wam/"', 'data-filter-scope', '具身星图']) {
+      for (const needle of ['学习资料库', 'href="./vla/"', 'href="./wam/"', 'data-filter-scope', '具身星图', 'id="lib-directions"', '按研究方向浏览']) {
         if (!libHome.includes(needle)) errors.push(`资料库首页缺少内容：${needle}`);
       }
     }
@@ -579,9 +579,25 @@ export async function validateSite(outDir, generated, options = {}) {
     if (await pathExists(libraryDir)) {
       const entries = await fs.readdir(libraryDir, { withFileTypes: true });
       let detailPages = 0;
+      let archivePages = 0;
       for (const entry of entries) {
         if (!entry.isDirectory() || entry.name === 'assets') continue;
         const trackDir = path.join(libraryDir, entry.name);
+        // 非主线 track 的 library/<direction>/index.html 是按内容归档的研究方向页（vlm / llm-foundations / agentic-ai / embodied-dynamics ...）
+        if (!['vla', 'wam'].includes(entry.name)) {
+          const archiveRelative = `library/${entry.name}/index.html`;
+          const archiveHtml = await fs.readFile(path.join(outDir, archiveRelative), 'utf8').catch(() => null);
+          if (archiveHtml !== null) {
+            archivePages += 1;
+            for (const needle of ['<style>', '--accent: #125e9e', 'radar-library-read', '研究方向归档', 'data-filter-scope', 'data-filter-card']) {
+              if (!archiveHtml.includes(needle)) errors.push(`${archiveRelative} 缺少内容：${needle}`);
+            }
+            if (!archiveHtml.includes('href="../vla/') && !archiveHtml.includes('href="../wam/')) {
+              errors.push(`${archiveRelative} 缺少资料库文档链接`);
+            }
+            if (archiveHtml.includes('<link rel="stylesheet"')) errors.push(`${archiveRelative} 仍引用外链样式表（应内联样式）`);
+          }
+        }
         for (const sub of await fs.readdir(trackDir, { withFileTypes: true })) {
           if (!sub.isDirectory()) continue;
           const relative = `library/${entry.name}/${sub.name}/index.html`;
@@ -617,6 +633,7 @@ export async function validateSite(outDir, generated, options = {}) {
         }
       }
       if (detailPages === 0) errors.push('资料库没有任何细读 / 专题详情页');
+      if (archivePages === 0) errors.push('资料库缺少按研究方向归档页（library/<方向>/index.html）');
     }
     const siteJs = await read('assets/site.js');
     if (siteJs && (!siteJs.includes('function layoutLayers') || !siteJs.includes('data-mmd-static') || !siteJs.includes('setupScaling'))) {

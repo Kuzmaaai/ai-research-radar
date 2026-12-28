@@ -27,6 +27,13 @@ import {
 } from '../lib/library-refs.mjs';
 import { renderMarkdown } from './markdown-lite.mjs';
 import { renderSiteDocument } from './reading.mjs';
+import {
+  LIBRARY_DIRECTION_ICONS,
+  libraryDirectionPath,
+  libraryDirectionCatalog,
+  libraryDocDirections,
+  libraryDocsForDirection,
+} from './library-dirs.mjs';
 
 const KIND_LABEL = {
   overview: '主线总览',
@@ -348,7 +355,7 @@ function renderToc(toc, { title = '本页目录' } = {}) {
   return `<nav class="toc lib-toc" aria-label="${escapeHtml(title)}"><p class="toc-title">${escapeHtml(title)}</p>${links}</nav>`;
 }
 
-function renderLibrarySidebar(library, { pageUrl, currentKey }) {
+function renderLibrarySidebar(library, { pageUrl, currentKey, config = null }) {
   const rel = (url) => relativeUrl(pageUrl, url);
   const parts = [];
   parts.push(`<div class="directory-heading"><h2>资料库导航</h2><span>LIBRARY</span></div>`);
@@ -362,6 +369,18 @@ function renderLibrarySidebar(library, { pageUrl, currentKey }) {
     parts.push(
       `<a class="dir-item${active ? ' is-active' : ''}" href="${escapeHtml(rel(`library/${track.id}/`))}" data-read-key="library/${track.id}/"><span class="dir-icon" aria-hidden="true">${track.icon}</span><span class="dir-body"><span class="dir-title">${escapeHtml(track.name)}<small>${escapeHtml(track.en)}</small></span><span class="dir-desc">总览报告 · ${track.docCount} 篇</span></span><span class="dir-count">${track.docCount}</span></a>`,
     );
+  }
+  if (config) {
+    const archiveDirs = libraryDirectionCatalog(library, config).filter((entry) => !entry.isTrack);
+    if (archiveDirs.length) {
+      parts.push(`<p class="directory-divider">研究方向归档 · Directions</p>`);
+      for (const entry of archiveDirs) {
+        const active = currentKey === `dir:${entry.id}`;
+        parts.push(
+          `<a class="dir-item${active ? ' is-active' : ''}" href="${escapeHtml(rel(libraryDirectionPath(entry.id)))}"><span class="dir-icon" aria-hidden="true">${entry.icon}</span><span class="dir-body"><span class="dir-title">${escapeHtml(entry.name)}<small>${escapeHtml(entry.id)}</small></span><span class="dir-desc">按内容归档 · ${entry.docs.length} 篇</span></span><span class="dir-count">${entry.docs.length}</span></a>`,
+        );
+      }
+    }
   }
   for (const track of library.tracks) {
     parts.push(`<p class="directory-divider">${escapeHtml(TRACK_TOKEN[track.id])} 调研 · ${escapeHtml(track.name)}</p>`);
@@ -436,8 +455,16 @@ function renderLibraryDocPage({ library, doc, config }) {
     isOverview ? '<span>总览</span>' : `<span>${escapeHtml(truncate(doc.title, 42))}</span>`,
   ].join('<span class="lib-crumb-sep">/</span>');
 
+  const archiveDirs = libraryDocDirections(doc, config).filter((id) => id !== doc.track);
+  const archiveBadges = archiveDirs
+    .map((id) => {
+      const direction = config.directionById?.get(id);
+      return `<a class="badge badge-blue lib-dir-link" href="${escapeHtml(rel(libraryDirectionPath(id)))}" title="按内容归档的研究方向">${LIBRARY_DIRECTION_ICONS[id] || '📄'} ${escapeHtml(direction?.name || id)} · 归档方向</a>`;
+    })
+    .join('');
   const metaBadges = [
     `<span class="badge ${TRACK_BADGE[doc.track] || 'badge-neutral'}">${TRACK_TOKEN[doc.track]}</span>`,
+    archiveBadges,
     `<span class="badge badge-neutral">${escapeHtml(KIND_LABEL[doc.kind] || doc.kind)}</span>`,
     doc.group ? `<span class="badge badge-neutral">${escapeHtml(doc.group)}</span>` : '',
     doc.date ? `<span class="badge badge-neutral">${escapeHtml(doc.date)}</span>` : '',
@@ -484,7 +511,7 @@ ${metaBadges}
 </header>`;
 
   const body = `<div class="home-layout lib-layout" data-cred-scope data-cred-lens="all">
-${renderLibrarySidebar(library, { pageUrl, currentKey: doc.key })}
+${renderLibrarySidebar(library, { pageUrl, currentKey: doc.key, config })}
 <main class="home-main lib-main">
 ${hero}
 <nav class="lib-crumbs" aria-label="面包屑">${crumbs}</nav>
@@ -580,6 +607,20 @@ ${groupBlock((group) => `专题与速查 · ${group.name}`, track.topicGroups)}
     )
     .join('\n');
 
+  const directionCatalog = libraryDirectionCatalog(library, config);
+  const directionSection = directionCatalog.length
+    ? `<section class="content-section" id="lib-directions">
+<div class="section-heading"><h2>按研究方向浏览</h2><p>按内容归档到站点已有研究方向 · 共 ${directionCatalog.length} 个方向</p></div>
+<p class="note-line">资料库文档按主题归档到站点已有的研究方向（主主线 VLA / WAM + 按内容补充的 VLM / LLM 基础 / Agentic AI / 具身智能动态）。每篇文档页头标出归档方向，各方向页同时汇总该方向的单篇精读、各期雷达与同方向串讲入口。</p>
+<div class="lib-shortcuts">${directionCatalog
+      .map(
+        (entry) =>
+          `<a class="card lib-shortcut" href="./${escapeHtml(entry.id)}/"><span class="lib-shortcut-icon" aria-hidden="true">${entry.icon}</span><span class="lib-shortcut-title">${escapeHtml(entry.name)}</span><span class="lib-shortcut-desc">${entry.isTrack ? '主线总览' : '方向归档'} · ${entry.docs.length} 篇${entry.description ? ` · ${escapeHtml(truncate(entry.description, 34))}` : ''}</span></a>`,
+      )
+      .join('\n')}</div>
+</section>`
+    : '';
+
   const body = `<div class="article-shell lib-home" id="top" data-filter-scope>
 <section class="hero lib-hero">
 <p class="kicker">LEARNING LIBRARY · 学习资料库</p>
@@ -610,6 +651,7 @@ ${groupBlock((group) => `专题与速查 · ${group.name}`, track.topicGroups)}
 <div class="section-heading"><h2>速查与入门</h2><p>不知道从哪读起？先从这几页进入</p></div>
 <div class="lib-shortcuts">${shortcutHtml}</div>
 </section>
+${directionSection}
 ${trackSections}
 <section class="content-section" id="lib-about">
 <div class="section-heading"><h2>关于资料库</h2><p>与每日雷达的关系、内容范围与局限</p></div>
@@ -641,9 +683,14 @@ export function libraryDirectionTracks(library, config) {
   return library.tracks.filter((track) => ids.has(track.id));
 }
 
-/** 单篇精读索引页内嵌的资料库卡片：直接归入对应研究方向，参与同一方向筛选与搜索 */
+function directionNameOf(config, id) {
+  return config?.directionById?.get?.(id)?.name || config?.directions?.find((direction) => direction.id === id)?.name || id;
+}
+
+/** 单篇精读索引页内嵌的资料库卡片：直接归入对应研究方向（含按内容归档的方向），参与同一方向筛选与搜索 */
 export function renderLibraryEmbedHtml(library, config) {
-  const tracks = libraryDirectionTracks(library, config);
+  const catalog = libraryDirectionCatalog(library, config);
+  const tracks = library.tracks.filter((track) => catalog.some((entry) => entry.id === track.id));
   if (!tracks.length) return '';
   const blocks = tracks
     .map((track) => {
@@ -651,6 +698,8 @@ export function renderLibraryEmbedHtml(library, config) {
         .filter((doc) => doc.kind !== 'overview')
         .map((doc) => {
           const href = `../library/${doc.track}/${doc.slug}/`;
+          const dirs = libraryDocDirections(doc, config);
+          const archiveDirs = dirs.filter((id) => id !== doc.track);
           const searchText = [
             doc.title,
             doc.display,
@@ -658,6 +707,7 @@ export function renderLibraryEmbedHtml(library, config) {
             doc.group,
             TRACK_TOKEN[doc.track],
             KIND_LABEL[doc.kind],
+            ...dirs.map((id) => directionNameOf(config, id)),
             '资料库 学习资料库 具身星图',
           ]
             .filter(Boolean)
@@ -665,8 +715,14 @@ export function renderLibraryEmbedHtml(library, config) {
             .toLowerCase();
           const metaParts = [doc.date || '', doc.arxivId ? `arXiv:${doc.arxivId}` : '', `约 ${doc.readMinutes} 分钟`].filter(Boolean);
           const groupBadge = doc.group ? `<span class="badge badge-neutral">${escapeHtml(doc.group)}</span>` : '';
-          return `<a class="card paper-card lib-embed-card" href="${escapeHtml(href)}" data-filter-card data-directions="${escapeHtml(doc.track)}" data-search="${escapeHtml(searchText)}">
-<div class="card-topline"><span class="badge ${TRACK_BADGE[doc.track] || 'badge-neutral'}">${TRACK_TOKEN[doc.track]} · 资料库</span><span class="badge badge-neutral">${escapeHtml(KIND_LABEL[doc.kind] || doc.kind)}</span>${groupBadge}</div>
+          const archiveBadges = archiveDirs
+            .map(
+              (id) =>
+                `<a class="badge badge-blue lib-dir-link" href="../${escapeHtml(libraryDirectionPath(id))}" title="按内容归档的研究方向">${LIBRARY_DIRECTION_ICONS[id] || '📄'} ${escapeHtml(directionNameOf(config, id))}</a>`,
+            )
+            .join('');
+          return `<a class="card paper-card lib-embed-card" href="${escapeHtml(href)}" data-filter-card data-directions="${escapeHtml(dirs.join(' '))}" data-search="${escapeHtml(searchText)}">
+<div class="card-topline"><span class="badge ${TRACK_BADGE[doc.track] || 'badge-neutral'}">${TRACK_TOKEN[doc.track]} · 资料库</span><span class="badge badge-neutral">${escapeHtml(KIND_LABEL[doc.kind] || doc.kind)}</span>${groupBadge}${archiveBadges}</div>
 <h3>${escapeHtml(doc.title)}</h3>
 <p>${escapeHtml(truncate(doc.description || '', 110))}</p>
 <div class="meta-row"><span>${escapeHtml(metaParts.join(' · '))}</span></div>
@@ -677,17 +733,31 @@ export function renderLibraryEmbedHtml(library, config) {
 <div class="paper-grid">${cards}</div></div>`;
     })
     .join('\n');
-  const directions = tracks.map((track) => (config.directionById?.get(track.id)?.name || track.name)).join(' / ');
+  const directionNames = catalog.map((entry) => entry.name).join(' / ');
+  const archiveLinks = catalog
+    .filter((entry) => !entry.isTrack)
+    .map((entry) => `<a class="pill-link" href="../${escapeHtml(libraryDirectionPath(entry.id))}">${entry.icon} ${escapeHtml(entry.name)}（${entry.docs.length} 篇）</a>`)
+    .join('');
   return `<section class="content-section lib-embed" id="lib-embed" data-embed-section>
-<div class="section-heading"><h2>同方向延伸阅读 · 学习资料库</h2><p>${escapeHtml(directions)} 方向的系统化调研（来自「具身星图」），已直接归入对应研究方向，参与上方方向筛选与搜索</p></div>
+<div class="section-heading"><h2>同方向延伸阅读 · 学习资料库</h2><p>${escapeHtml(directionNames)} 方向的系统化调研（来自「具身星图」），按内容归档到对应研究方向，参与上方方向筛选与搜索</p></div>
+${archiveLinks ? `<div class="subnav"><span class="dir-folder-lib-label">按研究方向查看资料库：</span>${archiveLinks}</div>` : ''}
 ${blocks}
 </section>`;
 }
 
-/** 雷达归档方向文件夹里的“同方向延伸阅读”链接块 */
-export function renderLibraryFolderHtml(library, directionId) {
-  const track = library ? library.trackById.get(directionId) : null;
-  if (!track) return '';
+/** 雷达归档方向文件夹里的“同方向延伸阅读”链接块（支持主线 track 与按内容归档的方向） */
+export function renderLibraryFolderHtml(library, directionId, config = null) {
+  if (!library) return '';
+  const track = library.trackById.get(directionId) || null;
+  let docs;
+  if (config) {
+    docs = libraryDocsForDirection(library, config, directionId);
+  } else if (track) {
+    docs = track.docs.filter((doc) => doc.kind === 'paper' || doc.kind === 'topic');
+  } else {
+    docs = [];
+  }
+  if (!docs.length) return '';
   const quickSlugs = [
     ['getting-started', '入门'],
     ['roadmap', '学习路线图'],
@@ -695,14 +765,102 @@ export function renderLibraryFolderHtml(library, directionId) {
     ['leaderboard', '基准成绩榜'],
     ['datasets-catalog', '数据集图鉴'],
   ];
+  const bySlug = new Map(docs.map((doc) => [doc.slug, doc]));
   const quickLinks = quickSlugs
     .map(([slug, label]) => {
-      const doc = track.docs.find((entry) => entry.slug === slug);
-      return doc ? `<a class="pill-link" href="../library/${escapeHtml(track.id)}/${escapeHtml(slug)}/">${escapeHtml(label)}</a>` : '';
+      const doc = bySlug.get(slug) || track?.docs.find((entry) => entry.slug === slug);
+      return doc ? `<a class="pill-link" href="../library/${escapeHtml(doc.track)}/${escapeHtml(doc.slug)}/">${escapeHtml(label)}</a>` : '';
     })
-    .filter(Boolean)
-    .join('');
-  return `<div class="dir-folder-lib"><span class="dir-folder-lib-label">同方向延伸阅读 · 学习资料库</span><a class="pill-link" href="../library/${escapeHtml(track.id)}/">${track.icon} ${escapeHtml(track.name)}总览（${track.docCount} 篇）→</a>${quickLinks}</div>`;
+    .filter(Boolean);
+  if (quickLinks.length < 3) {
+    for (const doc of docs) {
+      if (quickLinks.length >= 3) break;
+      const href = `../library/${escapeHtml(doc.track)}/${escapeHtml(doc.slug)}/`;
+      if (quickLinks.some((link) => link.includes(`href="${href}"`))) continue;
+      quickLinks.push(`<a class="pill-link" href="${href}">${escapeHtml(truncate(doc.display || doc.title, 18))}</a>`);
+    }
+  }
+  const name = track ? track.name : directionNameOf(config, directionId);
+  const icon = track ? track.icon : LIBRARY_DIRECTION_ICONS[directionId] || '📄';
+  const linkLabel = track
+    ? `${icon} ${escapeHtml(track.name)}总览（${track.docCount} 篇）→`
+    : `${icon} ${escapeHtml(name)} · 资料库归档（${docs.length} 篇）→`;
+  return `<div class="dir-folder-lib"><span class="dir-folder-lib-label">同方向延伸阅读 · 学习资料库</span><a class="pill-link" href="../${escapeHtml(libraryDirectionPath(directionId))}">${linkLabel}</a>${quickLinks.join('')}</div>`;
+}
+
+/** 研究方向资料库归档页：把按内容归档到某个站点方向的资料库文档汇总成一页（library/<directionId>/） */
+function renderLibraryDirectionPage({ library, config, entry }) {
+  const root = '../../';
+  const pageUrl = `library/${entry.id}/`;
+  const rel = (url) => relativeUrl(pageUrl, url);
+  const direction = config.directionById?.get?.(entry.id) || null;
+  const docs = entry.docs;
+  const papers = docs.filter((doc) => doc.kind === 'paper');
+  const topics = docs.filter((doc) => doc.kind === 'topic');
+  const track = library.trackById.get(entry.id) || null;
+  const cardOfDoc = (doc) => {
+    const dirs = libraryDocDirections(doc, config);
+    const searchText = [
+      doc.title,
+      doc.display,
+      doc.description,
+      doc.group,
+      TRACK_TOKEN[doc.track],
+      KIND_LABEL[doc.kind],
+      ...dirs.map((id) => directionNameOf(config, id)),
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    const metaParts = [doc.date || '', doc.arxivId ? `arXiv:${doc.arxivId}` : '', `约 ${doc.readMinutes} 分钟`].filter(Boolean);
+    return `<a class="card lib-card lib-embed-card" href="${escapeHtml(rel(`library/${doc.track}/${doc.slug}/`))}" data-filter-card data-directions="${escapeHtml(dirs.join(' '))}" data-search="${escapeHtml(searchText)}" data-read-key="library/${escapeHtml(doc.key)}/">
+<div class="card-topline"><span class="badge ${TRACK_BADGE[doc.track] || 'badge-neutral'}">${TRACK_TOKEN[doc.track]}</span><span class="badge badge-neutral">${escapeHtml(KIND_LABEL[doc.kind] || doc.kind)}</span>${doc.group ? `<span class="badge badge-neutral">${escapeHtml(doc.group)}</span>` : ''}</div>
+<h3>${escapeHtml(doc.title)}</h3>
+<p>${escapeHtml(truncate(doc.description || '', 130))}</p>
+<div class="meta-row"><span>${escapeHtml(metaParts.join(' · '))}</span></div>
+</a>`;
+  };
+  const groupHtml = (label, list) =>
+    list.length
+      ? `<h3 class="lib-group-title">${escapeHtml(label)}<span>${list.length}</span></h3>\n<div class="lib-cards">${list.map(cardOfDoc).join('\n')}</div>`
+      : '';
+  const crumbs = [
+    `<a href="${escapeHtml(rel('index.html'))}">首页</a>`,
+    `<a href="${escapeHtml(rel('library/'))}">学习资料库</a>`,
+    `<span>${escapeHtml(entry.name)}</span>`,
+  ].join('<span class="lib-crumb-sep">/</span>');
+  const hero = `<section class="hero lib-hero lib-hero-track">
+<p class="kicker">DIRECTION ARCHIVE · 研究方向归档</p>
+<h1 class="page-title">${entry.icon} ${escapeHtml(entry.name)}</h1>
+<p class="page-lead">${escapeHtml(direction?.description || entry.description || '')} —— 按内容从学习资料库（VLA / WAM 两条主线）归档到「${escapeHtml(entry.name)}」方向的论文细读与专题速查。</p>
+<ul class="hero-stats"><li><strong>${docs.length}</strong>收录篇目</li><li><strong>${papers.length}</strong>论文细读</li><li><strong>${topics.length}</strong>专题速查</li></ul>
+<div class="btn-row"><a class="btn" href="${escapeHtml(rel('library/'))}">返回资料库首页</a>${track ? `<a class="btn" href="${escapeHtml(rel(`library/${track.id}/`))}">进入 ${escapeHtml(track.name)} 总览 →</a>` : ''}<a class="btn" href="${escapeHtml(rel('single/'))}?dir=${encodeURIComponent(entry.id)}">该方向单篇精读 →</a><a class="btn" href="${escapeHtml(rel('radar/'))}#dir-${escapeHtml(entry.id)}">该方向各期雷达 →</a><a class="btn" href="${escapeHtml(rel('series/'))}?dir=${encodeURIComponent(entry.id)}">同方向串讲 →</a></div>
+</section>`;
+  const body = `<div class="home-layout lib-layout">
+${renderLibrarySidebar(library, { pageUrl, currentKey: `dir:${entry.id}`, config })}
+<main class="home-main lib-main">
+${hero}
+<nav class="lib-crumbs" aria-label="面包屑">${crumbs}</nav>
+<div data-filter-scope>
+<div class="filter-bar">
+<input class="search-input" type="search" data-filter-input placeholder="在「${escapeHtml(entry.name)}」归档中搜索标题、模型名或关键词…" aria-label="搜索归档文档">
+<button type="button" class="clear-search" data-filter-clear hidden>清除</button>
+<span class="filter-count"><span data-filter-count>${docs.length}</span> / ${docs.length} 篇</span>
+</div>
+${groupHtml('论文细读', papers)}
+${groupHtml('专题 · 速查', topics)}
+<div class="empty-state" data-empty hidden>没有匹配的文档，试试更短的关键词或点击“清除”恢复全部内容。</div>
+</div>
+</main>
+</div>`;
+  return renderSiteDocument({
+    title: `${entry.name} · 研究方向资料库归档`,
+    description: `学习资料库中按内容归档到 ${entry.name} 研究方向的 ${docs.length} 篇文档。`,
+    root,
+    active: 'library',
+    body,
+    config,
+  });
 }
 
 /** 站点与资料库的纯文本索引（llms.txt 约定） */
@@ -763,6 +921,10 @@ export async function renderLibrarySite({ write, library, config, root }) {
   for (const doc of library.docs) {
     const relative = doc.kind === 'overview' ? `library/${doc.track}/index.html` : `library/${doc.track}/${doc.slug}/index.html`;
     await write(relative, renderLibraryDocPage({ library, doc, config }));
+  }
+  for (const entry of libraryDirectionCatalog(library, config)) {
+    if (entry.isTrack) continue;
+    await write(`library/${entry.id}/index.html`, renderLibraryDirectionPage({ library, config, entry }));
   }
   await write('llms.txt', renderLlmsTxt(library, config));
 }

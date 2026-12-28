@@ -485,7 +485,7 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     assert.ok(result.validation.errors.filter((error) => error.includes('资料库')).length === 0);
 
     const home = await fs.readFile(path.join(outDir, 'library', 'index.html'), 'utf8');
-    for (const needle of ['学习资料库', 'href="./vla/"', 'href="./wam/"', '具身星图']) {
+    for (const needle of ['学习资料库', 'href="./vla/"', 'href="./wam/"', '具身星图', '按研究方向浏览', 'href="./vlm/"', 'href="./llm-foundations/"', 'href="./agentic-ai/"', 'href="./embodied-dynamics/"']) {
       assert.ok(home.includes(needle), `资料库首页缺 ${needle}`);
     }
     assert.ok(!home.includes('来源与归属：') && !home.includes('lib-source-banner'), '资料库首页不再展示来源与归属横幅');
@@ -504,6 +504,23 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     assert.ok(!detail.includes('内容来源与归属') && !detail.includes('参考仓库未附 LICENSE'), '详情页不再展示来源与归属说明块');
     assert.ok(!detail.includes('打开参考站原文') && !detail.includes('>来源：<a '), '详情页不再有跳转参考站的外链');
     assert.ok(detail.includes('该方向各期雷达'), '资料库详情页应回链同方向雷达');
+    const robovlmsDetail = await fs.readFile(path.join(outDir, 'library', 'vla', 'robovlms', 'index.html'), 'utf8');
+    assert.ok(robovlmsDetail.includes('lib-dir-link') && robovlmsDetail.includes('../../vlm/') && robovlmsDetail.includes('VLM · 归档方向'), '按内容归档的文档页头应展示归档方向徽章');
+    const modelsSpecDetail = await fs.readFile(path.join(outDir, 'library', 'vla', 'models-spec', 'index.html'), 'utf8');
+    assert.ok(modelsSpecDetail.includes('lib-dir-link') && modelsSpecDetail.includes('../../embodied-dynamics/'), 'models-spec 应归档到具身智能动态方向');
+
+    // 研究方向归档页：按内容从资料库归档到 vlm / llm-foundations / agentic-ai / embodied-dynamics
+    const vlmArchive = await fs.readFile(path.join(outDir, 'library', 'vlm', 'index.html'), 'utf8');
+    for (const needle of ['<style>', '--accent: #125e9e', 'radar-library-read', '研究方向归档', 'data-filter-card', 'data-filter-scope', '../vla/robovlms/', 'single/?dir=vlm', 'radar/#dir-vlm']) {
+      assert.ok(vlmArchive.includes(needle), `VLM 方向归档页缺 ${needle}`);
+    }
+    assert.equal((vlmArchive.match(/data-filter-card data-directions=/g) || []).length, 12, 'VLM 方向归档页应列出 12 篇归档文档');
+    assert.ok(!vlmArchive.includes('<link rel="stylesheet"'), '方向归档页应内联样式');
+    for (const dirId of ['llm-foundations', 'agentic-ai', 'embodied-dynamics']) {
+      const archive = await fs.readFile(path.join(outDir, 'library', dirId, 'index.html'), 'utf8');
+      assert.ok(archive.includes('研究方向归档') && archive.includes('data-filter-card'), `${dirId} 方向归档页应存在并列出归档文档`);
+    }
+    assert.ok(!library.tracks.some((track) => ['vlm', 'llm-foundations', 'agentic-ai', 'embodied-dynamics'].includes(track.id)), '归档方向不应新增主线 track 页面');
 
     // llms.txt 为 .txt：在受控目录之外可能被透明加密，这里只校验体积；内容由构建期 validateSite 在暂存目录校验
     const llmsStat = await fs.stat(path.join(outDir, 'llms.txt'));
@@ -513,15 +530,34 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     assert.ok(single.includes('同方向延伸阅读 · 学习资料库'), '单篇精读索引应内嵌资料库区块');
     assert.ok(single.includes('../library/vla/'), '单篇精读索引应链接资料库 VLA 页面');
     assert.ok(single.includes('data-directions="wam"'), '资料库卡片应参与方向筛选');
+    assert.ok(single.includes('data-directions="vla vlm"') && single.includes('data-filter-chip="vlm"'), '按内容归档的资料库卡片应参与归档方向筛选');
+    assert.ok(single.includes('../library/vlm/') && single.includes('data-filter-chip="embodied-dynamics"'), '单篇精读索引应给出归档方向入口与筛选');
     assert.ok((single.match(/lib-embed-card/g) || []).length >= 100, '同方向资料库卡片应直接列出');
 
     const radar = await fs.readFile(path.join(outDir, 'radar', 'index.html'), 'utf8');
     assert.ok(radar.includes('../library/vla/') && radar.includes('该方向学习资料库'), '雷达方向文件夹应指向同方向资料库');
     assert.ok(radar.includes('同方向延伸阅读 · 学习资料库'), '雷达方向文件夹应包含延伸阅读链接');
+    assert.ok(radar.includes('id="dir-vlm"') && radar.includes('../library/vlm/'), '雷达方向文件夹应覆盖归档方向（VLM）');
+    assert.ok(radar.includes('href="../library/llm-foundations/"') && radar.includes('href="../library/embodied-dynamics/"'), '雷达方向文件夹应覆盖 LLM 基础与具身智能动态归档');
 
     const siteHome = await fs.readFile(path.join(outDir, 'index.html'), 'utf8');
     assert.ok(siteHome.includes('href="./library/"'), '首页应包含资料库入口');
-    assert.ok(siteHome.includes('data-topic-library') && siteHome.includes('data-library-topics="vla wam"'), '首页方向筛选条应同步资料库入口');
+    const topicTokens = (/<a class="btn" data-topic-library data-library-topics="([^"]*)"/.exec(siteHome)?.[1] || '').split(/\s+/).filter(Boolean);
+    for (const id of ['vla', 'wam', 'vlm', 'llm-foundations', 'agentic-ai', 'embodied-dynamics']) {
+      assert.ok(topicTokens.includes(id), `首页方向筛选条应同步资料库入口：缺 ${id}`);
+    }
+    assert.ok(!topicTokens.includes('ai-dynamics'), '没有资料库归档的方向不应出现在资料库入口中');
+
+    const seriesIndex = await fs.readFile(path.join(outDir, 'series', 'index.html'), 'utf8');
+    for (const needle of ['id="series-by-direction"', 'id="dir-vlm"', '../library/vlm/', 'data-filter-chip="vlm"', 'data-filter-chip="embodied-dynamics"', '该方向学习资料库', '同方向资料库']) {
+      assert.ok(seriesIndex.includes(needle), `串讲索引应包含方向浏览与资料库入口：${needle}`);
+    }
+    const vlmSeries = await fs.readFile(path.join(outDir, 'series', 'series-2026-12-28-vlm', 'index.html'), 'utf8');
+    for (const needle of ['id="library-series"', '同方向延伸阅读：学习资料库', 'series-lib-card', '../../library/vlm/', '../../library/vla/', '../../single/?dir=vlm', '../../radar/#dir-vlm', '../?dir=vlm', 'href="#library-series"', '同方向资料库 12 篇']) {
+      assert.ok(vlmSeries.includes(needle), `VLM 串讲页应包含同方向资料库延伸阅读：${needle}`);
+    }
+    assert.ok(vlmSeries.includes('.series-lib-grid'), '串讲独立页应内联串讲延伸阅读样式');
+    assert.ok(vlmSeries.includes('href="#paper-'), '比较表头应可直达各论文段落');
 
     const sourcesPage = await fs.readFile(path.join(outDir, 'sources', 'index.html'), 'utf8');
     assert.ok(sourcesPage.includes('../library/'), '顶部导航应包含学习资料库入口');
@@ -531,6 +567,19 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     const folder = renderLibraryFolderHtml(library, 'vla');
     assert.ok(folder.includes('../library/vla/') && folder.includes('getting-started'));
     assert.equal(renderLibraryFolderHtml(library, 'not-a-track'), '');
+
+    const rawConfig = JSON.parse(await fs.readFile(path.join(PROJECT_ROOT, 'config', 'config.json'), 'utf8'));
+    const { libraryDirectionCatalog, libraryDocsForDirection, unknownArchiveSlugs } = await import('../src/render/library-dirs.mjs');
+    assert.deepEqual(unknownArchiveSlugs(library), [], '归档规则白名单不应出现资料库中不存在的 slug');
+    const catalog = libraryDirectionCatalog(library, rawConfig);
+    const counts = Object.fromEntries(catalog.map((entry) => [entry.id, entry.docs.length]));
+    assert.deepEqual(counts, { 'llm-foundations': 13, vlm: 12, vla: 80, wam: 36, 'agentic-ai': 13, 'embodied-dynamics': 19 });
+    assert.ok(libraryDocsForDirection(library, rawConfig, 'vlm').some((doc) => doc.key === 'vla/robovlms'), 'VLM 归档应包含 robovlms');
+    const vlmEmbed = renderLibraryEmbedHtml(library, rawConfig);
+    assert.ok(vlmEmbed.includes('data-directions="vla vlm"') && vlmEmbed.includes('../library/vlm/'), '内嵌卡片应标注并按归档方向筛选');
+    const folderVlm = renderLibraryFolderHtml(library, 'vlm', rawConfig);
+    assert.ok(folderVlm.includes('../library/vlm/') && folderVlm.includes('../library/vla/') && folderVlm.includes('资料库归档（12 篇）'), '雷达方向文件夹应支持归档方向');
+    assert.equal(renderLibraryFolderHtml(library, 'ai-dynamics', rawConfig), '', '没有归档文档的方向不渲染延伸阅读块');
 
     // Mermaid 图示：models-spec 渲染为构建期静态定位的分组 + 节点 + SVG 连线，pi07 含时序图步骤视图，roadmap 为阶段泳道
     const modelsSpec = await fs.readFile(path.join(outDir, 'library', 'vla', 'models-spec', 'index.html'), 'utf8');

@@ -221,6 +221,8 @@ body.focus-mode .lib-layout { grid-template-columns: minmax(0, 1fr); max-width: 
 .lib-embed-card .card-topline { flex-wrap: wrap; }
 .lib-embed-card h3 { color: var(--ink); }
 .lib-embed-card[hidden] h3 { color: var(--ink); }
+.lib-dir-link { text-decoration: none; }
+.lib-dir-link:hover { filter: brightness(0.96); }
 .dir-folder-lib { margin-top: 13px; padding-top: 11px; border-top: 1px dashed var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 7px 8px; }
 .dir-folder-lib-label { font-size: 11.5px; font-weight: 700; letter-spacing: .04em; color: var(--faint); text-transform: uppercase; }
 .dir-folder-lib a { font-size: 12px; }

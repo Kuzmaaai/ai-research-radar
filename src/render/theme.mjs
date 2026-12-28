@@ -440,6 +440,17 @@ strong { font-weight: 700; }
 .section-back { margin-left: auto; flex: none; font-family: var(--sans); font-size: 11px; font-weight: 600; letter-spacing: 0; color: var(--faint); text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; line-height: 1.7; }
 .section-back:hover { color: var(--accent); border-color: var(--accent); }
 
+/* ---------- Series: same-direction library & related series ---------- */
+.series-lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; margin: 14px 0 0; }
+.series-lib-card { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; color: inherit; text-decoration: none; }
+a.series-lib-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
+.series-lib-card h3 { margin: 0; font-family: var(--display); font-size: 15px; line-height: 1.45; color: var(--ink); letter-spacing: -0.005em; }
+.series-lib-card h3 a { color: inherit; text-decoration: none; }
+.series-lib-card p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+.series-lib-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+.series-lib-more { display: inline-block; margin-top: 12px; font-size: 13px; font-weight: 600; }
+.comparison-table a.badge { text-decoration: none; }
+
 /* ---------- Responsive ---------- */
 @media (max-width: 1020px) {
   .home-layout { grid-template-columns: 1fr; gap: 18px; padding-top: 20px; }
