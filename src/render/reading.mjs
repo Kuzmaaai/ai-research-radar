@@ -1,6 +1,6 @@
 import { ABLATION_STATUS, FLOORS, INTEL_KIND, READING_MODES, READING_STATUS, SOURCE_STATUS, VERIFICATION, floorLabel } from '../lib/schema.mjs';
 import { escapeHtml, inlineHtml } from '../lib/util.mjs';
-import { BASE_CSS, SITE_JS } from './theme.mjs';
+import { BASE_CSS, SITE_JS, THEME_INIT_SCRIPT } from './theme.mjs';
 import { evidenceAnchorId, renderBlocksHtml, renderBlocksMd } from './blocks.mjs';
 
 export function renderHeaderHtml(root, active, config) {
@@ -9,11 +9,19 @@ export function renderHeaderHtml(root, active, config) {
     ['series', `${root}series/`, '同方向串讲'],
     ['single', `${root}single/`, '单篇精读'],
   ];
-  return `<header class="site-header"><div class="header-inner"><a class="brand" href="${root}index.html"><span class="brand-mark" aria-hidden="true">研</span><span>${escapeHtml(config.site.name)}<small>${escapeHtml(config.site.tagline)}</small></span></a><nav class="nav" aria-label="内容入口"><a class="nav-link${active === 'radar' ? ' active' : ''}" href="${root}radar/">雷达发现</a><a class="nav-link${active === 'series' ? ' active' : ''}" href="${root}series/">同方向串讲</a><a class="nav-link${active === 'single' ? ' active' : ''}" href="${root}single/">单篇精读</a></nav></div></header>`;
+  const nav = links
+    .map(([key, href, label]) => `<a class="nav-link${active === key ? ' active' : ''}" href="${href}">${label}</a>`)
+    .join('');
+  return `<header class="site-header"><div class="header-inner"><a class="brand" href="${root}index.html"><span class="brand-mark" aria-hidden="true">研</span><span>${escapeHtml(config.site.name)}<small>${escapeHtml(config.site.tagline)}</small></span></a><nav class="nav" aria-label="内容入口">${nav}</nav><div class="header-tools"><a class="header-link" href="${root}sources/">运行状态</a><div class="theme-switch" role="group" aria-label="外观主题"><button type="button" data-theme-choice="light" aria-pressed="false">浅色</button><button type="button" data-theme-choice="dark" aria-pressed="false">深色</button><button type="button" data-theme-choice="system" aria-pressed="false">系统</button></div></div></div></header>`;
 }
 
 export function renderFooterHtml(root, config) {
-  return `<footer class="site-footer"><div class="footer-inner"><span>${escapeHtml(config.site.name)} · ${escapeHtml(config.site.tagline)}</span><span><a href="${root}sources/">来源与运行状态</a> · 仅三个内容入口：雷达发现 / 同方向串讲 / 单篇精读</span></div></footer>`;
+  return `<footer class="site-footer"><div class="footer-inner"><span>${escapeHtml(config.site.name)} · ${escapeHtml(config.site.tagline)}</span><span><a href="${root}sources/">来源与运行状态</a> · <a href="https://github.com/Kuzmaaai/ai-research-radar" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> · 仅三个内容入口：雷达发现 / 同方向串讲 / 单篇精读</span></div></footer>`;
+}
+
+function renderHeadAssets() {
+  return `<meta name="color-scheme" content="light dark">
+<script>${THEME_INIT_SCRIPT}</script>`;
 }
 
 export function renderSiteDocument({ title, description, root, active, body, config, bodyClass = '' }) {
@@ -24,6 +32,7 @@ export function renderSiteDocument({ title, description, root, active, body, con
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} · ${escapeHtml(config.site.name)}</title>
 <meta name="description" content="${escapeHtml(description || config.site.description)}">
+${renderHeadAssets()}
 <link rel="stylesheet" href="${root}assets/site.css">
 <script src="${root}assets/site.js" defer></script>
 </head>
@@ -47,6 +56,7 @@ export function renderStandaloneDocument({ title, description, root, active, bod
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} · ${escapeHtml(config.site.name)}</title>
 <meta name="description" content="${escapeHtml(description || config.site.description)}">
+${renderHeadAssets()}
 <style>${BASE_CSS}</style>
 </head>
 <body>
@@ -255,7 +265,7 @@ export function renderIntelCardHtml(item, config) {
         `<li><a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.name)}</a><span>${escapeHtml(source.publishedAt || '')}</span><span class="source-kind">${escapeHtml(source.sourceId || 'source')}</span></li>`,
     )
     .join('');
-  return `<article class="card intel-card" id="${escapeHtml(item.id)}">
+  return `<article class="card intel-card" id="${escapeHtml(item.id)}" data-search-item data-search="${escapeHtml([item.title, item.whatHappened, item.whyItMatters, item.evidenceNote].join(' ').toLowerCase())}">
 <div class="card-topline"><span class="badge badge-${escapeHtml(kind.tone)}">${escapeHtml(kind.label)}</span><span class="badge badge-${escapeHtml(verify.tone)}">${escapeHtml(verify.label)}</span>${item.directionIds.map((id) => directionBadge(config, id)).join('')}</div>
 <h3>${inlineHtml(item.title)}</h3>
 <p><span class="intel-label">发生了什么：</span>${inlineHtml(item.whatHappened)}</p>

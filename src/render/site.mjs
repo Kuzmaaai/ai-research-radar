@@ -665,7 +665,7 @@ ${intelGroups || '<div class="empty-state">本期没有符合条件的非论文�
 /* ------------------------------------------------------------------ */
 
 function paperCardHtml({ paper, issueDate, config, root = './' }) {
-  return `<article class="card paper-card" data-filter-card data-directions="${escapeHtml(paper.directionIds.join(' '))}" data-search="${escapeHtml([paper.title, paper.task, paper.problemSignature, (paper.keywords || []).join(' '), formatAuthors(paper.authors)].join(' ').toLowerCase())}">
+  return `<article class="card paper-card" data-filter-card data-search-item data-directions="${escapeHtml(paper.directionIds.join(' '))}" data-search="${escapeHtml([paper.title, paper.task, paper.problemSignature, (paper.keywords || []).join(' '), formatAuthors(paper.authors)].join(' ').toLowerCase())}">
 <div class="card-topline">${paper.directionIds.map((id) => directionBadge(config, id)).join('')}${statusBadge(paper.readingStatus)}${paper.isFixture ? fixtureBadge() : ''}</div>
 <h3><a href="${root}single/${escapeHtml(paper.id)}/">${escapeHtml(paper.title)}</a></h3>
 <p>${inlineHtml(paper.task)} · ${inlineHtml(paper.problemSignature)}</p>
@@ -677,7 +677,6 @@ function paperCardHtml({ paper, issueDate, config, root = './' }) {
 function homePageHtml({ latest, data, config }) {
   const root = './';
   const inlineFigures = figureOptionsFromConfig(config).mode === 'inline';
-  const meta = READING_MODES;
   const formal = latest.papers;
   const stats = [
     ['候选论文', latest.manifest.candidatesIn ?? formal.length],
@@ -687,20 +686,53 @@ function homePageHtml({ latest, data, config }) {
     ['进展 / 动态 / 事件', latest.intel.length],
     ['成功 / 失败 / 未配置来源', `${latest.sourceSummary.success ?? 0} / ${latest.sourceSummary.failed ?? 0} / ${latest.sourceSummary.unconfigured ?? 0}`],
   ];
+  const singleDocs = [...data.papersById.values()].filter((paper) => data.readings.single[paper.id]);
+  const seriesDocs = [...data.seriesById.values()].filter(
+    (series) => series.paperIds.length >= 2 && series.paperIds.every((paperId) => series.readings?.[paperId] && data.papersById.has(paperId)),
+  );
+  const totalSearchable = 3 + latest.topPicks.length + formal.length + latest.series.length + latest.intel.length;
+
+  const directoryLinks = [
+    ['#home-overview', '本期导览', escapeHtml(latest.date)],
+    ['#home-modes', '三个内容入口', '3'],
+    ['#home-picks', '本期 Top picks', String(latest.topPicks.length)],
+    ['#home-papers', '本期论文', String(formal.length)],
+    ...(latest.series.length > 0 ? [['#home-series', '本期串讲', String(latest.series.length)]] : []),
+    ['#home-intel', '进展与事件', String(latest.intel.length)],
+    ['#home-downloads', '下载与归档', '↧'],
+    ['#home-protocol', '阅读协议', '§'],
+  ];
+  const sidebarHtml = `<aside class="sidebar">
+<div class="directory-heading"><h2>阅读目录</h2><span>EXPLORE</span></div>
+<nav class="directory-links" aria-label="首页目录">
+${directoryLinks
+  .map(([href, label, count]) => `<a href="${href}"><span>${escapeHtml(label)}</span><span class="dir-count">${escapeHtml(count)}</span></a>`)
+  .join('\n')}
+<p class="directory-divider">内容入口</p>
+<a href="./radar/"><span>雷达发现</span><span class="dir-count">${data.issues.length} 期</span></a>
+<a href="./series/"><span>同方向串讲</span><span class="dir-count">${seriesDocs.length} 组</span></a>
+<a href="./single/"><span>单篇精读</span><span class="dir-count">${singleDocs.length} 篇</span></a>
+<p class="directory-divider">工具</p>
+<a href="./sources/"><span>来源与运行状态</span><span class="dir-count">→</span></a>
+</nav>
+<div class="sidebar-note"><b>更新节奏</b><br>每日 08:00（北京时间）自动采集 arXiv 与公开来源，生成雷达、串讲与单篇精读；全部篇目同等覆盖，Top picks 只表示阅读顺序。</div>
+</aside>`;
+
   const topPicksSection = latest.topPicks.length
     ? `<ol class="top-picks">${latest.topPicks
         .map((paperId, index) => {
           const paper = data.papersById.get(paperId);
-          return `<li><span class="rank">${pad2(index + 1)}</span><a href="./radar/${escapeHtml(latest.date)}/#paper-${escapeHtml(paperId)}">${escapeHtml(paper?.title || paperId)}</a></li>`;
+          const title = paper?.title || paperId;
+          return `<li data-search-item data-search="${escapeHtml([title, paper?.task || '', paperId].join(' ').toLowerCase())}"><span class="rank">${pad2(index + 1)}</span><a href="./radar/${escapeHtml(latest.date)}/#paper-${escapeHtml(paperId)}">${escapeHtml(title)}</a></li>`;
         })
         .join('')}</ol>
 <p class="note-line">${escapeHtml(latest.topPicksNote)}</p>`
     : '<p class="note-line">本期没有正式解读论文。</p>';
 
   const modeCards = `<div class="mode-grid">
-<a class="mode-card" href="./radar/"><span class="mode-eyebrow">RADAR · 雷达发现</span><h3>主动发现 / 整理候选</h3><p>每篇按“背景介绍 → 问题及解决思路 → 方法 → 实验及结果 → 关键消融 → 总结”讲通；研究进展、动态与重大事件统一在本期雷达里，逐条标注来源与核实状态。</p><span class="mode-foot"><span>${data.issues.length} 期 · 本期 ${latest.manifest.candidatesIn ?? 0} 篇候选</span><span>进入 →</span></span></a>
-<a class="mode-card" href="./series/"><span class="mode-eyebrow">SERIES · 同方向串讲</span><h3>同一问题下的多篇比较</h3><p>每篇保留完整主线，再加演进、竞争、互补或不同约束的比较；共同问题下的并行方案也可比较，没有证据不画继承箭头，不同协议不排统一榜。</p><span class="mode-foot"><span>${latest.series.length} 组串讲</span><span>进入 →</span></span></a>
-<a class="mode-card" href="./single/"><span class="mode-eyebrow">SINGLE · 单篇精读</span><h3>一篇论文的完整理解</h3><p>结构化记录与原创教学融合：具体输入输出、贯穿例子、逐步操作、公式白话与带条件总结；不设默认字数配额，不冒充李沐本人或编造其评价。</p><span class="mode-foot"><span>${formal.length} 篇完整精读</span><span>进入 →</span></span></a>
+<a class="mode-card" href="./radar/" data-search-item data-search="${escapeHtml(`雷达发现 radar 主动发现 整理候选 研究进展 动态 重大事件 来源状态 ${data.issues.length} 期 ${latest.manifest.candidatesIn ?? 0} 篇候选`).toLowerCase()}"><span class="mode-eyebrow">RADAR · 雷达发现</span><h3>主动发现 / 整理候选</h3><p>每篇按“背景介绍 → 问题及解决思路 → 方法 → 实验及结果 → 关键消融 → 总结”讲通；研究进展、动态与重大事件统一在本期雷达里，逐条标注来源与核实状态。</p><span class="mode-foot"><span>${data.issues.length} 期 · 本期 ${latest.manifest.candidatesIn ?? 0} 篇候选</span><span>进入 →</span></span></a>
+<a class="mode-card" href="./series/" data-search-item data-search="${escapeHtml(`同方向串讲 series 同一问题 多篇比较 演进 竞争 互补 约束 ${latest.series.length} 组串讲 ${seriesDocs.length} 组`).toLowerCase()}"><span class="mode-eyebrow">SERIES · 同方向串讲</span><h3>同一问题下的多篇比较</h3><p>每篇保留完整主线，再加演进、竞争、互补或不同约束的比较；共同问题下的并行方案也可比较，没有证据不画继承箭头，不同协议不排统一榜。</p><span class="mode-foot"><span>${latest.series.length} 组串讲</span><span>进入 →</span></span></a>
+<a class="mode-card" href="./single/" data-search-item data-search="${escapeHtml(`单篇精读 single 一篇论文 完整理解 贯穿例子 公式白话 ${formal.length} 篇 完整精读 ${singleDocs.length} 篇`).toLowerCase()}"><span class="mode-eyebrow">SINGLE · 单篇精读</span><h3>一篇论文的完整理解</h3><p>结构化记录与原创教学融合：具体输入输出、贯穿例子、逐步操作、公式白话与带条件总结；不设默认字数配额，不冒充李沐本人或编造其评价。</p><span class="mode-foot"><span>${formal.length} 篇完整精读</span><span>进入 →</span></span></a>
 </div>`;
 
   const paperCards = formal.map((paper) => paperCardHtml({ paper, issueDate: latest.date, config })).join('\n');
@@ -712,61 +744,75 @@ function homePageHtml({ latest, data, config }) {
   const seriesQuick = latest.series.length > 0
     ? `<div class="paper-grid">${latest.series
         .map(
-          (series) => `<article class="card paper-card"><div class="card-topline"><span class="badge badge-ok">同方向串讲</span><span class="badge badge-neutral">${series.paperIds.length} 篇工作</span><span class="badge badge-neutral">不排统一榜</span></div><h3><a href="./series/${escapeHtml(series.id)}/">${escapeHtml(series.title)}</a></h3><p>${inlineHtml(series.sharedProblem)}</p><div class="card-actions"><a class="btn" href="./series/${escapeHtml(series.id)}/">进入串讲</a></div></article>`,
+          (series) => `<article class="card paper-card" data-search-item data-search="${escapeHtml([series.title, series.sharedProblem, '同方向串讲'].join(' ').toLowerCase())}"><div class="card-topline"><span class="badge badge-ok">同方向串讲</span><span class="badge badge-neutral">${series.paperIds.length} 篇工作</span><span class="badge badge-neutral">不排统一榜</span></div><h3><a href="./series/${escapeHtml(series.id)}/">${escapeHtml(series.title)}</a></h3><p>${inlineHtml(series.sharedProblem)}</p><div class="card-actions"><a class="btn" href="./series/${escapeHtml(series.id)}/">进入串讲</a></div></article>`,
         )
         .join('')}</div>`
     : '';
 
-  const body = `<main class="page-main">
-<div class="container">
-<section class="hero">
-<div class="hero-grid">
-<div class="hero-copy">
+  const body = `<div class="home-layout">
+${sidebarHtml}
+<div class="home-main" data-site-search>
+<section class="hero" id="home-overview">
 <p class="kicker">DAILY RESEARCH RADAR · ${escapeHtml(latest.date)}</p>
 <h1 class="page-title">${escapeHtml(config.site.name)}</h1>
 <p class="page-lead">${escapeHtml(config.site.description)}</p>
 <div class="btn-row"><a class="btn btn-primary" href="./radar/${escapeHtml(latest.date)}/">阅读本期雷达</a><a class="btn" href="./sources/">来源与运行状态</a><a class="btn" href="./downloads/md/radar-${escapeHtml(latest.date)}.md">本期 Markdown</a></div>
 <ul class="hero-stats">${stats.map(([label, value]) => `<li><strong>${escapeHtml(value)}</strong>${escapeHtml(label)}</li>`).join('')}</ul>
-</div>
-<aside class="hero-note">
-<h2>阅读协议：模式变展开，不变底线</h2>
-<p>所有正式解读统一覆盖八项信息底线：背景 → 方向/任务 → 问题与前作缺口 → 解决思路 → 具体方法 → 主结果 → 消融/分析结论 → 带条件总结。</p>
-<ul class="rule-list">
-<li>导航卡可以短，正文必须能独立读懂。</li>
-<li>所有篇目同等覆盖，Top picks 只表示阅读顺序。</li>
-<li>观察与推测、训练与推理、实测与建议验证分别交代。</li>
-<li>材料缺失 / 未报告 / 不适用严格区分，不冒充完整精读。</li>
-</ul>
-</aside>
-</div>
 </section>
 ${fixtureBanner(latest)}
-<section>
+<div class="search-panel">
+<div class="search-box">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+<input type="search" data-site-input placeholder="搜索本期论文、串讲、情报或关键词…" aria-label="站内搜索">
+<button type="button" class="clear-search" data-site-clear hidden>清除</button>
+</div>
+<p class="search-meta" data-site-status data-default-text="本期共 ${totalSearchable} 条可搜索内容：支持论文标题、任务、方向、关键词，以及串讲与情报正文。">本期共 ${totalSearchable} 条可搜索内容：支持论文标题、任务、方向、关键词，以及串讲与情报正文。</p>
+</div>
+<div class="home-content">
+<section class="content-section" id="home-modes" data-search-section>
 <div class="section-heading"><h2>仅三个内容入口</h2><p>首页只做导览，不新增第四种阅读模式；动态与事件收在雷达里</p></div>
 ${modeCards}
 </section>
-<section>
-<div class="section-heading"><h2>本期 Top picks</h2><p>只表示建议阅读顺序，全部 ${formal.length} 篇同等覆盖</p></div>
+<details class="fold-section" id="home-picks" open data-search-section>
+<summary><h2 class="fold-heading">本期 Top picks</h2><span class="fold-sub">只表示建议阅读顺序，全部 ${formal.length} 篇同等覆盖</span><span class="fold-chevron" aria-hidden="true"></span></summary>
+<div class="fold-body">
 ${topPicksSection}
-</section>
-<section>
+</div>
+</details>
+<section class="content-section" id="home-papers" data-search-section>
 <div class="section-heading"><h2>本期论文</h2><p>${escapeHtml(latest.date)} · 候选 ${latest.manifest.candidatesIn ?? 0} 篇 / 正式解读 ${formal.length} 篇</p></div>
 <div class="paper-grid">${paperCards || '<div class="empty-state">本期没有正式解读论文。</div>'}</div>
 </section>
-${latest.series.length > 0 ? `<section><div class="section-heading"><h2>本期串讲</h2><p>共同问题下的多篇工作比较</p></div>${seriesQuick}</section>` : ''}
-<section>
-<div class="section-heading"><h2>进展、动态与重大事件</h2><p>统一收在雷达内容区，逐条标注来源与核实状态</p></div>
+${latest.series.length > 0 ? `<details class="fold-section" id="home-series" open data-search-section>
+<summary><h2 class="fold-heading">本期串讲</h2><span class="fold-sub">共同问题下的多篇工作比较</span><span class="fold-chevron" aria-hidden="true"></span></summary>
+<div class="fold-body">
+${seriesQuick}
+</div>
+</details>` : ''}
+<details class="fold-section" id="home-intel" open data-search-section>
+<summary><h2 class="fold-heading">进展、动态与重大事件</h2><span class="fold-sub">统一收在雷达内容区，逐条标注来源与核实状态</span><span class="fold-chevron" aria-hidden="true"></span></summary>
+<div class="fold-body">
 ${intelSection}
-</section>
-<section>
+</div>
+</details>
+<section class="content-section" id="home-downloads">
 <div class="section-heading"><h2>下载与归档</h2><p>${inlineFigures ? '自包含 HTML 可断网长期阅读；Markdown 适配公众号编辑器' : 'HTML 可长期保存（论文图表以独立文件外链，按需加载）；Markdown 适配公众号编辑器'}</p></div>
 <div class="download-grid">
 <div class="card download-card"><h3>本期雷达</h3><p>完整覆盖本期全部正式论文、未完成候选与情报，附带来源状态和候选记录。</p><div class="card-actions"><a class="btn btn-primary" href="./downloads/html/radar-${escapeHtml(latest.date)}.html" download>${inlineFigures ? '自包含 HTML' : 'HTML'}</a><a class="btn" href="./downloads/md/radar-${escapeHtml(latest.date)}.md" download>公众号 Markdown</a></div></div>
 <div class="card download-card"><h3>单篇与串讲</h3><p>每篇单篇精读和每组同方向串讲都各有独立 HTML 与 Markdown 下载入口，版本与站点一致。</p><div class="card-actions"><a class="btn" href="./single/">浏览单篇精读</a><a class="btn" href="./series/">浏览同方向串讲</a></div></div>
 </div>
 </section>
+<details class="fold-section protocol-card" id="home-protocol">
+<summary><h2 class="fold-heading">阅读协议：模式变展开，不变底线</h2><span class="fold-sub">所有正式解读统一覆盖八项信息底线</span><span class="fold-chevron" aria-hidden="true"></span></summary>
+<div class="fold-body">
+<p>所有正式解读统一覆盖八项信息底线：背景 → 方向/任务 → 问题与前作缺口 → 解决思路 → 具体方法 → 主结果 → 消融/分析结论 → 带条件总结。</p>
+<p>导航卡可以短，正文必须能独立读懂。所有篇目同等覆盖，Top picks 只表示阅读顺序。观察与推测、训练与推理、实测与建议验证分别交代。材料缺失 / 未报告 / 不适用严格区分，不冒充完整精读。</p>
 </div>
-</main>`;
+</details>
+</div>
+<div class="empty-state search-empty" data-site-empty hidden>没有找到相关内容，试试更短的关键词，或点击搜索框右侧的“清除”恢复全部内容。</div>
+</div>
+</div>`;
 
   return renderSiteDocument({
     title: '首页',
@@ -792,9 +838,11 @@ function radarIndexHtml({ data, config }) {
     })
     .join('\n');
   const body = `<main class="page-main"><div class="container">
+<section class="archive-hero">
 <p class="kicker">RADAR · 雷达发现</p>
 <h1 class="page-title">每日雷达归档</h1>
 <p class="page-lead">主动发现，或整理给定候选集合。每期记录来源成功/失败/未配置状态；给定候选不额外加篇；证据不足保留明确状态，不冒充完整精读。</p>
+</section>
 ${data.retention?.droppedIssues > 0 ? `<p class="note-line">站点按体积保留策略只展示最近 ${data.retention.maxIssues} 期（当前最早 ${escapeHtml(data.retention.oldestKept || '')}），更早的 ${data.retention.droppedIssues} 期已从站点下线；历史内容仍保存在仓库 content/ 中。</p>` : ''}
 <div class="paper-grid">${cards}</div>
 </div></main>`;
@@ -831,14 +879,17 @@ function singleIndexHtml({ data, config, paperIssueDate, paperSeries }) {
     })
     .join('\n');
   const body = `<main class="page-main"><div class="container">
+<section class="archive-hero">
 <p class="kicker">SINGLE · 单篇精读</p>
 <h1 class="page-title">单篇精读</h1>
 <p class="page-lead">一篇论文的完整理解：结构化记录与原创教学融合，给出具体输入输出、贯穿例子、逐步操作、公式白话、关键论证与带条件的实验判断。不设默认字数配额，不冒充李沐本人或编造其评价。</p>
+</section>
 <div data-filter-scope>
 <div class="filter-bar">
 <input class="search-input" type="search" data-filter-input placeholder="搜索标题、任务、问题签名或关键词" aria-label="搜索单篇精读">
 <button type="button" class="filter-chip is-active" data-filter-chip="all" aria-pressed="true">全部方向</button>
 ${chips}
+<button type="button" class="clear-search" data-filter-clear hidden>清除</button>
 <span class="filter-count"><span data-filter-count>${papers.length}</span> / ${papers.length} 篇</span>
 </div>
 <div class="paper-grid">${cards || '<div class="empty-state">还没有单篇精读。</div>'}</div>
@@ -878,7 +929,7 @@ function seriesIndexHtml({ data, config }) {
       const papers = series.paperIds.map((id) => data.papersById.get(id));
       const dirs = [...new Set(papers.flatMap((paper) => paper.directionIds))];
       const firstIssue = data.issues.find((issue) => issue.seriesIds.includes(series.id));
-      return `<article class="card paper-card" data-filter-card data-directions="${escapeHtml(dirs.join(' '))}" data-search="${escapeHtml([series.title, series.sharedProblem, ...papers.map((paper) => paper.title)].join(' ').toLowerCase())}">
+      return `<article class="card paper-card" data-filter-card data-search-item data-directions="${escapeHtml(dirs.join(' '))}" data-search="${escapeHtml([series.title, series.sharedProblem, ...papers.map((paper) => paper.title)].join(' ').toLowerCase())}">
 <div class="card-topline"><span class="badge badge-ok">同方向串讲</span>${dirs.map((id) => directionBadge(config, id)).join('')}<span class="badge badge-neutral">${papers.length} 篇工作</span>${papers.some((paper) => paper.isFixture) ? fixtureBadge() : ''}</div>
 <h3><a href="./${escapeHtml(series.id)}/">${escapeHtml(series.title)}</a></h3>
 <p>${inlineHtml(series.sharedProblem)}</p>
@@ -888,14 +939,17 @@ function seriesIndexHtml({ data, config }) {
     })
     .join('\n');
   const body = `<main class="page-main"><div class="container">
+<section class="archive-hero">
 <p class="kicker">SERIES · 同方向串讲</p>
 <h1 class="page-title">同方向串讲</h1>
 <p class="page-lead">同一任务/方向下的多篇工作：每篇保留完整主线，再补充演进、竞争、互补或不同约束的比较。不局限于同一作者、产品或代际系列；没有证据不画继承箭头，不同比较协议不排统一榜，共同问题下的并行方案可以并列比较。</p>
+</section>
 <div data-filter-scope>
 <div class="filter-bar">
 <input class="search-input" type="search" data-filter-input placeholder="搜索串讲标题、共同问题或论文" aria-label="搜索同方向串讲">
 <button type="button" class="filter-chip is-active" data-filter-chip="all" aria-pressed="true">全部方向</button>
 ${chips}
+<button type="button" class="clear-search" data-filter-clear hidden>清除</button>
 <span class="filter-count"><span data-filter-count>${allSeries.length}</span> / ${allSeries.length} 组</span>
 </div>
 <div class="paper-grid">${cards || '<div class="empty-state">还没有同方向串讲。</div>'}</div>
@@ -944,9 +998,11 @@ function sourcesPageHtml({ data, latest, config }) {
     : '<p class="note-line">没有告警。</p>';
 
   const body = `<main class="page-main"><div class="container">
+<section class="archive-hero">
 <p class="kicker">SOURCES &amp; RUN STATUS</p>
 <h1 class="page-title">来源与运行状态</h1>
 <p class="page-lead">工具页，不属于内容入口。这里展示最近一次每日任务的来源状态、候选记录、阅读覆盖与校验结果；失败与未配置不会被隐藏。</p>
+</section>
 ${fixtureBanner(latest)}
 <div class="kv-grid">
 <div class="kv"><span class="kv-num">${manifest.candidatesIn ?? latest.papers.length}</span><span class="kv-label">候选论文（严格候选集合）</span></div>
