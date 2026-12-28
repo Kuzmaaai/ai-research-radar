@@ -97,10 +97,10 @@ node src/cli.mjs serve --port 4321
   - 搜索只做前端过滤：`[data-site-input]` 输入后在 `[data-search-item]` 的 `data-search` 文本（标题 / 任务 / 方向 / 关键词 / 正文）中匹配，无命中区块自动隐藏，命中的折叠面板自动展开，状态文案写入 `[data-site-status]`（清空后恢复 `data-default-text`），全无命中显示 `[data-site-empty]`。
 - **索引页**（雷达归档 / 单篇精读 / 同方向串讲 / 来源与运行状态）：头部统一包一层 `.archive-hero` 标题卡；单篇与串讲索引保留方向筛选 chip + 关键词过滤（`[data-filter-scope]`），新增 `[data-filter-clear]` 一键清除搜索词并复位“全部方向”；筛选状态与地址栏 `?dir=<方向id>` 同步，可直接从首页目录深链进入某个方向。雷达归档页在顶部加 `.mini-nav` 快捷锚点，并把各期分成两块：「按时间 · 全部期数」（原有期数卡）与「按方向浏览 · 各期雷达」（`#radar-by-direction`，每个方向一张 `.direction-folder`，锚点 `#dir-<方向id>`，列出该方向出现过的各期 `.issue-links` 与该期该方向论文的 `#paper-<id>` 直达链接，右上角「该方向单篇精读 →」跳 `../single/?dir=<方向id>`）；一个方向可在一期出现多篇，按配置方向顺序输出，无论文的方向不显示。
 - **文章页**（雷达单期 / 串讲 / 单篇）：仍为自包含文档（内联 `BASE_CSS` + `SITE_JS`，无外部样式/脚本/远程资源），沿用 `.article-hero` + 左侧 `.toc` 目录 + 右侧阅读区；顶部有阅读进度条 `#reading-progress`。借鉴参考站周刊页补充阅读导航：雷达单期顶部新增「阅读导航」区块（`.mini-nav` 快捷锚点：开始逐篇阅读 / Top picks / 进展与事件 / 来源与覆盖边界，外加「方向索引」`.direction-index` 按方向列出 `01 短标题` 直达各篇，不表示技术继承），每篇论文顶部有 `.paper-nav` 段落直达（背景介绍 / 问题及解决思路 / 方法 / 实验及结果 / 关键消融 / 总结），每个阅读节标题右侧有「篇首」回链 `.section-back`（单篇页回 `#top`，雷达/串讲回本篇开头），打印时自动隐藏这些导航。
-- **进展、动态与重大事件详情页**（`intel/<条目id>/index.html`，由 `intelPageHtml` 生成）：每条情报都有独立页面，复用站点样式 `assets/site.css`（`root: '../../'`，页头导航高亮「雷达发现」），含 `.article-hero` 标题卡（类型 / 核实状态 / 方向 / 发布日 / 收录期号徽章）与 `.toc` 目录，正文依次为「01 发生了什么」「02 为什么值得关注」「03 证据与不确定性」（附核实状态说明）「04 来源与元数据」（来源外链、条目 ID、重要程度、原始 Feed / 格式 / 原始时间 / 时区 / Canonical URL、分类方法与命中关键词），有同方向条目时加「05 本期同方向的其他情报」；按钮可返回本期雷达 `../../radar/<期号>/#<条目id>`、首页进展与事件、原始来源、该方向单篇精读与各期雷达。首页卡片链接 `./intel/<id>/`，雷达单期页卡片链接 `../../intel/<id>/`（`renderIntelCardHtml` 的可选 `detailHref` 参数同时把卡片标题变成链接并追加「查看详情 →」）。同一 id 若跨期出现，取最新一期生成；`validateSite` 会校验详情页标题 / 类型 / 核实状态 / 三段正文 / 来源链接 / 返回雷达锚点，以及雷达页与首页的详情入口，并在 `validateGenerated` 中限制情报 id 只能作安全目录名。
+- **进展、动态与重大事件详情页**（`intel/<条目id>/index.html`，由 `intelPageHtml` 生成）：每条情报都有独立页面，复用站点样式（样式与脚本由 `renderSiteDocument` 内联进页面，页头导航高亮「雷达发现」），含 `.article-hero` 标题卡（类型 / 核实状态 / 方向 / 发布日 / 收录期号徽章）与 `.toc` 目录，正文依次为「01 发生了什么」「02 为什么值得关注」「03 证据与不确定性」（附核实状态说明）「04 来源与元数据」（来源外链、条目 ID、重要程度、原始 Feed / 格式 / 原始时间 / 时区 / Canonical URL、分类方法与命中关键词），有同方向条目时加「05 本期同方向的其他情报」；按钮可返回本期雷达 `../../radar/<期号>/#<条目id>`、首页进展与事件、原始来源、该方向单篇精读与各期雷达。首页卡片链接 `./intel/<id>/`，雷达单期页卡片链接 `../../intel/<id>/`（`renderIntelCardHtml` 的可选 `detailHref` 参数同时把卡片标题变成链接并追加「查看详情 →」）。同一 id 若跨期出现，取最新一期生成；`validateSite` 会校验详情页标题 / 类型 / 核实状态 / 三段正文 / 来源链接 / 返回雷达锚点，以及雷达页与首页的详情入口，并在 `validateGenerated` 中限制情报 id 只能作安全目录名。
 - **主题切换**：页头 `theme-switch` 三个按钮 `[data-theme-choice="light|dark|system"]`，偏好存 `localStorage['radar-theme']`，`<html data-theme-preference data-theme>` 驱动样式；`system` 跟随 `prefers-color-scheme` 并监听系统变化。`<head>` 内联 `THEME_INIT_SCRIPT` 在首屏渲染前应用主题，避免暗色闪白。
 - **首页方向筛选 JS**（`src/render/theme.mjs` 的 `SITE_JS`）：`[data-topic-filter]` 点击 `preventDefault` 后设置当前方向（`localStorage` 不存，仅 URL `?topic=`），与全文搜索条件叠加生效（`ok = okQuery && okTopic`，无 `data-directions` 的通用卡片不参与方向过滤）。
-- **样式入口**（`src/render/theme.mjs`）：亮色 `:root`（`--bg:#edf3f9`、`--accent:#125e9e`）与暗色 `:root[data-theme="dark"]`（`--bg:#07111e`、`--accent:#6db4ff`）双套变量；`BASE_CSS` 与 `LIBRARY_CSS`（`library-extra.mjs` 参考站内嵌 HTML 样式适配 + `library-ui.mjs` 资料库版式）拼成 `SITE_CSS` 输出到 `assets/site.css`，`SITE_JS` 输出到 `assets/site.js`；自包含文档只内联 `BASE_CSS`（不含资料库样式）。
+- **样式入口**（`src/render/theme.mjs`）：亮色 `:root`（`--bg:#edf3f9`、`--accent:#125e9e`）与暗色 `:root[data-theme="dark"]`（`--bg:#07111e`、`--accent:#6db4ff`）双套变量；`BASE_CSS` 与 `LIBRARY_CSS`（`library-extra.mjs` 参考站内嵌 HTML 样式适配 + `library-ui.mjs` 资料库版式）拼成 `SITE_CSS`，`SITE_JS` 为站点交互脚本（含图示运行期）；每个站点页面由 `renderSiteDocument` 把 `SITE_CSS` 与 `SITE_JS` 直接内联进 HTML（`<style>` / `<script>`，零外链子资源，文件直开 / 离线 / 缓存旧资源都不掉样式），同时仍写出 `assets/site.css` / `assets/site.js` 供外部引用但页面不再依赖；自包含文章页只内联 `BASE_CSS`（不含资料库样式）。
 - **页头/页脚**（`src/render/reading.mjs`）：页头含品牌、三入口 +「学习资料库」导航、`运行状态` 快捷链接与主题切换；页脚含来源与运行状态、GitHub 仓库链接与三入口 / 资料库说明；站点页（非自包含）右下角另有滚动 600px 后才出现的 `.to-top` 回到页首按钮。
 
 ## 学习资料库（Library）
@@ -117,7 +117,7 @@ node src/cli.mjs serve --port 4321
 - `library/index.html`：资料库首页（全站搜索 + 类别筛选：VLA / WAM / 论文细读 / 专题速查 / 入门路线；速查入口；两条主线卡片；来源与归属说明）。
 - `library/<track>/index.html`：VLA / WAM 总览报告（`.lib-hero` 标题卡 + 正文 + 目录）。
 - `library/<track>/<slug>/index.html`：论文细读 / 专题 / 指南页（三栏 `.lib-layout`：左侧资料库导航、中间正文、右侧本页目录；上一篇 / 下一篇 + 来源与归属 + 回到页首）。
-- `library/assets/**`：插图（40 张，带 `loading="lazy"`）；样式复用站点根 `assets/site.css`；`llms.txt`：站点与资料库的纯文本索引（含全部条目链接）。
+- `library/assets/**`：插图（40 张，带 `loading="lazy"`）；样式随站点 CSS 内联进页面；`llms.txt`：站点与资料库的纯文本索引（含全部条目链接）。
 
 **零依赖 Markdown 渲染（`src/render/markdown-lite.mjs`）**
 - 覆盖资料库语料用到的全部语法：标题与锚点（VitePress 风格 slug + 别名兜底，117 篇 unresolved anchors = 0）、表格（含 `\|` 转义）、列表与任务列表、`:::` 提示容器（details / warning / tip 等）、围栏代码块（Mermaid 解析为构建期静态图示 + 可折叠源码）、`$` 公式块、原始 HTML 片段（逐行重写 `href` / `src` 并给外链加 `rel`）、`[[wiki]]` 双中括号内链、可信度标记包装（⚠️ 自评 / ✅ 已核 / 待核）。
@@ -129,7 +129,7 @@ node src/cli.mjs serve --port 4321
 - 专注阅读：`[data-focus-toggle]` 切换 `body.focus-mode`，隐藏侧栏与目录列、正文单栏 1080px。
 - 已读记录：卡片、侧栏导航项与「标记已读」按钮统一用 `data-read-key`，状态存 `localStorage['radar-library-read']`（卡片显示「已读」徽章，导航项显示 ✓）。
 - 图片灯箱（点击 `.md-img` 放大，Esc / 点击空白关闭）、回到页首（滚动 600px 后出现 `.to-top`，正文末尾另有 `.lib-back-top-inline`）。
-- Mermaid 图示（`src/render/mermaid-runtime.js`，随 `SITE_JS` 打包进 `assets/site.js`）：构建期 `src/render/mermaid.mjs` 把 ```` ```mermaid ```` 解析为 `flow`（`flowchart` / `graph` 的 `TD/TB/LR/RL/BT`，支持 `subgraph` + `direction`、6 种节点形状、`<br/>` / `\n` 多行、`|label|` / `-. label .->` / `-- "label" -->` 带标签边、虚线 / 粗线 / 双向 / `--x` / `--o`、链式与 `&` 多源多目标、`~~~` 隐形链、`classDef` / `class` / `style` / `click`）或 `sequence`（`sequenceDiagram` 静态步骤视图 `figure.mmd-seq-fig`，参与方 + 消息 / Note 时间线），其余类型降级为带说明的源码块。分层布局（最长路径分层 + 重心法排序 + 邻居对齐，含成环容忍，`layoutLayers` / `edgePath` 与运行期共用同一份实现）在**构建期**直接算好：节点 / 分组带 `left/top/width/height` 内联坐标，SVG 三次贝塞尔连线与箭头 / 叉 / 圆 marker、标签避让结果一并烘焙进 HTML（`figure.mmd[data-mmd-static="1"]`、`data-mmd-w/h`），**不依赖浏览器 JS 也能看到完整图示排版**；运行期 `src/render/mermaid-runtime.js`（打包进 `assets/site.js`）对静态图只做缩放适配（`−` / `重置缩放` / `＋`，0.5–2.4 倍，最窄 0.78 倍保证可读，更宽时横向滚动并提示「可横向滚动查看 →」）与字体 / `resize` 重算；每张图下方保留「查看 Mermaid 源码」折叠块。资料库 69 个图块全部渲染为图示（0 个降级），深色主题下分组底色与标题色随主题变量切换。
+- Mermaid 图示（`src/render/mermaid-runtime.js`，随 `SITE_JS` 内联进每个页面）：构建期 `src/render/mermaid.mjs` 把 ```` ```mermaid ```` 解析为 `flow`（`flowchart` / `graph` 的 `TD/TB/LR/RL/BT`，支持 `subgraph` + `direction`、6 种节点形状、`<br/>` / `\n` 多行、`|label|` / `-. label .->` / `-- "label" -->` 带标签边、虚线 / 粗线 / 双向 / `--x` / `--o`、链式与 `&` 多源多目标、`~~~` 隐形链、`classDef` / `class` / `style` / `click`）或 `sequence`（`sequenceDiagram` 静态步骤视图 `figure.mmd-seq-fig`，参与方 + 消息 / Note 时间线），其余类型降级为带说明的源码块。分层布局（最长路径分层 + 重心法排序 + 邻居对齐，含成环容忍，`layoutLayers` / `edgePath` 与运行期共用同一份实现）在**构建期**直接算好：节点 / 分组带 `left/top/width/height` 内联坐标，SVG 三次贝塞尔连线与箭头 / 叉 / 圆 marker、标签避让结果一并烘焙进 HTML（`figure.mmd[data-mmd-static="1"]`、`data-mmd-w/h`），**不依赖浏览器 JS 也能看到完整图示排版**；运行期 `src/render/mermaid-runtime.js`（随 `SITE_JS` 内联进页面）对静态图只做缩放适配（`−` / `重置缩放` / `＋`，0.5–2.4 倍，最窄 0.78 倍保证可读，更宽时横向滚动并提示「可横向滚动查看 →」）与字体 / `resize` 重算；每张图下方保留「查看 Mermaid 源码」折叠块。资料库 69 个图块全部渲染为图示（0 个降级），深色主题下分组底色与标题色随主题变量切换。
 
 **并入站点研究方向（与三入口的互通）**
 - 单篇精读索引（`single/index.html`）：在方向筛选作用域内新增「同方向延伸阅读 · 学习资料库」区块，VLA / WAM 全部篇目以普通卡片直接列出，与本站单篇精读共用同一方向筛选 chips（`?dir=vla` / `?dir=wam`）、搜索框与计数；资料库主线与 `config.directions` 中的方向同名（`vla` / `wam`）时自动并入，无需额外配置。
@@ -138,9 +138,9 @@ node src/cli.mjs serve --port 4321
 - 资料库页面反向入口：侧栏「关联入口」与总览 Hero 提供「该方向单篇精读（每日更新）」「该方向各期雷达」；首页侧栏「工具 · Tools」与全站页头导航均有「学习资料库」入口。
 
 **校验与测试**
-- `validateSite(..., { library })` 在 `library-data/library.json` 存在时（`buildSite` 自动判断，`cli validate` 同）强制校验：`library/index.html`、`library/vla|wam/index.html`、全部细读 / 专题详情页（存在 + 外链样式 + 正文 + 来源归属）、`library/assets` 非空、`llms.txt`、首页 `href="./library/"`、顶部导航入口；另断言资料库页面不含 `md-mermaid-wrap` 降级块，`library/vla/models-spec/` 含图示结构（`data-mmd-kind="flow"`、`data-mmd-static="1"`、`class="mmd-edges"`、`<path class="mmd-edge`、`mmd-group`、`mmd-node`、`data-mmd-hint`、源码折叠）且节点内联样式带 `left/top/width/height` 静态坐标，`library/vla/pi07/` 含时序图步骤视图，`library/vla/roadmap/` 含阶段泳道 / 图例 / 前置依赖且无未解析节点链接，页面外链 `assets/site.css?v=<8位哈希>` / `assets/site.js?v=<8位哈希>`，`assets/site.js` 含 `function layoutLayers` / `setupScaling` / 静态图示分支、`assets/site.css` 含 `.mmd-toolbar`、`[data-mmd-static="1"]` 与 `.lib-road-board`。
+- `validateSite(..., { library })` 在 `library-data/library.json` 存在时（`buildSite` 自动判断，`cli validate` 同）强制校验：`library/index.html`、`library/vla|wam/index.html`、全部细读 / 专题详情页（存在 + 内联样式 + 正文 + 来源归属）、`library/assets` 非空、`llms.txt`、首页 `href="./library/"`、顶部导航入口；另断言资料库页面不含 `<div class="md-mermaid-wrap"` 降级块，`library/vla/models-spec/` 含图示结构（`data-mmd-kind="flow"`、`data-mmd-static="1"`、`class="mmd-edges"`、`<path class="mmd-edge`、`mmd-group`、`mmd-node`、`data-mmd-hint`、源码折叠）且节点内联样式带 `left/top/width/height` 静态坐标，`library/vla/pi07/` 含时序图步骤视图，`library/vla/roadmap/` 含阶段泳道 / 图例 / 前置依赖且无未解析节点链接，页面必须内联样式与脚本（`<style>`、`--accent: #125e9e`、内联 `<script>` 含 `radar-library-read`），且不得出现 `<link rel="stylesheet"`（资料库首页 / 总览页 / 全部详情页 / 情报详情页逐一检查）；`assets/site.js` 含 `function layoutLayers` / `setupScaling` / 静态图示分支、`assets/site.css` 含 `.mmd-toolbar`、`[data-mmd-static="1"]` 与 `.lib-road-board`。
 - `tests/pipeline.test.mjs` 新增「学习资料库」用例（导入快照完整性、真实构建、资料库页面 / 首页 / 单篇精读 / 雷达归档 / 首页方向筛选条 / `llms.txt` 断言）与「Mermaid 图示」用例（全量图块 0 降级、解析器语法分支、渲染输出含静态坐标 / SVG 连线 / 边标签、假 DOM 执行运行期分层布局的坐标与环容忍断言）。
-- 体积：资料库新增约 118 个 HTML 页面 + 9.4 MB 插图，`dist/` 由约 15 MB 增至约 32 MB；图片均为 `loading="lazy"`，页面复用同一份外链 `assets/site.css`（约 101 KB） / `site.js`（约 37 KB，含图示运行期），两个地址都带内容哈希 `?v=` 防止旧缓存导致样式 / 脚本与 HTML 错配；无 CDN、无 `node_modules`。
+- 体积：资料库新增约 118 个 HTML 页面 + 9.4 MB 插图；为了让页面在任何环境（文件直开、离线、预览器、CDN / 浏览器缓存旧子资源）都不掉样式，**全部 153 个 HTML 页面都把站点样式（约 100 KB）与脚本（约 37 KB，含图示运行期）直接内联**，页面不再请求 `assets/site.css` / `assets/site.js`，`dist/` 约 49 MB（`assets/site.css` / `site.js` 仍随构建写出，仅不再被页面引用）；图片均为 `loading="lazy"`；无 CDN、无 `node_modules`。
 
 ## 本期演示内容（全部为虚构 fixture）
 
@@ -196,10 +196,10 @@ node src/cli.mjs serve --port 4321
 │  └─ render/
 │     ├─ theme.mjs                 # 设计系统 CSS + 无依赖站点 JS（含资料库交互）
 │     ├─ blocks.mjs                # 段落/提示/步骤/公式/表格/消融/证据块的 HTML 与 MD 渲染
-│     ├─ reading.mjs               # 自包含文章页、目录、证据面板、情报卡片
+│     ├─ reading.mjs               # 自包含文章页、站点文档壳（内联 `SITE_CSS` + `SITE_JS`）、目录、证据面板、情报卡片
 │     ├─ markdown-lite.mjs         # 零依赖 Markdown 渲染（资料库语料）
 │     ├─ mermaid.mjs               # 构建期 Mermaid 解析 + 静态分层布局（坐标 / SVG 连线 / 标签烘焙进 HTML）
-│     ├─ mermaid-runtime.js        # 图示运行期：静态图缩放适配 / 按钮 / 横向提示（拼入 assets/site.js）
+│     ├─ mermaid-runtime.js        # 图示运行期：静态图缩放适配 / 按钮 / 横向提示（随 SITE_JS 内联进页面）
 │     ├─ library.mjs               # 学习资料库：加载快照、首页、详情页、静态组件（含阶段泳道路线图）、llms.txt
 │     ├─ library-extra.mjs         # 参考站内嵌 HTML 类名样式适配（由抽取脚本生成，勿手改）
 │     ├─ library-ui.mjs            # 资料库专用样式（三栏布局、Markdown 排版、方向嵌入、灯箱等）
@@ -443,7 +443,7 @@ live 模式中，正式解读的论文由 `src/pipeline/series.mjs` 聚类成同
 - 失败来源没有错误信息；
 - 站点 HTML 出现外部样式表、外部脚本、CSS `@import`、远程 CSS/运行时资源或未在白名单内的图片地址；Markdown 缺少同批论文或章节；HTML 下载副本与站内页面不一致。
 
-`npm test` 共 36 项（`node --test tests/*.test.mjs`）：
+`npm test` 共 40 项（`node --test tests/*.test.mjs`）：
 
 - `tests/pipeline.test.mjs`（12 项，含学习资料库与 Mermaid 图示）：三种模式底线、严格候选、来源状态、四类消融、串讲边界、自包含 HTML 与 Markdown 覆盖、幂等重跑、校验器负例（缺底线 / 候选外加篇 / 无证据箭头 / 假多来源 / Top picks 提示）、读取落盘内容与本地预览服务，目标目录被占用时的逐文件同步发布（覆盖变更、跳过同内容、清理多余文件与空目录）、图表外链两种交付（站内独立路径 / 外部图床 `baseUrl` / `inline` data URI，含 HTML 与 Markdown），以及站点保留策略（超过 `site.retention.maxIssues` 的旧期从站点下线但 `content/` 保留，设 0 可恢复发布全部往期）。
 - `tests/reader.test.mjs`（9 项）：阅读器接口契约与未知适配器报错、缺少 LLM 配置的中文错误与 `LLM_EXTRA_BODY` 校验、`LLM_EXTRA_BODY` 附加到请求体但不覆盖核心字段、通过本地假 OpenAI 兼容服务生成完整阅读稿并断言请求体（模型、`response_format`、Bearer 头、系统/用户提示词）、协议修复循环与编造引文拦截（`ReaderOutputError`）、5xx 重试与 `response_format` 回退、真实阅读器接入流水线后的单篇失败隔离（`failed` 未完成候选、串讲跳过、落盘文件与 run 报告）、LLM 阅读稿缓存（写入 `.meta.json` 原始生成记录；复跑命中不再调用模型且保留模型 / 用量 / 时间 / 材料来源；材料或模型变化自动失效；缺少 `.meta.json` 重新生成；`LLM_CACHE_FORCE=1` 强制重生成；`LLM_CACHE=0` 不读不写）、LLM 串讲综合（基于各篇阅读稿生成比较材料、证据边界由代码固定、单元格编造/排名表述触发修复与耗尽报错、串讲综合缓存写入与复跑命中）。

@@ -1,14 +1,7 @@
-import { createHash } from 'node:crypto';
 import { ABLATION_STATUS, FLOORS, INTEL_KIND, READING_MODES, READING_STATUS, SOURCE_STATUS, VERIFICATION, floorLabel } from '../lib/schema.mjs';
 import { escapeHtml, inlineHtml } from '../lib/util.mjs';
 import { BASE_CSS, SITE_CSS, SITE_JS, THEME_INIT_SCRIPT } from './theme.mjs';
 import { evidenceAnchorId, renderBlocksHtml, renderBlocksMd } from './blocks.mjs';
-
-// 外链静态资源加内容哈希版本号，避免浏览器 / CDN 缓存旧样式脚本导致页面只剩裸 HTML（图示、布局全失效）
-const ASSET_CSS_VERSION = createHash('sha256').update(SITE_CSS).digest('hex').slice(0, 8);
-const ASSET_JS_VERSION = createHash('sha256').update(SITE_JS).digest('hex').slice(0, 8);
-export const SITE_CSS_HREF = `assets/site.css?v=${ASSET_CSS_VERSION}`;
-export const SITE_JS_HREF = `assets/site.js?v=${ASSET_JS_VERSION}`;
 
 export function renderHeaderHtml(root, active, config) {
   const links = [
@@ -33,6 +26,7 @@ function renderHeadAssets() {
 }
 
 export function renderSiteDocument({ title, description, root, active, body, config, bodyClass = '' }) {
+  // 样式与脚本全部内联：页面不依赖任何外链子资源，文件直开 / 离线 / 预览器 / CDN 旧缓存下都不会掉样式
   return `<!DOCTYPE html>
 <html lang="${escapeHtml(config.site.language || 'zh-CN')}">
 <head>
@@ -41,14 +35,14 @@ export function renderSiteDocument({ title, description, root, active, body, con
 <title>${escapeHtml(title)} · ${escapeHtml(config.site.name)}</title>
 <meta name="description" content="${escapeHtml(description || config.site.description)}">
 ${renderHeadAssets()}
-<link rel="stylesheet" href="${root}${SITE_CSS_HREF}">
-<script src="${root}${SITE_JS_HREF}" defer></script>
+<style>${SITE_CSS}</style>
 </head>
 <body${bodyClass ? ` class="${bodyClass}"` : ''}>
 ${renderHeaderHtml(root, active, config)}
 ${body}
 ${renderFooterHtml(root, config)}
 <button type="button" class="to-top" data-back-top hidden aria-label="回到页首">↑</button>
+<script>${SITE_JS}</script>
 </body>
 </html>
 `;

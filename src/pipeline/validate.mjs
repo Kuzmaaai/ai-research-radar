@@ -569,12 +569,10 @@ export async function validateSite(outDir, generated, options = {}) {
     for (const trackId of ['vla', 'wam']) {
       const overview = await read(`library/${trackId}/index.html`);
       if (overview) {
-        for (const needle of [`../../assets/site.css`, '../../assets/site.js', 'data-cred-scope', 'data-cred-lens', 'md-body', '具身星图']) {
+        for (const needle of ['<style>', '--accent: #125e9e', 'radar-library-read', 'data-cred-scope', 'data-cred-lens', 'md-body', '具身星图']) {
           if (!overview.includes(needle)) errors.push(`资料库 ${trackId} 总览页缺少内容：${needle}`);
         }
-        if (!/assets\/site\.css\?v=[0-9a-f]{8}/.test(overview) || !/assets\/site\.js\?v=[0-9a-f]{8}/.test(overview)) {
-          errors.push(`资料库 ${trackId} 总览页未给外链样式 / 脚本加内容哈希版本号（?v=）`);
-        }
+        if (overview.includes('<link rel="stylesheet"')) errors.push(`资料库 ${trackId} 总览页仍引用外链样式表（应内联样式，避免子资源加载失败时掉样式）`);
       }
     }
     const libraryDir = path.join(outDir, 'library');
@@ -590,10 +588,11 @@ export async function validateSite(outDir, generated, options = {}) {
           const html = await fs.readFile(path.join(outDir, relative), 'utf8').catch(() => null);
           if (html === null) continue;
           detailPages += 1;
-          for (const needle of ['../../assets/site.css', 'md-body', '内容来源与归属', '具身星图', 'ZhuYun97']) {
+          for (const needle of ['<style>', '--accent: #125e9e', 'md-body', '内容来源与归属', '具身星图', 'ZhuYun97']) {
             if (!html.includes(needle)) errors.push(`${relative} 缺少内容：${needle}`);
           }
-          if (html.includes('md-mermaid-wrap')) errors.push(`${relative} 含未渲染为图示的 Mermaid 源码块`);
+          if (html.includes('<link rel="stylesheet"')) errors.push(`${relative} 仍引用外链样式表（应内联样式）`);
+          if (html.includes('<div class="md-mermaid-wrap"')) errors.push(`${relative} 含未渲染为图示的 Mermaid 源码块`);
           if (relative === 'library/vla/models-spec/index.html') {
             for (const needle of ['data-mmd-kind="flow"', 'data-mmd-static="1"', 'class="mmd-edges"', '<path class="mmd-edge', 'data-mmd-hint', 'mmd-group', 'mmd-node', '查看 Mermaid 源码']) {
               if (!html.includes(needle)) errors.push(`${relative} 图示缺少内容：${needle}`);

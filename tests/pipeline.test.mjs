@@ -231,7 +231,8 @@ test('自包含 HTML 可离线阅读；公众号 Markdown 覆盖同一批论文�
     assert.ok(detailHtml.includes('为什么值得关注'));
     assert.ok(detailHtml.includes('证据与不确定性'));
     assert.ok(detailHtml.includes('来源与元数据'));
-    assert.ok(detailHtml.includes('../../assets/site.css'), '情报详情页应复用站点样式');
+    assert.ok(detailHtml.includes('<style>') && detailHtml.includes('--accent: #125e9e'), '情报详情页应内联站点样式');
+    assert.ok(!detailHtml.includes('<link rel="stylesheet"'), '情报详情页不应引用外链样式表');
     for (const source of item.sources) {
       assert.ok(detailHtml.includes(escapeHtml(source.url)), `intel 详情页缺来源 ${source.name}`);
     }
@@ -488,14 +489,15 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
       assert.ok(home.includes(needle), `资料库首页缺 ${needle}`);
     }
     assert.ok((home.match(/lib-card/g) || []).length >= 100, '资料库首页应列出全部卡片');
-    assert.ok(home.includes('../assets/site.css'), '资料库首页应引用站点外链样式');
+    assert.ok(home.includes('<style>') && home.includes('--accent: #125e9e'), '资料库首页应内联站点样式');
+    assert.ok(!home.includes('<link rel="stylesheet"'), '资料库首页不应引用外链样式表');
 
     const overview = await fs.readFile(path.join(outDir, 'library', 'vla', 'index.html'), 'utf8');
-    for (const needle of ['../../assets/site.css', 'lib-chart', 'data-cred-scope', 'data-cred-lens', 'md-body', '具身星图']) {
+    for (const needle of ['<style>', '--accent: #125e9e', 'radar-library-read', 'lib-chart', 'data-cred-scope', 'data-cred-lens', 'md-body', '具身星图']) {
       assert.ok(overview.includes(needle), `VLA 总览页缺 ${needle}`);
     }
     const detail = await fs.readFile(path.join(outDir, 'library', 'vla', 'rt2', 'index.html'), 'utf8');
-    for (const needle of ['../../assets/site.css', 'data-read-toggle', 'data-focus-toggle', 'data-lightbox', 'md-body', '内容来源与归属', '单篇精读']) {
+    for (const needle of ['<style>', '--accent: #125e9e', 'radar-library-read', 'data-read-toggle', 'data-focus-toggle', 'data-lightbox', 'md-body', '内容来源与归属', '单篇精读']) {
       assert.ok(detail.includes(needle), `VLA 细读页缺 ${needle}`);
     }
     assert.ok(detail.includes('该方向各期雷达'), '资料库详情页应回链同方向雷达');
@@ -536,8 +538,9 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     assert.ok((modelsSpec.match(/<path class="mmd-edge/g) || []).length >= 6, 'models-spec 图应烘焙静态 SVG 连线');
     assert.ok(/<div class="mmd-node [^"]*" data-node="RT1b"[^>]*style="[^"]*left:\d+(\.\d+)?px;top:\d+(\.\d+)?px;width:\d+px;height:\d+px/.test(modelsSpec), '图示节点应带构建期静态坐标');
     assert.ok(/<div class="mmd-group" data-group="A" style="left:\d+(\.\d+)?px;top:\d+(\.\d+)?px;width:\d+px;height:\d+px/.test(modelsSpec), '图示分组应带构建期静态坐标');
-    assert.ok(!modelsSpec.includes('md-mermaid-wrap'), 'models-spec 不应再展示纯文本 Mermaid 源码');
-    assert.ok(/assets\/site\.css\?v=[0-9a-f]{8}/.test(modelsSpec) && /assets\/site\.js\?v=[0-9a-f]{8}/.test(modelsSpec), '资料库页外链样式 / 脚本应带内容哈希版本号');
+    assert.ok(!modelsSpec.includes('<div class="md-mermaid-wrap"'), 'models-spec 不应再展示纯文本 Mermaid 源码');
+    assert.ok(modelsSpec.includes('<style>') && modelsSpec.includes('--accent: #125e9e') && modelsSpec.includes('radar-library-read'), '资料库页应内联完整样式与脚本（不依赖子资源）');
+    assert.ok(!modelsSpec.includes('<link rel="stylesheet"'), '资料库页不应引用外链样式表');
     const pi07Page = await fs.readFile(path.join(outDir, 'library', 'vla', 'pi07', 'index.html'), 'utf8');
     assert.ok(pi07Page.includes('mmd-seq-fig') && pi07Page.includes('mmd-seq-note'), 'pi07 时序图应渲染为步骤视图');
     const robovlmsPage = await fs.readFile(path.join(outDir, 'library', 'vla', 'robovlms', 'index.html'), 'utf8');
