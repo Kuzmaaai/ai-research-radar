@@ -101,14 +101,17 @@ export function sectionAnchor(prefix, sectionId) {
   return `sec-${prefix}-${sectionId}`;
 }
 
-export function renderReadingSectionsHtml(reading, { prefix }) {
+export function renderReadingSectionsHtml(reading, { prefix, backAnchor = '' }) {
+  const back = backAnchor
+    ? `<a class="section-back" href="${escapeHtml(backAnchor)}">篇首</a>`
+    : '';
   return reading.sections
     .map((section, index) => {
       const floors = (section.floor || [])
         .map((key) => `<span class="badge badge-neutral">${escapeHtml(floorLabel(key))}</span>`)
         .join('');
       return `<section class="reading-section" id="${escapeHtml(sectionAnchor(prefix, section.id))}">
-<h2><span class="sec-num">${pad2(index + 1)}</span><span>${inlineHtml(section.title)}</span></h2>
+<h2><span class="sec-num">${pad2(index + 1)}</span><span>${inlineHtml(section.title)}</span>${back}</h2>
 <div class="sec-floor" aria-label="覆盖的信息底线">${floors}</div>
 ${renderBlocksHtml(section.blocks, { evidencePrefix: prefix })}
 </section>`;
@@ -151,8 +154,8 @@ ${items}
 </section>`;
 }
 
-export function renderInlineReadingHtml(reading, { prefix }) {
-  return `${renderReadingSectionsHtml(reading, { prefix })}
+export function renderInlineReadingHtml(reading, { prefix, backAnchor = '' }) {
+  return `${renderReadingSectionsHtml(reading, { prefix, backAnchor })}
 ${renderEvidencePanelHtml(reading, { prefix })}`;
 }
 

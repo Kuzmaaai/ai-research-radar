@@ -60,6 +60,32 @@ function directionNames(config, ids) {
   return (ids || []).map((id) => config.directionById.get(id)?.name || id).join(' / ');
 }
 
+const DIRECTION_ICONS = {
+  'llm-foundations': '🧠',
+  vlm: '👁',
+  vla: '🤖',
+  wam: '🌍',
+  'agentic-ai': '🧩',
+  'embodied-dynamics': '🦾',
+  'ai-dynamics': '📰',
+};
+
+function directionIcon(id) {
+  return DIRECTION_ICONS[id] || '📄';
+}
+
+function dirItem({ href, icon, title, en = '', desc = '', count = '' }) {
+  const countHtml = count === '' || count === null || count === undefined ? '' : `<span class="dir-count">${escapeHtml(String(count))}</span>`;
+  const enHtml = en ? `<small>${escapeHtml(en)}</small>` : '';
+  const descHtml = desc ? `<span class="dir-desc">${escapeHtml(desc)}</span>` : '';
+  return `<a class="dir-item" href="${href}"><span class="dir-icon" aria-hidden="true">${icon}</span><span class="dir-body"><span class="dir-title">${escapeHtml(title)}${enHtml}</span>${descHtml}</span>${countHtml}</a>`;
+}
+
+function shortTitle(title, max = 18) {
+  const text = String(title || '');
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
 function customToc(items) {
   return `<nav class="toc" aria-label="本页目录"><p class="toc-title">本页目录</p>${items
     .map(
@@ -189,7 +215,7 @@ function singlePageHtml({ paper, reading, config, issueDate, relatedSeries, figu
     .join('');
   const body = `<main class="article-shell">
 ${paper.isFixture ? '<div class="fixture-banner"><strong>演示 fixture：</strong>本篇论文、作者、实验数字、引文与外链均为虚构演示内容，仅用于验证阅读协议与页面结构。</div>' : ''}
-<header class="article-hero">
+<header class="article-hero" id="top">
 <p class="kicker">${meta.name} · ${meta.en}</p>
 <h1>${escapeHtml(paper.title)}</h1>
 <p class="deck">${inlineHtml(reading.deck)}</p>
@@ -210,7 +236,7 @@ ${renderTocHtml(reading, {
   extraLinks: figures.length ? [{ href: `#figures-${paper.id}`, label: '论文图表' }] : [],
 })}
 <div class="reading-body">
-${renderReadingSectionsHtml(reading, { prefix: paper.id })}
+${renderReadingSectionsHtml(reading, { prefix: paper.id, backAnchor: '#top' })}
 ${renderFiguresHtml(paper.id, figures, figureOptions)}
 ${renderEvidencePanelHtml(reading, { prefix: paper.id })}
 </div>
@@ -357,7 +383,7 @@ function seriesPageHtml({ series, papersById, readings, config, issueDate, figur
 <div class="subnav"><a class="pill-link" href="../../single/${escapeHtml(member.paper.id)}/">打开单篇精读</a><a class="pill-link" href="../../radar/${escapeHtml(issueDate)}/#paper-${escapeHtml(member.paper.id)}">在雷达中查看</a><a class="pill-link" href="${escapeHtml(member.paper.links?.paper || '#')}" target="_blank" rel="noopener noreferrer">原文链接</a></div>
 <div style="height:14px"></div>
 ${renderFiguresHtml(member.paper.id, figuresByPaper.get(member.paper.id) || [], figureOptions)}
-${renderInlineReadingHtml(member.reading, { prefix })}
+${renderInlineReadingHtml(member.reading, { prefix, backAnchor: `#paper-${member.paper.id}` })}
 </article>`;
     })
     .join('\n');
@@ -551,12 +577,48 @@ function radarPageHtml({ view, config, data, figuresByPaper = new Map() }) {
   const issue = view.issue;
   const figureOptions = figureOptionsFromConfig(config);
   const tocItems = [
+    ['#reading-nav', '阅读导航', '→'],
     ['#sources-issue', '来源与候选记录', '01'],
     ['#papers-issue', '本期论文与 Top picks', '02'],
     ...view.papers.map((paper, index) => [`#paper-${paper.id}`, `论文 ${paperLetter(index)}｜${paper.title}`, paperLetter(index)]),
   ];
   if (view.unresolvedCandidates.length > 0) tocItems.push(['#unresolved-issue', '未完成候选', '!']);
   tocItems.push(['#intel-issue', '进展、动态与事件', '03']);
+
+  const directionGroups = [];
+  const directionGroupMap = new Map();
+  view.papers.forEach((paper, index) => {
+    for (const dirId of paper.directionIds || []) {
+      if (!directionGroupMap.has(dirId)) {
+        const group = { id: dirId, name: config.directionById.get(dirId)?.name || dirId, items: [] };
+        directionGroupMap.set(dirId, group);
+        directionGroups.push(group);
+      }
+      directionGroupMap.get(dirId).items.push({ index, id: paper.id, title: paper.title });
+    }
+  });
+  const directionIndexHtml = directionGroups.length
+    ? `<div class="direction-index">${directionGroups
+        .map(
+          (group) =>
+            `<div><strong>${escapeHtml(group.name)}</strong>${group.items
+              .map(
+                (item) =>
+                  `<a href="#paper-${escapeHtml(item.id)}" title="${escapeHtml(item.title)}">${pad2(item.index + 1)} ${escapeHtml(shortTitle(item.title))}</a>`,
+              )
+              .join(' ')}</div>`,
+        )
+        .join('')}</div>`
+    : '<p class="note-line">本期论文未标注方向。</p>';
+  const readingNavHtml = `<section class="reading-section" id="reading-nav">
+<h2><span class="sec-num">→</span><span>阅读导航：本期怎么读</span></h2>
+<ul class="mini-nav">${
+    view.papers.length > 0 ? `<li><a href="#paper-${escapeHtml(view.papers[0].id)}">开始逐篇阅读</a></li>` : ''
+  }<li><a href="#papers-issue">先看 Top picks</a></li><li><a href="#intel-issue">进展、动态与重大事件</a></li><li><a href="#sources-issue">来源与覆盖边界</a></li></ul>
+<p class="note-line">正文默认展开，每篇论文顶部提供段落直达，各节标题右侧可回到篇首；全部 ${view.papers.length} 篇同等覆盖，Top picks 只表示阅读顺序。</p>
+${directionIndexHtml}
+<p class="note-line">方向只作索引，排列按本期论文顺序，不表示技术继承关系。</p>
+</section>`;
 
   const topPicksList = view.topPicks.length > 0
     ? `<ol class="top-picks">${view.topPicks
@@ -581,9 +643,9 @@ ${pickIndex >= 0 ? `<span class="badge badge-warn">建议先读 ${pad2(pickIndex
 <p class="paper-block-lead">${inlineHtml(reading.deck)}</p>
 <p class="article-meta">${escapeHtml(papersMetaLine(paper))}</p>
 <div class="subnav"><a class="pill-link" href="../../single/${escapeHtml(paper.id)}/">打开单篇精读</a><a class="pill-link" href="${escapeHtml(paper.links?.paper || '#')}" target="_blank" rel="noopener noreferrer">原文链接</a>${paper.links?.code ? `<a class="pill-link" href="${escapeHtml(paper.links.code)}" target="_blank" rel="noopener noreferrer">代码链接</a>` : ''}</div>
-<div style="height:14px"></div>
+<nav class="paper-nav" aria-label="本篇段落直达">直达：${reading.sections.map((section) => `<a href="#sec-${escapeHtml(paper.id)}-${escapeHtml(section.id)}">${escapeHtml(section.title.split('：')[0])}</a>`).join('')}</nav>
 ${renderFiguresHtml(paper.id, figuresByPaper.get(paper.id) || [], figureOptions)}
-${renderInlineReadingHtml(reading, { prefix: paper.id })}
+${renderInlineReadingHtml(reading, { prefix: paper.id, backAnchor: `#paper-${paper.id}` })}
 </article>`;
     })
     .join('\n');
@@ -625,6 +687,7 @@ ${fixtureBanner(view)}
 <div class="reading-layout">
 ${customToc(tocItems)}
 <div class="reading-body">
+${readingNavHtml}
 <section class="reading-section" id="sources-issue">
 <h2><span class="sec-num">01</span><span>来源状态与候选记录</span></h2>
 <p>来源状态分为“成功 / 失败 / 未配置”，这是本期实际运行记录，不因结果不好看而隐藏。${view.isFixture ? '演示 fixture 中的失败状态为模拟结果，并非真实网络故障。' : ''}</p>
@@ -692,30 +755,65 @@ function homePageHtml({ latest, data, config }) {
   );
   const totalSearchable = 3 + latest.topPicks.length + formal.length + latest.series.length + latest.intel.length;
 
-  const directoryLinks = [
-    ['#home-overview', '本期导览', escapeHtml(latest.date)],
-    ['#home-modes', '三个内容入口', '3'],
-    ['#home-picks', '本期 Top picks', String(latest.topPicks.length)],
-    ['#home-papers', '本期论文', String(formal.length)],
-    ...(latest.series.length > 0 ? [['#home-series', '本期串讲', String(latest.series.length)]] : []),
-    ['#home-intel', '进展与事件', String(latest.intel.length)],
-    ['#home-downloads', '下载与归档', '↧'],
-    ['#home-protocol', '阅读协议', '§'],
-  ];
+  const directionCounts = new Map();
+  for (const paper of data.papersById.values()) {
+    if (!data.readings.single[paper.id]) continue;
+    for (const dirId of paper.directionIds || []) {
+      directionCounts.set(dirId, (directionCounts.get(dirId) || 0) + 1);
+    }
+  }
+  const directionItems = (config.directions || [])
+    .filter((direction) => (directionCounts.get(direction.id) || 0) > 0)
+    .map((direction) => ({
+      id: direction.id,
+      name: direction.name,
+      short: direction.short || '',
+      desc: direction.description || '',
+      count: directionCounts.get(direction.id) || 0,
+      icon: directionIcon(direction.id),
+    }));
+
+  const primaryLinks = [
+    dirItem({ href: './radar/', icon: '📡', title: '每日雷达', en: 'Daily Radar', desc: '每天的新论文速读与进展', count: data.issues.length }),
+    dirItem({ href: './series/', icon: '🗺️', title: '同方向串讲', en: 'Series', desc: '同一问题下的多篇比较', count: seriesDocs.length }),
+    dirItem({ href: './single/', icon: '🔬', title: '单篇精读', en: 'Single', desc: '一篇论文的完整理解', count: singleDocs.length }),
+  ].join('\n');
+  const issueLinks = [
+    dirItem({ href: '#home-overview', icon: '🧭', title: '本期导览', en: 'Overview', count: latest.date }),
+    dirItem({ href: '#home-modes', icon: '🚪', title: '三个内容入口', en: 'Modes', count: '3' }),
+    dirItem({ href: '#home-picks', icon: '⭐', title: '本期 Top picks', en: 'Picks', count: latest.topPicks.length }),
+    dirItem({ href: '#home-papers', icon: '📚', title: '本期论文', en: 'Papers', count: formal.length }),
+    ...(latest.series.length > 0 ? [dirItem({ href: '#home-series', icon: '🧵', title: '本期串讲', en: 'Threads', count: latest.series.length })] : []),
+    dirItem({ href: '#home-intel', icon: '📰', title: '进展与事件', en: 'Intel', desc: '进展、动态与重大事件', count: latest.intel.length }),
+    dirItem({ href: '#home-downloads', icon: '⬇️', title: '下载与归档', en: 'Download' }),
+    dirItem({ href: '#home-protocol', icon: '📐', title: '阅读协议', en: 'Protocol', desc: '模式变展开，不变底线' }),
+  ].join('\n');
+  const topicLinks = directionItems
+    .map((direction) =>
+      dirItem({
+        href: `./single/?dir=${encodeURIComponent(direction.id)}`,
+        icon: direction.icon,
+        title: direction.name,
+        en: direction.short && direction.short !== direction.name ? direction.short : '',
+        desc: direction.desc,
+        count: direction.count,
+      }),
+    )
+    .join('\n');
+  const toolLinks = [
+    dirItem({ href: './sources/', icon: '🛠', title: '来源与运行状态', en: 'Sources', desc: '来源状态、候选记录与校验' }),
+  ].join('\n');
   const sidebarHtml = `<aside class="sidebar">
 <div class="directory-heading"><h2>阅读目录</h2><span>EXPLORE</span></div>
-<nav class="directory-links" aria-label="首页目录">
-${directoryLinks
-  .map(([href, label, count]) => `<a href="${href}"><span>${escapeHtml(label)}</span><span class="dir-count">${escapeHtml(count)}</span></a>`)
-  .join('\n')}
-<p class="directory-divider">内容入口</p>
-<a href="./radar/"><span>雷达发现</span><span class="dir-count">${data.issues.length} 期</span></a>
-<a href="./series/"><span>同方向串讲</span><span class="dir-count">${seriesDocs.length} 组</span></a>
-<a href="./single/"><span>单篇精读</span><span class="dir-count">${singleDocs.length} 篇</span></a>
-<p class="directory-divider">工具</p>
-<a href="./sources/"><span>来源与运行状态</span><span class="dir-count">→</span></a>
+<nav class="directory-links" aria-label="站点阅读目录">
+${primaryLinks}
+<p class="directory-divider">本期导览 · This Issue</p>
+${issueLinks}
+${topicLinks ? `<p class="directory-divider">研究方向 · Topics</p>\n${topicLinks}` : ''}
+<p class="directory-divider">工具 · Tools</p>
+${toolLinks}
 </nav>
-<div class="sidebar-note"><b>更新节奏</b><br>每日 08:00（北京时间）自动采集 arXiv 与公开来源，生成雷达、串讲与单篇精读；全部篇目同等覆盖，Top picks 只表示阅读顺序。</div>
+<div class="sidebar-note"><b>少一些堆积，多一些理解。</b><br>从研究雷达到专题精读，让每一次阅读留下线索。<p>每日 08:00（北京时间）自动更新 · 全部篇目同等覆盖</p></div>
 </aside>`;
 
   const topPicksSection = latest.topPicks.length

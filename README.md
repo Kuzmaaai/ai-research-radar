@@ -92,11 +92,11 @@ node src/cli.mjs serve --port 4321
 站点界面参考公开阅读站 [PaperReading-skills](https://linchunhui.github.io/PaperReading-skills/) 的**信息组织方式**（左目录 + 主内容、Hero 统计、全站搜索、可折叠区块、亮/暗/跟随系统三态主题切换），视觉与主题为独立的「墨蓝 / 雷达」风格（不再使用早期的米色纸张风格）。全部交互为原生 CSS + 内联 JS，零外部依赖、零远程字体与脚本。
 
 - **首页**（`src/render/site.mjs` 的 `homePageHtml`）：两栏 `.home-layout`
-  - 左栏 `aside.sidebar`：本页「阅读目录」（锚点到导览 / 三个内容入口 / Top picks / 本期论文 / 本期串讲 / 进展与事件 / 下载与归档 / 阅读协议）、内容入口计数（雷达期数、串讲组数、单篇篇数）、更新节奏说明。
+  - 左栏 `aside.sidebar`：参照 PaperReading-skills 的 EXPLORE 目录，做成「阅读目录」——每项含图标 + 中文标题 + 英文小标 + 一句说明 + 计数：主入口（📡 每日雷达 / 🗺️ 同方向串讲 / 🔬 单篇精读，计数分别为期数 / 组数 / 篇数）、「本期导览 · This Issue」锚点组（本期导览 / 三个内容入口 / Top picks / 本期论文 / 本期串讲 / 进展与事件 / 下载与归档 / 阅读协议）、「研究方向 · Topics」（按 `config.directions` 自动生成，计数为该方向单篇精读数，链接到 `./single/?dir=<方向id>` 自动选中方向筛选）、「工具 · Tools」（来源与运行状态），末尾是寄语「少一些堆积，多一些理解。从研究雷达到专题精读，让每一次阅读留下线索。」与更新节奏；侧栏 sticky 且内容过长时内部滚动，窄屏折叠为横向胶囊。
   - 主栏 `div.home-main[data-site-search]`：`section.hero` 导览卡（网格底纹 + 6 项统计）、站内搜索 `.search-panel`、`div.home-content` 各区块；其中 Top picks、本期串讲、进展与事件、阅读协议用原生 `<details class="fold-section">` 折叠面板（默认展开，可收起）。
   - 搜索只做前端过滤：`[data-site-input]` 输入后在 `[data-search-item]` 的 `data-search` 文本（标题 / 任务 / 方向 / 关键词 / 正文）中匹配，无命中区块自动隐藏，命中的折叠面板自动展开，状态文案写入 `[data-site-status]`（清空后恢复 `data-default-text`），全无命中显示 `[data-site-empty]`。
-- **索引页**（雷达归档 / 单篇精读 / 同方向串讲 / 来源与运行状态）：头部统一包一层 `.archive-hero` 标题卡；单篇与串讲索引保留方向筛选 chip + 关键词过滤（`[data-filter-scope]`），新增 `[data-filter-clear]` 一键清除搜索词并复位“全部方向”。
-- **文章页**（雷达单期 / 串讲 / 单篇）：仍为自包含文档（内联 `BASE_CSS` + `SITE_JS`，无外部样式/脚本/远程资源），沿用 `.article-hero` + 左侧 `.toc` 目录 + 右侧阅读区；顶部有阅读进度条 `#reading-progress`。
+- **索引页**（雷达归档 / 单篇精读 / 同方向串讲 / 来源与运行状态）：头部统一包一层 `.archive-hero` 标题卡；单篇与串讲索引保留方向筛选 chip + 关键词过滤（`[data-filter-scope]`），新增 `[data-filter-clear]` 一键清除搜索词并复位“全部方向”；筛选状态与地址栏 `?dir=<方向id>` 同步，可直接从首页目录深链进入某个方向。
+- **文章页**（雷达单期 / 串讲 / 单篇）：仍为自包含文档（内联 `BASE_CSS` + `SITE_JS`，无外部样式/脚本/远程资源），沿用 `.article-hero` + 左侧 `.toc` 目录 + 右侧阅读区；顶部有阅读进度条 `#reading-progress`。借鉴参考站周刊页补充阅读导航：雷达单期顶部新增「阅读导航」区块（`.mini-nav` 快捷锚点：开始逐篇阅读 / Top picks / 进展与事件 / 来源与覆盖边界，外加「方向索引」`.direction-index` 按方向列出 `01 短标题` 直达各篇，不表示技术继承），每篇论文顶部有 `.paper-nav` 段落直达（背景介绍 / 问题及解决思路 / 方法 / 实验及结果 / 关键消融 / 总结），每个阅读节标题右侧有「篇首」回链 `.section-back`（单篇页回 `#top`，雷达/串讲回本篇开头），打印时自动隐藏这些导航。
 - **主题切换**：页头 `theme-switch` 三个按钮 `[data-theme-choice="light|dark|system"]`，偏好存 `localStorage['radar-theme']`，`<html data-theme-preference data-theme>` 驱动样式；`system` 跟随 `prefers-color-scheme` 并监听系统变化。`<head>` 内联 `THEME_INIT_SCRIPT` 在首屏渲染前应用主题，避免暗色闪白。
 - **样式入口**（`src/render/theme.mjs`）：亮色 `:root`（`--bg:#edf3f9`、`--accent:#125e9e`）与暗色 `:root[data-theme="dark"]`（`--bg:#07111e`、`--accent:#6db4ff`）双套变量；`BASE_CSS` 输出到 `assets/site.css`，`SITE_JS` 输出到 `assets/site.js`，自包含文档直接内联同一份。
 - **页头/页脚**（`src/render/reading.mjs`）：页头含品牌、三入口导航、`运行状态` 快捷链接与主题切换；页脚含来源与运行状态、GitHub 仓库链接与三入口说明。
