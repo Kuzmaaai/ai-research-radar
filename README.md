@@ -9,7 +9,7 @@
 
 ```bash
 # 无需 npm install（项目没有第三方依赖）
-npm test                 # 39 项测试：内容协议与站点/资料库（11）+ 阅读器/LLM/串讲综合（9）+ 真实来源/PDF/HTML/live 全链路（11）+ 串讲聚类/综合校验（3）+ 论文图表本地化（3）
+npm test                 # 40 项测试：内容协议与站点/资料库（12）+ 阅读器/LLM/串讲综合（9）+ 真实来源/PDF/HTML/live 全链路（11）+ 串讲聚类/综合校验（3）+ 论文图表本地化（3）
 npm run demo             # 用 fixture 跑 2026-12-28 一期（demo 默认 template 阅读器）：采集→阅读→校验→发布 dist/
 npm run serve            # 打开 http://127.0.0.1:4321/
 npm run validate         # 重新校验 content/ 最新一期与 dist/ 产物
@@ -120,8 +120,8 @@ node src/cli.mjs serve --port 4321
 - `library/assets/**`：插图（40 张，带 `loading="lazy"`）；样式复用站点根 `assets/site.css`；`llms.txt`：站点与资料库的纯文本索引（含全部条目链接）。
 
 **零依赖 Markdown 渲染（`src/render/markdown-lite.mjs`）**
-- 覆盖资料库语料用到的全部语法：标题与锚点（VitePress 风格 slug + 别名兜底，117 篇 unresolved anchors = 0）、表格（含 `\|` 转义）、列表与任务列表、`:::` 提示容器（details / warning / tip 等）、围栏代码块（Mermaid 保留可读源码块）、`$` 公式块、原始 HTML 片段（逐行重写 `href` / `src` 并给外链加 `rel`）、`[[wiki]]` 双中括号内链、可信度标记包装（⚠️ 自评 / ✅ 已核 / 待核）。
-- 参考站 4 个 Vue 组件标签以静态版替代（`renderComponent`）：`<LineageMap>` 谱系图 → 按技术路线分组的 `.lib-chart` 列表；`<BenchmarkBoard>` → 按基准 / split 分组的静态成绩表 + 基准目录表；`<DatasetCatalog>` → 按类型分组的数据集图鉴表；`<RoadmapGraph>` → 按阶段分组、带前置节点与分支色的学习路线卡片。组件内嵌 HTML 的 54 个类名样式从参考站 `custom.css` 抽取并改写到本站 CSS 变量，生成 `src/render/library-extra.mjs`（勿手改）。
+- 覆盖资料库语料用到的全部语法：标题与锚点（VitePress 风格 slug + 别名兜底，117 篇 unresolved anchors = 0）、表格（含 `\|` 转义）、列表与任务列表、`:::` 提示容器（details / warning / tip 等）、围栏代码块（Mermaid 解析为可交互图示 + 可折叠源码）、`$` 公式块、原始 HTML 片段（逐行重写 `href` / `src` 并给外链加 `rel`）、`[[wiki]]` 双中括号内链、可信度标记包装（⚠️ 自评 / ✅ 已核 / 待核）。
+- 参考站 4 个 Vue 组件标签以静态版替代（`renderComponent`）：`<LineageMap>` 谱系图 → 按技术路线分组的 `.lib-chart` 列表；`<BenchmarkBoard>` → 按基准 / split 分组的静态成绩表 + 基准目录表；`<DatasetCatalog>` → 按类型分组的数据集图鉴表；`<RoadmapGraph>` → 阶段泳道式学习路线看板（顶部 6 轨道图例、每阶段一列、`@container` 宽屏切 4 列并显示 `↓`/`→` 流向徽章，节点带轨道色条、「↗ 参考站」外链与「← 前置」依赖）。组件内嵌 HTML 的 54 个类名样式从参考站 `custom.css` 抽取并改写到本站 CSS 变量，生成 `src/render/library-extra.mjs`（勿手改）。
 - 站内链接重写（`src/lib/library-refs.mjs`）：`/vla/papers/<slug>`、`/vla/guide`、`/vla/`、相对 `*.md` 等统一解析到资料库路由；未收录页面落为 external 回链参考站；相对图片引用映射到 `library/assets/**`，缺失时回链原站。
 
 **资料库交互（`SITE_JS`）**
@@ -129,6 +129,7 @@ node src/cli.mjs serve --port 4321
 - 专注阅读：`[data-focus-toggle]` 切换 `body.focus-mode`，隐藏侧栏与目录列、正文单栏 1080px。
 - 已读记录：卡片、侧栏导航项与「标记已读」按钮统一用 `data-read-key`，状态存 `localStorage['radar-library-read']`（卡片显示「已读」徽章，导航项显示 ✓）。
 - 图片灯箱（点击 `.md-img` 放大，Esc / 点击空白关闭）、回到页首（滚动 600px 后出现 `.to-top`，正文末尾另有 `.lib-back-top-inline`）。
+- Mermaid 图示（`src/render/mermaid-runtime.js`，随 `SITE_JS` 打包进 `assets/site.js`）：构建期 `src/render/mermaid.mjs` 把 ```` ```mermaid ```` 解析为 `flow`（`flowchart` / `graph` 的 `TD/TB/LR/RL/BT`，支持 `subgraph` + `direction`、6 种节点形状、`<br/>` / `\n` 多行、`|label|` / `-. label .->` / `-- "label" -->` 带标签边、虚线 / 粗线 / 双向 / `--x` / `--o`、链式与 `&` 多源多目标、`~~~` 隐形链、`classDef` / `class` / `style` / `click`）或 `sequence`（`sequenceDiagram` 静态步骤视图 `figure.mmd-seq-fig`，参与方 + 消息 / Note 时间线），其余类型降级为带说明的源码块；运行期在 `DOMContentLoaded` 后测量节点 → 分层布局（最长路径分层 + 重心法排序 + 邻居对齐，含成环容忍）→ 绝对定位 → 绘制 SVG 三次贝塞尔连线与箭头 / 叉 / 圆 marker、标签避让；支持 `−` / `重置缩放` / `＋`（0.5–2.4 倍），最窄 0.78 倍保证可读，更宽时横向滚动并提示「可横向滚动查看 →」；每张图下方保留「查看 Mermaid 源码」折叠块。资料库 69 个图块全部渲染为图示（0 个降级）。
 
 **并入站点研究方向（与三入口的互通）**
 - 单篇精读索引（`single/index.html`）：在方向筛选作用域内新增「同方向延伸阅读 · 学习资料库」区块，VLA / WAM 全部篇目以普通卡片直接列出，与本站单篇精读共用同一方向筛选 chips（`?dir=vla` / `?dir=wam`）、搜索框与计数；资料库主线与 `config.directions` 中的方向同名（`vla` / `wam`）时自动并入，无需额外配置。
@@ -137,9 +138,9 @@ node src/cli.mjs serve --port 4321
 - 资料库页面反向入口：侧栏「关联入口」与总览 Hero 提供「该方向单篇精读（每日更新）」「该方向各期雷达」；首页侧栏「工具 · Tools」与全站页头导航均有「学习资料库」入口。
 
 **校验与测试**
-- `validateSite(..., { library })` 在 `library-data/library.json` 存在时（`buildSite` 自动判断，`cli validate` 同）强制校验：`library/index.html`、`library/vla|wam/index.html`、全部细读 / 专题详情页（存在 + 外链样式 + 正文 + 来源归属）、`library/assets` 非空、`llms.txt`、首页 `href="./library/"`、顶部导航入口。
-- `tests/pipeline.test.mjs` 新增「学习资料库」用例：导入快照完整性、真实构建、资料库页面 / 首页 / 单篇精读 / 雷达归档 / 首页方向筛选条 / `llms.txt` 断言。
-- 体积：资料库新增约 118 个 HTML 页面 + 9.4 MB 插图，`dist/` 由约 15 MB 增至约 30 MB；图片均为 `loading="lazy"`，页面复用同一份外链 `assets/site.css` / `site.js`。
+- `validateSite(..., { library })` 在 `library-data/library.json` 存在时（`buildSite` 自动判断，`cli validate` 同）强制校验：`library/index.html`、`library/vla|wam/index.html`、全部细读 / 专题详情页（存在 + 外链样式 + 正文 + 来源归属）、`library/assets` 非空、`llms.txt`、首页 `href="./library/"`、顶部导航入口；另断言资料库页面不含 `md-mermaid-wrap` 降级块，`library/vla/models-spec/` 含图示结构（`data-mmd-kind="flow"`、`mmd-group`、`mmd-node`、`data-mmd-hint`、源码折叠），`library/vla/pi07/` 含时序图步骤视图，`library/vla/roadmap/` 含阶段泳道 / 图例 / 前置依赖且无未解析节点链接，`assets/site.js` 含 `function layoutLayers`、`assets/site.css` 含 `.mmd-toolbar` 与 `.lib-road-board`。
+- `tests/pipeline.test.mjs` 新增「学习资料库」用例（导入快照完整性、真实构建、资料库页面 / 首页 / 单篇精读 / 雷达归档 / 首页方向筛选条 / `llms.txt` 断言）与「Mermaid 图示」用例（全量图块 0 降级、解析器语法分支、渲染输出、假 DOM 执行运行期分层布局的坐标与环容忍断言）。
+- 体积：资料库新增约 118 个 HTML 页面 + 9.4 MB 插图，`dist/` 由约 15 MB 增至约 32 MB；图片均为 `loading="lazy"`，页面复用同一份外链 `assets/site.css`（约 101 KB） / `site.js`（约 36 KB，含图示运行期），无 CDN、无 `node_modules`。
 
 ## 本期演示内容（全部为虚构 fixture）
 
@@ -197,7 +198,9 @@ node src/cli.mjs serve --port 4321
 │     ├─ blocks.mjs                # 段落/提示/步骤/公式/表格/消融/证据块的 HTML 与 MD 渲染
 │     ├─ reading.mjs               # 自包含文章页、目录、证据面板、情报卡片
 │     ├─ markdown-lite.mjs         # 零依赖 Markdown 渲染（资料库语料）
-│     ├─ library.mjs               # 学习资料库：加载快照、首页、详情页、静态组件、llms.txt
+│     ├─ mermaid.mjs               # 构建期 Mermaid 解析（flowchart / sequenceDiagram）→ 图示 HTML + 边数据
+│     ├─ mermaid-runtime.js        # 图示运行期：分层布局、SVG 连线、缩放与横向滚动（拼入 assets/site.js）
+│     ├─ library.mjs               # 学习资料库：加载快照、首页、详情页、静态组件（含阶段泳道路线图）、llms.txt
 │     ├─ library-extra.mjs         # 参考站内嵌 HTML 类名样式适配（由抽取脚本生成，勿手改）
 │     ├─ library-ui.mjs            # 资料库专用样式（三栏布局、Markdown 排版、方向嵌入、灯箱等）
 │     └─ site.mjs                  # 首页、三入口页面、下载、资料库接线、原子发布 dist/
@@ -211,7 +214,7 @@ node src/cli.mjs serve --port 4321
 │  └─ llm-cache/                   # LLM 阅读稿与串讲综合缓存（<paperId>__<mode>.json、<seriesId>__synthesis.json + 同名 .meta.json；已 .gitignore，本地可再生）
 ├─ dist/                           # 生成的静态站点（已 .gitignore；demo 后本地可预览）；含 downloads/figures/ 供 Markdown 引用的图表副本
 ├─ tests/
-│  ├─ pipeline.test.mjs            # 11 项内容/站点/校验器/发布回退/学习资料库测试（node:test，无依赖）
+│  ├─ pipeline.test.mjs            # 12 项内容/站点/校验器/发布回退/学习资料库/Mermaid 图示测试（node:test，无依赖）
 │  ├─ reader.test.mjs              # 9 项阅读器接口、LLM 适配、阅读稿缓存、LLM_EXTRA_BODY 与串讲综合测试（本地假 OpenAI 兼容服务）
 │  ├─ live.test.mjs                # 11 项真实来源测试（arXiv 解析/归类、feed 解析/清洗、HTML、PDF、live 采集、feed 情报采集与跨源合并、live 全链路、live 串讲聚类/综合/失败留痕、live 图表本地化与缓存、全失败）
 │  ├─ series.test.mjs              # 3 项串讲聚类与串讲综合校验/提示词测试
@@ -442,7 +445,7 @@ live 模式中，正式解读的论文由 `src/pipeline/series.mjs` 聚类成同
 
 `npm test` 共 36 项（`node --test tests/*.test.mjs`）：
 
-- `tests/pipeline.test.mjs`（12 项）：三种模式底线、严格候选、来源状态、四类消融、串讲边界、自包含 HTML 与 Markdown 覆盖、幂等重跑、校验器负例（缺底线 / 候选外加篇 / 无证据箭头 / 假多来源 / Top picks 提示）、读取落盘内容与本地预览服务，目标目录被占用时的逐文件同步发布（覆盖变更、跳过同内容、清理多余文件与空目录）、图表外链两种交付（站内独立路径 / 外部图床 `baseUrl` / `inline` data URI，含 HTML 与 Markdown），以及站点保留策略（超过 `site.retention.maxIssues` 的旧期从站点下线但 `content/` 保留，设 0 可恢复发布全部往期）。
+- `tests/pipeline.test.mjs`（12 项，含学习资料库与 Mermaid 图示）：三种模式底线、严格候选、来源状态、四类消融、串讲边界、自包含 HTML 与 Markdown 覆盖、幂等重跑、校验器负例（缺底线 / 候选外加篇 / 无证据箭头 / 假多来源 / Top picks 提示）、读取落盘内容与本地预览服务，目标目录被占用时的逐文件同步发布（覆盖变更、跳过同内容、清理多余文件与空目录）、图表外链两种交付（站内独立路径 / 外部图床 `baseUrl` / `inline` data URI，含 HTML 与 Markdown），以及站点保留策略（超过 `site.retention.maxIssues` 的旧期从站点下线但 `content/` 保留，设 0 可恢复发布全部往期）。
 - `tests/reader.test.mjs`（9 项）：阅读器接口契约与未知适配器报错、缺少 LLM 配置的中文错误与 `LLM_EXTRA_BODY` 校验、`LLM_EXTRA_BODY` 附加到请求体但不覆盖核心字段、通过本地假 OpenAI 兼容服务生成完整阅读稿并断言请求体（模型、`response_format`、Bearer 头、系统/用户提示词）、协议修复循环与编造引文拦截（`ReaderOutputError`）、5xx 重试与 `response_format` 回退、真实阅读器接入流水线后的单篇失败隔离（`failed` 未完成候选、串讲跳过、落盘文件与 run 报告）、LLM 阅读稿缓存（写入 `.meta.json` 原始生成记录；复跑命中不再调用模型且保留模型 / 用量 / 时间 / 材料来源；材料或模型变化自动失效；缺少 `.meta.json` 重新生成；`LLM_CACHE_FORCE=1` 强制重生成；`LLM_CACHE=0` 不读不写）、LLM 串讲综合（基于各篇阅读稿生成比较材料、证据边界由代码固定、单元格编造/排名表述触发修复与耗尽报错、串讲综合缓存写入与复跑命中）。
 - `tests/live.test.mjs`（11 项）：arXiv Atom 解析与方向归类（含真实 feed 样本回归，若 `.cache/feed.xml` 存在）、RSS/Atom feed 解析与摘要清洗/URL 规范化/环境变量覆盖、HTML 正文提取（取 `<article>`、剥离脚本/导航、`math alttext` 保留为 `$tex$`、表格与图注）、零依赖 PDF 文本提取（ObjStm 对象流 + FlateDecode + ToUnicode bfrange/bfchar + Type0 双字节 + TJ 间距 + 加密/非 PDF/无文本错误码）、live 来源采集（503 重试、HTML 优先、PDF 回退、失败留状态、候选上限与 `cappedOut`、缓存复用并保留 `.meta.json` 原始来源、旧缓存缺元数据时退化为 `cache`、部分查询失败、全部失败抛错）、live 情报来源采集（本地假 RSS/Atom 服务：窗口过滤、无日期跳过、无摘要如实说明、关键词归类、默认方向、单来源 `single_source`、跨源同链接合并为 `corroborated` 并回算 `intelCount`、HTTP 500 与非 feed 内容记为 `failed`、未启用来源记为 `unconfigured`）、live 模式全链路（假 arXiv + 假 feed + 假 LLM → 校验通过 → 站点产物含论文标题、情报、来源与未完成候选 → 同参数复跑命中阅读稿缓存、不重复调用模型且 `readingCache: { hits: 4, generated: 0 }`）、live 同方向串讲（假 arXiv 两篇 VLM 论文 → 按主方向聚类为 `series-2026-12-28-vlm` → LLM 综合带固定证据边界 → 每篇生成 series 阅读稿 → 串讲页与 Markdown 产物 → 复跑 7 次调用全部命中缓存且串讲 `.meta.json` 不被改写）、live 串讲综合校验失败时跳过该组并留痕（`skippedSeries`、`readerFailures(mode: "series-synthesis")`、`seriesClustering.clusters[].status: "skipped"`）且不阻断整期发布与其余阅读稿、live 论文图表本地化（假 arXiv 的 LaTeXML HTML 带 `<img>`，下载到 `content/figures/` 并写 `figures.meta.json`、PDF 论文记 `not_supported_pdf`、单篇/雷达/下载 HTML 以相对 URL 外链 `downloads/figures/` 独立图片（不再内嵌 base64）且保留图注与出处、Markdown 相对引用、复跑走缓存不重复请求、`TRACKER_FIGURES_FORCE=1` 强制重下且保留出处）、全部真实来源失败时不发布空期。
 - `tests/series.test.mjs`（3 项）：同方向串讲聚类（主方向分组、最小规模、每组上限截断、每组数量上限、按期号固定 ID、跳过/未分组原因、`seriesOptions` 解析与 clamp）、串讲综合校验（覆盖每篇、逐篇数字溯源与跨篇数字拦截、未知论文 ID、维度重复、排名表述拦截、否定式边界说明不误伤、证据边界由代码覆盖固定、空值/维度不足/空综合报错）、串讲综合提示词与阅读稿摘要（系统提示硬规则、用户提示含共同方向与每篇材料、摘要截断）。

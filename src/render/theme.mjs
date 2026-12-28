@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { LIBRARY_EXTRA_CSS } from './library-extra.mjs';
 import { LIBRARY_UI_CSS } from './library-ui.mjs';
+
+// Mermaid 图示运行期（分层布局 + SVG 连线 + 缩放），作为独立源文件维护后拼入 SITE_JS
+const MERMAID_RUNTIME_JS = readFileSync(new URL('./mermaid-runtime.js', import.meta.url), 'utf8');
 
 export const THEME_INIT_SCRIPT = `(function(){try{var k='radar-theme';var p=localStorage.getItem(k)||'system';if(['light','dark','system'].indexOf(p)<0)p='system';var d=p==='system'?(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):p;var e=document.documentElement;e.dataset.themePreference=p;e.dataset.theme=d;}catch(e){}})();`;
 
@@ -850,4 +854,5 @@ export const SITE_JS = `
     });
   }
 })();
+${MERMAID_RUNTIME_JS}
 `;

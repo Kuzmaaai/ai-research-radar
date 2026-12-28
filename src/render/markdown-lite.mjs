@@ -10,6 +10,7 @@
  * 输入是可信的第一方/参考站内容（不是用户输入），因此原始 HTML 片段按原样保留并重写链接属性。
  */
 import { escapeHtml } from '../lib/util.mjs';
+import { renderMermaidFigure } from './mermaid.mjs';
 
 const SPECIAL_RUN = /[\s~`!@#$%^&*()\-_+=[\]{}|\\;:"'“”‘’<>,.?/]+/g;
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
@@ -414,7 +415,12 @@ export function renderMarkdown(source, options = {}) {
         i += 1;
         const code = escapeHtml(codeLines.join('\n'));
         if (lang === 'mermaid') {
-          out.push(`<div class="md-mermaid-wrap"><p class="md-mermaid-label">Mermaid 图源码（参考站为交互渲染图，此处保留可读源码）</p><pre class="md-code md-mermaid" data-lang="mermaid"><code>${code}</code></pre></div>`);
+          const figure = renderMermaidFigure(codeLines.join('\n'));
+          if (figure) {
+            out.push(figure);
+          } else {
+            out.push(`<div class="md-mermaid-wrap"><p class="md-mermaid-label">Mermaid 图源码（此图超出本站轻量图示渲染范围，保留源码）</p><pre class="md-code md-mermaid" data-lang="mermaid"><code>${code}</code></pre></div>`);
+          }
         } else {
           out.push(`<pre class="md-code"${lang ? ` data-lang="${escapeHtml(lang)}"` : ''}><code>${code}</code></pre>`);
         }
@@ -460,7 +466,16 @@ export function renderMarkdown(source, options = {}) {
           quoteLines.push(blockLines[i].replace(/^\s*>\s?/, ''));
           i += 1;
         }
-        out.push(`<blockquote class="md-quote">${parseBlocks(quoteLines)}</blockquote>`);
+        const quoteHtml = parseBlocks(quoteLines).trim();
+        // 引用块以单张图示/组件开头时（如某些文档的 `> ```mermaid` + 图注），把图示还原为块级元素，其余仍留在引用块内
+        const leadFigure = quoteHtml.match(/^<figure class="mmd[\s\S]*<\/figure>/);
+        if (leadFigure && (leadFigure[0].match(/<figure class="mmd/g) || []).length === 1) {
+          out.push(leadFigure[0]);
+          const quoteRest = quoteHtml.slice(leadFigure[0].length).trim();
+          if (quoteRest) out.push(`<blockquote class="md-quote">${quoteRest}</blockquote>`);
+        } else {
+          out.push(`<blockquote class="md-quote">${parseBlocks(quoteLines)}</blockquote>`);
+        }
         continue;
       }
       // 原始 HTML 块 / 站内组件标签

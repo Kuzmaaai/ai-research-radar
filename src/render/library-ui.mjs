@@ -234,6 +234,104 @@ body.focus-mode .lib-layout { grid-template-columns: minmax(0, 1fr); max-width: 
 .folder-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; flex: none; align-self: center; }
 .folder-head .folder-actions .btn { margin-left: 0; }
 @media (max-width: 600px) { .folder-actions { margin-left: 0; justify-content: flex-start; width: 100%; } }
+
+/* ---------- Mermaid 图示（资料库文档，运行期由 mermaid-runtime.js 布局为分层图 + SVG 连线） ---------- */
+.md-body .mmd { margin: 18px 0; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); overflow: hidden; box-shadow: var(--shadow-sm); }
+.md-body .mmd-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 14px; border-bottom: 1px solid var(--line); background: linear-gradient(180deg, var(--paper-2), var(--paper)); }
+.md-body .mmd-title { font-size: 12px; font-weight: 700; letter-spacing: .02em; color: var(--muted); }
+.md-body .mmd-hint { padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); font-size: 11px; font-weight: 600; }
+.md-body .mmd-hint[hidden] { display: none; }
+.md-body .mmd-tools { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.md-body .mmd-zoom { border: 1px solid var(--line); background: var(--paper); color: var(--muted); font: inherit; font-size: 11.5px; line-height: 1; padding: 5px 8px; border-radius: 7px; min-width: 26px; cursor: pointer; }
+.md-body .mmd-zoom:hover { border-color: var(--accent); color: var(--accent); }
+.md-body .mmd-viewport { overflow: auto; padding: 0; background-color: var(--paper-2); background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 16px 16px; }
+.md-body .mmd-sizer { position: relative; margin: 16px auto; }
+.md-body .mmd-stage { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px; padding: 16px; }
+.md-body .mmd-group { display: flex; flex-direction: column; gap: 8px; border: 1.5px solid var(--mmd-stroke, var(--line-strong)); border-radius: 14px; padding: 8px 10px 12px; background: var(--paper-2); background: color-mix(in srgb, var(--mmd-fill, var(--paper-2)) 42%, var(--paper)); min-width: 100px; }
+.md-body .mmd-group-title { padding: 2px 4px 0; font-size: 11.5px; font-weight: 800; line-height: 1.45; color: var(--mmd-color, var(--muted)); }
+.md-body .mmd-group-title span { display: inline-block; }
+.md-body .mmd-group-body { display: flex; flex-wrap: wrap; gap: 10px; }
+.md-body .mmd-node { display: flex; flex-direction: column; justify-content: center; gap: 2px; max-width: 210px; padding: 7px 11px; border: var(--mmd-stroke-w, 1px) solid var(--mmd-stroke, var(--line-strong)); border-radius: 10px; background: var(--mmd-fill, var(--paper)); color: var(--mmd-color, var(--ink)); font-size: 12.5px; line-height: 1.5; text-align: center; text-decoration: none; overflow-wrap: anywhere; box-shadow: 0 1px 2px rgba(14, 29, 48, .07); }
+.md-body a.mmd-node { cursor: pointer; transition: box-shadow 120ms ease, border-color 120ms ease; }
+.md-body a.mmd-node:hover { box-shadow: 0 0 0 3px var(--accent-soft), 0 2px 6px rgba(14, 29, 48, .12); }
+.md-body .mmd-line { display: block; }
+.md-body .mmd-shape-diamond { padding-left: 18px; padding-right: 18px; border-radius: 0; clip-path: polygon(11px 0, calc(100% - 11px) 0, 100% 50%, calc(100% - 11px) 100%, 11px 100%, 0 50%); }
+.md-body .mmd-shape-round { padding-left: 16px; padding-right: 16px; border-radius: 999px; }
+.md-body .mmd-shape-cyl { padding-left: 18px; padding-right: 18px; border-radius: 50% / 18px; box-shadow: inset 0 7px 0 -3px rgba(14, 29, 48, .10), 0 1px 2px rgba(14, 29, 48, .07); }
+.md-body .mmd[data-mmd-ready="1"] .mmd-stage { display: block; position: relative; }
+.md-body .mmd[data-mmd-ready="1"] .mmd-group { z-index: 1; padding: 0; gap: 0; }
+.md-body .mmd[data-mmd-ready="1"] .mmd-group-title { position: absolute; left: 10px; right: 10px; top: 7px; padding: 0; overflow: hidden; max-height: 30px; line-height: 1.35; }
+.md-body .mmd[data-mmd-ready="1"] .mmd-group-body { position: static; display: block; }
+.md-body .mmd[data-mmd-ready="1"] .mmd-node { position: absolute; z-index: 2; }
+.md-body .mmd-edges { position: absolute; left: 0; top: 0; z-index: 0; overflow: visible; pointer-events: none; }
+.md-body .mmd-edges .mmd-mk-fill { fill: var(--muted); }
+.md-body .mmd-edges .mmd-mk-stroke { stroke: var(--muted); fill: none; }
+.md-body .mmd-edge { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; opacity: .85; }
+.md-body .mmd-edge.is-dotted { stroke-dasharray: 5 4; }
+.md-body .mmd-edge.is-thick { stroke-width: 2.6; }
+.md-body .mmd-edge-label { position: absolute; z-index: 3; transform: translate(-50%, -50%); max-width: 190px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); color: var(--muted); font-size: 11px; line-height: 1.5; text-align: center; white-space: pre-line; box-shadow: var(--shadow-sm); pointer-events: none; }
+.md-body .mmd-src { border-top: 1px solid var(--line); }
+.md-body .mmd-src > summary { list-style: none; cursor: pointer; padding: 8px 14px; font-size: 11.5px; color: var(--faint); }
+.md-body .mmd-src > summary::-webkit-details-marker { display: none; }
+.md-body .mmd-src > summary::before { content: "▸ "; }
+.md-body .mmd-src[open] > summary::before { content: "▾ "; }
+.md-body .mmd-src > summary:hover { color: var(--accent); }
+.md-body .mmd-src pre { margin: 0 14px 12px; }
+/* 时序图（sequenceDiagram）静态步骤视图 */
+.md-body .mmd-seq { display: grid; gap: 14px; padding: 16px; background: var(--paper-2); }
+.md-body .mmd-seq-parts { display: flex; flex-wrap: wrap; gap: 8px; }
+.md-body .mmd-seq-part { display: flex; flex-direction: column; gap: 2px; max-width: 240px; padding: 6px 11px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--paper); font-size: 12px; line-height: 1.45; }
+.md-body .mmd-seq-part-id { font-family: var(--mono); font-size: 10px; color: var(--faint); }
+.md-body .mmd-seq-part-label { font-weight: 700; }
+.md-body .mmd-seq-steps { list-style: none; margin: 0 0 0 8px; padding: 2px 0 2px 20px; display: flex; flex-direction: column; gap: 9px; border-left: 2px solid var(--line-strong); }
+.md-body .mmd-seq-step { position: relative; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.md-body .mmd-seq-step::before { content: ""; position: absolute; left: -27px; top: 14px; width: 10px; height: 10px; border-radius: 50%; background: var(--paper); border: 2px solid var(--accent); }
+.md-body .mmd-seq-note { background: var(--gold-soft); border-color: transparent; }
+.md-body .mmd-seq-note::before { border-color: var(--gold); }
+.md-body .mmd-seq-arrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 11.5px; color: var(--muted); }
+.md-body .mmd-seq-from, .md-body .mmd-seq-to { padding: 1px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper-2); }
+.md-body .mmd-seq-glyph { color: var(--accent); font-weight: 800; }
+.md-body .mmd-seq-badge { display: inline-block; margin-bottom: 3px; font-size: 10.5px; font-weight: 700; color: var(--gold); }
+.md-body .mmd-seq-text { font-size: 12.5px; line-height: 1.65; }
+
+/* ---------- 学习路线图（RoadmapGraph 静态版）：阶段泳道 + 轨道着色 + 箭头连接 ---------- */
+.lib-comp-roadmap { container-type: inline-size; }
+.lib-road-legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+.lib-road-legend-item { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--muted); font-size: 11px; font-weight: 700; }
+.lib-road-legend-item::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--track-color, var(--line-strong)); }
+.lib-road-board { display: grid; grid-template-columns: 1fr; gap: 24px; align-items: start; margin: 4px 0 8px; }
+.lib-road-col { position: relative; padding: 0 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--paper-2); }
+.lib-road-col:not(:last-child)::after { content: "↓"; position: absolute; left: 50%; bottom: -21px; transform: translateX(-50%); width: 20px; height: 20px; line-height: 20px; text-align: center; border-radius: 50%; background: var(--paper); border: 1px solid var(--line); color: var(--accent); font-size: 12px; font-weight: 800; box-shadow: var(--shadow-sm); }
+.lib-road-col-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: 10px; padding: 10px 4px 9px; border-bottom: 1px dashed var(--line-strong); }
+.lib-road-col-step { padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); font-family: var(--mono); font-size: 9.5px; letter-spacing: .08em; }
+.lib-road-col-title { margin: 0; font-family: var(--display); font-size: 15px; }
+.lib-road-col-count { margin-left: auto; font-size: 11px; color: var(--faint); }
+.lib-road-col-body { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 9px; }
+@container (min-width: 940px) {
+  .lib-road-board { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; }
+  .lib-road-col:not(:last-child)::after { content: "→"; left: auto; bottom: auto; top: 12px; right: -19px; transform: none; }
+  .lib-road-col-body { grid-template-columns: 1fr; }
+}
+.lib-road-node { --track-color: var(--line-strong); display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-left: 4px solid var(--track-color); border-radius: 12px; background: var(--paper); text-decoration: none; color: var(--ink); transition: border-color 120ms ease, transform 120ms ease, box-shadow 120ms ease; }
+.lib-road-node:hover { border-color: var(--accent); border-left-color: var(--track-color); transform: translateY(-1px); box-shadow: var(--shadow-sm); }
+.lib-road-node-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.lib-road-ext { font-size: 10px; color: var(--faint); }
+.lib-road-stage { font-family: var(--mono); font-size: 9.5px; font-weight: 700; letter-spacing: .06em; color: var(--track-color); }
+.lib-road-track--vla { --track-color: #2563eb; border-left-color: #2563eb; }
+.lib-road-track--wam { --track-color: #7c3aed; border-left-color: #7c3aed; }
+.lib-road-track--data { --track-color: #0f766e; border-left-color: #0f766e; }
+.lib-road-track--eval { --track-color: #b45309; border-left-color: #b45309; }
+.lib-road-track--eng { --track-color: #be185d; border-left-color: #be185d; }
+.lib-road-track--general { --track-color: #64748b; border-left-color: #64748b; }
+/* 谱系图（LineageMap）：路线行 + 时间线导轨 */
+.lib-line-track { position: relative; padding: 4px 0; }
+.lib-line-track::before { content: ""; position: absolute; left: 4px; right: 4px; top: 50%; height: 2px; border-radius: 2px; background: linear-gradient(90deg, var(--line), var(--line-strong)); opacity: .7; }
+.lib-line-node { position: relative; z-index: 1; box-shadow: 0 1px 2px rgba(14, 29, 48, .06); }
+@media (max-width: 600px) {
+  .md-body .mmd-toolbar { padding: 8px 10px; }
+  .md-body .mmd-seq { padding: 12px; }
+  .md-body .mmd-seq-part { max-width: 100%; }
+}
 `;
 
 export default LIBRARY_UI_CSS;

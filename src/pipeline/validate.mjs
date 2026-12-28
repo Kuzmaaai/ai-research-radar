@@ -590,10 +590,27 @@ export async function validateSite(outDir, generated, options = {}) {
           for (const needle of ['../../assets/site.css', 'md-body', '内容来源与归属', '具身星图', 'ZhuYun97']) {
             if (!html.includes(needle)) errors.push(`${relative} 缺少内容：${needle}`);
           }
+          if (html.includes('md-mermaid-wrap')) errors.push(`${relative} 含未渲染为图示的 Mermaid 源码块`);
+          if (relative === 'library/vla/models-spec/index.html') {
+            for (const needle of ['data-mmd-kind="flow"', 'data-mmd-hint', 'mmd-group', 'mmd-node', '查看 Mermaid 源码']) {
+              if (!html.includes(needle)) errors.push(`${relative} 图示缺少内容：${needle}`);
+            }
+          }
+          if (relative === 'library/vla/pi07/index.html' && !html.includes('mmd-seq-fig')) errors.push(`${relative} 缺少时序图步骤视图 mmd-seq-fig`);
+          if (relative === 'library/vla/roadmap/index.html') {
+            for (const needle of ['lib-road-board', 'lib-road-col', 'lib-road-legend', '前置：']) {
+              if (!html.includes(needle)) errors.push(`${relative} 路线图缺少内容：${needle}`);
+            }
+            if (html.includes('data-read-key="library//"')) errors.push(`${relative} 路线图存在未解析的节点链接 data-read-key="library//"`);
+          }
         }
       }
       if (detailPages === 0) errors.push('资料库没有任何细读 / 专题详情页');
     }
+    const siteJs = await read('assets/site.js');
+    if (siteJs && !siteJs.includes('function layoutLayers')) errors.push('assets/site.js 缺少 Mermaid 图示运行期布局代码');
+    const siteCss = await read('assets/site.css');
+    if (siteCss && (!siteCss.includes('.mmd-toolbar') || !siteCss.includes('.lib-road-board'))) errors.push('assets/site.css 缺少图示 / 路线图样式');
     const assetsDir = path.join(outDir, 'library', 'assets');
     if (!(await pathExists(assetsDir)) || (await fs.readdir(assetsDir)).length === 0) {
       errors.push('资料库缺少 library/assets 静态资源');

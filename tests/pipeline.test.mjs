@@ -526,7 +526,111 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     const folder = renderLibraryFolderHtml(library, 'vla');
     assert.ok(folder.includes('../library/vla/') && folder.includes('getting-started'));
     assert.equal(renderLibraryFolderHtml(library, 'not-a-track'), '');
+
+    // Mermaid 图示：models-spec 渲染为分组 + 节点 + 连线数据，pi07 含时序图步骤视图，roadmap 为阶段泳道
+    const modelsSpec = await fs.readFile(path.join(outDir, 'library', 'vla', 'models-spec', 'index.html'), 'utf8');
+    for (const needle of ['data-mmd-kind="flow"', 'data-mmd-hint', 'mmd-group', 'data-node="RT1b"', '查看 Mermaid 源码']) {
+      assert.ok(modelsSpec.includes(needle), `models-spec 页应含图示内容 ${needle}`);
+    }
+    assert.ok((modelsSpec.match(/class="mmd-group"/g) || []).length === 6, 'models-spec 图应含 6 个分组');
+    assert.ok(!modelsSpec.includes('md-mermaid-wrap'), 'models-spec 不应再展示纯文本 Mermaid 源码');
+    const pi07Page = await fs.readFile(path.join(outDir, 'library', 'vla', 'pi07', 'index.html'), 'utf8');
+    assert.ok(pi07Page.includes('mmd-seq-fig') && pi07Page.includes('mmd-seq-note'), 'pi07 时序图应渲染为步骤视图');
+    const robovlmsPage = await fs.readFile(path.join(outDir, 'library', 'vla', 'robovlms', 'index.html'), 'utf8');
+    assert.ok(robovlmsPage.includes('<figure class="mmd"'), 'robovlms 的引用前缀图块应还原为正常图示');
+    assert.ok(!/<blockquote[^>]*>\s*<figure class="mmd"/.test(robovlmsPage), '图示不应被包在引用块内');
+
+    const roadmapPage = await fs.readFile(path.join(outDir, 'library', 'vla', 'roadmap', 'index.html'), 'utf8');
+    for (const needle of ['lib-road-board', 'lib-road-col', 'lib-road-legend', 'lib-road-track--vla', '../guide/']) {
+      assert.ok(roadmapPage.includes(needle), `roadmap 页应含路线图内容 ${needle}`);
+    }
+    assert.ok((roadmapPage.match(/class="lib-road-col"/g) || []).length === 4, 'roadmap 应为 4 个阶段泳道');
+    assert.ok(!roadmapPage.includes('data-read-key="library//"'), 'roadmap 节点链接应全部解析为有效文档');
+
+    const siteJs = await fs.readFile(path.join(outDir, 'assets', 'site.js'), 'utf8');
+    assert.ok(siteJs.includes('function layoutLayers'), 'site.js 应内置 Mermaid 图示运行期布局');
+    assert.doesNotThrow(() => new Function(siteJs), 'site.js 应能通过语法解析');
   } finally {
     await fs.rm(outDir, { recursive: true, force: true });
   }
+});
+
+test('Mermaid 图示：资料库全部图块解析为结构化图示，运行期分层布局可用', async () => {
+  const { loadLibrary } = await import('../src/render/library.mjs');
+  const { renderMarkdown } = await import('../src/render/markdown-lite.mjs');
+  const { parseMermaid, renderMermaidFigure } = await import('../src/render/mermaid.mjs');
+  const library = await loadLibrary(PROJECT_ROOT);
+
+  let blocks = 0;
+  let fallbacks = 0;
+  for (const doc of library.docs) {
+    const fences = (doc.markdown.match(/```mermaid/g) || []).length;
+    if (!fences) continue;
+    blocks += fences;
+    const html = renderMarkdown(doc.markdown).html;
+    if (html.includes('md-mermaid-wrap')) fallbacks += 1;
+  }
+  assert.ok(blocks >= 69, `资料库 Mermaid 图块应不少于 69 个，实际 ${blocks}`);
+  assert.equal(fallbacks, 0, '所有 Mermaid 图块都应渲染为图示，而不是退化为源码块');
+
+  const source = [
+    'flowchart TD',
+    '  subgraph G["分组 标题"]',
+    '    A["起点<br/>第二行"]',
+    '  end',
+    '  B{"判断"}',
+    '  C(("记忆库"))',
+    '  D(["链式1"]) --> E["链式2"]',
+    '  A -->|"带标签"| B',
+    '  B -. 虚线标签 .-> C',
+    '  C -.-> D',
+    '  D ~~~ E',
+    '  F & H --> I["汇合"]',
+    '  classDef hot fill:#ffe9a8,stroke:#d4a017,stroke-width:2px;',
+    '  class B hot;',
+    '  click A "https://example.com/a" "标题" _blank',
+  ].join('\n');
+  const model = parseMermaid(source);
+  assert.equal(model.type, 'flow');
+  assert.equal(model.warnings.length, 0, `解析不应有告警：${JSON.stringify(model.warnings)}`);
+  assert.equal(model.groups.length, 1);
+  assert.ok(model.nodes.some((node) => node.id === 'A' && node.href === 'https://example.com/a'), 'click 语句应生成链接');
+  assert.ok(model.nodes.some((node) => node.id === 'B' && node.style.fill === '#ffe9a8'), 'classDef 应生效');
+  const hiddenEdge = model.edges.find((edge) => edge[0] === 'D' && edge[1] === 'E' && edge[6] === 1);
+  assert.ok(hiddenEdge, '~~~ 应解析为隐形链');
+  const labeledDotted = model.edges.find((edge) => edge[0] === 'B' && edge[1] === 'C');
+  assert.ok(labeledDotted && labeledDotted[2] === '虚线标签' && labeledDotted[3] === 1, '虚线标签边应正确解析');
+
+  const figure = renderMermaidFigure(source);
+  for (const needle of ['<figure class="mmd"', 'data-mmd-kind="flow"', 'mmd-group', 'mmd-shape-diamond', 'mmd-shape-cyl', '--mmd-fill:#ffe9a8', 'href="https://example.com/a"', 'mmd-data', '查看 Mermaid 源码']) {
+    assert.ok(figure.includes(needle), `图示输出缺 ${needle}`);
+  }
+  const seq = renderMermaidFigure('sequenceDiagram\n  participant A as 甲方\n  participant B as 乙方\n  A->>B: 请求\n  B-->>A: 响应\n  Note over A: 备注说明');
+  for (const needle of ['mmd-seq-fig', 'mmd-seq-part', 'mmd-seq-msg', 'mmd-seq-note', '请求']) {
+    assert.ok(seq.includes(needle), `时序图输出缺 ${needle}`);
+  }
+  assert.equal(renderMermaidFigure('gantt\n  title 不支持的类型'), '', '超出支持子集的图类型应返回空串以回退为源码块');
+
+  // 运行期布局函数（纯逻辑，无 DOM）
+  const runtimeCode = await fs.readFile(path.join(PROJECT_ROOT, 'src', 'render', 'mermaid-runtime.js'), 'utf8');
+  new Function(runtimeCode)();
+  const { layoutLayers } = globalThis.__MMD_RUNTIME__;
+  assert.equal(typeof layoutLayers, 'function');
+  const entities = [
+    { id: 'a', w: 100, h: 40 },
+    { id: 'b', w: 100, h: 40 },
+    { id: 'c', w: 100, h: 40 },
+    { id: 'd', w: 100, h: 40 },
+  ];
+  const edges = [{ from: 'a', to: 'b' }, { from: 'a', to: 'c' }, { from: 'b', to: 'd' }, { from: 'c', to: 'd' }];
+  const td = layoutLayers(entities, edges, 'TD', 34, 24);
+  assert.ok(td.width > 0 && td.height > 0);
+  assert.ok(td.pos.a.y < td.pos.b.y && td.pos.b.y < td.pos.d.y, 'TD 布局应按层自上而下');
+  assert.equal(td.pos.b.y, td.pos.c.y, '同层节点应位于同一行');
+  const lr = layoutLayers(entities, edges, 'LR', 48, 24);
+  assert.ok(lr.pos.a.x < lr.pos.b.x && lr.pos.b.x < lr.pos.d.x, 'LR 布局应按层自左向右');
+  assert.ok(lr.width > lr.height, 'LR 布局应横向展开');
+  // 环状依赖不应死循环或丢节点
+  const cyclic = layoutLayers(entities.slice(0, 3), [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'c', to: 'a' }], 'LR', 40, 20);
+  assert.equal(Object.keys(cyclic.pos).length, 3);
 });

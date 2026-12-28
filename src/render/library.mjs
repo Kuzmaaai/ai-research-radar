@@ -293,39 +293,56 @@ function datasetsHtml(library) {
   return `<div class="lib-comp lib-comp-datasets"><p class="lib-chart-title">具身数据集与仿真环境图鉴 · 共 ${dataset.entries.length} 条（真机 ${byType.get('真机')?.length || 0} / 人类视频 ${byType.get('人类视频')?.length || 0} / 仿真环境 ${byType.get('仿真环境')?.length || 0} / 合成工具 ${byType.get('合成工具')?.length || 0}）；静态表按类型分组，交互筛选见参考站原页</p>${sections}</div>`;
 }
 
+const ROADMAP_TRACK_KEY = { 通用: 'general', VLA: 'vla', WAM: 'wam', 数据: 'data', 训练评测: 'eval', 工程: 'eng' };
+const ROADMAP_TRACKS = ['通用', 'VLA', 'WAM', '数据', '训练评测', '工程'];
+
 function roadmapHtml(library, pageUrl) {
   const roadmap = library.meta.reference.roadmap;
   const stages = ['基础', '核心', '进阶', '前沿'];
-  const resolveNodeHref = (node) => {
-    const match = String(node.link || '').match(/^\/(vla|wam)\/papers\/([\w.-]+)/);
-    if (match && library.docByKey.has(`${match[1]}/${match[2]}`)) {
-      return relativeUrl(pageUrl, `library/${match[1]}/${match[2]}/`);
-    }
-    if (String(node.link || '').startsWith('/vla/')) return relativeUrl(pageUrl, 'library/vla/');
-    if (String(node.link || '').startsWith('/wam/')) return relativeUrl(pageUrl, 'library/wam/');
-    return `${REF_SITE_BASE}${node.link || '/'}`;
+  const resolveNode = (node) => {
+    const link = String(node.link || '');
+    const external = () => ({ href: `${REF_SITE_BASE}${link || '/'}`, readKey: '', external: true });
+    let m;
+    let key = null;
+    if ((m = /^\/(vla|wam)\/papers\/([\w.-]+)/.exec(link))) key = `${m[1]}/${m[2]}`;
+    else if ((m = /^\/(vla|wam)\/guide\/?$/.exec(link))) key = `${m[1]}/guide`;
+    else if ((m = /^\/(vla|wam)\/?$/.exec(link))) key = `${m[1]}/index`;
+    if (!key || !library.docByKey.has(key)) return external();
+    const route = key.endsWith('/index') ? `library/${key.split('/')[0]}/` : `library/${key}/`;
+    return { href: relativeUrl(pageUrl, route), readKey: `library/${key}/`, external: false };
   };
-  const trackClass = (track) => `lib-road-track lib-road-track--${({ 通用: 'general', VLA: 'vla', WAM: 'wam', 数据: 'data', 训练评测: 'eval', 工程: 'eng' })[track] || 'general'}`;
   const labelById = new Map(roadmap.nodes.map((node) => [node.id, node.label]));
-  const blocks = stages
-    .map((stage) => {
+  const legend = ROADMAP_TRACKS.map((track) => `<span class="lib-road-legend-item lib-road-track--${ROADMAP_TRACK_KEY[track]}">${escapeHtml(track)}</span>`).join('');
+  const columns = stages
+    .map((stage, stageIndex) => {
       const nodes = roadmap.nodes.filter((node) => node.stage === stage);
       if (!nodes.length) return '';
       const cards = nodes
         .map((node) => {
+          const target = resolveNode(node);
           const prereq = (node.prereq || []).map((id) => labelById.get(id) || id).join('、');
-          return `<a class="lib-road-node ${trackClass(node.track)}" href="${escapeHtml(resolveNodeHref(node))}" data-read-key="library/${library.docByKey.get(String(node.link || '').replace(/^\/vla\/papers\//, 'vla/').replace(/^\/wam\/papers\//, 'wam/'))?.key || ''}/">
-<span class="lib-road-stage">${escapeHtml(node.track)}</span>
+          const trackKey = ROADMAP_TRACK_KEY[node.track] || 'general';
+          const extra = target.external ? ' target="_blank" rel="noopener noreferrer"' : '';
+          const readKey = target.readKey ? ` data-read-key="${escapeHtml(target.readKey)}"` : '';
+          return `<a class="lib-road-node lib-road-track--${trackKey}" href="${escapeHtml(target.href)}"${readKey}${extra}>
+<span class="lib-road-node-top"><span class="lib-road-stage">${escapeHtml(node.track)}</span>${target.external ? '<span class="lib-road-ext">↗ 参考站</span>' : ''}</span>
 <strong>${escapeHtml(node.label)}</strong>
 <span class="lib-road-desc">${escapeHtml(node.description || '')}</span>
-${prereq ? `<span class="lib-road-prereq">前置：${escapeHtml(prereq)}</span>` : ''}
+${prereq ? `<span class="lib-road-prereq">← 前置：${escapeHtml(prereq)}</span>` : ''}
 </a>`;
         })
         .join('');
-      return `<h3 class="lib-comp-h3">${escapeHtml(stage)}（${nodes.length} 个节点）</h3><div class="lib-road-grid">${cards}</div>`;
+      return `<section class="lib-road-col">
+<header class="lib-road-col-head"><span class="lib-road-col-step">阶段 ${stageIndex + 1}</span><h3 class="lib-road-col-title">${escapeHtml(stage)}</h3><small class="lib-road-col-count">${nodes.length} 个节点</small></header>
+<div class="lib-road-col-body">${cards}</div>
+</section>`;
     })
+    .filter(Boolean)
     .join('\n');
-  return `<div class="lib-comp lib-comp-roadmap"><p class="lib-chart-title">具身智能学习路线图 · 共 ${roadmap.nodes.length} 个节点，按阶段分列、按轨道着色（通用 / VLA / WAM / 数据 / 训练评测 / 工程），每个节点指向站内资料库页面（静态版，交互依赖图见参考站原页）</p>${blocks}</div>`;
+  return `<div class="lib-comp lib-comp-roadmap"><p class="lib-chart-title">具身智能学习路线图 · 共 ${roadmap.nodes.length} 个节点，按 4 个阶段（基础 → 核心 → 进阶 → 前沿）分列、按 6 条轨道着色，箭头为学习推进方向，节点标注前置依赖并指向站内资料库页面（静态版，交互依赖图见参考站原页）</p>
+<div class="lib-road-legend">${legend}</div>
+<div class="lib-road-board">${columns}</div>
+</div>`;
 }
 
 /* --------------------------------- 页面模板 --------------------------------- */
