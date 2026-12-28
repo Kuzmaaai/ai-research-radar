@@ -485,9 +485,10 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     assert.ok(result.validation.errors.filter((error) => error.includes('资料库')).length === 0);
 
     const home = await fs.readFile(path.join(outDir, 'library', 'index.html'), 'utf8');
-    for (const needle of ['学习资料库', 'href="./vla/"', 'href="./wam/"', '具身星图', 'ZhuYun97']) {
+    for (const needle of ['学习资料库', 'href="./vla/"', 'href="./wam/"', '具身星图']) {
       assert.ok(home.includes(needle), `资料库首页缺 ${needle}`);
     }
+    assert.ok(!home.includes('来源与归属：') && !home.includes('lib-source-banner'), '资料库首页不再展示来源与归属横幅');
     assert.ok((home.match(/lib-card/g) || []).length >= 100, '资料库首页应列出全部卡片');
     assert.ok(home.includes('<style>') && home.includes('--accent: #125e9e'), '资料库首页应内联站点样式');
     assert.ok(!home.includes('<link rel="stylesheet"'), '资料库首页不应引用外链样式表');
@@ -497,9 +498,10 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
       assert.ok(overview.includes(needle), `VLA 总览页缺 ${needle}`);
     }
     const detail = await fs.readFile(path.join(outDir, 'library', 'vla', 'rt2', 'index.html'), 'utf8');
-    for (const needle of ['<style>', '--accent: #125e9e', 'radar-library-read', 'data-read-toggle', 'data-focus-toggle', 'data-lightbox', 'md-body', '内容来源与归属', '单篇精读']) {
+    for (const needle of ['<style>', '--accent: #125e9e', 'radar-library-read', 'data-read-toggle', 'data-focus-toggle', 'data-lightbox', 'md-body', '打开参考站原文', '单篇精读']) {
       assert.ok(detail.includes(needle), `VLA 细读页缺 ${needle}`);
     }
+    assert.ok(!detail.includes('内容来源与归属') && !detail.includes('参考仓库未附 LICENSE'), '详情页不再展示来源与归属说明块');
     assert.ok(detail.includes('该方向各期雷达'), '资料库详情页应回链同方向雷达');
 
     // llms.txt 为 .txt：在受控目录之外可能被透明加密，这里只校验体积；内容由构建期 validateSite 在暂存目录校验

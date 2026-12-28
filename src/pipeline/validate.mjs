@@ -588,8 +588,11 @@ export async function validateSite(outDir, generated, options = {}) {
           const html = await fs.readFile(path.join(outDir, relative), 'utf8').catch(() => null);
           if (html === null) continue;
           detailPages += 1;
-          for (const needle of ['<style>', '--accent: #125e9e', 'md-body', '内容来源与归属', '具身星图', 'ZhuYun97']) {
+          for (const needle of ['<style>', '--accent: #125e9e', 'md-body', 'lib-doc-foot', '打开参考站原文', '具身星图']) {
             if (!html.includes(needle)) errors.push(`${relative} 缺少内容：${needle}`);
+          }
+          if (html.includes('内容来源与归属') || html.includes('参考仓库未附 LICENSE')) {
+            errors.push(`${relative} 仍含已移除的来源与归属说明块`);
           }
           if (html.includes('<link rel="stylesheet"')) errors.push(`${relative} 仍引用外链样式表（应内联样式）`);
           if (html.includes('<div class="md-mermaid-wrap"')) errors.push(`${relative} 含未渲染为图示的 Mermaid 源码块`);

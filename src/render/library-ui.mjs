@@ -59,9 +59,6 @@ body.focus-mode .lib-layout { grid-template-columns: minmax(0, 1fr); max-width: 
 .lib-pager-next { text-align: right; margin-left: auto; }
 .lib-pager-label { font-size: 11px; color: var(--faint); }
 .lib-pager-link strong { font-size: 13px; }
-.lib-source-note { font-size: 12px; line-height: 1.75; color: var(--muted); background: var(--paper-2); border: 1px solid var(--line); border-radius: 12px; padding: 11px 14px; }
-.lib-source-note a { color: var(--accent); }
-.lib-source-note code { font-family: var(--mono); font-size: 11px; }
 .lib-doc-links { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; color: var(--faint); }
 .lib-doc-links a { color: var(--accent); text-decoration: none; }
 .lib-doc-links a:hover { text-decoration: underline; text-underline-offset: 3px; }
@@ -153,9 +150,6 @@ body.focus-mode .lib-layout { grid-template-columns: minmax(0, 1fr); max-width: 
 /* ---------- 资料库首页 ---------- */
 .lib-home { padding-top: 26px; }
 .lib-home .lib-hero { margin-bottom: 16px; }
-.lib-source-banner { background: var(--gold-soft); color: var(--ink); border-radius: 12px; padding: 11px 15px; font-size: 12.5px; line-height: 1.75; margin: 0 0 18px; }
-.lib-source-banner a { color: var(--accent-strong); }
-.lib-source-banner code { font-family: var(--mono); font-size: 11px; }
 .lib-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 6px; }
 .lib-filter-status { margin-left: auto; font-size: 12px; color: var(--muted); }
 .lib-shortcuts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin: 12px 0 26px; }
@@ -227,7 +221,6 @@ body.focus-mode .lib-layout { grid-template-columns: minmax(0, 1fr); max-width: 
 .lib-embed-card .card-topline { flex-wrap: wrap; }
 .lib-embed-card h3 { color: var(--ink); }
 .lib-embed-card[hidden] h3 { color: var(--ink); }
-.lib-embed-note { margin: 10px 0 0; font-size: 12.5px; color: var(--faint); }
 .dir-folder-lib { margin-top: 13px; padding-top: 11px; border-top: 1px dashed var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 7px 8px; }
 .dir-folder-lib-label { font-size: 11.5px; font-weight: 700; letter-spacing: .04em; color: var(--faint); text-transform: uppercase; }
 .dir-folder-lib a { font-size: 12px; }

@@ -111,12 +111,12 @@ node src/cli.mjs serve --port 4321
 - 内容以一次性导入快照存放在 `library-data/`（`library.json` 元信息 + 参考站数据层快照、`docs.json` 正文、`media/` 插图），由 `scripts/import-library.mjs` 生成；构建只读快照，不依赖参考仓库在本机：
   `node scripts/import-library.mjs [--ref <参考仓库 docs 目录>] [--out library-data]`
 - 收录范围：VLA（82 篇）+ WAM（35 篇）两条主线的总览、阅读指南、88 篇论文细读与 26 篇专题速查，共 117 篇、40 张插图；未纳入参考站的每日论文雷达（`/papers/latest`）、新闻、生态地图、自动调研与小红书内容（相关链接会回链参考站原页）。
-- 参考仓库未附 LICENSE 文件。本站仅在页面页头 / 页脚 / 资料库首页 / `llms.txt` 全程标注来源、作者、快照提交与导入日期，版权归原作者所有；如原作者不希望被镜像，删除 `library-data/` 后重新构建即可整体下线资料库。
+- 参考仓库未附 LICENSE 文件。本站仅在页头元信息（作者与原站链接）、`llms.txt` 与构建脚本注释中保留来源与作者信息，版权仍归原作者所有；页脚 / 侧栏 / 资料库首页底部原有的「内容来源与归属」「来源与归属」说明块已按需求移除；如原作者不希望被镜像，删除 `library-data/` 后重新构建即可整体下线资料库。
 
 **页面与路由**
-- `library/index.html`：资料库首页（全站搜索 + 类别筛选：VLA / WAM / 论文细读 / 专题速查 / 入门路线；速查入口；两条主线卡片；来源与归属说明）。
+- `library/index.html`：资料库首页（全站搜索 + 类别筛选：VLA / WAM / 论文细读 / 专题速查 / 入门路线；速查入口；两条主线卡片）。
 - `library/<track>/index.html`：VLA / WAM 总览报告（`.lib-hero` 标题卡 + 正文 + 目录）。
-- `library/<track>/<slug>/index.html`：论文细读 / 专题 / 指南页（三栏 `.lib-layout`：左侧资料库导航、中间正文、右侧本页目录；上一篇 / 下一篇 + 来源与归属 + 回到页首）。
+- `library/<track>/<slug>/index.html`：论文细读 / 专题 / 指南页（三栏 `.lib-layout`：左侧资料库导航、中间正文、右侧本页目录；上一篇 / 下一篇 + 打开参考站原文 / 返回资料库首页 / 回到页首）。
 - `library/assets/**`：插图（40 张，带 `loading="lazy"`）；样式随站点 CSS 内联进页面；`llms.txt`：站点与资料库的纯文本索引（含全部条目链接）。
 
 **零依赖 Markdown 渲染（`src/render/markdown-lite.mjs`）**

@@ -398,7 +398,6 @@ function renderLibrarySidebar(library, { pageUrl, currentKey }) {
     );
   }
   parts.push(`</nav>`);
-  parts.push(`<div class="sidebar-note"><b>内容来源：具身星图 Embodied AI Atlas</b><br>作者 ZhuYun97 · 静态镜像与链接重写<br><p>参考仓库未附 LICENSE；引用请注明原作者并回链原站。</p></div>`);
   return `<aside class="sidebar lib-side">${parts.join('\n')}</aside>`;
 }
 
@@ -503,7 +502,6 @@ ${rendered.html}
 </div>
 <footer class="lib-doc-foot">
 <div class="lib-pager">${pagerLink(prevDoc, 'prev')}${pagerLink(nextDoc, 'next')}</div>
-<div class="lib-source-note"><strong>内容来源与归属：</strong>本页正文导入自「${escapeHtml(library.meta.source.name)}」（作者 ${escapeHtml(library.meta.source.author)}，站点 <a href="${escapeHtml(library.meta.source.site)}" target="_blank" rel="noopener noreferrer">${escapeHtml(library.meta.source.site)}</a>，仓库 <a href="${escapeHtml(library.meta.source.repo)}" target="_blank" rel="noopener noreferrer">${escapeHtml(library.meta.source.repo)}</a>），快照提交 <code>${escapeHtml(library.meta.source.commit || '—')}</code>，导入日期 ${escapeHtml(library.meta.source.snapshotDate)}。本站仅做静态镜像、站内链接重写与样式适配，版权归原作者所有；引用请注明来源并回链原站。${escapeHtml(library.meta.source.note)}</div>
 <div class="lib-doc-links"><a href="${escapeHtml(refOriginalUrl(doc))}" target="_blank" rel="noopener noreferrer">打开参考站原文</a><span>·</span><a href="${escapeHtml(rel('library/'))}">返回资料库首页</a><span>·</span><a href="#top">回到页首</a></div>
 </footer>
 </article>
@@ -597,7 +595,6 @@ ${groupBlock((group) => `专题与速查 · ${group.name}`, track.topicGroups)}
 <div class="btn-row"><a class="btn btn-primary" href="./vla/">进入 VLA 调研</a><a class="btn" href="./wam/">进入 WAM 调研</a><a class="btn" href="${escapeHtml(findDocHref('vla', 'getting-started') || './vla/')}">新手入门</a><a class="btn" href="${escapeHtml(findDocHref('vla', 'roadmap') || './vla/')}">学习路线图</a></div>
 <ul class="hero-stats"><li><strong>${stats.docs}</strong>收录篇目</li><li><strong>${stats.papers}</strong>论文细读</li><li><strong>${stats.topics}</strong>专题与速查</li><li><strong>${stats.images}</strong>张插图</li></ul>
 </section>
-<div class="lib-source-banner"><strong>来源与归属：</strong>资料库内容导入自「${escapeHtml(library.meta.source.name)}」（作者 ${escapeHtml(library.meta.source.author)}，<a href="${escapeHtml(library.meta.source.site)}" target="_blank" rel="noopener noreferrer">原站</a> · <a href="${escapeHtml(library.meta.source.repo)}" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>），快照提交 <code>${escapeHtml(library.meta.source.commit || '—')}</code>、导入日期 ${escapeHtml(library.meta.source.snapshotDate)}。本站只做静态镜像、链接重写与样式适配，版权归原作者所有；参考仓库未附 LICENSE 文件，引用请注明原作者并回链原站。${escapeHtml(library.meta.source.note)}</div>
 <div class="search-panel">
 <div class="search-box">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
@@ -692,7 +689,6 @@ export function renderLibraryEmbedHtml(library, config) {
   return `<section class="content-section lib-embed" id="lib-embed" data-embed-section>
 <div class="section-heading"><h2>同方向延伸阅读 · 学习资料库</h2><p>${escapeHtml(directions)} 方向的系统化调研（来自「具身星图」），已直接归入对应研究方向，参与上方方向筛选与搜索</p></div>
 ${blocks}
-<p class="lib-embed-note">以上篇目为静态镜像的长期资料，不参与每日 08:00 更新；正文保留原作者 ⚠️ 自评 / ✅ 已核 / 待核 标注，版权归原作者 ZhuYun97，引用请注明来源。</p>
 </section>`;
 }
 
