@@ -1,0 +1,115 @@
+name: Daily Research Radar
+
+on:
+  schedule:
+    # 00:00 UTC = 08:00 Asia/Shanghai
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # GitHub Actions 每次都是全新 runner：缓存全文、LLM 阅读稿与论文图表，
+      # 让跨天复跑尽可能复用（全文/阅读稿缓存带原始来源元数据，图表带 figures.meta.json）。
+      - name: Restore local caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            content/fulltext
+            content/llm-cache
+            content/figures
+          key: tracker-cache-${{ github.run_id }}
+          restore-keys: |
+            tracker-cache-
+
+      - name: Run tests
+        run: npm test
+
+      - name: Check live secrets
+        env:
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_EXTRA_BODY: ${{ vars.LLM_EXTRA_BODY }}
+        run: |
+          missing=0
+          if [ -z "$LLM_MODEL" ]; then
+            echo "::error::缺少仓库 Secret：LLM_MODEL（在 Settings → Secrets and variables → Actions 配置）"
+            missing=1
+          fi
+          if [ -z "$LLM_API_KEY" ]; then
+            echo "::error::缺少仓库 Secret：LLM_API_KEY（本地免鉴权服务可改用 LLM_ALLOW_NO_KEY=1）"
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::live 模式需要 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL；请配置 Secrets 后重跑，或用 workflow_dispatch 前把 runtime.dataMode 改回 demo 走演示期。"
+            exit 1
+          fi
+          if [ -z "$LLM_BASE_URL" ]; then
+            echo "::warning::未配置 Secret LLM_BASE_URL，将使用默认地址 https://api.openai.com/v1；若使用其他 OpenAI 兼容网关请补配 LLM_BASE_URL"
+          fi
+          if [ -n "$LLM_EXTRA_BODY" ]; then
+            if ! node -e "const v = JSON.parse(process.env.LLM_EXTRA_BODY); if (!v || typeof v !== 'object' || Array.isArray(v)) process.exit(1);" 2>/dev/null; then
+              echo "::error::仓库 Variable LLM_EXTRA_BODY 不是合法 JSON 对象（示例：{\"reasoning_effort\":\"none\"}）"
+              exit 1
+            fi
+          fi
+
+      # 默认 runtime.dataMode 已是 live：真实 arXiv 采集 → 全文/图表提取 → LLM 阅读与串讲 → 校验 → 发布 dist/。
+      # 必填 Secrets：LLM_BASE_URL（OpenAI 兼容接口地址，GitHub 托管 runner 必须公网可达）、LLM_API_KEY、LLM_MODEL。
+      # 可选 Variables：LLM_MAX_TOKENS（默认 24576）、LLM_TIMEOUT_MS（默认 300000）、LLM_EXTRA_BODY（如推理模型需 {"reasoning_effort":"none"} 关闭思考）、
+      #   ARXIV_MAX_CANDIDATES 等；未设置时用这里或 config/config.json 的默认值。
+      # 要临时发布演示期：把 runtime.dataMode 改回 demo，或用 TRACKER_DATA_MODE=demo 触发 `node src/cli.mjs daily --demo`。
+      - name: Run daily pipeline and build site
+        env:
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          # 首期真实运行（2026-12-28）实测：默认 4096 tokens / 120s 对长阅读稿会被截断或超时，这里给出经实测的默认预算
+          LLM_MAX_TOKENS: ${{ vars.LLM_MAX_TOKENS || '24576' }}
+          LLM_TIMEOUT_MS: ${{ vars.LLM_TIMEOUT_MS || '300000' }}
+          LLM_EXTRA_BODY: ${{ vars.LLM_EXTRA_BODY }}
+          ARXIV_MAX_CANDIDATES: ${{ vars.ARXIV_MAX_CANDIDATES }}
+          TRACKER_TZ: Asia/Shanghai
+        run: node src/cli.mjs daily --live
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Upload build archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: research-radar-dist
+          path: dist
+          retention-days: 14
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

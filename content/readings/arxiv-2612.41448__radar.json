@@ -1,0 +1,573 @@
+{
+  "paperId": "arxiv-2612.41448",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-28T05:16:30.249Z",
+  "deck": "这项工作改了什么：用视图平铺让一个视频扩散模型联合预测RGB、运动与深度，再以内部特征驱动动作专家。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "视觉世界模型（WM）预测未来图像或潜表示，其模拟 rollout 可支撑规划、策略评估与基于模型的强化学习；近期 VLA 研究把视觉未来预测与指令条件行为克隆（BC）连接起来，形成世界-动作模型（WAM）。这些策略底层的视觉 WM 往往受益于视频预训练，因为大规模通用视频数据提供了外观与时间先验。"
+        },
+        {
+          "type": "p",
+          "text": "方向与任务：本文属于 WAM（arXiv cs.RO），研究语言条件机器人控制。问题签名是：给定当前 RGB 观测与语言指令，联合预测未来 RGB 帧、稠密像素运动与相对深度，且视觉条件仅用 RGB。作者认为，预测出的运动与几何把未来场景变化显式化，比仅 RGB 提供更丰富的控制线索。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：已有工作把预测目标从 RGB 扩展到点轨迹、稠密运动与深度，但多模态适配常需新增模态分支与跨模态注意力，训练参数与数据开销大。本文的卖点是“参数与数据高效”：用一个预训练视频 DiT 加 LoRA，通过视图平铺把多相机、多模态塞进同一图像网格，不新增模态分支；同时报告联合运动与深度预测还能提升 RGB 帧本身的质量。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作及其局限：视觉未来预测用于控制已有两条线——把预测图像当目标（UniPi、SuSIE），或把视觉预测用于策略学习（GR-1、GR-2、VPP）。世界-动作模型进一步把视觉预测与动作生成放进联合模型（Unified World Models、Cosmos Policy、DreamZero），也有工作只用内部特征不解码未来视频（Fast-WAM、DiT4DiT）。多模态预测方面，RynnWorld-4D 同时预测 RGB、稠密运动与深度，但通过复制预训练 transformer 组件新增深度与光流分支，并引入十个跨模态注意力模块；其发布配置在原始 5B 视频骨干上增加约 9.82B 参数，用 254.4M 帧训练，且策略学习时冻结世界模型、策略只用单个头相机视角。"
+        },
+        {
+          "type": "list",
+          "title": "前作与本文的差异点",
+          "items": [
+            "RynnWorld-4D：多模态分支 + 跨模态注意力，参数与数据开销大；策略阶段冻结世界模型；单相机视角；深度分支可直接输入或在线用 Depth-Anything-3 从 RGB 估计。",
+            "FlowWAM：RGB/流生成器与动作专家联合训练，共享预训练 transformer 块，但策略使用迭代去噪的流潜变量。",
+            "LaMP：使用冻结 3D 场景流专家的一步特征；GeomVLA：联合适配 3D 轨迹去噪器与策略，用观测深度与相机标定做 grounding。",
+            "MWMs：RGB-only 视觉条件，增加相对深度监督，从内部特征直接出动作，不做迭代流生成。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "多模态未来预测对控制有益，但现有做法要么新增模态分支与跨模态注意力、付出大参数与大数据的代价，要么在策略阶段冻结世界模型、只用单视角或依赖观测深度；缺少一种在单一预训练视频骨干内、仅用 RGB 条件、参数与数据高效地联合预测 RGB/运动/深度并联合训练动作头的方案。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：不改骨干结构，而是改“输入排布”。把每个相机-模态对放进一个固定、不重叠的瓦片，组成一张图像网格（视图平铺），让预训练视频 VAE 与 DiT 把外观、运动、几何当同一类图像一起处理；只训练 DiT 的 LoRA 参数做多模态未来预测（阶段 1），再用一个 transformer 动作专家从 DiT 最后一层特征一步预测离散动作块，并与 LoRA 联合训练（阶段 2）。推理时动作专家只读一次前向的内部特征，不解码未来 RGB、运动或深度图像。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "多模态适配的瓶颈在“如何把新模态接进预训练骨干”。新增分支与跨模态注意力会引入大量新参数并破坏预训练先验的复用；视图平铺把模态差异转化为图像网格布局差异，骨干、VAE、文本编码器全部冻结，只学 LoRA，因此能用有限数据与适度微调完成适配。作者还指出，该训练框架与具体 WAM 架构正交，可接入其他训练管线。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法假设各相机-模态对能排进固定网格，且模态目标可表示为三通道图像（运动用 HSV 编码、深度逐帧归一化后复制三通道）；未使用相机标定或观测深度，深度目标来自记录深度或 Video Depth Anything 估计。论文的 CALVIN 主结果只用 CALVIN ABC 训练，未用额外数据集；真实任务从 Wan2.2-TI2V-5B 起步、无额外机器人预训练。材料未报告在需要精确 3D 几何或接触力反馈任务上的表现。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Intro：MWMs 把预训练图像-文本到视频扩散模型 Wan2.2-TI2V-5B 适配成 Motion Dreamer。给定当前 RGB 观测与语言指令，Motion Dreamer 用视图平铺把相机视角与三种模态（RGB、稠密像素运动、相对深度）组合进每帧，联合预测未来视频；随后 transformer Action Expert 把 Motion Dreamer 的内部特征映射为动作块，一次前向完成。训练分两阶段：阶段 1 只训 DiT 的 LoRA 做多模态未来预测；阶段 2 联合训练动作专家参数与阶段 1 的 LoRA，只用示范动作 bin 上的交叉熵损失。基础 DiT、VAE、文本编码器两阶段均冻结。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（按材料 §3.1–3.5 整理）",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "策略形式",
+              "观测 o_t=(v_t,s_t) 与指令 ℓ",
+              "动作块 a_t=(a_t,…,a_{t+H-1})，H 个连续动作"
+            ],
+            [
+              "Motion Dreamer 条件帧",
+              "当前 RGB 图像（各相机）+ 语言指令；运动与深度瓦片为黑",
+              "未来帧的 RGB、稠密像素运动、相对深度瓦片"
+            ],
+            [
+              "Action Expert",
+              "语言 token L、DiT 最后一层特征 F_t、机器人状态 token S_t、H 个可学习动作查询 Q",
+              "每个动作维度在 256 个均匀 bin 上的分布 p_t，取最可能 bin 中心"
+            ],
+            [
+              "推理",
+              "单次 DiT 前向的内部特征",
+              "动作块；不解码未来 RGB/运动/深度图像"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "构造多模态目标图像",
+              "text": "RGB 直接用；稠密像素运动用 RAFT 估计固定时间偏移的帧间运动，编码为 HSV 派生的 RGB 图（色相表方向，饱和度与明度表逐帧归一化幅值）；深度用记录深度，否则用 Video Depth Anything 估计，逐帧归一化后复制到三通道。三者统一为三通道图像格式。"
+            },
+            {
+              "title": "视图平铺",
+              "text": "把所有相机视角与模态图像排进固定、不重叠的瓦片网格，每个相机-模态对占一个瓦片，行列布局对每个数据集固定；未用相机槽位补零且不计入预测损失。条件帧只填 RGB 瓦片，未来帧填全部模态瓦片。CALVIN 用 2×3 网格（静态/夹爪视角为行，RGB/运动/深度为列），每瓦片 128×128 像素。"
+            },
+            {
+              "title": "阶段 1：多模态视频适配",
+              "text": "冻结基础 DiT、VAE、文本编码器，只训练 DiT 的 LoRA 参数 φ，在平铺片段上用潜空间流匹配优化，联合预测未来 RGB、运动与深度。"
+            },
+            {
+              "title": "阶段 2：联合策略训练",
+              "text": "动作专家 A_θ 输入拼接语言 token L、MLP 映射的 DiT 特征 F_t、投影的机器人状态 token S_t 与 H 个动作查询 Q；查询输出给出每个归一化动作维度在 256 个均匀 bin 上的分布，用示范动作 bin 的交叉熵训练 θ 与 φ。训练中维护 θ 与 φ 的指数移动平均（EMA）。"
+            },
+            {
+              "title": "推理",
+              "text": "每个观测做一次 DiT 前向，取最后一层特征送入动作专家，直接输出动作块；跳过迭代视频去噪与 VAE 解码。CALVIN 上预测 17 个动作、执行 12 个后重规划。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "L_Plus = ½(L_CE^(1) + L_CE^(2)) + λ·L_cons；L_cons = (1/(2HA)) Σ_{h,d,j} D_KL(p_{t,h,d}^(j) ‖ p_{t,h,d}^(3-j))",
+          "plain": "白话解释：MWMs-Plus 对同一观测做两次独立的小幅图像平移增强（上标 1、2），分别算动作 bin 的交叉熵并取平均；再加一项一致性损失 L_cons，它把两次增强下每个动作块偏移 h、每个动作分量 d 的预测 bin 分布 p 做双向 KL 散度并求和平均（j 取 1、2 两个方向），λ 是权重。直觉是：视觉小幅平移不应改变动作预测。该损失对两个分布都反传，进入动作专家与骨干 LoRA。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：CALVIN 上的方块旋转任务",
+          "text": "条件帧是一张 2×3 网格：静态视角与夹爪视角两行，RGB 列填当前图像，运动与深度列填黑。Motion Dreamer 预测未来五个时间步的平铺帧：每帧里 RGB 瓦片显示方块朝向变化，运动瓦片用 HSV 颜色编码像素往哪动、动多快，深度瓦片给出相对远近。动作专家不读这些解码图像，而是读 DiT 最后一层特征，加上语言指令与机器人状态，一次前向输出 17 个离散动作；机器人执行前 12 个后重新规划。图 3 把预测的运动瓦片还原成箭头叠在预测 RGB 上，并与执行同样动作数后的真实静态/夹爪观测对照。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：主实验在 CALVIN ABC→D 上做语言条件操作，用场景 A、B、C 训练、场景 D 测试；每个种子评估 1,000 条最多五个任务的指令链，平均序列长度衡量失败前完成的任务数。策略观测两个 RGB 视角、指令与机器人状态，预测 17 个动作、执行 12 个后重规划；视图平铺为 2×3 网格、每瓦片 128×128 像素。阶段 1 与阶段 2 都只用 CALVIN ABC，不用额外数据集。真实世界在 xArm7 单臂与 Galaxea A1X 双臂上评估三个任务，所有学习策略只用 RGB、指令与本体感知。"
+        },
+        {
+          "type": "table",
+          "caption": "CALVIN ABC→D 控制对比（表 1 节选；Extra 表示是否用 CALVIN ABC 之外的数据）",
+          "headers": [
+            "方法",
+            "Extra",
+            "Avg. len.",
+            "5 任务成功率(%)"
+          ],
+          "rows": [
+            [
+              "DAWN",
+              "×",
+              "4.00",
+              "60.6"
+            ],
+            [
+              "Seer-Large",
+              "×",
+              "4.28",
+              "74.0"
+            ],
+            [
+              "VLA-Adapter-Pro‡",
+              "×",
+              "4.40",
+              "75.7"
+            ],
+            [
+              "FLOWER",
+              "×",
+              "4.44",
+              "75.5"
+            ],
+            [
+              "SLIM",
+              "×",
+              "4.56",
+              "80.2"
+            ],
+            [
+              "GeomVLA (RGB-D)‡",
+              "×",
+              "4.58",
+              "81.3"
+            ],
+            [
+              "MAST-VLA (RGB-D)",
+              "×",
+              "4.65",
+              "84.7"
+            ],
+            [
+              "MWMs (Ours)",
+              "×",
+              "4.63",
+              "83.0"
+            ],
+            [
+              "MWMs-Plus (Ours)",
+              "×",
+              "4.74",
+              "88.5"
+            ],
+            [
+              "DAWN",
+              "✓",
+              "4.10",
+              "64.1"
+            ],
+            [
+              "VPP",
+              "✓",
+              "4.33",
+              "76.9"
+            ],
+            [
+              "FOFPred",
+              "✓",
+              "4.48",
+              "78.7"
+            ],
+            [
+              "FLOWER‡",
+              "✓",
+              "4.55",
+              "79.6"
+            ],
+            [
+              "AVA-VLA‡",
+              "✓",
+              "4.65",
+              "83.2"
+            ],
+            [
+              "Xiaomi-Robotics-0‡",
+              "✓",
+              "4.75",
+              "88.1"
+            ],
+            [
+              "MMaDA-VLA",
+              "✓",
+              "4.78",
+              "89.7"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在不用额外数据的行里，MWMs 与 MWMs-Plus 分别达到 4.63 与 4.74 的平均序列长度，5 任务成功率 83.0% 与 88.5%；MWMs-Plus 在该组中最高，也高于多数使用额外数据的方法，但低于 MMaDA-VLA（4.78）与 Xiaomi-Robotics-0（4.75）。表注说明 ‡ 行是作者用官方发布 checkpoint 本地测得的分数，其余基线分数取自原论文；补充材料给出各种子分数与汇总。真实世界：水果装箱 MWMs 平均装 3.30 个、总计 33/50、4/10 回合装满五个，RGB 世界模型为 1.70、17/50、0/10；水果对齐 MWMs 平均误差 4.74 cm、2 cm 内 32/50，RGB 世界模型 5.19 cm、28/50，π0.5 为 3.87 cm、29/50 且 2/10 回合五个全中；双臂锅上灶 MWMs 3/10 成功，RGB 世界模型 0/10，π0.5 1/10。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“MWMs-Plus 在 CALVIN 上达到 4.743、只用 CALVIN 训练数据”的主结果；S2 支持表 1 中 MWMs 与 MWMs-Plus 的分数及 ‡ 本地测试说明；S3 支持真实世界三个任务上 MWMs 优于 RGB 世界模型的结论。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 1 混排了不同数据条件：✓ 行使用 CALVIN ABC 之外的策略或预测预训练数据（含人类视频与继承的机器人预训练权重），‡ 行是作者本地复测而非原论文报告；MWMs 与 MWMs-Plus 两阶段都只用 CALVIN ABC。真实世界对比中，RGB 世界模型与 MWMs 都从 Wan2.2-TI2V-5B 起步、无额外机器人预训练，但 π0.5 在大规模跨本体机器人数据上预训练，比较时需注意这一差异。材料未报告各真实任务的数据量与训练步数（称在补充材料）。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "预测目标：仅 DINOv3 特征 / Vanilla Wan / RGB 世界模型",
+              "setup": "表 2 行 1–4；同一动作解码器，1×2 网格；行 4 在动作专家内加可学习 padding token 以匹配完整多模态模型的输入序列长度",
+              "result": "DINOv3-B/16 only 为 2.641±0.177（min val.）/2.576±0.174（last）；Vanilla Wan 为 1.801±0.140 / 1.801±0.108（Head only），3.547±0.106 / 3.741±0.196（Head+LoRA）；RGB 世界模型为 3.060±0.383 / 3.465±0.030（Head only），4.353±0.124 / 4.385±0.063（Head+LoRA）；加 padding 后 4.403±0.070 / 4.354±0.133",
+              "conclusion": "未来 RGB 预测优于 Vanilla Wan，其冻结特征优于 DINOv3；padding 对照说明序列长度不是主要解释",
+              "status": "reported"
+            },
+            {
+              "name": "联合训练 vs 仅训动作头",
+              "setup": "表 2 各完整行对比 Head only（冻结骨干 LoRA）与 Head + LoRA（联合更新）",
+              "result": "所有有完整结果的变体在 Head + LoRA 下均提升，例如 RGB 世界模型 3.465→4.385（last），完整 MWMs 3.513→4.512（last）",
+              "conclusion": "预测适配后继续用动作监督更新 LoRA 是有效的",
+              "status": "reported"
+            },
+            {
+              "name": "共享骨干 vs 双分支（RynnWorld-4D 风格）",
+              "setup": "表 2 行 8：RGB 与运动双分支，分支间双向交叉注意力，共享冻结 Wan 权重、各自 LoRA，图像网格与动作解码器同 RGB+motion 变体（行 7）",
+              "result": "双分支 3.283±0.139 / 3.416±0.066（Head only），3.742±0.096 / 3.784±0.111（Head+LoRA）；共享骨干 RGB+motion 为 3.391±0.190 / 3.485±0.158，4.271±0.350 / 4.505±0.034",
+              "conclusion": "共享骨干在两种训练方式与两种 checkpoint 规则下均优于双分支",
+              "status": "reported"
+            },
+            {
+              "name": "多模态预测目标组合",
+              "setup": "表 2 行 5–9：Motion-only（DAWN 风格）、RGB+depth、RGB+motion、RGB+motion+depth，2×2 或 2×3 网格",
+              "result": "完整 MWMs（RGB+motion+depth，2×3）为 3.517±0.106 / 3.513±0.077（Head only），4.528±0.113 / 4.512±0.067（Head+LoRA），在两种 checkpoint 规则下均值最高；Motion-only 为 4.077±0.220 / 4.119±0.053（Head+LoRA）",
+              "conclusion": "联合 RGB、稠密运动与深度预测对策略学习最有利",
+              "status": "reported"
+            },
+            {
+              "name": "额外冻结 DINOv3 特征",
+              "setup": "表 2 行 10：完整 MWMs 加冻结 DINOv3-B/16 特征",
+              "result": "3.481±0.040 / 3.434±0.134（Head only），4.442±0.121 / 4.491±0.055（Head+LoRA），相对行 9 无一致增益",
+              "conclusion": "Motion Dreamer 已提供足够视觉信息",
+              "status": "reported"
+            },
+            {
+              "name": "动作解码器：L1 回归 / 动作扩散 / 离散分类",
+              "setup": "表 3：同一完整 MWMs 初始化与 Head+LoRA 训练；扩散用十步去噪；离散分类为每维 256 bin 交叉熵",
+              "result": "L1 3.705±0.346 / 3.991±0.156；扩散 4.199±0.087 / 4.201±0.070；离散分类 4.528±0.113 / 4.512±0.067",
+              "conclusion": "离散分类在两种 checkpoint 规则下最高",
+              "status": "reported"
+            },
+            {
+              "name": "执行步数（重规划间隔）",
+              "setup": "图 4：两个固定 checkpoint（MWMs-Plus 与 MWMs (Linear)），均预测 17 动作块，变化执行步数",
+              "result": "两者都在执行 12 个动作时最高；MWMs-Plus 在 8–17、MWMs (Linear) 在 9–17 区间表现相近；MWMs-Plus 执行 6 或 7 个时下降",
+              "conclusion": "支持默认执行 12 个动作；更频繁重规划在此扫描中未提升控制",
+              "status": "reported"
+            },
+            {
+              "name": "MWMs-Plus 各组件（图像增强一致性、LoRA 秩、傅里叶状态编码、噪声重采样）的逐项消融",
+              "setup": "材料称 MWMs-Plus 的额外设计研究在补充材料",
+              "result": "现有材料只给出完整 MWMs-Plus 在步 16,000 与 20,000 的 4.692±0.059 与 4.658±0.044，未给出逐项拆分",
+              "conclusion": "无法从现有材料判断各组件单独贡献",
+              "status": "missing_material"
+            },
+            {
+              "name": "推理延迟与显存",
+              "setup": "表 4：RTX 5090，合成 CALVIN 输入，三次预热、两次重复 30 个 plan；分缓存文本嵌入与每次编码文本两种面板",
+              "result": "缓存文本时 MWMs-Plus 97.0 ms/plan、8.1 ms/action、10.85 GiB，VPP 为 96.4、10.5、5.56；每次编码文本时 MWMs-Plus 136.5、11.4、21.43，VPP 104.2、11.2、5.56，FLOWER 156.4、16.8、3.76，AVA-VLA 147.2、18.5、14.85，GeomVLA 310.6、31.1、5.68",
+              "conclusion": "缓存文本时每动作延迟低于 VPP，但显存更高；每次编码文本时每动作延迟与 VPP 相当，plan 延迟高于 VPP",
+              "status": "reported"
+            },
+            {
+              "name": "多模态预测对 RGB 生成质量的影响",
+              "setup": "§4.3：在 CALVIN ABC 与 DROID 子集上分别训阶段 1 checkpoint，从条件帧预测 16 个未来帧，DreamSim 衡量 RGB，PSNR 衡量运动与深度",
+              "result": "加入运动与深度目标在每个去噪预算下都降低 RGB DreamSim；仅四步去噪的完整模型已优于十六步的 RGB-only 预测；直接预测运动与深度的 PSNR 高于从 RGB-only 预测中提取（CALVIN 运动 19.96 vs 18.88、深度 20.58 vs 8.92；DROID 运动 17.41 vs 17.26、深度 19.92 vs 18.06）",
+              "conclusion": "联合运动与深度预测改善 RGB 预测本身，直接预测优于事后提取",
+              "status": "reported"
+            },
+            {
+              "name": "真实世界任务上的组件消融",
+              "setup": "材料只报告 MWMs 与 RGB 世界模型、π0.5 的对比",
+              "result": "未报告真实任务上的预测目标或动作头消融",
+              "conclusion": "真实任务上的设计贡献未被单独拆解",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：表 2 的消融按“预测目标—训练方式—特征来源”逐层展开。第一层说明未来预测本身有用：RGB 世界模型优于 Vanilla Wan，且其冻结特征优于 DINOv3；padding 对照排除了“输入序列更长”这一解释。第二层说明联合训练有用：所有完整变体在 Head+LoRA 下都提升。第三层说明共享处理优于双分支：在相同网格与解码器下，共享骨干的 RGB+motion 变体在两种训练方式与两种 checkpoint 规则下都高于双分支。第四层说明三模态组合最好：完整 MWMs 在两种 checkpoint 规则下均值最高，而额外加 DINOv3 无一致增益。表 3 与图 4 分别支持离散动作解码与执行 12 步的默认设置。§4.3 的分析把结论从“对控制有益”扩展到“对 RGB 预测本身也有益”。需要注意，表 2 的消融训练 20,000 步（约 1.63 epoch）、三个随机种子，报告均值与样本标准差；MWMs-Plus 行报告的是步 16,000 与 20,000 的固定 checkpoint。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "材料未明确列出论文自述局限；结论部分只总结方法与结果，未讨论失败模式或适用限制。",
+            "从材料可读出的边界（非作者自述）：MWMs-Plus 的组件级消融在补充材料，现有材料无法核对；真实世界任务上未报告预测目标或动作头的消融；双臂高精度操作仍是各策略的困难设定（作者在 §4.2 指出）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "视图平铺让一个预训练视频 DiT 加 LoRA 联合预测 RGB、稠密像素运动与相对深度，无需模态分支或跨模态注意力；在 CALVIN 消融中共享骨干优于双分支。",
+            "联合训练动作专家与骨干 LoRA 优于只训动作头；离散动作分类优于 L1 回归与动作扩散。",
+            "在 CALVIN ABC→D 上只用 CALVIN ABC 训练，MWMs 与 MWMs-Plus 达到 4.63 与 4.74 平均序列长度。",
+            "在三个真实世界任务上，MWMs 优于同数据训练的 RGB 世界模型；与 π0.5 相比在双臂任务上更好，在单臂对齐的平均误差上更差。",
+            "联合运动与深度预测改善 RGB 预测质量，直接预测运动与深度的 PSNR 高于从 RGB-only 预测中提取。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "视觉条件仅用 RGB，深度目标来自记录深度或 Video Depth Anything 估计，不使用相机标定或观测深度。",
+            "CALVIN 结果两阶段都只用 CALVIN ABC，无额外数据集；真实任务从 Wan2.2-TI2V-5B 起步、无额外机器人预训练。",
+            "动作专家从单次 DiT 前向的内部特征出动作，不解码未来图像；CALVIN 默认预测 17 个动作、执行 12 个。",
+            "消融结论基于 20,000 步训练、三个随机种子，以及 min val. 与 last 两种 checkpoint 规则。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "MWMs-Plus 各组件（图像增强一致性、LoRA 秩、傅里叶状态编码、噪声重采样）的单独贡献在补充材料，现有材料无法核对。",
+            "真实世界任务的数据量、训练步数与逐任务消融未在现有材料中报告。",
+            "双臂高精度操作成功率仍低（MWMs 3/10），材料未给出失败模式分析。",
+            "材料未报告在需要精确 3D 几何、接触力反馈或更多相机/模态时的表现；作者称视图平铺可容纳更多图像模态，但未验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "MWMs 的贡献不在新骨干，而在把多模态预测变成“图像网格排布问题”：一个冻结的视频扩散模型加 LoRA，用视图平铺联合预测 RGB、运动与深度，再让动作专家从内部特征一步出动作；在只用 CALVIN 训练与无额外机器人预训练的条件下，它优于同数据 RGB 世界模型，但双臂高精度操作与组件级消融仍需补充验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§1 Introduction 第 5 段",
+      "quote": "On CALVIN ABC $\\rightarrow$ D, our method achieves an average sequence length of 4.743 out of 5 over 1,000 evaluation chains, using only CALVIN training data.",
+      "supports": "MWMs-Plus 在 CALVIN ABC→D 上达到 4.743 平均序列长度，且只用 CALVIN 训练数据。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.1 表 1 及表注",
+      "quote": "Baselines marked $\\ddagger$ are evaluated locally using the authors’ released checkpoints; the remaining baseline scores are taken from their papers.",
+      "supports": "表 1 中 ‡ 行是作者本地复测，其余基线分数取自原论文，读表时需区分来源。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 Real-world manipulation 末段",
+      "quote": "MWMs outperform RGB world models on all three tasks.",
+      "supports": "真实世界三个任务上 MWMs 均优于 RGB 世界模型。"
+    },
+    {
+      "id": "S4",
+      "locator": "§2.2 第 4 段",
+      "quote": "Its released training configuration adds approximately 9.82B parameters to the original 5B video backbone.",
+      "supports": "RynnWorld-4D 的多模态分支方案在 5B 骨干上增加约 9.82B 参数，是本文参数高效适配的对照。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.3 View tiling 段",
+      "quote": "View tiling arranges all camera views and modality images into fixed, non-overlapping tiles of one image grid.",
+      "supports": "视图平铺把相机视角与模态图像排进固定不重叠瓦片网格，是方法的核心机制。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.5 MWMs training 第 2 段",
+      "quote": "In stage 2, joint training updates the Action Expert parameters $\\theta$ together with the stage-1 LoRA $\\phi$, using only a cross-entropy loss $\\mathcal{L}_{\\mathrm{CE}}$ on demonstrated action bins.",
+      "supports": "阶段 2 联合训练动作专家与 LoRA，只用示范动作 bin 的交叉熵损失。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.1.1 表 2 行 9 与行 8",
+      "quote": "Our shared-backbone variant outperforms the dual-branch variant under both head-only training and joint adaptation across both checkpoint rules.",
+      "supports": "共享骨干在两种训练方式与两种 checkpoint 规则下均优于双分支消融。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.1.2 表 3",
+      "quote": "Discrete classification achieves the highest mean under both checkpoint rules in Tab. 3, outperforming L1 regression and action diffusion.",
+      "supports": "离散动作分类在两种 checkpoint 规则下优于 L1 回归与动作扩散。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.3 Prediction quality of the Motion Dreamer 第 2 段",
+      "quote": "Adding motion and depth targets lowers RGB DreamSim at every denoising budget on both datasets (Fig. 8).",
+      "supports": "联合运动与深度预测改善 RGB 预测质量。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.1.4 Latency and memory usage 第 1 段",
+      "quote": "With cached instruction embeddings, MWMs-Plus match VPP in latency per plan and achieve lower latency per executed action (8.1 ms), fitting within 10.85 GiB of GPU memory.",
+      "supports": "缓存文本嵌入时 MWMs-Plus 每动作延迟 8.1 ms、显存 10.85 GiB。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.2 Comparison with π0.5 段",
+      "quote": "On the bimanual task, MWMs outperform $\\pi_{0.5}$ (3/10 vs. 1/10), which usually misses a thin handle or releases the pot short of the burner.",
+      "supports": "双臂任务上 MWMs 3/10 优于 π0.5 的 1/10，但成功率仍低。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.1 Ablation setup 段",
+      "quote": "Each training ablation is trained for 20,000 optimizer steps (approximately 1.63 epochs) using three random seeds.",
+      "supports": "消融训练 20,000 步、三个随机种子，报告均值与样本标准差。"
+    }
+  ],
+  "limits": [
+    "材料未明确列出论文自述局限；结论部分只总结方法与结果，未讨论失败模式或适用限制。",
+    "从材料可读出的边界（非作者自述）：MWMs-Plus 的组件级消融在补充材料，现有材料无法核对；真实世界任务上未报告预测目标或动作头的消融；双臂高精度操作仍是各策略的困难设定（作者在 §4.2 指出）。"
+  ],
+  "suggestedValidation": [
+    "在真实世界任务上补充预测目标（RGB-only vs RGB+运动+深度）与动作头（离散 vs 扩散 vs L1）的消融，确认仿真中的结论是否迁移。",
+    "核对补充材料中 MWMs-Plus 各组件（图像增强一致性、LoRA 秩、傅里叶状态编码、噪声重采样）的逐项消融，判断增益来源。",
+    "在更多相机视角或额外图像模态（如触觉图像）下验证视图平铺的可扩展性，并报告网格增大后的延迟与显存。",
+    "在需要精确 3D 几何或接触力反馈的任务上测试，检验仅用 RGB 条件与估计深度目标的边界。",
+    "对双臂高精度任务增加试验次数与失败模式分析，评估 3/10 成功率是否稳定。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.41448.txt",
+    "materialChars": 116050,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 17873,
+      "completion_tokens": 8357,
+      "total_tokens": 26230
+    },
+    "generatedAt": "2026-12-28T05:16:30.249Z",
+    "cached": true,
+    "cachedAt": "2026-12-28T05:39:41.962Z",
+    "cacheKey": "547bf1bdfcaec83cf0fbb7bc1d85aa246c13c8dbb41d82f51e1bb1439a8ee147",
+    "cacheSavedPath": "content/llm-cache/arxiv-2612.41448__radar.json",
+    "cacheAttempts": [
+      {
+        "kind": "cache",
+        "url": "content/llm-cache/arxiv-2612.41448__radar.json",
+        "status": "success",
+        "message": "复用已保存的 LLM 阅读稿（原始来源：模型 deepseek-v4.1-flash-1214 / paper-reader-protocol-v1，生成于 2026-12-28T05:16:30.249Z）"
+      }
+    ],
+    "materialOrigin": {
+      "source": "arxiv-html",
+      "url": "https://arxiv.org/html/2612.41448v1",
+      "fetchedAt": "2026-12-28T03:13:42.773Z",
+      "cached": true,
+      "path": "content/fulltext/arxiv-2612.41448.txt"
+    }
+  }
+}

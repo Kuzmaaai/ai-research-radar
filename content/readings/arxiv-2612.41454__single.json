@@ -1,0 +1,730 @@
+{
+  "paperId": "arxiv-2612.41454",
+  "mode": "single",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-28T05:14:33.144Z",
+  "deck": "核心主张：在匹配骨干规模、动作专家与数据后，WAM 在多数任务上胜过 VLA，优势主要来自视频监督。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "机器人策略学习里，VLA（视觉-语言-动作模型）和 WAM（世界动作模型）是两条并行的路线：前者把预训练的多模态理解模型接到动作输出上，后者把预训练的视频生成模型接到动作输出上。两条路线都宣称自己更强，但论文开篇指出，现有比较通常把骨干架构、动作专家设计、具身预训练和机器人数据混在一起，读者无法判断“范式本身”是否带来差异。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把比较做成了受控实验：两个骨干规模可比（Qwen3-VL-8B 与 Wan2.2-TI2V-5B 加冻结的 5.7B UMT5-XXL 文本编码器），各自配一个独立训练、设计完全相同的 638M 参数 flow-matching 动作专家，用同一批机器人演示和同一套训练日程训练出 Q-VLA 与 W-WAM。它要回答的问题很具体：在演示数据和动作专家都匹配时，哪个范式任务成功率更高，以及这个排名在什么条件下会翻转。"
+        },
+        {
+          "type": "p",
+          "text": "论文还进一步拆解了优势来源：视频监督（训练时预测未来帧）与推理时显式关注未来视频 token 是两件事，前者几乎不增加推理延迟，后者代价很大。这个区分对工程选型有直接意义，也是本文相对既有“整系统对比”的主要增量。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "本文属于机器人操作策略学习中的“范式对比”研究线，横跨 VLA 与 WAM 两条技术路线。它不是提出一个新模型，而是构造一对受控策略，在仿真基准、扰动基准和真实机器人上比较任务成功率。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "当前相机视图 o、语言指令 ℓ、机器人状态 s"
+            ],
+            [
+              "输出",
+              "一个 32 步动作块（action chunk），推理时用 10 步 Euler 去噪从高斯噪声生成"
+            ],
+            [
+              "成功标准",
+              "仿真基准按任务成功率统计；真实机器人按目标抓取（pickup）与任务完成（completion）分别统计"
+            ],
+            [
+              "比较对象",
+              "Q-VLA（Qwen3-VL-8B 骨干）与 W-WAM（Wan2.2-TI2V-5B 骨干），共享同一动作专家设计"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "关键设定是：W-WAM 遵循 Fast-WAM 设计，只在训练时预测未来帧，推理时和 Q-VLA 一样直接从当前观测、指令和机器人状态生成动作。因此两者的推理接口是对齐的，差异集中在骨干的预训练形态和训练目标上。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有 VLA 与 WAM 的对比卡在“变量不干净”。论文在引言和第二节指出，完整系统的比较同时改变了骨干架构、动作专家设计、具身预训练和机器人数据，因此即使观察到一方胜出，也无法归因到范式本身。另一类工作虽然匹配了训练数据（如 Dyna-2、DSWAM 在真实机器人上的比较），但没有同时匹配动作专家和骨干规模，也没有系统考察数据规模、训练时长和视频监督各自的作用。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "整系统对比（如 GroundingPI 用共同动作专家比较多个骨干）：仍受骨干规模、预训练数据差异干扰，且未拆解视频监督与未来 token 注意力的贡献。",
+            "真实机器人对比（Dyna-2、DSWAM）：匹配了训练数据，但动作专家与骨干未受控，结论难以归因到范式。",
+            "鲁棒性对比（扰动研究、退化/延迟观测研究）：关注分布偏移下的表现，但未回答“优势从哪来”。",
+            "数据缩放研究（EgoStudy 等）：考察预训练数据规模，但未在固定训练预算下比较 VLA 与 WAM 的差距如何随数据变化。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "在骨干规模、动作专家设计和训练数据都匹配的条件下，VLA 与 WAM 谁更强、优势来自哪里、在什么条件下翻转，此前没有被系统回答。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“比较的受控程度”而不是改模型结构。具体做法是：固定动作专家（同一设计、独立随机初始化、638M 参数）、固定训练数据与优化日程、固定数值精度与评估协议，只让骨干不同——Qwen3-VL-8B 对 Wan2.2-TI2V-5B。这样，任何成功率差异只能归因于骨干的预训练形态（多模态理解 vs 视频生成）以及随之而来的训练目标差异。"
+        },
+        {
+          "type": "p",
+          "text": "为什么改这个环节而不是别的？因为如果同时改动作专家或数据，就无法回答“范式本身”的问题；而如果只做整系统对比，结论会被骨干规模差异主导。论文还进一步把 WAM 的优势拆成两个可独立开关的部件：训练时的视频监督损失 L_v，以及推理时动作 token 是否关注未来视频 token。前者几乎不增加延迟，后者代价很大，这个拆解让“WAM 为什么赢”变成可检验的假设。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“范式对比”变成“单变量对比”：骨干是唯一变量，动作专家、数据、日程、评估全部对齐；再把 WAM 拆成“视频监督”和“未来 token 注意力”两个开关，分别测贡献与代价。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点是两个现成的预训练骨干和 Fast-WAM 的成熟设计，无需从头训练。代价是骨干规模只能“可比”而非完全相同（8B 对 5B+5.7B 文本编码器），且 W-WAM 的文本编码器是冻结的。适用边界：结论针对“无额外具身预训练、匹配演示数据”的设定；论文未报告在其他骨干或具身预训练条件下的结果。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法的核心是一个 mixture-of-transformers（MoT）架构：骨干编码任务上下文，动作专家通过逐层注意力读取这些上下文并预测动作速度。Q-VLA 和 W-WAM 共享同一套动作专家设计，区别只在骨干和训练目标。下面按输入到输出走一遍。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "Q-VLA",
+            "W-WAM"
+          ],
+          "rows": [
+            [
+              "骨干",
+              "Qwen3-VL-8B（36 层语言层，保留全部，动作专家连接中间 30 层 4–33）",
+              "Wan2.2-TI2V-5B（30 层，与 30 个专家块一一对应）+ 冻结 5.68B UMT5-XXL 文本编码器"
+            ],
+            [
+              "观测编码",
+              "图像与指令 token 构成前缀，机器人状态投影为单个 token 拼入语言模型嵌入空间",
+              "Wan 自编码器把相机视图映射为当前帧 latent token；状态 token 拼到 UMT5-XXL 指令嵌入后，经交叉注意力注入帧 token"
+            ],
+            [
+              "动作专家",
+              "30 层 flow-matching 专家，638M 参数，独立随机初始化",
+              "同左，独立随机初始化"
+            ],
+            [
+              "训练目标",
+              "仅动作损失 L_a",
+              "动作损失 L_a + 视频流匹配损失 L_v"
+            ],
+            [
+              "推理输出",
+              "10 步 Euler 去噪生成 32 步动作块",
+              "同左，不生成视频"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "编码上下文",
+              "text": "骨干 E_φ 接收当前相机视图 o、指令 ℓ、机器人状态 s，输出逐层上下文 c_j = E_φ(o, ℓ, s)。Q-VLA 用 Qwen 前缀，W-WAM 用当前 Wan 帧 token。"
+            },
+            {
+              "title": "构造噪声动作块",
+              "text": "取演示动作块 a_0，采样高斯噪声 ε_a 和流时间 t，构造 a_t = (1-t)a_0 + t ε_a，目标速度为 u_a = ε_a - a_0。"
+            },
+            {
+              "title": "动作专家预测速度",
+              "text": "动作专家 A_θ 把 32 步动作块映射为 32 个 token，每个块做混合注意力（动作 query 同时关注骨干上下文和块内其他动作）加前馈网络，流时间 t 调制残差更新，最后线性层投影回动作空间，输出速度 v_j(a_t, t)。"
+            },
+            {
+              "title": "计算损失并更新",
+              "text": "Q-VLA 只算动作损失 L_a；W-WAM 额外用 VAE 编码演示视频，对后续帧的噪声 latent 计算视频流匹配损失 L_v，总损失 L_a + L_v。动作损失通过 Eq.(2) 中的 keys/values 回传到骨干。"
+            },
+            {
+              "title": "推理生成动作",
+              "text": "从高斯噪声出发，用 10 步 Euler 积分把噪声变成 32 步动作块；W-WAM 推理时不生成视频，两者都只依赖当前观测。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "c_j = E_{φ_j}(o, ℓ, s),  v_j(a_t, t) = A_{θ_j}(a_t, t; c_j)",
+          "plain": "白话：骨干先把观测、指令、状态编码成逐层上下文 c_j；动作专家在流时间 t 接收噪声动作块 a_t，结合上下文预测每个动作维度的速度 v_j。"
+        },
+        {
+          "type": "formula",
+          "expression": "L_Q-VLA = L_a^(Q),  L_W-WAM = L_a^(W) + L_v",
+          "plain": "白话：Q-VLA 只用动作流匹配损失训练；W-WAM 在动作损失之外再加一个视频流匹配损失，监督它预测后续帧的噪声 latent 速度。视频损失只在训练时存在。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一次 LIBERO Long 任务的推理",
+          "text": "假设任务是“把碗放进抽屉再关上”。输入是当前相机图像、指令文本和机器人关节状态。Q-VLA 把图像和指令 token 作为 Qwen 前缀，状态投影成一个 token 拼进去，动作专家在 30 个块里逐层读取 Qwen 第 4–33 层的 keys/values，10 步去噪输出 32 步动作块，机器人执行前 10 步后重新规划。W-WAM 走同样的流程，但骨干是 Wan：当前帧经 VAE 变成 latent token，指令经冻结的 UMT5-XXL 编码，状态 token 拼入后通过交叉注意力注入帧 token；动作专家读取当前帧 token，同样 10 步去噪输出动作块。训练时 W-WAM 还额外预测后续帧的 latent，这个监督信号让当前帧表示更“懂”任务进展，但推理时并不生成视频。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：在 LIBERO（4 个 suite、40 任务、每任务约 50 条演示，训练 10 epoch，全局 batch 128，每任务 50 个初始状态共 2000 episode，每 10 步重规划）、RoboTwin 2.0（50 任务，Clean 50 条 + Randomized 500 条演示，训练 5 epoch，batch 1024，每任务 Clean/Random 各 100 次试验，每 24 步重规划）、RoboCasa（24 个厨房任务，1199 条人类演示 + 1200 条 MimicGen 轨迹，训练 10 epoch，batch 128，每策略 1200 次试验，每 16 步重规划）上训练 Q-VLA、W-WAM 及 Q-VLA 的两个层窗口变体 F30/L30。扰动基准 LIBERO-Plus（10030 个变体）和 LIBERO-Pro（10000 episode）直接评估 LIBERO 检查点，不再训练。真实机器人用 Franka Research 3 评估 4 个任务，每任务每策略 25 次标准试验，另有 3 类干扰物各 10 种布局共 360 次试验。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果：三个标准基准的整体成功率（%）",
+          "headers": [
+            "模型",
+            "LIBERO Overall",
+            "RoboTwin Average",
+            "RoboCasa Overall"
+          ],
+          "rows": [
+            [
+              "W-WAM",
+              "97.30",
+              "91.91",
+              "60.25"
+            ],
+            [
+              "Q-VLA",
+              "96.25",
+              "89.06",
+              "57.25"
+            ],
+            [
+              "Q-VLA (F30)",
+              "91.75",
+              "89.62",
+              "55.08"
+            ],
+            [
+              "Q-VLA (L30)",
+              "94.95",
+              "89.78",
+              "57.83"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：W-WAM 在三个基准的整体成功率都高于 Q-VLA 及其两个变体。LIBERO 上领先 Q-VLA 1.05 个百分点，且大部分来自 Long suite（95.80% vs 91.20%），其余三个 suite 差距不超过 0.60 个百分点。RoboTwin 上领先 Q-VLA 2.85 个百分点，领先最强的 L30 2.13 个百分点。RoboCasa 上领先 Q-VLA 3.00 个百分点，但在熟悉厨房风格上领先更多（59.86% vs 55.69%），在未见风格上差距缩小（60.83% vs 59.58%）。任务层面，W-WAM 在 114 个标准任务中赢 62 个、平 20 个；对 Q-VLA 在 LIBERO 上是 16 胜 12 平 12 负，说明基准均值提升主要靠 Long 任务的大幅领先，而非多数任务占优。"
+        },
+        {
+          "type": "table",
+          "caption": "扰动基准与真实机器人结果（%）",
+          "headers": [
+            "设定",
+            "W-WAM",
+            "Q-VLA",
+            "差距"
+          ],
+          "rows": [
+            [
+              "LIBERO-Plus Overall",
+              "71.05",
+              "64.62",
+              "+6.43"
+            ],
+            [
+              "LIBERO-Pro Overall",
+              "43.55",
+              "34.47",
+              "+9.08"
+            ],
+            [
+              "真实机器人标准试验",
+              "78",
+              "72",
+              "+6"
+            ],
+            [
+              "真实机器人干扰物试验",
+              "40.0",
+              "26.7",
+              "+13.3"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "扰动下差距扩大：LIBERO-Plus 上 W-WAM 赢 29/40 任务，LIBERO-Pro 上赢 32/40。但类别差异很大：语言变化下 W-WAM 大幅领先（Plus 88.87% vs 44.70%），背景变化下反而落后（39.41% vs 79.37%）。真实机器人上 W-WAM 完成 78/100 标准试验对 Q-VLA 的 72/100，干扰物下 48/120 对 32/120；但外部参考 π0.5 在标准试验上完成 93/100，说明受控对比的赢家不等于绝对最强。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字是在“无额外具身预训练、匹配演示数据与训练日程、W-WAM 推理时不生成视频”的条件下得到的。骨干规模只是可比而非相同（8B 对 5B+5.7B 冻结文本编码器）；LIBERO-Plus/Pro 直接评估 LIBERO 检查点，未针对扰动训练；真实机器人每任务仅 25 次标准试验，统计噪声不可忽略。π0.5 是带原生预训练和输入适配器的外部参考，不参与受控排名。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“W-WAM 在三个标准基准整体成功率均高于 Q-VLA 及变体”；S2 支持“扰动下领先扩大但类别间翻转”；S3 支持“真实机器人标准与干扰物试验均领先”。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "视频监督（w/o VCT）",
+              "setup": "去掉 W-WAM 的视频协同训练损失 L_v，保留视频骨干和推理方式不变，在 6 个基准×数据规模设定下与 Q-VLA 比较",
+              "result": "无视频监督时 W-WAM 在全部 6 个设定中都落后 Q-VLA；恢复视频监督后成功率提升 10.65–16.00 个百分点，并在全部 6 个设定中反超 Q-VLA",
+              "conclusion": "视频监督是 W-WAM 优势的主要来源；仅有一个预训练视频骨干不足以解释优势",
+              "status": "reported"
+            },
+            {
+              "name": "推理时关注未来视频 token（W-WAM-Joint）",
+              "setup": "保留视频损失，并让动作 token 在训练和推理时都关注未来视频 token，推理时联合生成视频与动作",
+              "result": "6 个设定全部提升，幅度 0.50–4.67 个百分点；但 LIBERO-Plus 1.5× 上延迟从 83.25 ms 升到 399.91 ms（约 4.8 倍）",
+              "conclusion": "未来 token 注意力有额外收益但代价高，且收益随训练日程变化（RoboCasa 上从 4.67 缩到 0.50 点）",
+              "status": "reported"
+            },
+            {
+              "name": "动作专家初始化（Wan 权重插值）",
+              "setup": "用 Wan 权重插值初始化动作块，保留随机动作投影、无直接交叉注意力",
+              "result": "LIBERO 97.30→95.65，LIBERO-Plus 71.05→67.85，LIBERO-Pro 43.55→36.69，三个基准全部下降；Plus 上背景升至 60.87% 但语言降至 69.49%",
+              "conclusion": "视频权重初始化没有带来一致收益，论文结论是“两种动作专家修改都没有持续提升成功率”",
+              "status": "reported"
+            },
+            {
+              "name": "动作专家直接交叉注意力（w/ CA）",
+              "setup": "在动作专家中加入对文本和机器人状态的直接交叉注意力",
+              "result": "LIBERO-Plus 71.05→75.31、LIBERO-Pro 43.55→44.50 上升，但 LIBERO 97.30→96.95 略降；在 1.25× 数据下与 W-WAM 差距从 4.27 缩到 0.11 点",
+              "conclusion": "收益不稳定且随数据规模缩小，论文未将其作为默认设计",
+              "status": "reported"
+            },
+            {
+              "name": "Q-VLA 骨干层窗口（F30/L30）",
+              "setup": "把动作专家连接的 30 层窗口从中间 4–33 移到 1–30（F30）或 7–36（L30）",
+              "result": "三个基准上没有一个窗口始终垫底；LIBERO 上 Q-VLA 第一，RoboTwin 和 RoboCasa 上 L30 第一；RoboCasa 上 L30 在熟悉风格领先 5.14 点但在未见风格落后 6.25 点",
+              "conclusion": "层窗口选择依赖基准和任务划分，不是稳定的设计变量",
+              "status": "reported"
+            },
+            {
+              "name": "数据规模与训练时长（固定预算 vs 固定 epoch）",
+              "setup": "RoboCasa 固定训练预算（数据×2 则 epoch÷2），LIBERO-Plus 固定 10 epoch 增加演示；另比较 1.5× 数据 14 epoch 与 2× 数据 10 epoch",
+              "result": "RoboCasa 上 W-WAM 从 1× 49.33% 升到 5× 66.75%，L30 从 51.08% 到 55.58%；LIBERO-Plus 上 W-WAM 从 71.05% 升到 2× 87.79%，Q-VLA 从 64.62% 到 75.25%；2× 数据 10 epoch 优于 1.5× 数据 14 epoch（W-WAM 87.79% vs 85.73%）",
+              "conclusion": "W-WAM 从更多演示中获益更大，且增加演示优于对较小数据集多训几轮",
+              "status": "reported"
+            },
+            {
+              "name": "推理延迟对比",
+              "setup": "RTX 5090 上每模型 200 次单样本调用，JAX 预热后计时",
+              "result": "W-WAM 83.25 ms，Q-VLA 67.57 ms，w/o VCT 83.11 ms，Joint 399.91 ms",
+              "conclusion": "标准 W-WAM 的延迟代价有限（约 1.23 倍），Joint 的代价很大",
+              "status": "reported"
+            },
+            {
+              "name": "其他具身预训练骨干或不同规模骨干下的对比",
+              "setup": "材料未提供",
+              "result": "材料未提供",
+              "conclusion": "现有材料不足以判断结论是否推广到其他骨干",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融把 W-WAM 的优势定位到“训练时视频监督”这一个部件上——去掉它，W-WAM 在全部 6 个设定中输给 Q-VLA；加上它，全部反超。推理时关注未来 token 是锦上添花，收益 0.50–4.67 点但延迟约 4.8 倍，且收益随训练日程波动。两个动作专家修改（Wan 初始化、直接交叉注意力）都没有一致收益，说明“动作专家怎么接骨干”不是主要矛盾。数据缩放实验进一步显示，W-WAM 的优势随演示数量增加而扩大，而 Q-VLA 在固定预算下甚至下降，这提示视频监督带来的表示质量在数据更多时更能兑现。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料中明确提到的）",
+          "items": [
+            "骨干规模只是“可比”而非完全相同：Qwen3-VL-8B 对 Wan2.2-TI2V-5B 加冻结 5.68B UMT5-XXL 文本编码器，且 W-WAM 文本编码器冻结。",
+            "两个动作专家修改（Wan 初始化、直接交叉注意力）都没有持续提升成功率，论文未给出统一解释。",
+            "未来 token 注意力的收益随训练日程变化（RoboCasa 上从 4.67 缩到 0.50 点），且推理延迟约 4.8 倍。",
+            "LIBERO-Plus 上背景变化下 W-WAM 落后于所有 VLA 变体，语言变化下领先，排名依赖扰动类别。",
+            "真实机器人上两个策略都在目标选择和精确放置上挣扎，干扰物来自其他训练任务时表现最差。",
+            "RoboCasa 的厨房布局与风格一起变化，难以分离两者的影响（论文在 §4.2 和附录 B.1 提到）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在匹配动作专家、演示数据和训练日程的受控对比中，W-WAM 在 LIBERO、RoboTwin、RoboCasa 三个标准基准的整体成功率都高于 Q-VLA 及其层窗口变体。",
+            "W-WAM 在 114 个标准任务中赢 62 个、平 20 个；在 LIBERO-Plus 赢 29/40、LIBERO-Pro 赢 32/40。",
+            "扰动下整体领先扩大（LIBERO 1.05 点 → Plus 6.43 点 → Pro 9.08 点），但类别间翻转：语言变化大幅领先，背景变化落后。",
+            "真实机器人上 W-WAM 标准试验 78% 对 72%，干扰物下 40% 对 26.67%。",
+            "优势主要来自训练时视频监督：去掉后 W-WAM 在全部 6 个设定中落后 Q-VLA，恢复后提升 10.65–16.00 点并全部反超。",
+            "推理时关注未来视频 token 再提升 0.50–4.67 点，但延迟约 4.8 倍。",
+            "W-WAM 从更多演示中获益更大：RoboCasa 固定预算下 1× 到 5× 从 49.33% 升到 66.75%，而 L30 从 51.08% 到 55.58%。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "两个骨干都无额外具身预训练，且规模可比（8B 对 5B+5.7B 冻结文本编码器）。",
+            "动作专家设计相同、独立随机初始化、638M 参数，训练数据与优化日程匹配。",
+            "W-WAM 推理时不生成视频，只从当前观测生成动作。",
+            "评估协议固定：LIBERO 每任务 50 初始状态、RoboTwin 每任务 Clean/Random 各 100 次、RoboCasa 每策略 1200 次、真实机器人每任务 25 次标准试验。",
+            "扰动基准直接评估 LIBERO 检查点，未针对扰动训练。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "其他骨干（不同规模、不同预训练数据）或其他具身预训练条件下结论是否成立，材料未提供。",
+            "背景变化下 W-WAM 落后的原因，论文只报告现象并显示增加视觉多样演示可反转排名，未给出机制解释。",
+            "真实机器人每任务仅 25 次标准试验，干扰物试验每策略 120 次，统计不确定性未报告。",
+            "动作专家两种修改（Wan 初始化、直接交叉注意力）为何没有一致收益，论文未给出解释。",
+            "推理延迟只在 RTX 5090 上测量，其他硬件上的相对延迟未报告。",
+            "π0.5 作为外部参考在标准试验上完成 93/100，高于 W-WAM 的 78/100，说明受控对比的赢家不等于绝对最强，但论文未深入分析这一差距。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在匹配动作专家和数据的条件下，WAM 的优势主要来自训练时的视频监督而非推理时的视频生成；这个优势在语言变化和更多演示下扩大，但在背景变化和推理延迟上要付出代价。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 4 句",
+      "quote": "W-WAM beats Q-VLA on most tasks: it wins 62 of 114 tasks across LIBERO, RoboTwin, and RoboCasa, with 20 ties, and achieves higher overall success on all three benchmarks.",
+      "supports": "W-WAM 在三个标准基准整体成功率均高于 Q-VLA，任务层面 62 胜 20 平。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第 5 句",
+      "quote": "Under perturbations, it wins 29 of 40 tasks on LIBERO-Plus and 32 of 40 on LIBERO-Pro, and its lead in overall success grows from 1.05 percentage points on LIBERO to 6.43 and 9.08, respectively.",
+      "supports": "扰动下 W-WAM 领先扩大，但任务胜率与类别差异并存。"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要第 6 句",
+      "quote": "Across four real-world tasks, W-WAM completes 78% of standard trials versus 72% for Q-VLA, and 40% versus 26.67% with distractors.",
+      "supports": "真实机器人标准与干扰物试验 W-WAM 均领先。"
+    },
+    {
+      "id": "S4",
+      "locator": "摘要第 8 句",
+      "quote": "The advantage comes from video supervision: it raises success by 10.65-16.00 points across six benchmark and data-scale settings, and without it W-WAM trails Q-VLA in all six.",
+      "supports": "视频监督是优势主要来源，去掉后全部 6 个设定落后。"
+    },
+    {
+      "id": "S5",
+      "locator": "摘要第 9 句",
+      "quote": "Letting W-WAM's action expert also attend to future video tokens during both training and inference adds a further 0.50-4.67 points over standard W-WAM.",
+      "supports": "未来 token 注意力有额外收益但幅度有限。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.2 公式 (1) 前后",
+      "quote": "Given a noisy action chunk $a_{t}$ at flow time $t$ , the action expert $A_{\\theta_{j}}$ predicts a velocity for each step in the chunk",
+      "supports": "动作专家以噪声动作块和流时间为输入预测速度。"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.3 公式 (4)",
+      "quote": "\\mathcal{L}_{\\mathrm{Q\\text{-}VLA}}=\\mathcal{L}_{a}^{(Q)},\\qquad \\mathcal{L}_{\\mathrm{W\\text{-}WAM}}=\\mathcal{L}_{a}^{(W)}+\\mathcal{L}_{v}.",
+      "supports": "W-WAM 比 Q-VLA 多一个视频流匹配损失。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.2 表 1",
+      "quote": "W-WAM | 97.40 | 99.40 | 96.60 | 95.80 | 97.30",
+      "supports": "LIBERO 各 suite 与整体成功率。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.2 表 2",
+      "quote": "W-WAM | 92.04 | 91.78 | 91.91",
+      "supports": "RoboTwin Clean/Random/Average 成功率。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.2 表 3",
+      "quote": "W-WAM | 59.86 | 60.83 | 60.25",
+      "supports": "RoboCasa 熟悉/未见风格与整体成功率。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.3 表 4",
+      "quote": "W-WAM | 39.41 | 62.45 | 59.29 | 88.87 | 71.02 | 77.84 | 95.97 | 71.05",
+      "supports": "LIBERO-Plus 各类别与整体成功率，背景落后、语言领先。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.3 表 5",
+      "quote": "W-WAM | 79.00 | 3.50 | 92.85 | 19.60 | 22.80 | 43.55",
+      "supports": "LIBERO-Pro 各类别与整体成功率。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.4 表 6",
+      "quote": "Overall | 78/100 (78) | 72/100 (72) | 93/100 (93)",
+      "supports": "真实机器人标准试验完成率，π0.5 为外部参考。"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.4 表 7",
+      "quote": "Overall | 73.3 | 40.0 | 56.7 | 26.7 | 80.8 | 68.3",
+      "supports": "干扰物下抓取与完成率，W-WAM 领先 Q-VLA。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.1.1 表 8",
+      "quote": "W-WAM | 51.11 | 46.67 | 49.33",
+      "supports": "RoboCasa 固定预算 1× 数据下 W-WAM 落后 L30。"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.1.1 表 8",
+      "quote": "W-WAM | 66.94 | 66.46 | 66.75",
+      "supports": "RoboCasa 固定预算 5× 数据下 W-WAM 升至 66.75%。"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.1.2 表 9",
+      "quote": "W-WAM | 98.23 | 65.03 | 96.00 | 85.69 | 94.69 | 83.67 | 95.97 | 87.79",
+      "supports": "LIBERO-Plus 固定 epoch 2× 数据下 W-WAM 整体 87.79%。"
+    },
+    {
+      "id": "S18",
+      "locator": "§5.1.3 表 10",
+      "quote": "$1.5\\times$ | W-WAM | $10\\to 14$ | 87.17 | 85.73",
+      "supports": "1.5× 数据多训 4 epoch 反而略降。"
+    },
+    {
+      "id": "S19",
+      "locator": "§5.2.3 表 11",
+      "quote": "W-WAM | 87.17 | 83.25",
+      "supports": "标准 W-WAM 在 LIBERO-Plus 1.5× 的成功率与延迟。"
+    },
+    {
+      "id": "S20",
+      "locator": "§5.2.3 表 11",
+      "quote": "W-WAM-Joint | 90.31 | 399.91",
+      "supports": "Joint 提升成功率但延迟约 4.8 倍。"
+    },
+    {
+      "id": "S21",
+      "locator": "§5.3.1 表 12(a)",
+      "quote": "Wan init. | 95.65 | 67.85 | 36.69",
+      "supports": "Wan 权重初始化在三个基准上均下降。"
+    },
+    {
+      "id": "S22",
+      "locator": "§5.3.2 表 12(a)",
+      "quote": "w/ CA | 96.95 | 75.31 | 44.50",
+      "supports": "直接交叉注意力在 Plus/Pro 上升但 LIBERO 略降。"
+    },
+    {
+      "id": "S23",
+      "locator": "§5.2.1 正文",
+      "quote": "W-WAM w/o VCT omits the video co-training loss in Eq. 4 and keeps inference unchanged. It trails Q-VLA in all six settings.",
+      "supports": "去掉视频监督后 W-WAM 在全部 6 个设定落后。"
+    },
+    {
+      "id": "S24",
+      "locator": "§4.2 正文",
+      "quote": "On LIBERO, W-WAM wins 16 tasks against Q-VLA, ties 12, and loses 12.",
+      "supports": "LIBERO 任务层面 W-WAM 并未多数占优，均值提升靠 Long 任务。"
+    },
+    {
+      "id": "S25",
+      "locator": "§4.3 正文",
+      "quote": "W-WAM outperforms every Q-VLA window under language changes (88.87% vs. 31.16–44.70%) but trails all three under background changes (39.41% vs. 68.77–79.37%).",
+      "supports": "扰动类别间排名翻转。"
+    },
+    {
+      "id": "S26",
+      "locator": "§4.1 正文",
+      "quote": "We train jointly on all 40 tasks for ten epochs with a global batch size of 128.",
+      "supports": "LIBERO 训练日程。"
+    },
+    {
+      "id": "S27",
+      "locator": "§4.1 正文",
+      "quote": "We combine both sources in a single training set and train for five epochs with a global batch size of 1,024.",
+      "supports": "RoboTwin 训练日程。"
+    },
+    {
+      "id": "S28",
+      "locator": "§4.1 正文",
+      "quote": "We train for ten epochs and execute 16 actions before replanning.",
+      "supports": "RoboCasa 训练与执行日程。"
+    },
+    {
+      "id": "S29",
+      "locator": "§4.4 正文",
+      "quote": "With 25 trials per task and policy, W-WAM completes 78 of 100 trials, Q-VLA completes 72, and $\\pi_{0.5}$ completes 93 (Table 6).",
+      "supports": "真实机器人试验规模与结果。"
+    },
+    {
+      "id": "S30",
+      "locator": "§5.2.3 正文",
+      "quote": "Joint raises success to 90.31% at 399.91 ms per chunk, 4.8 times the latency of W-WAM.",
+      "supports": "Joint 延迟约 4.8 倍。"
+    },
+    {
+      "id": "S31",
+      "locator": "§6 讨论",
+      "quote": "Neither action-expert modification consistently improves success.",
+      "supports": "两种动作专家修改均无一致收益。"
+    },
+    {
+      "id": "S32",
+      "locator": "§4.2 正文",
+      "quote": "Layout and style vary together in these kitchens (Appendix B.1).",
+      "supports": "RoboCasa 布局与风格混杂，难以分离影响。"
+    },
+    {
+      "id": "S33",
+      "locator": "§5.1.1 正文",
+      "quote": "W-WAM trails L30 at $1\\times$ (49.33% vs. 51.08%) and leads at $2\\times$ (60.25% vs. 57.83%).",
+      "supports": "数据规模改变 W-WAM 与 L30 的相对排名。"
+    },
+    {
+      "id": "S34",
+      "locator": "§5.1.2 正文",
+      "quote": "W-WAM rises from 71.05% to 86.23% and Q-VLA from 64.62% to 74.69%.",
+      "supports": "LIBERO-Plus 首次数据扩展带来最大提升。"
+    }
+  ],
+  "limits": [
+    "骨干规模只是可比而非完全相同：Qwen3-VL-8B 对 Wan2.2-TI2V-5B 加冻结 5.68B UMT5-XXL 文本编码器，且 W-WAM 文本编码器冻结。",
+    "两种动作专家修改（Wan 权重初始化、直接交叉注意力）都没有持续提升成功率，论文未给出统一解释。",
+    "推理时关注未来视频 token 的收益随训练日程变化（RoboCasa 上从 4.67 缩到 0.50 点），且延迟约 4.8 倍。",
+    "LIBERO-Plus 上背景变化下 W-WAM 落后于所有 VLA 变体，排名依赖扰动类别。",
+    "真实机器人上两个策略都在目标选择和精确放置上挣扎，干扰物来自其他训练任务时表现最差。",
+    "RoboCasa 的厨房布局与风格一起变化，难以分离两者的影响。"
+  ],
+  "suggestedValidation": [
+    "在更多骨干（不同规模、不同预训练数据）和带具身预训练的骨干上重复受控对比，检验结论是否推广。",
+    "对背景变化下 W-WAM 落后的原因做机制分析（如视觉编码器对背景的敏感性、视频监督对背景的过拟合），而不只是报告现象。",
+    "扩大真实机器人试验次数并报告置信区间，尤其是每任务 25 次标准试验的统计不确定性。",
+    "在更多硬件上测量 W-WAM 与 Joint 的推理延迟，验证相对延迟结论。",
+    "分离 RoboCasa 中厨房布局与风格的影响，设计只变其一的评估。",
+    "检验视频监督的收益是否随视频预测目标（帧数、预测步长、损失权重）变化，寻找更省算力的替代方案。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.41454.txt",
+    "materialChars": 119932,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 19410,
+      "completion_tokens": 9781,
+      "total_tokens": 29191
+    },
+    "generatedAt": "2026-12-28T05:14:33.144Z",
+    "cached": true,
+    "cachedAt": "2026-12-28T05:39:41.923Z",
+    "cacheKey": "6386544d759f4361b8b6ae6e668cb676fa07d2538f10342f16c3666179bd06a3",
+    "cacheSavedPath": "content/llm-cache/arxiv-2612.41454__single.json",
+    "cacheAttempts": [
+      {
+        "kind": "cache",
+        "url": "content/llm-cache/arxiv-2612.41454__single.json",
+        "status": "success",
+        "message": "复用已保存的 LLM 阅读稿（原始来源：模型 deepseek-v4.1-flash-1214 / paper-reader-protocol-v1，生成于 2026-12-28T05:14:33.144Z）"
+      }
+    ],
+    "materialOrigin": {
+      "source": "arxiv-html",
+      "url": "https://arxiv.org/html/2612.41454v1",
+      "fetchedAt": "2026-12-28T03:13:35.340Z",
+      "cached": true,
+      "path": "content/fulltext/arxiv-2612.41454.txt"
+    }
+  }
+}

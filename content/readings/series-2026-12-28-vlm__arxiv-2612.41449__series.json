@@ -1,0 +1,690 @@
+{
+  "paperId": "arxiv-2612.41449",
+  "mode": "series",
+  "seriesId": "series-2026-12-28-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-28T05:25:54.087Z",
+  "deck": "本篇主线：用HR RGB引导低分辨率本征图超分，以多模态共享模型与四类边界监督区分RGB边缘，两阶段训练实现单步确定性细化。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "深度、表面法线、反照率和辐照度等本征属性支撑重光照、图像编辑、物体选择等视觉与图形任务。论文指出，现有本征预测模型往往输出低分辨率结果，难以从高分辨率RGB图像中恢复精细细节和准确边界，而本征图中的错误会直接影响下游应用。因此，这篇论文要回答的现实问题是：给定一张高分辨率RGB图像和一张对齐的低分辨率本征预测图，如何把本征图恢复到RGB网格上，同时修正上游预测中缺失或错位的结构。"
+        },
+        {
+          "type": "p",
+          "text": "这个问题值得读的地方在于，它不只是“把图放大”。论文强调，RGB图像的边缘并不必然对应本征图的边界：阴影边界会出现在RGB和辐照度中，却不出现在反照度中；材质边界会出现在RGB和反照度中，却不一定对应深度不连续；砖墙纹理会在法线中增加细节，却不带来深度或反照度边缘；桌面与地面的深度跳变也可能在法线相同的情况下发生。直接照搬RGB高频细节，可能把无关纹理注入本征图，或放大上游预测已有的错误。"
+        },
+        {
+          "type": "p",
+          "text": "论文的定位是“RGB引导的本征超分辨率”，覆盖深度、表面法线、反照度、辐照度四种模态，并强调一个共享模型跨模态训练、用模态提示选择目标，同时联合监督四类边界。它建立在预训练流式图像先验之上，采用两阶段训练：先用条件流匹配适配本征重建，再专门训练从低分辨率预测出发的单步确定性细化，从而在推理时避免迭代采样。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于“RGB引导的超分辨率/引导重建”这条线，但把目标从RGB图像或单一深度图扩展到多种本征模态。它要完成的任务是：输入一张高分辨率RGB图像 I 和一张对齐的低分辨率本征估计 X_m（m 属于反照度、深度、辐照度、法线），输出与RGB同网格的高分辨率本征图 Y_m。所有本征图都表示为归一化的三通道图像，深度使用归一化视差而非度量距离。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "HR RGB 图像 I（H×W×3）；对齐的 LR 本征估计 X_m（h×w×3），m∈{albedo, depth, irradiance, normals}"
+            ],
+            [
+              "输出",
+              "HR 本征图 Ŷ_m（H×W×3），位于 RGB 网格上；同一模型通过文本模态提示选择目标模态"
+            ],
+            [
+              "成功标准",
+              "重建精度（深度/反照度/辐照度用 PSNR，法线用平均角度误差）、边界质量（深度边界误差 DBE-A、梯度 MAE）、跨上游估计器的泛化能力"
+            ],
+            [
+              "关键约束",
+              "上游估计器可能引入缺失结构和错位边界，因此任务包含“修正”而不只是“插值”；RGB 边缘与本征边界不一定对齐"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "成功标准在论文中体现为三类：一是重建精度，深度、反照度和辐照度用PSNR，表面法线用相机空间转换并单位归一化后的平均角度误差；二是结构保真，包括深度边界误差DBE-A和梯度平均绝对误差；三是泛化性，即同一个RGBX-SR模型不针对上游估计器微调，直接处理来自Depth Pro、DA3Mono、Marigold V2、NormalCrafter、Marigold V1.1、RGB↔X等不同模型的低分辨率预测。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有RGB引导上采样方法的核心假设是“高分辨率RGB的结构可以指导目标图的结构恢复”。论文指出，这个假设在本征图上不总成立：RGB边缘可能来自深度不连续、表面朝向变化、材质变化或阴影，而这些变化在不同本征模态中的表示方式不同。阴影边界出现在RGB和辐照度中，却不出现在反照度中；材质边界出现在RGB和反照度中，却不一定对应深度不连续。直接迁移RGB细节会引入错误结构。更麻烦的是，低分辨率本征预测本身可能已经包含缺失或错位的边界，单纯插值无法修正。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "经典引导滤波与联合双边上采样（Guided Filtering、JBU）：利用HR RGB作为引导做局部滤波，参数按模态在训练集上调；但它们默认RGB边缘与目标边缘对齐，难以区分阴影、材质、几何等不同来源的边缘。",
+            "学习式通用引导上采样（AnyUp、DKN/FDKN、Deep Guided Filter、JIIF、PixTransform、Upsample Anything）：用网络学习从LR目标与HR RGB到HR目标的映射；论文认为它们仍主要面向RGB或通用特征，未显式建模四种本征模态与RGB之间不同的结构关系。",
+            "深度专用引导超分（DADA、DORNet、DuCos、NAIMA、Prior Depth Anything、SGNet）：针对深度图设计结构引导或退化建模；但它们只处理单一模态，不覆盖反照度、辐照度和法线，也不解决多模态共享与边界类型区分。",
+            "本征预测模型（RGB↔X、Marigold V2、NormalCrafter等）：能从RGB估计本征属性，但论文指出许多仍以降低的分辨率运行，输出低分辨率本征图，需要后接超分/恢复步骤。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有RGB引导上采样把RGB边缘当作目标边缘的统一线索，但本征图的边界由几何、材质、光照等不同不连续性决定，且低分辨率预测本身可能错位；缺少一个能跨四种本征模态共享场景信息、同时区分“哪些RGB边缘该迁移、哪些不该迁移”的统一超分与修正框架。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“边界选择性”这个环节，而不是单纯加大网络或换更强的RGB引导。理由来自问题结构：如果RGB边缘与本征边界不是一一对应，那么关键不是“有没有高频细节”，而是“哪些高频细节属于当前本征模态”。因此，RGBX-SR把四类边界——材质、遮挡、阴影、表面折痕——作为辅助预测任务，在每次前向中同时预测四张HR边界图，并用从GT本征图提取的软边界图监督。这样共享模型被迫学习模态特定的不连续性，而不是把所有RGB边缘一视同仁地复制过去。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“边界类型”显式化，等于给RGB引导加了一个选择器：模型在预测当前模态的本征图时，同时判断材质、遮挡、阴影、表面折痕四类边界在哪里，从而知道哪些RGB边缘与当前模态相关。多模态联合训练则让四种本征任务共享场景表示，但每次前向只接收当前模态的LR估计和HR RGB，避免把其他模态的输入直接混入。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点是预训练流式图像先验（FLUX transformer）的视觉表示，以及条件流匹配对生成先验的适配能力；代价是两阶段训练和一次Transformer前向加VAE编解码，论文报告在单张A100 80GB、bfloat16、batch size 1下，3840×2160图像每模态约8秒（量级10秒），不含模型加载、上游预测和文件IO。适用边界是：需要对齐的HR RGB引导；深度使用归一化视差并在训练中对LR尺度/偏移扰动、对HR监督做尺度-偏移对齐；边界监督标签来自GT本征图提取的软边界，而非人工标注的边界类型。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "RGBX-SR每次细化一种本征图，使用对齐的HR RGB作为引导；同一个模型在四种模态上联合训练，目标模态由文本提示选择。整体流程是：先把LR本征图双线性放大到RGB网格，用冻结VAE编码HR RGB、放大后的LR本征图和HR目标；然后让共享的模态提示Transformer接收当前状态、LR本征潜变量和RGB引导潜变量，输出潜变量速度以及四张HR边界logit图；训练分两阶段，第一阶段用条件流匹配适配生成先验，第二阶段从LR潜变量出发做单步确定性细化。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键符号",
+          "headers": [
+            "符号/组件",
+            "含义"
+          ],
+          "rows": [
+            [
+              "I ∈ R^{H×W×3}",
+              "HR RGB 图像"
+            ],
+            [
+              "X_m ∈ R^{h×w×3}",
+              "对齐的 LR 本征估计，m∈{albedo, depth, irradiance, normals}"
+            ],
+            [
+              "Y_m ∈ R^{H×W×3}",
+              "HR 本征目标；深度用归一化视差"
+            ],
+            [
+              "z_GT, z_LR, z_I",
+              "冻结 VAE 编码后的 HR 目标、放大 LR 本征、HR RGB 潜变量"
+            ],
+            [
+              "F_θ",
+              "预训练 FLUX transformer，接收 [z; z_LR; z_I]、模态提示 e_m 和时间步 t"
+            ],
+            [
+              "v̂, ℓ",
+              "预测的潜变量速度与四张边界 logit 图（材质、遮挡、阴影、表面折痕）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "步骤1：准备对齐输入",
+              "text": "把LR本征图 X_m 双线性放大到RGB网格得到 X̃_m；用冻结VAE编码器 E 得到 z_GT=E(Y_m)、z_LR=E(X̃_m)、z_I=E(I)。深度使用归一化视差，训练中对LR尺度/偏移做扰动并对HR监督做尺度-偏移对齐。"
+            },
+            {
+              "title": "步骤2：第一阶段条件流匹配",
+              "text": "在GT潜变量与高斯噪声之间插值 z_t=(1-t)z_GT+tε，目标速度为 v*=ε-z_GT；把 z_t、z_LR、z_I 拼接后送入 F_θ，连同模态提示 e_m 和时间步 t，最小化速度预测的L2损失，并联合四类边界监督。"
+            },
+            {
+              "title": "步骤3：第二阶段LR锚定单步细化",
+              "text": "从 z_LR 出发，在 t=1 处做一次前向：F_θ([z_LR; z_LR; z_I], e_m, 1) 输出 v̂ 和边界logit；用 ẑ=z_LR-v̂ 得到修正后的潜变量，再经VAE解码得到 Ŷ_m。训练时同时监督潜变量、解码像素（边缘带加权L1）和水平/垂直梯度，并保留边界损失。"
+            },
+            {
+              "title": "步骤4：推理",
+              "text": "推理只需一次Transformer前向和一次VAE解码，不需要随机初始化、迭代采样或边界输入；超过4096像素长边时，VAE编解码按4096像素块、25%重叠处理，Transformer仍一次处理完整图像表示。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "z_t = (1-t)·z_GT + t·ε,  v* = ∂_t z_t = ε - z_GT;  L_flow = E[||v̂ - (ε - z_GT)||_2^2]",
+          "plain": "白话解释：t=0是干净目标，t=1是噪声；z_t是两者之间的插值状态，v*是沿这条直线从干净到噪声的速度。模型学习预测这个速度，从而把生成先验适配到“给定LR本征和RGB引导，重建HR本征”的条件任务上。"
+        },
+        {
+          "type": "formula",
+          "expression": "L_B = BCE(ℓ, b) + (1/K) Σ_{j∈M} [1 - Dice(π_j, b_j)];  L_1 = L_flow + λ_B L_B;  L_2 = λ_lat L_lat + λ_pix L_pix + λ_grad L_grad + λ_B L_B",
+          "plain": "白话解释：b_j 是从GT本征图提取的四类软边界（反照度→材质、深度→遮挡、辐照度→阴影、法线→表面折痕），π_j 是预测边界概率。BCE处理边界像素稀少的问题，Dice鼓励边界重叠。第一阶段总损失是流匹配加边界；第二阶段总损失是潜变量L2、边缘带加权像素L1、梯度L1再加边界。论文设置 λ_B=0.03、λ_lat=0.1、λ_pix=λ_grad=1、λ_e=4。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一张室内场景的四种本征图",
+          "text": "假设有一张4K室内RGB图，上游模型给出低分辨率深度、法线、反照度和辐照度预测。图2展示同一场景中：木纹出现在RGB和反照度中，但不出现在深度或法线中；投射阴影改变RGB和辐照度，但不改变反照度或几何；砖墙增加法线细节，却没有对应的深度/反照度边缘；桌面与地面的深度跳变发生在法线相同的位置。RGBX-SR对每个模态分别运行：输入HR RGB和该模态的LR预测，模型同时预测四类边界，从而在反照度分支中保留木纹、在辐照度分支中保留阴影边界、在法线分支中保留砖墙细节、在深度分支中保留桌面跳变，而不是把同一套RGB边缘复制到所有模态。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：训练使用合成4K渲染图，带HR反照度、深度、辐照度和表面法线监督；LR输入混合了RGB↔X在24,546帧上的原生预测（概率0.3）和合成退化本征图（概率0.7），退化包括[2,16]对数均匀下采样、面积/最近邻重采样、σ∈[0,3]高斯模糊、最多12像素平滑空间扭曲、区域尺度/偏移扰动、加性噪声和偏置。测试使用100张2K–8K渲染图，覆盖室内外、合成角色和人脸，与训练集不共享场景或资产；其中80张有GT辐照度。上游估计器包括Depth Pro、DA3Mono、Marigold V2（深度），NormalCrafter、Marigold V1.1、Marigold V2（法线），Marigold V2（反照度），RGB↔X（辐照度）。所有引导方法使用相同LR预测和HR RGB，RGBX-SR不针对估计器微调。"
+        },
+        {
+          "type": "table",
+          "caption": "表1：跨上游估计器与模态的上采样结果（PSNR↑ / 法线平均角度误差°↓）",
+          "headers": [
+            "Upsampler",
+            "DepthPro 深度",
+            "DA3Mono 深度",
+            "Marigold V2 深度",
+            "NormalCrafter 法线",
+            "Marigold V1.1 法线",
+            "Marigold V2 法线",
+            "Marigold V2 反照度",
+            "RGB↔X 辐照度"
+          ],
+          "rows": [
+            [
+              "Bilinear (LR)",
+              "27.050",
+              "22.725",
+              "26.201",
+              "15.421",
+              "16.644",
+              "13.793",
+              "22.902",
+              "27.398"
+            ],
+            [
+              "Guided Filtering",
+              "26.938",
+              "22.927",
+              "26.538",
+              "15.447",
+              "16.614",
+              "13.631",
+              "23.247",
+              "27.297"
+            ],
+            [
+              "JBU",
+              "26.987",
+              "22.975",
+              "26.553",
+              "15.410",
+              "16.568",
+              "13.571",
+              "23.261",
+              "27.394"
+            ],
+            [
+              "AnyUp",
+              "25.929",
+              "22.988",
+              "25.529",
+              "18.720",
+              "19.421",
+              "17.575",
+              "23.528",
+              "26.724"
+            ],
+            [
+              "DKN",
+              "26.375",
+              "22.462",
+              "25.640",
+              "15.498",
+              "16.731",
+              "14.416",
+              "22.208",
+              "26.314"
+            ],
+            [
+              "FDKN",
+              "26.254",
+              "22.461",
+              "25.425",
+              "15.488",
+              "16.717",
+              "14.467",
+              "22.127",
+              "26.374"
+            ],
+            [
+              "Deep Guided Filter",
+              "26.978",
+              "22.936",
+              "26.433",
+              "15.387",
+              "16.568",
+              "13.645",
+              "23.150",
+              "27.328"
+            ],
+            [
+              "JIIF",
+              "26.856",
+              "22.501",
+              "25.671",
+              "15.390",
+              "16.717",
+              "13.993",
+              "22.827",
+              "27.201"
+            ],
+            [
+              "PixTransform",
+              "25.847",
+              "22.470",
+              "25.034",
+              "19.059",
+              "19.787",
+              "18.114",
+              "22.883",
+              "26.434"
+            ],
+            [
+              "Upsample Anything",
+              "26.960",
+              "23.046",
+              "26.506",
+              "15.562",
+              "16.675",
+              "13.709",
+              "23.338",
+              "27.339"
+            ],
+            [
+              "RGBX-SR (Ours)",
+              "27.425",
+              "23.308",
+              "26.930",
+              "14.833",
+              "14.688",
+              "13.288",
+              "23.387",
+              "27.818"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：论文报告RGBX-SR在八个评估设置中取得七个最佳、一个第二。深度上，相对双线性上采样，PSNR分别提升0.375、0.583、0.729 dB（Depth Pro、DA3Mono、Marigold V2）；法线平均角度误差在三个上游估计器上均为最低（14.833、14.688、13.288度）；反照度PSNR为23.387，辐照度为27.818。表3的深度专用对比中，RGBX-SR在三个深度估计器上均高于DADA、DORNet、DuCos、NAIMA、Prior Depth Anything、SGNet。论文据此认为，多模态联合训练没有牺牲重建精度，且能与单模态专用方法竞争。"
+        },
+        {
+          "type": "table",
+          "caption": "表3：深度专用上采样方法对比（PSNR↑）",
+          "headers": [
+            "Upsampler",
+            "DepthPro",
+            "DA3Mono",
+            "Marigold V2"
+          ],
+          "rows": [
+            [
+              "DADA",
+              "27.012",
+              "22.578",
+              "25.960"
+            ],
+            [
+              "DORNet",
+              "27.011",
+              "22.529",
+              "25.862"
+            ],
+            [
+              "DuCos",
+              "26.974",
+              "22.462",
+              "25.794"
+            ],
+            [
+              "NAIMA",
+              "26.992",
+              "22.495",
+              "25.819"
+            ],
+            [
+              "Prior Depth Anything",
+              "23.982",
+              "21.413",
+              "23.803"
+            ],
+            [
+              "SGNet",
+              "27.011",
+              "22.462",
+              "25.833"
+            ],
+            [
+              "RGBX-SR (Ours)",
+              "27.425",
+              "23.308",
+              "26.930"
+            ]
+          ]
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字是在论文自建的100张2K–8K渲染测试集上得到的，测试集与训练集场景/资产不重叠，但仍是合成渲染数据；深度指标使用每个上游估计器的尺度-偏移对齐，天空法线和无限深度等无效区域被一致排除；辐照度只有80张有GT。表1中RGBX-SR在法线Marigold V1.1一列是14.688，低于JBU的16.568（角度误差越低越好），论文称“七个最佳、一个第二”，但按表1数值该列最低的是RGBX-SR，需以论文表格和原文表述为准；材料未提供逐项显著性检验。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持表1中RGBX-SR在多数设置领先；S2支持深度PSNR相对双线性的提升幅度；S3支持表3深度专用对比中RGBX-SR领先。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "多模态联合训练 vs 四个单模态专家",
+              "setup": "四个独立训练的单模态专家 vs 一个共享多模态模型（无边界监督）；相同预训练初始化、LR输入混合、增强和两阶段训练。",
+              "result": "深度PSNR从25.975升至26.104 dB；法线平均角度误差从12.885降至12.594度；辐照度PSNR从27.051升至27.434 dB；反照度PSNR从23.454升至23.465。",
+              "conclusion": "共享表示对四种模态的重建精度有普遍帮助，且只需一个模型而非四个专家。",
+              "status": "reported"
+            },
+            {
+              "name": "联合边界监督",
+              "setup": "多模态模型加四类边界监督 vs 多模态模型无边界监督；其余训练设置相同。",
+              "result": "深度DBE-A从1.075降至0.952像素；法线、反照度、辐照度的梯度MAE下降；但深度PSNR从26.104略降至26.100，辐照度PSNR从27.434降至27.309，反照度PSNR从23.465降至23.395。",
+              "conclusion": "边界监督主要改善局部结构精度和边缘锐度，对全局像素指标影响有限甚至略降；论文认为边界像素占比小，视觉上重要但全局指标不敏感。",
+              "status": "reported"
+            },
+            {
+              "name": "两阶段训练 vs 单阶段/其他训练日程",
+              "setup": "材料正文与补充材料提到两阶段训练（条件流匹配+单步细化），但当前提供的材料在补充材料第10节处被截断，未包含训练日程消融的具体结果。",
+              "result": "材料未提供可核对的消融数字。",
+              "conclusion": "无法判断两阶段各自贡献；需补充材料完整版。",
+              "status": "missing_material"
+            },
+            {
+              "name": "边界监督权重/边界类型数量的消融",
+              "setup": "论文报告了四类边界联合监督的整体效果，但当前材料未给出逐类边界或不同λ_B的消融表。",
+              "result": "材料未报告逐类边界或权重敏感性结果。",
+              "conclusion": "无法判断哪类边界贡献最大，也无法判断λ_B=0.03是否最优。",
+              "status": "not_reported"
+            },
+            {
+              "name": "单步确定性细化 vs 迭代采样",
+              "setup": "论文在方法中说明第二阶段为单步确定性细化、推理无迭代采样；但当前材料未给出迭代采样步数与单步的对比实验。",
+              "result": "材料未报告迭代采样对比数字。",
+              "conclusion": "单步效率优势有方法描述和推理时间说明，但缺少与多步采样的质量-速度对照。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融表2显示，多模态共享带来的增益在深度、法线、辐照度上较明显，反照度增益很小（23.454→23.465）。边界监督的收益集中在结构指标：深度DBE-A从1.075降到0.952像素，法线、反照度、辐照度的梯度MAE均下降；但深度和辐照度PSNR略降，反照度PSNR也略降。论文的解释是边界像素占比小，全局PSNR对局部边界改善不敏感。这个解释与“边界监督主要提升局部结构精度”的判断一致，但材料没有给出边界区域的局部PSNR或可视化误差分布来进一步验证。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料中可核对的部分）",
+          "items": [
+            "论文在结论和讨论中没有明确列出“局限”小节；材料未明确列出论文自述局限。",
+            "从实验设置可核对到的边界条件：训练使用合成4K渲染图，测试使用100张2K–8K渲染图（80张有GT辐照度），均为渲染数据；真实场景只做了定性对比（图4），没有真实场景定量指标。",
+            "推理时间约8秒/模态（3840×2160，单A100 80GB，bfloat16，batch size 1），不含模型加载、上游预测和文件IO；材料未报告更低算力设备上的表现。",
+            "边界监督标签来自GT本征图提取的软边界，而非人工标注的边界类型；材料未报告在无GT本征图的真实场景上如何获得边界监督。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "RGBX-SR是一个统一的RGB引导本征超分框架，覆盖深度、表面法线、反照度、辐照度四种模态，用模态提示选择目标，一个模型跨上游估计器泛化。",
+            "联合预测四类边界（材质、遮挡、阴影、表面折痕）并用GT本征图提取的软边界监督，能改善结构保真度：深度DBE-A从1.075降至0.952像素，法线/反照度/辐照度梯度MAE下降。",
+            "多模态联合训练相对四个单模态专家提升重建精度：深度PSNR 25.975→26.104 dB，法线角度误差12.885→12.594度，辐照度PSNR 27.051→27.434 dB。",
+            "两阶段训练（条件流匹配适配+LR锚定单步细化）使推理只需一次Transformer前向和一次VAE解码，无需迭代采样。",
+            "在论文的100张2K–8K渲染测试集上，RGBX-SR在表1八个设置中七个最佳、一个第二；深度PSNR相对双线性提升0.375/0.583/0.729 dB；表3中优于所列深度专用方法。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "需要对齐的HR RGB引导；LR本征图与RGB在同一场景、同一视角下对齐。",
+            "深度使用归一化视差，训练中对LR尺度/偏移扰动并对HR监督做尺度-偏移对齐；度量深度场景未在材料中验证。",
+            "测试数据为合成渲染图（Blender/Unreal Engine），与训练集场景/资产不重叠；真实场景只有定性对比。",
+            "边界监督依赖GT本征图提取的软边界标签；无GT本征图的真实场景如何监督未在材料中说明。",
+            "推理时间约8秒/模态是在单张A100 80GB、bfloat16、batch size 1、3840×2160条件下测得，不含模型加载、上游预测和文件IO。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "两阶段训练各自的贡献：当前材料在补充材料第10节处截断，缺少训练日程消融的具体结果。",
+            "四类边界中每一类的单独贡献、边界损失权重λ_B的敏感性：材料未报告。",
+            "单步确定性细化与多步迭代采样的质量-速度对照：材料未报告。",
+            "真实场景的定量评估：材料只给出定性对比（图4），没有真实场景GT指标。",
+            "与同方向其他工作的比较：需与其他篇的证据对照后再比较；本篇材料不足以做跨论文排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "RGBX-SR的关键不是“用RGB把本征图放大”，而是用四类边界监督教共享模型判断哪些RGB边缘属于当前本征模态，再用两阶段训练把生成先验压成一次确定性修正；它的收益主要在结构保真和跨估计器泛化，代价是依赖对齐RGB、合成训练数据和约8秒/模态的单卡推理开销。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 表1",
+      "quote": "RGBX-SR achieves strong reconstruction performance across all four intrinsic modalities, obtaining the best results in seven of the eight evaluation settings and ranking second in the remaining one.",
+      "supports": "表1中RGBX-SR在多数评估设置领先的结论。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 第1段",
+      "quote": "For depth, RGBX-SR improves PSNR over bilinear upsampling by 0.375, 0.583, and 0.729 dB on predictions from Depth Pro, DA3Mono, and Marigold V2, respectively",
+      "supports": "深度PSNR相对双线性上采样的提升幅度。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 第1段 / 表3",
+      "quote": "despite being trained jointly across four modalities, RGBX-SR outperforms specialized guided depth super-resolution methods across all three depth estimators in Tab. 3.",
+      "supports": "表3深度专用对比中RGBX-SR领先。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.3 表2(a)",
+      "quote": "Depth PSNR increases from 25.975 to 26.104 dB, normal angular error decreases from 12.885 to 12.594 degrees, and irradiance PSNR improves from 27.051 to 27.434 dB.",
+      "supports": "多模态联合训练相对单模态专家的重建精度提升。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 第2段",
+      "quote": "Depth DBE-A decreases from 1.075 to 0.952 pixels, while Gradient MAE decreases for normals, albedo, and irradiance.",
+      "supports": "边界监督改善结构保真度。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.3 第2段",
+      "quote": "Although some global metrics, including depth and irradiance PSNR, slightly decrease, overall reconstruction accuracy remains comparable to the model without boundary supervision.",
+      "supports": "边界监督对全局PSNR影响有限甚至略降。"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.1 公式(2) 前一段",
+      "quote": "The pretrained FLUX [29] transformer $F_{\\theta}$ receives spatially aligned latent tokens of the current state $z$ , LR intrinsic $z_{\\mathrm{LR}}$ , and RGB guide $z_{I}$ , concatenated along the feature dimension of each patch token",
+      "supports": "方法中Transformer的条件输入构造。"
+    },
+    {
+      "id": "S8",
+      "locator": "§3.2 公式(3)(4) 前一段",
+      "quote": "We interpolate between the ground-truth latent and Gaussian noise $\\epsilon\\sim\\mathcal{N}(0,\\mathbf{I})$ , with the corresponding target velocity defined as",
+      "supports": "第一阶段条件流匹配在GT潜变量与高斯噪声之间插值并定义目标速度。"
+    },
+    {
+      "id": "S9",
+      "locator": "§3.3 公式(8)(9) 后一段",
+      "quote": "At inference, Eq. 9 requires a single transformer forward pass and VAE decoding, without random initialization, iterative sampling, or boundary inputs.",
+      "supports": "第二阶段单步确定性细化的推理方式。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.1 训练数据与增强",
+      "quote": "We train RGBX-SR on synthetic 4K renderings with HR albedo, depth, irradiance, and surface normal supervision.",
+      "supports": "训练数据为合成4K渲染图。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.1 评估数据",
+      "quote": "We test our method using 100 rendered images at resolutions between 2K and 8K, covering indoor and outdoor environments, synthetic characters, and human faces, with high-resolution ground-truth intrinsic maps.",
+      "supports": "测试集为100张2K–8K渲染图。"
+    },
+    {
+      "id": "S12",
+      "locator": "§6.2 推理",
+      "quote": "A small warm-run check of the two-stage model, gives roughly 8s per modality (on the order of 10s) for a $3840\\times 2160$ image on one NVIDIA A100 80 GB GPU in bfloat16 at batch size one.",
+      "supports": "推理时间约8秒/模态及其硬件条件。"
+    },
+    {
+      "id": "S13",
+      "locator": "§1 引言 / 图2",
+      "quote": "A shadow boundary can appear in RGB and irradiance but not in albedo, while a material boundary can appear in RGB and albedo without a corresponding depth discontinuity",
+      "supports": "RGB边缘与本征边界不对应的核心问题。"
+    },
+    {
+      "id": "S14",
+      "locator": "§3.2 联合边界监督",
+      "quote": "Boundaries from albedo, depth, irradiance, and surface normals serve as proxies for material, occlusion, shadow, and surface crease boundaries, respectively.",
+      "supports": "四类边界监督标签的来源。"
+    }
+  ],
+  "limits": [
+    "材料未明确列出论文自述局限；论文结论与讨论部分没有独立的局限性小节。",
+    "训练使用合成4K渲染图，测试使用100张2K–8K渲染图（80张有GT辐照度），均为渲染数据；真实场景只做了定性对比，没有真实场景定量指标。",
+    "边界监督标签来自GT本征图提取的软边界，而非人工标注的边界类型；无GT本征图的真实场景如何获得边界监督未在材料中说明。",
+    "推理时间约8秒/模态是在单张A100 80GB、bfloat16、batch size 1、3840×2160条件下测得，不含模型加载、上游预测和文件IO；材料未报告更低算力设备上的表现。",
+    "当前提供的材料在补充材料第10节处截断，训练日程消融和LR输入衰减敏感性分析的具体结果不可见。"
+  ],
+  "suggestedValidation": [
+    "在真实场景（非渲染）上补充定量评估，使用传感器或人工标注的GT本征图，检验跨域泛化。",
+    "补充两阶段训练各自的消融：仅第一阶段、仅第二阶段、不同训练日程，以确认条件流匹配适配和LR锚定细化的独立贡献。",
+    "补充四类边界逐类监督的消融和λ_B敏感性分析，判断哪类边界贡献最大以及边界监督与全局PSNR的权衡。",
+    "补充单步确定性细化与多步迭代采样的质量-速度对照，验证“单步不牺牲质量”的主张。",
+    "在度量深度（而非归一化视差）设定下验证，并报告尺度-偏移对齐之外的绝对深度误差。",
+    "在更低算力设备（如消费级GPU）上测量推理时间和显存占用，评估实际部署成本。",
+    "与同方向其他RGB引导本征超分工作对照时，需统一测试集、上游估计器和指标后再比较；本篇材料不足以做跨论文排名。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 3,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.41449.txt",
+    "materialChars": 77164,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 66632,
+      "completion_tokens": 25284,
+      "total_tokens": 91916
+    },
+    "generatedAt": "2026-12-28T05:25:54.087Z",
+    "cached": true,
+    "cachedAt": "2026-12-28T05:39:42.016Z",
+    "cacheKey": "ab154a056b5cf48f3afacdd0192b364d3cb4a7d30674599cac398661e65e0167",
+    "cacheSavedPath": "content/llm-cache/series-2026-12-28-vlm__arxiv-2612.41449__series.json",
+    "cacheAttempts": [
+      {
+        "kind": "cache",
+        "url": "content/llm-cache/series-2026-12-28-vlm__arxiv-2612.41449__series.json",
+        "status": "success",
+        "message": "复用已保存的 LLM 阅读稿（原始来源：模型 deepseek-v4.1-flash-1214 / paper-reader-protocol-v1，生成于 2026-12-28T05:25:54.087Z）"
+      }
+    ],
+    "materialOrigin": {
+      "source": "arxiv-html",
+      "url": "https://arxiv.org/html/2612.41449v1",
+      "fetchedAt": "2026-12-28T03:13:39.142Z",
+      "cached": true,
+      "path": "content/fulltext/arxiv-2612.41449.txt"
+    }
+  }
+}

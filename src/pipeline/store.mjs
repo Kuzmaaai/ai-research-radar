@@ -1,0 +1,196 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { loadConfig } from '../lib/config.mjs';
+import { listJsonFiles, naturalCompare, readJson, readJsonIfExists, writeJsonAtomic } from '../lib/util.mjs';
+
+function contentPaths(root) {
+  const base = path.join(root, 'content');
+  return {
+    base,
+    papers: path.join(base, 'papers'),
+    readings: path.join(base, 'readings'),
+    series: path.join(base, 'series'),
+    issues: path.join(base, 'issues'),
+    runs: path.join(base, 'runs'),
+  };
+}
+
+export async function saveGenerated(root, generated) {
+  const paths = contentPaths(root);
+
+  for (const paper of generated.papers) {
+    await writeJsonAtomic(path.join(paths.papers, `${paper.id}.json`), paper);
+  }
+
+  for (const paper of generated.papers) {
+    await writeJsonAtomic(
+      path.join(paths.readings, `${paper.id}__single.json`),
+      generated.readings.single[paper.id],
+    );
+    await writeJsonAtomic(
+      path.join(paths.readings, `${paper.id}__radar.json`),
+      generated.readings.radar[paper.id],
+    );
+  }
+
+  for (const series of generated.series) {
+    const { readings: _ignored, ...meta } = series;
+    await writeJsonAtomic(path.join(paths.series, `${series.id}.json`), meta);
+    for (const paperId of series.paperIds) {
+      await writeJsonAtomic(
+        path.join(paths.readings, `${series.id}__${paperId}__series.json`),
+        generated.readings.series[series.id][paperId],
+      );
+    }
+  }
+
+  const issue = generated.issue || generated;
+  await writeJsonAtomic(path.join(paths.issues, `${issue.date}.json`), issue);
+
+  const runReport = {
+    runId: generated.manifest?.runId || `run-${issue.date}`,
+    issueDate: issue.date,
+    generatedAt: issue.generatedAt,
+    dataMode: issue.dataMode,
+    isFixture: issue.isFixture,
+    manifest: generated.manifest,
+    sourceSummary: generated.sourceSummary,
+    validation: generated.issue?.validation || issue.validation,
+    unresolvedCandidates: (generated.unresolvedCandidates || []).map((item) => ({
+      paperId: item.paperId,
+      title: item.title,
+      status: item.status,
+      reason: item.reason,
+    })),
+    readingStatuses: Object.fromEntries(
+      (generated.papers || []).map((paper) => [
+        paper.id,
+        { single: 'full', radar: 'full', series: 'full' },
+      ]),
+    ),
+  };
+  await writeJsonAtomic(path.join(paths.runs, `${issue.date}.json`), runReport);
+}
+
+export async function loadSiteData(root) {
+  const config = await loadConfig(root);
+  const paths = contentPaths(root);
+
+  const issues = [];
+  for (const file of await listJsonFiles(paths.issues)) {
+    issues.push(await readJson(file));
+  }
+  issues.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  if (issues.length === 0) {
+    throw new Error('content/issues 为空：请先运行 npm run demo（或 npm run daily）生成内容。');
+  }
+
+  const papersById = new Map();
+  for (const file of await listJsonFiles(paths.papers)) {
+    const paper = await readJson(file);
+    papersById.set(paper.id, paper);
+  }
+
+  const readings = { single: {}, radar: {} };
+  const seriesReadings = new Map();
+  for (const file of await listJsonFiles(paths.readings)) {
+    const base = path.basename(file, '.json');
+    const reading = await readJson(file);
+    if (base.endsWith('__single')) {
+      readings.single[base.slice(0, -'__single'.length)] = reading;
+    } else if (base.endsWith('__radar')) {
+      readings.radar[base.slice(0, -'__radar'.length)] = reading;
+    } else if (base.endsWith('__series')) {
+      const parts = base.split('__');
+      if (parts.length === 3) {
+        const [seriesId, paperId] = parts;
+        if (!seriesReadings.has(seriesId)) seriesReadings.set(seriesId, {});
+        seriesReadings.get(seriesId)[paperId] = reading;
+      }
+    }
+  }
+
+  const seriesById = new Map();
+  for (const file of await listJsonFiles(paths.series)) {
+    const meta = await readJson(file);
+    seriesById.set(meta.id, { ...meta, readings: seriesReadings.get(meta.id) || {} });
+  }
+
+  const runs = [];
+  for (const file of await listJsonFiles(paths.runs)) {
+    // 失败记录（<date>-failed-*.json / <date>-build-failed-*.json）仅作审计留痕，不当作正常一期参与站点展示
+    if (path.basename(file).includes('-failed-')) continue;
+    runs.push(await readJson(file));
+  }
+  runs.sort((a, b) => {
+    const byDate = String(b.issueDate).localeCompare(String(a.issueDate));
+    if (byDate !== 0) return byDate;
+    return String(b.generatedAt || '').localeCompare(String(a.generatedAt || ''));
+  });
+
+  return { config, issues, papersById, seriesById, readings, runs };
+}
+
+export function buildIssueView(data, issue) {
+  const papers = issue.paperIds.map((id) => data.papersById.get(id)).filter(Boolean);
+  const series = [];
+  for (const seriesId of issue.seriesIds || []) {
+    const entry = data.seriesById.get(seriesId);
+    if (!entry) continue;
+    const validMembers = entry.paperIds.filter(
+      (paperId) => data.readings.single[paperId] && data.readings.radar[paperId] && entry.readings?.[paperId],
+    );
+    if (validMembers.length === entry.paperIds.length) series.push(entry);
+  }
+
+  return {
+    issue,
+    date: issue.date,
+    issueDate: issue.date,
+    generatedAt: issue.generatedAt,
+    dataMode: issue.dataMode,
+    isFixture: issue.isFixture,
+    notice: issue.notice,
+    papers,
+    unresolvedCandidates: issue.unresolvedCandidates || [],
+    series: series.map((entry) => ({
+      id: entry.id,
+      title: entry.title,
+      sharedProblem: entry.sharedProblem,
+      paperIds: entry.paperIds,
+      comparisonRows: entry.comparisonRows,
+      synthesis: entry.synthesis,
+      chooseGuide: entry.chooseGuide || [],
+      openQuestions: entry.openQuestions || [],
+      evidenceBoundary: entry.evidenceBoundary,
+    })),
+    intel: issue.intel || [],
+    topPicks: issue.topPicks || [],
+    topPicksNote: issue.topPicksNote || '',
+    sources: issue.sources || [],
+    sourceSummary: issue.sourceSummary || { total: (issue.sources || []).length },
+    manifest: issue.manifest || {},
+    validation: issue.validation || null,
+    readings: {
+      single: Object.fromEntries(papers.map((paper) => [paper.id, data.readings.single[paper.id]])),
+      radar: Object.fromEntries(papers.map((paper) => [paper.id, data.readings.radar[paper.id]])),
+      series: Object.fromEntries(
+        series.map((entry) => [
+          entry.id,
+          Object.fromEntries(entry.paperIds.map((paperId) => [paperId, entry.readings[paperId]])),
+        ]),
+      ),
+    },
+  };
+}
+
+export async function loadLatestView(root) {
+  const data = await loadSiteData(root);
+  return { data, view: buildIssueView(data, data.issues[0]) };
+}
+
+export async function readRunReport(root, issueDate) {
+  return readJsonIfExists(path.join(contentPaths(root).runs, `${issueDate}.json`), null);
+}
+
+export { contentPaths, naturalCompare };

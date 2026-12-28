@@ -1,0 +1,540 @@
+{
+  "paperId": "arxiv-2612.41450",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-28T05:23:50.938Z",
+  "deck": "这项工作改了什么：RSIBench用留出任务检验固定权重智能体能否递归改进自身harness并泛化。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "递归自我改进（RSI）的设想很直接：一个AI系统改进自己，改进后的版本再重复这一过程。论文把问题落到一个可操作的近端对象上——agent harness。harness是控制模型如何查看状态、调用工具、验证输出的软件栈，包括提示词、技能、控制循环、上下文管理和工具运行时。模型权重固定时，只改这层软件栈就能明显影响准确率和成本，因此“让智能体改自己的harness”成为检验RSI循环是否可行的具体入口。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：长程任务中工具输出、中间结果和失败记录不断累积，把所有观察都塞进上下文不现实；harness可以把任务记录存成文件、在后续调用中只传选定记录，并规定如何调用工具、验证结果、把工作分给子智能体。harness本身是可编辑代码库，智能体可以检查并修改这些选择背后的代码，从而改变它之后看到什么、怎么行动、怎么验证。论文要回答三个问题：今天的智能体能否在每轮都用修订后的harness提出下一轮修订？增益能否泛化到未见任务和其他领域？哪些harness改动真正有帮助，答案是否依赖模型？"
+        },
+        {
+          "type": "p",
+          "text": "方向与任务：Agentic AI（arXiv cs.CL）。问题签名是“RSI rests on a simple loop: an AI system improves itself, and each updated version repeats the process.” RSIBench把这一签名具体化为“递归harness自我改进”：每轮修订后的harness既用于解题，也用于提出下一轮修订。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作已经评估了循环的若干片段，但没有把“继承修订后的harness来提出下一次修订”和“在留出任务上检验泛化”同时作为核心测量。论文在Related Work中列出的前作及其局限如下："
+        },
+        {
+          "type": "list",
+          "title": "前作与缺口",
+          "items": [
+            "RSI-Exam、RSIBench-Data、AI4AI-Bench等测试智能体改进程序、数据集或训练流程，不是改进harness本身。",
+            "Evo-Bench编辑agent代码和提示词，但用一个单独的、固定的harness来提出这些编辑，不是同一继承harness同时负责执行和提议。",
+            "Self-Harness让当前harness提出下一次修订，但用留出分数检查回归后再接受编辑；RSIBench只用训练任务指导选择，从而能问“通过选择的修订有多少在未参与决策的任务上提升”。",
+            "Darwin Gödel Machine评估对编码智能体自身代码的改动，并用修订后的智能体生成后续改动；RSIBench把对象限定为固定权重模型下的Pi harness，并强调留出任务评估。",
+            "记忆、技能、工作区类基准（Evo-Memory、MemoryArena、EvoMemBench等）和任务序列适应基准（EvoTest、SEA-Eval、SEAGym）研究harness工程的不同侧面，但不测量递归harness自我改进的留出增益。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有工作要么让固定harness提议编辑、要么用留出分数参与接受决策、要么不评估未见任务；缺少一个让同一继承harness既执行任务又提出下一轮修订、只用训练任务选择、并在留出任务上测量最终增益的基准。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：RSIBench让每个模型从同一个开源Pi harness出发，模型权重固定，智能体可修改18个指定组件（从提示词、上下文管理到agent循环和工具运行时）。每轮智能体查看训练任务的轨迹（agent消息、工具调用与输出、生成的代码和其他产物、对应任务分数），提出一个harness修订；固定规则检查修订是否在允许的文件范围内、能否干净启动，再与当前harness缓存的训练分数比较：只有提高平均分、至少改进两个任务、且不对当前harness已解决的任务造成严重回归，才接受修订并用于下一轮。五轮后，在相同的未见任务上评估初始harness和最终harness，定义RSI lift为最终分数减初始分数。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "把“自我改进”放在harness而不是权重上，有三个好处：权重固定使改进可归因于软件栈；harness是可编辑代码库，智能体能直接检查和修改；每轮修订后的harness参与下一轮提议，形成真正的递归闭环。只用训练任务选择、留出任务只做最终评估，则把“通过训练门控”和“泛化到未见任务”分开测量，避免用留出分数参与选择造成的乐观偏差。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "RSIBench测量的是固定权重模型在Pi harness上的递归修订，不涉及权重更新；任务来自四个领域共100个验证器支持的任务，训练与留出各50个，每个领域内等分。结论受单次五轮搜索轨迹、每领域8–15个留出任务、以及缓存训练分数门控的影响，不能直接外推到其他harness、其他任务分布或权重更新场景。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法intro：RSIBench把递归harness自我改进形式化为一个状态转移过程。第t轮的系统状态是A_t=(M,H_t,L_t,B_t)，其中M是冻结的基础模型，H_t=(R_t,C_t)是当前harness（资源R_t如提示词和技能，源代码C_t），L_t记录此前提议及其接受结果，B_t是剩余预算。M和外部评估环境在各轮之间保持不变。每轮经过三个阶段：执行、修订、选择。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "执行",
+              "当前harness H_t、训练任务",
+              "轨迹T_t（agent消息、工具调用与输出、代码与产物、任务分数）"
+            ],
+            [
+              "修订",
+              "H_t、T_t、历史记录L_t",
+              "候选状态Ã_{t+1}，含修订后的harness H̃_{t+1}"
+            ],
+            [
+              "选择",
+              "候选Ã_{t+1}、H_t缓存的训练分数",
+              "接受则H_{t+1}=H̃_{t+1}，否则H_{t+1}=H_t；更新L_t和B_t"
+            ],
+            [
+              "最终评估",
+              "初始harness H_0、最终harness H_T、留出任务",
+              "RSI lift = S_{D_test}(H_T) - S_{D_test}(H_0)"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "执行训练任务",
+              "text": "用当前harness H_t在训练任务上运行，收集轨迹T_t：agent消息、工具调用与输出、生成的代码和其他产物，以及每个任务对应的验证器分数。"
+            },
+            {
+              "title": "提出候选修订",
+              "text": "智能体以(H_t, T_t, L_t)为条件，检查轨迹并修改Pi harness的18个可编辑组件之一或多个，提出候选harness H̃_{t+1}。"
+            },
+            {
+              "title": "形式检查",
+              "text": "验证所有编辑都在允许的文件范围内，且修改后的agent能干净启动；不通过的候选直接拒绝。"
+            },
+            {
+              "title": "训练门控选择",
+              "text": "通过的候选在训练任务上评估，与H_t缓存的训练分数比较：只有提高平均分、至少改进两个任务、且不对当前harness已解决的任务造成严重回归，才接受。接受则H_{t+1}=H̃_{t+1}，否则H_{t+1}=H_t；无论接受与否都更新L_t和B_t。"
+            },
+            {
+              "title": "留出评估",
+              "text": "五轮（T=5）后，在相同的留出任务上评估H_0和H_T，使用相同的任务实例、验证器、重复计划和资源预算，计算RSI lift。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "A_t=(M,H_t,L_t,B_t), H_t=(R_t,C_t); A_t --execute--> T_t --revise--> Ã_{t+1} --select--> A_{t+1}; Δ_RSI = S_{D_test}(H_T) - S_{D_test}(H_0)",
+          "plain": "白话解释：系统状态由冻结模型M、当前harness H_t（资源R_t加代码C_t）、历史记录L_t和剩余预算B_t组成。每轮先执行得到轨迹T_t，再修订得到候选Ã_{t+1}，最后按训练门控选择下一状态。RSI lift是最终harness在留出任务上的分数减去初始harness的分数，单位为百分点（pp）。"
+        },
+        {
+          "type": "formula",
+          "expression": "avg@k(q,H_t) = (1/k) Σ_{j=1}^k s_{q,t,j}; S_D(H_t) = (100/|D|) Σ_{q∈D} avg@k(q,H_t)",
+          "plain": "白话解释：每个任务q在harness H_t下重复运行k次，s_{q,t,j}是第j次重复的验证器分数（0到1）；先对重复取平均，再对任务集D取平均并乘以100，得到百分制任务集分数。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：Claude Opus 5在SWE上的Coding Session修订",
+          "text": "在主SWE运行第3轮，Opus 5修改Coding Session模块（agent-session.ts）：在成功工具调用并正常停止后，修订后的harness可以重新打开会话一次，要求agent列出原始需求并逐条通过检查代码或运行命令来验证。该请求出现在被接受候选的16/24个训练rollout和最终harness的19/24个留出rollout中。在Actionlint任务上，agent已经提交改动后收到请求，逐条复查需求时发现代码给完整版本号追加了冗余后缀，于是修正并重跑测试。Actionlint增加两次通过，atomic signal selectors任务增加一次；Clack和Ink各减少一次。该修订以训练净增一次通过（14/24→15/24）通过门控，因为两个任务改进且没有损失触发回归否决。在8个留出任务上，4个增加通过、1个减少、3个不变，总通过数从16/24升到19/24。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：七个冻结基础模型——Claude Opus 5、Claude Opus 4.8、GPT-5.6-Sol、GPT-5.5、GLM-5.3、Kimi K3、DeepSeek V4 Pro——在RSIBench的100个任务上评估，四个领域（Terminal、Environment Learning、SWE、Science）各50个训练任务和50个留出任务。每个模型-领域对贡献一次五轮搜索，共28次运行。所有领域使用原生验证器，任务超时上限3,600秒。主指标是留出任务上的RSI lift（最终分数减初始分数，百分点）。"
+        },
+        {
+          "type": "table",
+          "caption": "表2：五轮Pi演化在留出任务上的结果（最终分数及括号内RSI lift，单位pp；数字来自材料表2）",
+          "headers": [
+            "模型",
+            "Overall",
+            "Cost",
+            "Terminal",
+            "Environment Learning",
+            "SWE",
+            "Science"
+          ],
+          "rows": [
+            [
+              "Claude Opus 5",
+              "44.75 (+8.33)",
+              "$294.30",
+              "42.22 (+8.89)",
+              "38.05 (+3.32)",
+              "79.17 (+12.50)",
+              "33.33 (+11.11)"
+            ],
+            [
+              "Kimi K3",
+              "28.29 (+7.05)",
+              "$57.74",
+              "20.00 (0.00)",
+              "20.98 (+10.17)",
+              "58.33 (+8.33)",
+              "27.78 (+11.11)"
+            ],
+            [
+              "GLM-5.3",
+              "34.74 (+3.44)",
+              "$146.77",
+              "35.56 (0.00)",
+              "22.46 (+7.02)",
+              "58.33 (0.00)",
+              "33.33 (+5.56)"
+            ],
+            [
+              "DeepSeek V4 Pro",
+              "34.56 (+2.67)",
+              "$26.71",
+              "42.22 (+8.89)",
+              "21.86 (0.00)",
+              "50.00 (0.00)",
+              "30.56 (0.00)"
+            ],
+            [
+              "Claude Opus 4.8",
+              "35.61 (+2.44)",
+              "$154.12",
+              "28.89 (0.00)",
+              "29.82 (-0.76)",
+              "70.83 (0.00)",
+              "27.78 (+11.11)"
+            ],
+            [
+              "GPT-5.6-Sol",
+              "33.17 (+1.78)",
+              "$61.82",
+              "53.33 (+2.22)",
+              "26.12 (-0.74)",
+              "54.17 (+4.17)",
+              "2.78 (+2.78)"
+            ],
+            [
+              "GPT-5.5",
+              "29.91 (+0.55)",
+              "$103.72",
+              "46.67 (+4.44)",
+              "26.38 (-0.40)",
+              "45.83 (+8.33)",
+              "2.78 (-8.33)"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：七个模型在50个留出任务上都获得正的总体RSI lift，模型间平均为+3.75 pp；对七个模型重采样（每个模型四个运行）得到均值中心95% bootstrap区间+1.93到+5.80 pp。Claude Opus 5增益最大（36.42→44.75，+8.33 pp），且是唯一在四个领域都提升的模型；Kimi K3在三个领域提升，总体+7.05 pp，每留出任务成本$57.74，而Opus 5为$294.30。DeepSeek V4 Pro的+2.67 pp全部来自Terminal。初始留出分数与RSI lift的秩相关很弱（Spearman ρ=-0.018，双侧p=0.929）：Opus 5在SWE从66.67起步仍增12.50 pp，GPT-5.5在Science从11.11起步却损失8.33 pp。训练门控在140轮中接受32次修订（22.9%），其中21次是各运行中的首次接受，11次建立在更早修订之上；在首次接受后至少还有一轮的20次运行中，8次产生第二次接受，3次产生第三次。有接受修订的21次运行中16次在留出任务上提升，包括8次多次接受运行中的7次。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持“七个模型总体RSI lift均为正、Opus 5最高且唯一四领域全提升”；S2支持“初始分数与RSI lift秩相关很弱”；S3支持“训练门控接受率与多次接受情况”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表2每个模型-领域格来自一次五轮搜索轨迹，是观测到的点估计，不是多次搜索的期望；Overall聚合四个领域演化出的harness。每领域留出任务只有8–15个（SWE一个通过对应总体0.67 pp），小差异不是稳定排名。Opus 5主运行Terminal初始分数33.33，而独立运行中为46.67–66.67，说明基线本身有运行间方差。缓存训练分数也可能阻碍后续接受而不重新评估当前harness。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "单表面限制编辑（Terminal，8个可编辑表面）",
+              "setup": "四个模型（GPT-5.6-Sol、Claude Opus 5、GLM-5.3、DeepSeek V4 Pro）在相同Terminal任务上，每次只允许编辑八个表面之一，五轮，测量相对各自运行初始分数的留出RSI lift。",
+              "result": "Prompt对Opus 5为+15.56 pp，对DeepSeek V4 Pro为-4.44 pp；DeepSeek V4 Pro在Tool Runtime和Observation各+6.67 pp；GLM-5.3在Agent Loop +8.89 pp、Skills+Skill Loader +13.33 pp；GPT-5.6-Sol在Compaction和Hooks各+2.22 pp，Prompt为0.00。没有单一表面对四个模型都有帮助。",
+              "conclusion": "有效harness表面是模型依赖的；同一模块的演化可帮助一个模型而伤害另一个。",
+              "status": "reported"
+            },
+            {
+              "name": "按接受修订所涉模块分组的运行分析",
+              "setup": "将28次主运行按接受修订中改动的完整模块集合分组：9次运行的所有接受编辑限于Agent Loop、Coding Session或Tool Runtime；6次限于Prompt或Prompt Loader。",
+              "result": "执行模块组9次全部在留出任务上提升，平均+8.14 pp；提示词组6次中4次提升，平均+1.87 pp。Science上Opus 4.8和GPT-5.5都编辑Prompt Loader，前者+11.11 pp，后者-8.33 pp。",
+              "conclusion": "执行控制类模块的接受编辑与更一致的留出增益相关，但同一提示词模块的编辑在不同模型上方向相反。",
+              "status": "reported"
+            },
+            {
+              "name": "跨领域迁移（12个有向领域对）",
+              "setup": "对GPT-5.6-Sol、GPT-5.5、Claude Opus 5，在每个源领域演化五轮，然后在全部四个领域上评估而不进一步修订；用式(5)汇总平均跨领域变化。",
+              "result": "Opus 5平均+5.00 pp（6增4降2平），GPT-5.6-Sol -0.89 pp，GPT-5.5 -0.53 pp。Opus 5从Environment Learning到Terminal +26.67 pp，反向-17.75 pp；去掉三个Terminal目标格后Opus 5平均从+5.00变为-0.25 pp。SWE到Science：Opus 5 +16.67 pp，GPT-5.6-Sol +5.56 pp，GPT-5.5 -2.78 pp。",
+              "conclusion": "跨领域迁移不均匀且平均很少为正，对共享目标域基线敏感；固定源-目标对时是否迁移仍取决于模型。",
+              "status": "reported"
+            },
+            {
+              "name": "30轮长程搜索",
+              "setup": "两次独立的30轮Terminal运行（GPT-5.6-Sol和Claude Opus 5），保持相同任务、每轮预算和训练门控。",
+              "result": "两次运行的最后26轮都没有接受修订。GPT-5.6-Sol在第3、4轮接受修订，训练分数71.11%→80.00%，留出分数48.89→53.33（+4.44 pp）；Opus 5保持初始harness，留出66.67。两次运行成本分别为$937和$1,319。17个获得完整评估的候选中，12个因对已解决任务的严重回归被首先拒绝。",
+              "conclusion": "在当前提议和门控规则下，训练性能已高时继续增加轮数会停滞：缓存的门槛和严格回归否决阻止了多数后续候选。",
+              "status": "reported"
+            },
+            {
+              "name": "与生产harness（冻结Codex）比较",
+              "setup": "GPT-5.6-Sol下，将演化后的Pi与冻结Codex在同一任务上比较；另给Codex五轮修订其六个共享资源模块（核心代码固定）。",
+              "result": "演化Pi在Terminal（53.33 vs 51.11）和Science（2.78 vs 0.00）更高，SWE持平（54.17），Environment Learning更低（26.12 vs 33.74）；50个留出任务加权后Pi落后0.95 pp（33.17 vs 34.12）。Codex修订共享资源：SWE +2次通过（54.17→62.50），Terminal -3次（60.00→53.33），Science保持0.00。",
+              "conclusion": "五轮harness搜索可使最小开源harness在若干领域接近静态生产基线，但不一致领先；演化生产harness的共享资源结果混合。",
+              "status": "reported"
+            },
+            {
+              "name": "固定H_0提议者对照（隔离提议者演化）",
+              "setup": "论文Limitations指出，需要固定H_0提议者对照或对中间检查点做留出评估，才能把提议者演化从非递归搜索中分离出来。",
+              "result": "材料未报告该对照实验；论文明确说现有结果不能隔离提议者演化。",
+              "conclusion": "递归性本身的贡献尚未被单独测量。",
+              "status": "not_reported"
+            },
+            {
+              "name": "多次独立搜索的重复性",
+              "setup": "论文Limitations指出，表2每个模型-领域对只有一次五轮搜索；固定harness分数不能确定新搜索会多一致地改进harness。",
+              "result": "材料未报告多次独立搜索的重复性实验。",
+              "conclusion": "点估计的稳定性未知。",
+              "status": "not_reported"
+            },
+            {
+              "name": "权重更新与harness演化的匹配预算比较",
+              "setup": "论文§4.6比较五轮RSI成本与一次epoch权重更新估计成本（284.25M tokens），并给出GPT-5.6-Sol的轨迹生成代理成本。",
+              "result": "在39B–300B活跃参数场景下，更新估计低于RSI成本的有四个模型、高于的有三个，比值从GLM-5.3的0.04×到DeepSeek V4 Pro的4.03×。GPT-5.6-Sol五轮成本$1,369，留出增益2.90 pp；假设300B活跃参数，权重更新估计$1,401。生成全基准代理轨迹（1,780条Terminal和2,260条SWE）估计额外$10,993。",
+              "conclusion": "仅与更新计算相比，五轮harness RSI在大活跃参数模型上处于相似成本范围；一旦计入GPT-5.6-Sol的rollout生成，数据生成代理成本约比五轮RSI高一个数量级。",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融与分析共同指向三个结论。第一，执行控制类改动（Agent Loop、Coding Session、Tool Runtime）与更一致的留出增益相关，而提示词类改动效果更弱且方向依赖模型；具体控制流守卫（强制重试或重跑测试）伴随留出增益，开放式验证提示把检查规则留给agent，可能通过训练门控却不迁移。第二，模型在无限制搜索中选择的编辑目标并不匹配其留出增益最大的表面：七个模型在无限制Terminal运行中都不编辑Observation，而Observation-only运行给DeepSeek V4 Pro带来其最佳增益之一（+6.67 pp）、给Opus 5第二大增益（+4.44 pp）；GPT-5.6-Sol在五轮中三轮编辑Prompt，但Prompt-only运行门控不接受任何修订。第三，跨领域迁移和长程搜索都显示边界：迁移平均很少为正且对基线敏感，30轮搜索在训练分数已高时停滞。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（§6 Limitations）",
+          "items": [
+            "归因：没有固定H_0提议者对照或对中间检查点的留出评估，结果不能把提议者演化从非递归搜索中隔离出来。",
+            "搜索与评估方差：表2每个模型-领域对只有一次五轮搜索，Overall聚合四个领域演化出的harness；固定harness分数不能确定新搜索会多一致地改进harness。",
+            "基线方差：Opus 5主运行Terminal初始分数33.33，独立运行中为46.67–66.67。",
+            "小样本：每领域留出任务8–15个（SWE一个通过对应总体0.67 pp），小差异不是稳定排名。",
+            "缓存训练分数可能阻碍后续接受而不重新评估当前harness。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在28次单次五轮运行中，七个固定权重模型在50个留出任务上都获得正的总体RSI lift点估计，范围+0.55到+8.33 pp，模型间平均+3.75 pp。",
+            "Claude Opus 5增益最大（+8.33 pp）且是唯一在四个领域都提升的模型；Kimi K3总体+7.05 pp。",
+            "初始留出分数与RSI lift秩相关很弱（Spearman ρ=-0.018，p=0.929），自我改进与初始任务能力表现分离。",
+            "训练门控接受32/140次修订（22.9%）；有接受修订的21次运行中16次在留出任务上提升，8次多次接受运行中7次提升。",
+            "执行控制类模块的接受编辑与更一致的留出增益相关（9次运行全部提升，平均+8.14 pp），提示词类编辑更弱（6次中4次提升，平均+1.87 pp）。",
+            "跨领域迁移不均匀且平均很少为正；固定源-目标对时是否迁移取决于模型。",
+            "30轮Terminal搜索在最后26轮没有接受修订，训练分数已高时门控停滞。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型权重固定，只修改Pi harness的18个指定组件；任务、验证器、沙箱、权限、工具版本和预算限制固定。",
+            "只用训练任务指导选择，留出任务不参与修订和接受决策，只在五轮后评估。",
+            "每个模型-领域对是一次五轮搜索轨迹，结果是点估计而非多次搜索期望；每领域留出任务8–15个。",
+            "结论针对RSIBench的100个任务（Terminal-Bench 2.1、EdgeBench、DeepSWE、ScienceAgentBench筛选后各50训练/50留出）和七个特定模型。",
+            "跨领域迁移结论受共享目标域基线影响；Opus 5的Terminal行基线方差会改变平均迁移符号。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "递归性本身的贡献：没有固定H_0提议者对照或中间检查点留出评估，无法把提议者演化从非递归搜索中分离。",
+            "多次独立搜索的重复性：每个模型-领域对只有一次五轮搜索，固定harness分数不能确定新搜索的一致性。",
+            "小样本下的稳定排名：每领域8–15个留出任务，SWE一个通过对应总体0.67 pp。",
+            "缓存训练分数门控的影响：可能阻碍后续接受而不重新评估当前harness；论文未报告重新评估当前harness的对照。",
+            "权重更新与harness演化在匹配预算下的留出增益比较：§4.6只比较成本估计，未报告匹配预算下的实测增益对比。",
+            "其他harness（Codex、Claude Code）的五轮实验在附录D.7，材料只给出摘要性描述，未提供完整数字。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在固定权重、只用训练任务选择、留出任务评估的设定下，七个模型都能通过递归修订Pi harness获得正的留出增益点估计，但增益大小和方向强烈依赖模型与领域，且递归性本身的贡献尚未被隔离。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.1 表2后第1段",
+      "quote": "All seven models obtain positive task-weighted RSI lift on the 50 held-out tasks after five rounds of harness revision (Table 2).",
+      "supports": "七个模型在五轮harness修订后都在50个留出任务上获得正的总体RSI lift。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.1 表2后第2段",
+      "quote": "Across the 28 model–domain runs, the initial held-out score has little rank correlation with RSI lift",
+      "supports": "初始留出分数与RSI lift秩相关很弱，自我改进与初始任务能力表现分离。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.1 “Successive revisions”第1段",
+      "quote": "The training gate accepts 32 revisions in 140 rounds (22.9%). Of these, 21 are the first in their run and 11 build on an earlier revision",
+      "supports": "训练门控接受率与多次接受情况。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.1 表2后第2段",
+      "quote": "Claude Opus 5 gains the most ( $36.42\\rightarrow 44.75$ , $+8.33$ pp) and is the only model to improve in all four domains.",
+      "supports": "Claude Opus 5增益最大且是唯一在四个领域都提升的模型。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.4 “Restricting the editable modules”第1段",
+      "quote": "Prompt yields the largest gain for Opus 5 ( $+15.56$ pp) and a loss for DeepSeek V4 Pro ( $-4.44$ pp).",
+      "supports": "同一可编辑表面在不同模型上方向相反。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 第1段",
+      "quote": "In nine runs, all accepted edits are confined to Agent Loop, Coding Session, or Tool Runtime. All nine improve on held-out tasks (mean $+8.14$ pp).",
+      "supports": "执行控制类模块的接受编辑与更一致的留出增益相关。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.3 第1段",
+      "quote": "Across the 12 directed transfers, Claude Opus 5 gains $5.00$ pp on average (Table 11), with six gains, four declines, and two ties.",
+      "supports": "跨领域迁移不均匀且平均很少为正。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.5 第1段",
+      "quote": "In both 30-round Terminal runs, the last 26 rounds produce no accepted revision.",
+      "supports": "30轮搜索在训练分数已高时门控停滞。"
+    },
+    {
+      "id": "S9",
+      "locator": "§6 Limitations “Attribution”",
+      "quote": "Without a fixed- $H_{0}$ proposer control or held-out evaluation of intermediate checkpoints, our results do not isolate proposer evolution from non-recursive search.",
+      "supports": "递归性本身的贡献尚未被隔离。"
+    },
+    {
+      "id": "S10",
+      "locator": "§6 Limitations “Search and evaluation variability”",
+      "quote": "Table 2 reflects one five-round search per model–domain pair, and Overall aggregates four domain-evolved harnesses.",
+      "supports": "表2结果是单次搜索点估计，不是多次搜索期望。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.2 “Reopening a completed task”第1段",
+      "quote": "After a successful tool call and a normal stop, the revised harness can reopen the session once.",
+      "supports": "贯穿例子中Opus 5的Coding Session修订机制。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.6 第1段",
+      "quote": "Across the 39B–300B active parameter scenarios, the update estimate falls below the RSI cost for four models and exceeds it for three.",
+      "supports": "权重更新估计成本与五轮RSI成本的比较结果。"
+    }
+  ],
+  "limits": [
+    "归因：没有固定H_0提议者对照或对中间检查点的留出评估，结果不能把提议者演化从非递归搜索中隔离出来。",
+    "搜索与评估方差：表2每个模型-领域对只有一次五轮搜索，Overall聚合四个领域演化出的harness；固定harness分数不能确定新搜索会多一致地改进harness。",
+    "基线方差：Opus 5主运行Terminal初始分数33.33，独立运行中为46.67–66.67。",
+    "小样本：每领域留出任务8–15个（SWE一个通过对应总体0.67 pp），小差异不是稳定排名。",
+    "缓存训练分数可能阻碍后续接受而不重新评估当前harness。"
+  ],
+  "suggestedValidation": [
+    "加入固定H_0提议者对照，或对中间检查点做留出评估，以隔离递归性本身的贡献。",
+    "对每个模型-领域对做多次独立五轮搜索，报告RSI lift的分布而非单次点估计。",
+    "在门控中重新评估当前harness而非只用缓存训练分数，检验缓存门槛对后续接受的影响。",
+    "在匹配预算下直接比较harness演化与权重更新的留出增益，而不仅比较成本估计。",
+    "扩大每领域留出任务数量，检验小样本下排名和跨领域迁移符号的稳定性。",
+    "在其他harness（如Codex、Claude Code）和更多模型上重复单表面与跨领域实验，检验结论的普适性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 2,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.41450.txt",
+    "materialChars": 123117,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 45123,
+      "completion_tokens": 16126,
+      "total_tokens": 61249
+    },
+    "generatedAt": "2026-12-28T05:23:50.938Z",
+    "cached": true,
+    "cachedAt": "2026-12-28T05:39:41.939Z",
+    "cacheKey": "e366e284101c7794aebc933411063b508d6257422986acf6f4eb9fd58f1dd734",
+    "cacheSavedPath": "content/llm-cache/arxiv-2612.41450__radar.json",
+    "cacheAttempts": [
+      {
+        "kind": "cache",
+        "url": "content/llm-cache/arxiv-2612.41450__radar.json",
+        "status": "success",
+        "message": "复用已保存的 LLM 阅读稿（原始来源：模型 deepseek-v4.1-flash-1214 / paper-reader-protocol-v1，生成于 2026-12-28T05:23:50.938Z）"
+      }
+    ],
+    "materialOrigin": {
+      "source": "arxiv-html",
+      "url": "https://arxiv.org/html/2612.41450v1",
+      "fetchedAt": "2026-12-28T03:13:36.783Z",
+      "cached": true,
+      "path": "content/fulltext/arxiv-2612.41450.txt"
+    }
+  }
+}

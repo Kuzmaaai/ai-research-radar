@@ -1,0 +1,358 @@
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runDaily } from '../src/pipeline/daily.mjs';
+import { validateGenerated, validateSite } from '../src/pipeline/validate.mjs';
+import { loadLatestView } from '../src/pipeline/store.mjs';
+import { ABLATION_STATUS, FLOOR_KEYS, SOURCE_STATUS } from '../src/lib/schema.mjs';
+import { escapeHtml } from '../src/lib/util.mjs';
+import { startStaticServer } from '../src/serve.mjs';
+import { syncDirectoryContents } from '../src/render/site.mjs';
+
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DATE = '2026-12-28';
+
+let tempRoot;
+let firstRun;
+let runCount = 0;
+
+async function listFiles(dir, base = dir) {
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...(await listFiles(full, base)));
+    else files.push(path.relative(base, full).replaceAll('\\', '/'));
+  }
+  return files.sort();
+}
+
+async function freshRun() {
+  runCount += 1;
+  return runDaily({ root: tempRoot, date: DATE, demo: true, build: true });
+}
+
+before(async () => {
+  tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'research-radar-test-'));
+  await fs.cp(path.join(PROJECT_ROOT, 'config'), path.join(tempRoot, 'config'), { recursive: true });
+  await fs.cp(path.join(PROJECT_ROOT, 'fixtures'), path.join(tempRoot, 'fixtures'), { recursive: true });
+  firstRun = await freshRun();
+});
+
+after(async () => {
+  if (tempRoot) await fs.rm(tempRoot, { recursive: true, force: true });
+});
+
+test('三种模式都覆盖八项信息底线；雷达有独立关键消融与每篇自己的总结', () => {
+  const { generated } = firstRun;
+  assert.equal(generated.papers.length, 4);
+  assert.equal(generated.series.length, 2);
+
+  for (const paper of generated.papers) {
+    for (const mode of ['single', 'radar']) {
+      const reading = generated.readings[mode][paper.id];
+      assert.equal(reading.readingStatus, 'full');
+      const floors = new Set(reading.sections.flatMap((section) => section.floor));
+      for (const key of FLOOR_KEYS) assert.ok(floors.has(key), `${mode}/${paper.id} 缺底线 ${key}`);
+      const summary = reading.sections.filter((section) => section.floor.includes('conditional_summary'));
+      assert.equal(summary.length, 1, `${mode}/${paper.id} 必须有且只有一个本篇总结`);
+      assert.ok(reading.evidence.length >= 3);
+    }
+    const radar = generated.readings.radar[paper.id];
+    assert.equal(radar.sections.length, 6);
+    const ablationSections = radar.sections.filter((section) => section.floor.includes('ablation_analysis'));
+    assert.equal(ablationSections.length, 1);
+    assert.match(ablationSections[0].title, /关键消融/);
+    assert.ok(radar.sections.every((section) => !section.title.includes('全报告') && section.blocks.length > 0));
+  }
+
+  for (const series of generated.series) {
+    assert.ok(series.paperIds.length >= 2);
+    for (const paperId of series.paperIds) {
+      const reading = generated.readings.series[series.id][paperId];
+      const floors = new Set(reading.sections.flatMap((section) => section.floor));
+      for (const key of FLOOR_KEYS) assert.ok(floors.has(key), `series/${series.id}/${paperId} 缺底线 ${key}`);
+    }
+  }
+});
+
+test('严格候选：不额外加篇，材料不足不生成正式解读，Top picks 仅为阅读顺序', async () => {
+  const { generated } = firstRun;
+  const manifest = generated.manifest;
+  assert.equal(manifest.candidatePolicy, 'strict');
+  assert.equal(manifest.candidatesIn, 5);
+  assert.equal(manifest.included, 4);
+  assert.equal(manifest.unresolved, 1);
+  assert.equal(manifest.topPicksOrderOnly, true);
+  assert.equal(manifest.candidatePaperIds.length, 5);
+
+  const included = new Set(generated.papers.map((paper) => paper.id));
+  for (const id of included) assert.ok(manifest.candidatePaperIds.includes(id));
+  const pending = generated.unresolvedCandidates[0];
+  assert.equal(pending.paperId, 'demo-pending-world-model');
+  assert.equal(pending.status, 'materials_missing');
+  assert.ok(!included.has(pending.paperId));
+  assert.equal(generated.readings.single[pending.paperId], undefined);
+  assert.equal(generated.readings.radar[pending.paperId], undefined);
+  assert.ok(generated.papers.every((paper) => paper.id !== 'demo-pending-world-model'));
+
+  for (const id of generated.topPicks) assert.ok(included.has(id));
+  assert.deepEqual(generated.topPicks, ['demo-vla-chunking', 'demo-evidence-selection']);
+  assert.match(generated.topPicksNote, /阅读顺序/);
+  assert.ok(!generated.topPicksNote.includes('排名'));
+
+  const radarHtml = await fs.readFile(path.join(tempRoot, 'dist', 'radar', DATE, 'index.html'), 'utf8');
+  assert.ok(radarHtml.includes(escapeHtml(pending.title)));
+  assert.ok(radarHtml.includes('未完成候选'));
+  await assert.rejects(fs.access(path.join(tempRoot, 'dist', 'single', pending.paperId, 'index.html')));
+});
+
+test('来源状态成功/失败/未配置如实记录并可在页面查看', async () => {
+  const { generated } = firstRun;
+  const summary = generated.sourceSummary;
+  assert.deepEqual({ success: summary.success, failed: summary.failed, unconfigured: summary.unconfigured }, { success: 3, failed: 1, unconfigured: 1 });
+  const failed = generated.sources.find((run) => run.status === 'failed');
+  const unconfigured = generated.sources.find((run) => run.status === 'unconfigured');
+  assert.ok(failed.error.includes('模拟'));
+  assert.ok(unconfigured.note.length > 0);
+
+  const radarHtml = await fs.readFile(path.join(tempRoot, 'dist', 'radar', DATE, 'index.html'), 'utf8');
+  const sourcesHtml = await fs.readFile(path.join(tempRoot, 'dist', 'sources', 'index.html'), 'utf8');
+  for (const run of generated.sources) {
+    const label = SOURCE_STATUS[run.status].label;
+    assert.ok(radarHtml.includes(escapeHtml(run.name)));
+    assert.ok(radarHtml.includes(label));
+    assert.ok(sourcesHtml.includes(escapeHtml(run.name)));
+    assert.ok(sourcesHtml.includes(label));
+  }
+  assert.ok(radarHtml.includes('fixture 模拟来源请求超时'));
+});
+
+test('消融区分已报告/材料缺失/未报告/不适用，不把未报告写成无效', async () => {
+  const { generated } = firstRun;
+  const statuses = new Set();
+  for (const paper of generated.papers) {
+    for (const section of generated.readings.radar[paper.id].sections) {
+      for (const block of section.blocks) {
+        if (block.type === 'ablation') for (const item of block.items) statuses.add(item.status);
+      }
+    }
+  }
+  for (const status of Object.keys(ABLATION_STATUS)) assert.ok(statuses.has(status), `缺少消融状态 ${status}`);
+
+  const radarHtml = await fs.readFile(path.join(tempRoot, 'dist', 'radar', DATE, 'index.html'), 'utf8');
+  for (const status of Object.keys(ABLATION_STATUS)) {
+    assert.ok(radarHtml.includes(ABLATION_STATUS[status].label), `雷达页缺消融状态标签 ${status}`);
+  }
+  // 材料缺失不能被渲染成“未报告”同一标签
+  assert.ok(radarHtml.includes('oracle 候选下定位上限 81.2%'));
+  assert.ok(radarHtml.includes('论文未报告该实验'));
+});
+
+test('串讲不画无证据继承箭头、不排统一榜，且每篇保留完整主线', async () => {
+  const { generated } = firstRun;
+  for (const series of generated.series) {
+    assert.deepEqual(series.evidenceBoundary.inheritanceEdges, []);
+    assert.equal(series.evidenceBoundary.rankingPolicy, 'no_unified_leaderboard');
+    assert.ok(series.evidenceBoundary.note.includes('没有证据') || series.evidenceBoundary.note.includes('不绘制'));
+    const html = await fs.readFile(path.join(tempRoot, 'dist', 'series', series.id, 'index.html'), 'utf8');
+    assert.ok(html.includes('不排统一榜'));
+    assert.ok(html.includes('不造继承箭头'));
+    for (const paperId of series.paperIds) {
+      const paper = generated.papers.find((entry) => entry.id === paperId);
+      assert.ok(html.includes(escapeHtml(paper.title)));
+      for (const section of generated.readings.series[series.id][paperId].sections) {
+        assert.ok(html.includes(escapeHtml(section.title)));
+      }
+    }
+  }
+});
+
+test('自包含 HTML 可离线阅读；公众号 Markdown 覆盖同一批论文与章节', async () => {
+  const { generated } = firstRun;
+  const dist = path.join(tempRoot, 'dist');
+  for (const paper of generated.papers) {
+    const htmlPath = path.join(dist, 'single', paper.id, 'index.html');
+    const html = await fs.readFile(htmlPath, 'utf8');
+    assert.ok(html.includes('<style>'));
+    assert.ok(!/<link[^>]+stylesheet/i.test(html));
+    assert.ok(!/<script[^>]+src=/i.test(html));
+    assert.ok(!/@import\s+/i.test(html));
+    assert.ok(!/url\(\s*["']?https?:\/\//i.test(html));
+    assert.ok(html.includes('下载自包含 HTML'));
+    assert.ok(html.includes('证据与限制'));
+    for (const section of generated.readings.single[paper.id].sections) {
+      assert.ok(html.includes(escapeHtml(section.title)));
+    }
+    const download = await fs.readFile(path.join(dist, 'downloads', 'html', `single-${paper.id}.html`), 'utf8');
+    assert.equal(download, html, '下载 HTML 与站内页面应完全一致');
+
+    const md = await fs.readFile(path.join(dist, 'downloads', 'md', `single-${paper.id}.md`), 'utf8');
+    assert.ok(md.includes(paper.title));
+    for (const section of generated.readings.single[paper.id].sections) {
+      assert.ok(md.includes(section.title), `single md 缺章节 ${section.title}`);
+    }
+    for (const item of generated.readings.single[paper.id].evidence) {
+      assert.ok(md.includes(`[${item.id}]`));
+    }
+  }
+
+  const radarHtml = await fs.readFile(path.join(dist, 'radar', DATE, 'index.html'), 'utf8');
+  assert.ok(radarHtml.includes('<style>'));
+  assert.ok(!/<link[^>]+stylesheet/i.test(radarHtml));
+  assert.ok(!/<script[^>]+src=/i.test(radarHtml));
+  assert.ok(!/url\(\s*["']?https?:\/\//i.test(radarHtml));
+
+  const radarMd = await fs.readFile(path.join(dist, 'downloads', 'md', `radar-${DATE}.md`), 'utf8');
+  for (const paper of generated.papers) {
+    assert.ok(radarMd.includes(paper.title), `radar md 缺论文 ${paper.id}`);
+    for (const section of generated.readings.radar[paper.id].sections) {
+      assert.ok(radarMd.includes(section.title), `radar md 缺章节 ${section.title}`);
+    }
+  }
+  for (const item of generated.intel) {
+    assert.ok(radarMd.includes(item.title));
+    for (const source of item.sources) assert.ok(radarMd.includes(source.url));
+  }
+  for (const candidate of generated.unresolvedCandidates) {
+    assert.ok(radarMd.includes(candidate.title));
+    assert.ok(radarMd.includes('材料不足'));
+  }
+  assert.ok(radarMd.includes('进展、动态与重大事件'));
+
+  for (const series of generated.series) {
+    const md = await fs.readFile(path.join(dist, 'downloads', 'md', `series-${series.id}.md`), 'utf8');
+    for (const paperId of series.paperIds) {
+      const paper = generated.papers.find((entry) => entry.id === paperId);
+      assert.ok(md.includes(paper.title));
+      for (const section of generated.readings.series[series.id][paperId].sections) {
+        assert.ok(md.includes(section.title), `series md 缺 ${paperId} 的章节 ${section.title}`);
+      }
+    }
+    assert.ok(md.includes('证据边界'));
+    assert.ok(md.includes('不排统一榜'));
+  }
+});
+
+test('幂等重跑不产生重复条目或重复文件，并保持校验通过', async () => {
+  const beforeFiles = await listFiles(path.join(tempRoot, 'content'));
+  const beforeIssue = JSON.parse(await fs.readFile(path.join(tempRoot, 'content', 'issues', `${DATE}.json`), 'utf8'));
+  const second = await freshRun();
+  const afterFiles = await listFiles(path.join(tempRoot, 'content'));
+  const afterIssue = JSON.parse(await fs.readFile(path.join(tempRoot, 'content', 'issues', `${DATE}.json`), 'utf8'));
+
+  assert.deepEqual(afterFiles, beforeFiles);
+  assert.deepEqual(afterIssue.manifest.candidatePaperIds, beforeIssue.manifest.candidatePaperIds);
+  assert.deepEqual(afterIssue.paperIds, beforeIssue.paperIds);
+  assert.deepEqual(afterIssue.topPicks, beforeIssue.topPicks);
+  assert.equal(afterIssue.paperIds.length, new Set(afterIssue.paperIds).size);
+  assert.equal(afterIssue.unresolvedCandidates.length, 1);
+  assert.equal(afterIssue.validation.ok, true);
+  assert.equal(second.validation.ok, true);
+  assert.equal(second.site.validation.ok, true);
+  assert.equal(second.site.validation.warnings.length, 0);
+});
+
+test('校验器能够拦截：缺失信息底线、候选外加篇、无证据继承箭头、单来源冒充多来源', () => {
+  const base = structuredClone(firstRun.generated);
+  assert.equal(validateGenerated(base).ok, true);
+
+  const missingFloor = structuredClone(base);
+  const target = missingFloor.readings.single['demo-evidence-selection'];
+  const gapSection = target.sections.find((section) => section.floor.includes('gap'));
+  gapSection.floor = ['background'];
+  assert.ok(validateGenerated(missingFloor).errors.some((error) => error.includes('缺少信息底线：gap')));
+
+  const extraPaper = structuredClone(base);
+  const clone = structuredClone(extraPaper.papers[0]);
+  clone.id = 'demo-extra-not-in-candidates';
+  extraPaper.papers.push(clone);
+  extraPaper.readings.single[clone.id] = extraPaper.readings.single[extraPaper.papers[0].id];
+  extraPaper.readings.radar[clone.id] = extraPaper.readings.radar[extraPaper.papers[0].id];
+  assert.ok(validateGenerated(extraPaper).errors.some((error) => error.includes('不在候选集合中')));
+
+  const badSeries = structuredClone(base);
+  badSeries.series[0].evidenceBoundary.inheritanceEdges = [{ from: 'demo-evidence-selection', to: 'demo-tool-planning' }];
+  assert.ok(validateGenerated(badSeries).errors.some((error) => error.includes('没有证据的继承箭头')));
+
+  const fakeCorroborated = structuredClone(base);
+  fakeCorroborated.intel.find((item) => item.verification === 'corroborated').sources = [
+    fakeCorroborated.intel.find((item) => item.verification === 'corroborated').sources[0],
+  ];
+  assert.ok(validateGenerated(fakeCorroborated).errors.some((error) => error.includes('多来源交叉')));
+
+  const badTopPicksNote = structuredClone(base);
+  badTopPicksNote.topPicksNote = '先读这两篇。';
+  assert.ok(validateGenerated(badTopPicksNote).errors.some((error) => error.includes('阅读顺序')));
+});
+
+test('读取已落盘内容与站点校验一致，本地预览服务可访问三类入口', async () => {
+  const { data, view } = await loadLatestView(tempRoot);
+  assert.equal(view.date, DATE);
+  assert.equal(view.papers.length, 4);
+  assert.equal(view.series.length, 2);
+  assert.equal(view.readings.series['evidence-to-action']['demo-evidence-selection'].mode, 'series');
+  const contentResult = validateGenerated(view);
+  assert.equal(contentResult.ok, true, contentResult.errors.join('\n'));
+  const siteResult = await validateSite(path.join(tempRoot, 'dist'), view);
+  assert.equal(siteResult.ok, true, siteResult.errors.join('\n'));
+  assert.equal(view.manifest.readerInfo.kind, 'template');
+  const sourcesHtml = await fs.readFile(path.join(tempRoot, 'dist', 'sources', 'index.html'), 'utf8');
+  assert.ok(sourcesHtml.includes('template-fixture-reader-v1（template）'), '来源页应展示阅读器 id 与类型');
+
+  const server = await startStaticServer({ root: path.join(tempRoot, 'dist'), port: 0 });
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    for (const route of ['/', '/radar/2026-12-28/', '/series/evidence-to-action/', '/single/demo-vla-chunking/', '/sources/']) {
+      const response = await fetch(`${base}${route}`);
+      assert.equal(response.status, 200, route);
+      assert.match(response.headers.get('content-type') || '', /text\/html/);
+    }
+    const missing = await fetch(`${base}/no-such-page/`);
+    assert.equal(missing.status, 404);
+    const traversal = await fetch(`${base}/..%2F..%2Fpackage.json`);
+    assert.notEqual(traversal.status, 200);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('目标目录被占用无法整体替换时，逐文件同步发布让目录内容与新构建一致', async () => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'tracker-sync-'));
+  try {
+    const source = path.join(base, 'staged');
+    const target = path.join(base, 'dist');
+    await fs.mkdir(path.join(source, 'single', 'a'), { recursive: true });
+    await fs.mkdir(path.join(source, 'downloads'), { recursive: true });
+    await fs.writeFile(path.join(source, 'index.html'), 'new-home');
+    await fs.writeFile(path.join(source, 'single', 'a', 'index.html'), 'same-page');
+    await fs.writeFile(path.join(source, 'downloads', 'fig.jpg'), Buffer.from([1, 2, 3, 4]));
+
+    await fs.mkdir(path.join(target, 'single', 'a'), { recursive: true });
+    await fs.mkdir(path.join(target, 'single', 'gone'), { recursive: true });
+    await fs.mkdir(path.join(target, 'stale'), { recursive: true });
+    await fs.writeFile(path.join(target, 'index.html'), 'old-home');
+    await fs.writeFile(path.join(target, 'single', 'a', 'index.html'), 'same-page');
+    await fs.writeFile(path.join(target, 'single', 'gone', 'index.html'), 'stale-page');
+    await fs.writeFile(path.join(target, 'stale', 'old.txt'), 'old');
+    const sameStatBefore = await fs.stat(path.join(target, 'single', 'a', 'index.html'));
+
+    const result = await syncDirectoryContents(source, target);
+    assert.equal(result.copied, 2, '应覆盖变更文件并新增缺失文件，跳过内容相同的文件');
+    assert.equal(result.removed, 2, '应删除目标中多余的文件');
+
+    assert.equal(await fs.readFile(path.join(target, 'index.html'), 'utf8'), 'new-home');
+    assert.equal(await fs.readFile(path.join(target, 'downloads', 'fig.jpg')).then((b) => b.toString('hex')), '01020304');
+    assert.equal(await fs.readFile(path.join(target, 'single', 'a', 'index.html'), 'utf8'), 'same-page');
+    assert.equal((await fs.stat(path.join(target, 'single', 'a', 'index.html'))).mtimeMs, sameStatBefore.mtimeMs, '内容相同的文件不应重写');
+    await assert.rejects(fs.access(path.join(target, 'stale', 'old.txt')));
+    await assert.rejects(fs.access(path.join(target, 'single', 'gone', 'index.html')));
+    await assert.rejects(fs.access(path.join(target, 'stale')));
+    await assert.rejects(fs.access(path.join(target, 'single', 'gone')));
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});

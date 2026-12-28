@@ -1,0 +1,487 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {
+  ABLATION_STATUS,
+  FLOOR_KEYS,
+  INTEL_KIND,
+  READING_MODES,
+  READING_STATUS,
+  SOURCE_STATUS,
+  VERIFICATION,
+  isNonEmptyString,
+} from '../lib/schema.mjs';
+import { escapeHtml } from '../lib/util.mjs';
+
+const BLOCK_TYPES = new Set([
+  'p',
+  'callout',
+  'list',
+  'steps',
+  'formula',
+  'example',
+  'table',
+  'evidence',
+  'ablation',
+]);
+
+export function checkReading(reading, { paperId, mode, seriesId = null } = {}) {
+  const errors = [];
+  const where = `${mode} 阅读稿 ${paperId}`;
+  if (!reading || typeof reading !== 'object') return [`${where} 缺失`];
+  if (reading.paperId !== paperId) errors.push(`${where} 的 paperId 不一致`);
+  if (reading.mode !== mode) errors.push(`${where} 的 mode 不一致`);
+  if (reading.readingStatus !== 'full') errors.push(`${where} 状态不是 full，不能作为正式解读`);
+  if (seriesId !== null && reading.seriesId !== seriesId) errors.push(`${where} 的 seriesId 不一致`);
+  if (!Array.isArray(reading.sections) || reading.sections.length === 0) {
+    errors.push(`${where} 没有章节`);
+    return errors;
+  }
+
+  const seenFloors = new Set();
+  const seenIds = new Set();
+  const evidenceIds = new Set((reading.evidence || []).map((item) => item.id));
+  for (const section of reading.sections) {
+    if (!isNonEmptyString(section.id) || seenIds.has(section.id)) errors.push(`${where} 章节 id 缺失或重复`);
+    seenIds.add(section.id);
+    if (!isNonEmptyString(section.title)) errors.push(`${where} 章节缺标题`);
+    if (!Array.isArray(section.floor) || section.floor.length === 0) errors.push(`${where} 章节 ${section.id} 缺信息底线标记`);
+    for (const key of section.floor || []) {
+      if (!FLOOR_KEYS.includes(key)) errors.push(`${where} 章节 ${section.id} 含未知底线 ${key}`);
+      seenFloors.add(key);
+    }
+    if (!Array.isArray(section.blocks) || section.blocks.length === 0) {
+      errors.push(`${where} 章节 ${section.id} 没有内容块`);
+      continue;
+    }
+    for (const block of section.blocks) {
+      if (!BLOCK_TYPES.has(block.type)) errors.push(`${where} 章节 ${section.id} 含未知内容块 ${block.type}`);
+      if (block.type === 'p' && !isNonEmptyString(block.text)) errors.push(`${where} 章节 ${section.id} 有空段落`);
+      if (block.type === 'callout' && (!isNonEmptyString(block.title) || !isNonEmptyString(block.text))) {
+        errors.push(`${where} 章节 ${section.id} 有空 callout`);
+      }
+      if (block.type === 'list' && (!Array.isArray(block.items) || block.items.length === 0)) {
+        errors.push(`${where} 章节 ${section.id} 有空列表`);
+      }
+      if (block.type === 'steps' && (!Array.isArray(block.items) || block.items.length === 0)) {
+        errors.push(`${where} 章节 ${section.id} 没有步骤`);
+      }
+      if (block.type === 'formula' && (!isNonEmptyString(block.expression) || !isNonEmptyString(block.plain))) {
+        errors.push(`${where} 章节 ${section.id} 公式缺少白话解释`);
+      }
+      if (block.type === 'table') {
+        if (!Array.isArray(block.headers) || block.headers.length === 0) errors.push(`${where} 章节 ${section.id} 表格缺表头`);
+        for (const row of block.rows || []) {
+          if (!Array.isArray(row) || row.length !== block.headers.length) {
+            errors.push(`${where} 章节 ${section.id} 表格列数不一致`);
+          }
+        }
+      }
+      if (block.type === 'evidence') {
+        if (!Array.isArray(block.refs) || block.refs.length === 0) errors.push(`${where} 章节 ${section.id} 证据块没有引用`);
+        for (const ref of block.refs || []) {
+          if (!evidenceIds.has(ref)) errors.push(`${where} 章节 ${section.id} 引用了不存在的证据 ${ref}`);
+        }
+      }
+      if (block.type === 'ablation') {
+        if (!Array.isArray(block.items) || block.items.length === 0) errors.push(`${where} 章节 ${section.id} 没有消融条目`);
+        for (const item of block.items || []) {
+          if (!Object.hasOwn(ABLATION_STATUS, item.status)) errors.push(`${where} 消融 ${item.name} 状态非法`);
+          for (const field of ['name', 'setup', 'result', 'conclusion']) {
+            if (!isNonEmptyString(item[field])) errors.push(`${where} 消融条目缺字段 ${field}`);
+          }
+        }
+      }
+    }
+  }
+
+  for (const key of FLOOR_KEYS) {
+    if (!seenFloors.has(key)) errors.push(`${where} 缺少信息底线：${key}`);
+  }
+
+  if (mode === 'radar') {
+    const ablationSections = reading.sections.filter((section) => section.floor.includes('ablation_analysis'));
+    if (ablationSections.length !== 1) errors.push(`${where} 必须恰好有一个独立的关键消融章节`);
+    else if (!ablationSections[0].title.includes('关键消融')) errors.push(`${where} 关键消融章节标题不明确`);
+  }
+
+  const summarySections = reading.sections.filter((section) => section.floor.includes('conditional_summary'));
+  if (summarySections.length !== 1) {
+    errors.push(`${where} 必须且只能有一个本篇总结章节`);
+  } else {
+    const blocks = summarySections[0].blocks || [];
+    if (!blocks.some((block) => block.type === 'list')) errors.push(`${where} 总结缺少主张/条件列表`);
+    if (!blocks.some((block) => block.type === 'callout')) errors.push(`${where} 总结缺少结论性说明`);
+  }
+
+  if (!Array.isArray(reading.evidence) || reading.evidence.length === 0) {
+    errors.push(`${where} 没有证据定位列表`);
+  } else {
+    for (const item of reading.evidence) {
+      for (const field of ['id', 'locator', 'quote', 'supports']) {
+        if (!isNonEmptyString(item[field])) errors.push(`${where} 证据 ${item.id || '?'} 缺字段 ${field}`);
+      }
+    }
+  }
+  if (!Array.isArray(reading.limits) || reading.limits.length === 0) errors.push(`${where} 缺限制说明`);
+  if (!Array.isArray(reading.suggestedValidation)) errors.push(`${where} 缺建议后续验证`);
+  return errors;
+}
+
+export function validateGenerated(generated) {
+  const errors = [];
+  const warnings = [];
+  const add = (prefix, list) => {
+    for (const item of list) errors.push(`${prefix}：${item}`);
+  };
+
+  if (!Array.isArray(generated.papers)) errors.push('generated.papers 缺失');
+  if (!Array.isArray(generated.series)) errors.push('generated.series 缺失');
+  if (!Array.isArray(generated.intel)) errors.push('generated.intel 缺失');
+  if (errors.length) return { ok: false, errors, warnings };
+
+  const includedIds = new Set();
+  for (const paper of generated.papers) {
+    if (!isNonEmptyString(paper.id)) {
+      errors.push('存在没有 id 的论文');
+      continue;
+    }
+    if (includedIds.has(paper.id)) errors.push(`论文重复：${paper.id}`);
+    includedIds.add(paper.id);
+    for (const field of ['title', 'abstract', 'task', 'problemSignature']) {
+      if (!isNonEmptyString(paper[field])) errors.push(`论文 ${paper.id} 缺字段 ${field}`);
+    }
+    if (!Object.hasOwn(READING_STATUS, paper.readingStatus)) errors.push(`论文 ${paper.id} readingStatus 非法`);
+    if (!Array.isArray(paper.directionIds) || paper.directionIds.length === 0) errors.push(`论文 ${paper.id} 缺方向`);
+    if (!paper.links?.paper) errors.push(`论文 ${paper.id} 缺原文链接`);
+    if (paper.figures !== undefined) {
+      if (!Array.isArray(paper.figures)) {
+        errors.push(`论文 ${paper.id} figures 必须是数组`);
+      } else {
+        const seenFigureIds = new Set();
+        for (const fig of paper.figures) {
+          const figId = fig?.id || '?';
+          if (!isNonEmptyString(fig?.id) || seenFigureIds.has(fig.id)) errors.push(`论文 ${paper.id} 图表 id 缺失或重复`);
+          seenFigureIds.add(fig?.id);
+          if (!isNonEmptyString(fig?.sourceUrl) || !/^https?:\/\//.test(fig.sourceUrl)) {
+            errors.push(`论文 ${paper.id} 图表 ${figId} 缺原始出处链接`);
+          }
+          if (fig?.status === 'saved') {
+            if (!isNonEmptyString(fig.savedPath) || !/^content\/figures\//.test(String(fig.savedPath).replace(/\\/g, '/'))) {
+              errors.push(`论文 ${paper.id} 图表 ${figId} 的 savedPath 非法`);
+            }
+            if (!isNonEmptyString(fig.contentType) || !/^image\//.test(fig.contentType)) {
+              errors.push(`论文 ${paper.id} 图表 ${figId} contentType 非法`);
+            }
+            if (!Number.isFinite(fig.bytes) || fig.bytes <= 0) errors.push(`论文 ${paper.id} 图表 ${figId} 缺字节数`);
+          } else if (fig?.status === 'failed') {
+            if (!isNonEmptyString(fig.error)) errors.push(`论文 ${paper.id} 图表 ${figId} 失败缺原因`);
+          } else {
+            errors.push(`论文 ${paper.id} 图表 ${figId} 状态非法`);
+          }
+        }
+      }
+    }
+    const single = generated.readings?.single?.[paper.id];
+    add(`single ${paper.id}`, checkReading(single, { paperId: paper.id, mode: 'single' }));
+    const radar = generated.readings?.radar?.[paper.id];
+    add(`radar ${paper.id}`, checkReading(radar, { paperId: paper.id, mode: 'radar' }));
+  }
+
+  const unresolvedIds = new Set();
+  for (const item of generated.unresolvedCandidates || []) {
+    if (!isNonEmptyString(item.paperId) || unresolvedIds.has(item.paperId)) {
+      errors.push('待处理候选缺 paperId 或重复');
+      continue;
+    }
+    unresolvedIds.add(item.paperId);
+    if (includedIds.has(item.paperId)) errors.push(`候选 ${item.paperId} 同时出现在正式解读与待处理列表`);
+    if (!['materials_missing', 'failed'].includes(item.status)) errors.push(`待处理候选 ${item.paperId} 状态非法`);
+    if (!isNonEmptyString(item.reason)) errors.push(`待处理候选 ${item.paperId} 缺原因`);
+    if (generated.readings?.single?.[item.paperId] || generated.readings?.radar?.[item.paperId]) {
+      errors.push(`待处理候选 ${item.paperId} 不得生成正式解读`);
+    }
+  }
+
+  for (const series of generated.series) {
+    if (!isNonEmptyString(series.title)) errors.push(`串讲 ${series.id} 缺标题`);
+    if (!isNonEmptyString(series.sharedProblem)) errors.push(`串讲 ${series.id} 缺共同问题`);
+    if (!Array.isArray(series.paperIds) || series.paperIds.length < 2) {
+      errors.push(`串讲 ${series.id} 少于两篇论文`);
+      continue;
+    }
+    for (const paperId of series.paperIds) {
+      if (!includedIds.has(paperId)) errors.push(`串讲 ${series.id} 引用了未正式解读的论文 ${paperId}`);
+      const reading = generated.readings?.series?.[series.id]?.[paperId];
+      add(`series ${series.id}/${paperId}`, checkReading(reading, { paperId, mode: 'series', seriesId: series.id }));
+    }
+    if (new Set(series.paperIds).size !== series.paperIds.length) errors.push(`串讲 ${series.id} 论文重复`);
+    if (!Array.isArray(series.comparisonRows) || series.comparisonRows.length === 0) {
+      errors.push(`串讲 ${series.id} 缺比较维度`);
+    } else {
+      for (const row of series.comparisonRows) {
+        if (!isNonEmptyString(row.dimension)) errors.push(`串讲 ${series.id} 比较维度缺名称`);
+        for (const paperId of series.paperIds) {
+          if (!isNonEmptyString(row.values?.[paperId])) errors.push(`串讲 ${series.id} 维度 ${row.dimension} 缺 ${paperId} 的值`);
+        }
+      }
+    }
+    const boundary = series.evidenceBoundary;
+    if (!boundary) {
+      errors.push(`串讲 ${series.id} 缺证据边界说明`);
+    } else {
+      if (boundary.rankingPolicy !== 'no_unified_leaderboard') {
+        errors.push(`串讲 ${series.id} 必须声明不排统一榜`);
+      }
+      if (!isNonEmptyString(boundary.note)) errors.push(`串讲 ${series.id} 缺证据边界文字`);
+      for (const edge of boundary.inheritanceEdges || []) {
+        if (!isNonEmptyString(edge?.evidenceRef)) {
+          errors.push(`串讲 ${series.id} 存在没有证据的继承箭头`);
+        }
+      }
+    }
+    if (!Array.isArray(series.synthesis) || series.synthesis.length === 0) {
+      errors.push(`串讲 ${series.id} 缺综合判断`);
+    } else {
+      for (const paragraph of series.synthesis) {
+        if (!isNonEmptyString(paragraph)) errors.push(`串讲 ${series.id} 的综合判断含空段落`);
+      }
+    }
+  }
+
+  const sourceStatusById = new Map();
+  for (const run of generated.sources || []) {
+    if (!Object.hasOwn(SOURCE_STATUS, run.status)) errors.push(`来源 ${run.sourceId} 状态非法`);
+    sourceStatusById.set(run.sourceId, run.status);
+    if (run.status === 'failed' && !isNonEmptyString(run.error)) errors.push(`失败来源 ${run.sourceId} 缺错误信息`);
+  }
+
+  for (const item of generated.intel) {
+    if (!Object.hasOwn(INTEL_KIND, item.kind)) errors.push(`情报 ${item.id} 类型非法`);
+    if (!Object.hasOwn(VERIFICATION, item.verification)) errors.push(`情报 ${item.id} 核实状态非法`);
+    if (!isNonEmptyString(item.title)) errors.push(`情报 ${item.id} 缺标题`);
+    for (const field of ['whatHappened', 'whyItMatters', 'evidenceNote']) {
+      if (!isNonEmptyString(item[field])) errors.push(`情报 ${item.id} 缺字段 ${field}`);
+    }
+    if (!Array.isArray(item.sources) || item.sources.length === 0) {
+      errors.push(`情报 ${item.id} 没有来源`);
+    } else {
+      for (const source of item.sources) {
+        if (!isNonEmptyString(source.name) || !/^https?:\/\//.test(source.url || '')) {
+          errors.push(`情报 ${item.id} 来源缺名称或链接`);
+        }
+        if (isNonEmptyString(source.sourceId)) {
+          if (!sourceStatusById.has(source.sourceId)) errors.push(`情报 ${item.id} 引用了未注册来源 ${source.sourceId}`);
+          else if (sourceStatusById.get(source.sourceId) !== 'success') {
+            errors.push(`情报 ${item.id} 引用了非成功来源 ${source.sourceId}`);
+          }
+        }
+      }
+      if (item.verification === 'corroborated' && item.sources.length < 2) {
+        errors.push(`情报 ${item.id} 声称多来源交叉但只有 ${item.sources.length} 个来源`);
+      }
+    }
+    if (!Array.isArray(item.directionIds) || item.directionIds.length === 0) errors.push(`情报 ${item.id} 缺方向`);
+  }
+
+  if (!Array.isArray(generated.topPicks)) {
+    errors.push('topPicks 必须是数组');
+  } else {
+    if (new Set(generated.topPicks).size !== generated.topPicks.length) errors.push('topPicks 重复');
+    for (const id of generated.topPicks) {
+      if (!includedIds.has(id)) errors.push(`topPicks 含未正式解读论文 ${id}`);
+    }
+    if (!isNonEmptyString(generated.topPicksNote) || !generated.topPicksNote.includes('阅读顺序')) {
+      errors.push('topPicksNote 必须说明只表示阅读顺序');
+    }
+  }
+
+  const manifest = generated.manifest || {};
+  const candidates = manifest.candidatePaperIds || [];
+  if (manifest.candidatePolicy !== 'strict') errors.push('manifest.candidatePolicy 必须为 strict');
+  if (new Set(candidates).size !== candidates.length) errors.push('候选清单有重复');
+  const candidateSet = new Set(candidates);
+  for (const id of includedIds) {
+    if (!candidateSet.has(id)) errors.push(`严格候选模式：正式解读 ${id} 不在候选集合中（不允许额外加篇）`);
+  }
+  for (const id of unresolvedIds) {
+    if (!candidateSet.has(id)) errors.push(`严格候选模式：待处理候选 ${id} 不在候选集合中`);
+  }
+  if (manifest.candidatesIn !== candidates.length) errors.push('manifest.candidatesIn 与候选 id 数量不一致');
+  if (manifest.included !== includedIds.size) errors.push('manifest.included 与正式解读数量不一致');
+  if (manifest.unresolved !== unresolvedIds.size) errors.push('manifest.unresolved 与待处理数量不一致');
+  if (manifest.topPicksOrderOnly !== true) errors.push('manifest.topPicksOrderOnly 必须为 true');
+
+  const ablationStatuses = new Set();
+  for (const reading of Object.values(generated.readings?.radar || {})) {
+    for (const section of reading.sections || []) {
+      for (const block of section.blocks || []) {
+        if (block.type === 'ablation') {
+          for (const item of block.items || []) ablationStatuses.add(item.status);
+        }
+      }
+    }
+  }
+  for (const status of Object.keys(ABLATION_STATUS)) {
+    if (!ablationStatuses.has(status)) warnings.push(`本期没有任何“${ABLATION_STATUS[status].label}”消融条目；请确认是否确无此类情况`);
+  }
+
+  return { ok: errors.length === 0, errors, warnings };
+}
+
+async function pathExists(filePath) {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function assertSelfContained(html, label, errors) {
+  if (!html.includes('<style>')) errors.push(`${label} 未内联样式`);
+  if (/<link[^>]+rel=["']stylesheet["']/i.test(html)) errors.push(`${label} 引用了外部样式表`);
+  if (/<script[^>]+\bsrc=/i.test(html)) errors.push(`${label} 引用了外部脚本`);
+  if (/@import\s+/i.test(html)) errors.push(`${label} 含 CSS @import`);
+  if (/url\(\s*["']?https?:\/\//i.test(html)) errors.push(`${label} 含远程 CSS 资源`);
+  if (/<(?:img|script|iframe)[^>]+src=["']https?:\/\//i.test(html)) errors.push(`${label} 含远程运行时资源`);
+  if (/<img\b[^>]*\ssrc=["'](?!data:)/i.test(html)) errors.push(`${label} 含非内嵌图片（自包含 HTML 的图表必须是 data URI）`);
+}
+
+export async function validateSite(outDir, generated) {
+  const errors = [];
+  const warnings = [];
+  const issue = generated.issue;
+  if (!issue) return { ok: false, errors: ['validateSite 需要 generated.issue'], warnings };
+  const read = async (relative) => {
+    const file = path.join(outDir, relative);
+    if (!(await pathExists(file))) {
+      errors.push(`缺少站点文件：${relative}`);
+      return null;
+    }
+    return fs.readFile(file, 'utf8');
+  };
+
+  for (const relative of ['index.html', 'assets/site.css', 'assets/site.js', 'sources/index.html', 'radar/index.html', 'single/index.html', 'series/index.html']) {
+    await read(relative);
+  }
+  const home = await read('index.html');
+  if (home) {
+    for (const href of ['./radar/', './series/', './single/']) {
+      if (!home.includes(`href="${href}"`)) errors.push(`首页缺少入口链接 ${href}`);
+    }
+  }
+
+  for (const paper of generated.papers) {
+    const singleHtml = await read(`single/${paper.id}/index.html`);
+    const radarHtml = await read(`radar/${issue.date}/index.html`);
+    if (singleHtml) {
+      assertSelfContained(singleHtml, `single/${paper.id}`, errors);
+      for (const section of generated.readings.single[paper.id].sections) {
+        if (!singleHtml.includes(escapeHtml(section.title))) errors.push(`single/${paper.id} 缺章节：${section.title}`);
+      }
+      if (!singleHtml.includes('证据与限制')) errors.push(`single/${paper.id} 缺证据与限制区`);
+      if (!singleHtml.includes('下载自包含 HTML')) errors.push(`single/${paper.id} 缺 HTML 下载按钮`);
+    }
+    const downloadHtml = await read(`downloads/html/single-${paper.id}.html`);
+    if (downloadHtml) {
+      assertSelfContained(downloadHtml, `下载 single-${paper.id}.html`, errors);
+      if (!downloadHtml.includes(escapeHtml(paper.title))) errors.push(`下载 single-${paper.id}.html 未覆盖论文标题`);
+    }
+    const singleMd = await read(`downloads/md/single-${paper.id}.md`);
+    if (singleMd) {
+      for (const section of generated.readings.single[paper.id].sections) {
+        if (!singleMd.includes(section.title)) errors.push(`single-${paper.id}.md 缺章节：${section.title}`);
+      }
+      for (const item of generated.readings.single[paper.id].evidence) {
+        if (!singleMd.includes(`[${item.id}]`)) errors.push(`single-${paper.id}.md 缺证据 ${item.id}`);
+      }
+    }
+    const savedFigures = (paper.figures || []).filter((fig) => fig?.status === 'saved' && fig.savedPath);
+    for (const fig of savedFigures) {
+      const base = path.basename(fig.savedPath);
+      const rel = `downloads/figures/${paper.id}/${base}`;
+      if (!(await pathExists(path.join(outDir, rel)))) errors.push(`缺少论文图表文件：${rel}`);
+    }
+    if (savedFigures.length > 0) {
+      if (singleHtml) {
+        if (!singleHtml.includes('data:image/')) errors.push(`single/${paper.id} 未内嵌论文图表`);
+        for (const fig of savedFigures) {
+          if (fig.caption && !singleHtml.includes(escapeHtml(fig.caption))) {
+            errors.push(`single/${paper.id} 图表 ${fig.id} 缺图注`);
+          }
+          if (fig.sourceUrl && !singleHtml.includes(escapeHtml(fig.sourceUrl))) {
+            errors.push(`single/${paper.id} 图表 ${fig.id} 缺原始出处`);
+          }
+        }
+      }
+      if (singleMd) {
+        for (const fig of savedFigures) {
+          const base = path.basename(fig.savedPath);
+          if (!singleMd.includes(`../figures/${paper.id}/${base}`)) {
+            errors.push(`single-${paper.id}.md 缺图表引用 ${base}`);
+          }
+        }
+      }
+    }
+    if (radarHtml) {
+      // 在循环里重复检查一次即可，这里只保证每个论文都出现
+      if (!radarHtml.includes(escapeHtml(paper.title))) errors.push(`radar 页面缺论文 ${paper.id}`);
+    }
+  }
+
+  const radarHtml = await read(`radar/${issue.date}/index.html`);
+  if (radarHtml) {
+    assertSelfContained(radarHtml, `radar/${issue.date}`, errors);
+    for (const candidate of generated.unresolvedCandidates) {
+      if (!radarHtml.includes(escapeHtml(candidate.title))) errors.push(`radar 页面未展示材料不足候选 ${candidate.paperId}`);
+    }
+    for (const item of generated.intel) {
+      if (!radarHtml.includes(escapeHtml(item.title))) errors.push(`radar 页面缺情报 ${item.id}`);
+    }
+    for (const run of generated.sources) {
+      if (!radarHtml.includes(escapeHtml(run.name))) errors.push(`radar 页面缺来源状态 ${run.sourceId}`);
+      if (!radarHtml.includes(SOURCE_STATUS[run.status].label)) errors.push(`radar 页面缺来源状态标签 ${run.status}`);
+    }
+  }
+  const radarMd = await read(`downloads/md/radar-${issue.date}.md`);
+  if (radarMd) {
+    for (const paper of generated.papers) {
+      if (!radarMd.includes(paper.title)) errors.push(`radar Markdown 缺论文 ${paper.id}`);
+    }
+    for (const item of generated.intel) {
+      if (!radarMd.includes(item.title)) errors.push(`radar Markdown 缺情报 ${item.id}`);
+    }
+    for (const candidate of generated.unresolvedCandidates) {
+      if (!radarMd.includes(candidate.title)) errors.push(`radar Markdown 缺材料不足候选 ${candidate.paperId}`);
+    }
+  }
+  const radarDownload = await read(`downloads/html/radar-${issue.date}.html`);
+  if (radarDownload) assertSelfContained(radarDownload, `radar-${issue.date}.html`, errors);
+
+  for (const series of generated.series) {
+    const html = await read(`series/${series.id}/index.html`);
+    if (html) {
+      assertSelfContained(html, `series/${series.id}`, errors);
+      if (!html.includes(escapeHtml(series.title))) errors.push(`series/${series.id} 缺标题`);
+      for (const paperId of series.paperIds) {
+        const paper = generated.papers.find((entry) => entry.id === paperId);
+        if (paper && !html.includes(escapeHtml(paper.title))) errors.push(`series/${series.id} 缺论文 ${paperId}`);
+        for (const section of generated.readings.series[series.id][paperId].sections) {
+          if (!html.includes(escapeHtml(section.title))) errors.push(`series/${series.id}/${paperId} 缺章节 ${section.title}`);
+        }
+      }
+      if (!html.includes('证据边界')) errors.push(`series/${series.id} 缺证据边界说明`);
+    }
+    const md = await read(`downloads/md/series-${series.id}.md`);
+    if (md) {
+      for (const paperId of series.paperIds) {
+        const paper = generated.papers.find((entry) => entry.id === paperId);
+        if (paper && !md.includes(paper.title)) errors.push(`series-${series.id}.md 缺论文 ${paperId}`);
+      }
+    }
+    const download = await read(`downloads/html/series-${series.id}.html`);
+    if (download) assertSelfContained(download, `series-${series.id}.html`, errors);
+  }
+
+  return { ok: errors.length === 0, errors, warnings };
+}

@@ -1,0 +1,412 @@
+# 研究方向雷达（项目骨架）
+
+每日追踪 LLM 基础、VLM、VLA、WAM、Agentic AI、具身智能动态与 AI 动态，把论文讲清楚，把动态标上来源；默认同时产出可长期离线阅读的**自包含 HTML**、适配公众号编辑器的 **Markdown** 与结构化 JSON。站内一级内容入口只有三个：**雷达发现 / 同方向串讲 / 单篇精读**。
+
+> **当前状态：可运行的骨架版（零 npm 依赖，Node.js ≥ 22）。**
+> 采集、阅读、校验、存档、站点生成、下载、定时工作流都已跑通；**真实论文阅读器（OpenAI 兼容 LLM 接口）已接入阅读器接口**，支持证据原文核对、协议校验修复循环与单篇失败隔离；**真实来源采集已接入 arXiv 适配器与 RSS/Atom 情报适配器**——按配置的关键词查询 arXiv API，自动归类方向，按日期窗口取候选，并优先抓取 LaTeXML HTML、缺失时回退到 PDF 文本层提取全文（零依赖自研 PDF 解析），全文写入 `content/fulltext/` 供阅读器使用；**论文图表已本地化**：从 LaTeXML HTML 的 `<figure>` 提取位图（或安全 SVG）下载到 `content/figures/<paperId>/` 并写 `figures.meta.json` 保留原始出处，渲染时以 data URI 内嵌进自包含 HTML、并以本地副本相对路径写入 Markdown；PDF 论文不提取图表并如实记录；动态情报来自 7 个真实实验室/会议/机器人博客 feed，按日期窗口过滤并标注单来源/跨源合并。**live 模式已实现同方向串讲自动聚类**：按论文主方向分组（每方向本期 ≥2 篇才成组、最多 3 组、每组最多 5 篇），用 LLM 综合各篇单篇阅读稿生成比较矩阵与综合判断，证据边界由代码固定（不排统一榜、无证据不画继承箭头）。OpenReview 与会议/期刊页面解析仍是 fixture/占位。**默认 `runtime.dataMode=live`**：`node src/cli.mjs daily` 会走真实 arXiv + feed 采集与 `llm` 阅读器，需要配置 `LLM_*`（真实论文只有全文成功提取后才会生成正式解读，不足的保留为未完成候选）；演示模式仍保留，用 `--demo`、`--reader template` 或 `TRACKER_DATA_MODE=demo` 切换到 `fixtures/demo` 中的**虚构演示数据**（页面显著标注“演示 fixture”）。**已用真实 arXiv + 真实 LLM（OpenAI 兼容网关）端到端跑通一期（2026-12-28）：8 篇候选 → 7 篇正式解读、1 组 4 篇同方向串讲、12 条情报；复跑 4 分钟内全部命中阅读稿（18 篇复用 / 0 新生成）与图表缓存，内容校验与站点校验通过。**
+
+## 快速开始
+
+```bash
+# 无需 npm install（项目没有第三方依赖）
+npm test                 # 36 项测试：内容协议（10）+ 阅读器/LLM/串讲综合（9）+ 真实来源/PDF/HTML/live 全链路（11）+ 串讲聚类/综合校验（3）+ 论文图表本地化（3）
+npm run demo             # 用 fixture 跑 2026-12-28 一期（demo 默认 template 阅读器）：采集→阅读→校验→发布 dist/
+npm run serve            # 打开 http://127.0.0.1:4321/
+npm run validate         # 重新校验 content/ 最新一期与 dist/ 产物
+```
+
+用真实 arXiv 来源 + 真实 LLM 阅读器跑一期 live（默认模式，需要外网与 OpenAI 兼容接口）：
+
+```bash
+# .env 中配置 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL（见下方“真实 LLM 阅读器”）
+node src/cli.mjs daily --live --date 2026-12-28
+# 或直接 node src/cli.mjs daily（默认 runtime.dataMode=live）
+```
+
+用真实 LLM 阅读器阅读同一批 fixture 材料（需要 OpenAI 兼容接口）：
+
+```bash
+# .env 中配置（示例：DeepSeek；任何 OpenAI 兼容服务均可）
+# LLM_BASE_URL=https://api.deepseek.com/v1
+# LLM_API_KEY=sk-...
+# LLM_MODEL=deepseek-chat
+node src/cli.mjs daily --demo --date 2026-12-28 --reader llm
+```
+
+也可以直接用 CLI：
+
+```bash
+node src/cli.mjs daily --demo --date 2026-12-28
+node src/cli.mjs daily --demo --reader llm   # demo 数据 + 真实 LLM 阅读器
+node src/cli.mjs daily                      # 按 runtime.dataMode（当前为 live）与 Asia/Shanghai 当天日期运行；TRACKER_DATA_MODE=demo 可临时切演示
+node src/cli.mjs build                      # 只从 content/ 重新生成并原子发布 dist/
+node src/cli.mjs validate
+node src/cli.mjs serve --port 4321
+```
+
+阅读器默认策略：`runtime.readerAdapter = "auto"` 时，**demo 模式用 `template`，live 模式用 `llm`**；`--reader llm|template` 或环境变量 `TRACKER_READER` 可显式覆盖。`runtime.dataMode` 默认 `live`（环境变量 `TRACKER_DATA_MODE=demo|live` 可临时覆盖），`--demo` 强制使用 fixture（fixture 日期会相对期号平移，因此每天运行都能生成当期演示），`--live` 强制真实采集。live 模式走真实 arXiv 来源采集：全部真实来源失败时会抛出明确错误并终止，不会发布空期，也不会静默伪造“真实抓取”。
+
+## 已实现 / 尚未实现
+
+| 能力 | 状态 | 位置 |
+| --- | --- | --- |
+| 三条内容入口与阅读协议 | 已实现 | 首页、`/radar/`、`/series/`、`/single/` |
+| 雷达：来源状态、候选记录、逐篇雷达稿、未完成候选、动态情报 | 已实现 | `src/pipeline/daily.mjs`、`src/render/site.mjs` |
+| 串讲：每篇完整主线 + 比较矩阵 + 证据边界（无证据不画继承箭头、不排统一榜） | 已实现 | 同上 |
+| live 同方向串讲自动聚类：按主方向分组（≥2 篇成组、最多 3 组、每组最多 5 篇），按期号固定系列 ID | 已实现并测试 | `src/pipeline/series.mjs`、`daily.mjs` |
+| LLM 串讲综合：基于各篇单篇阅读稿生成 `title/sharedProblem/comparisonRows/synthesis/chooseGuide/openQuestions`，比较单元格数字须逐篇可溯源、禁止排名/统一榜单表述，证据边界由代码固定；每篇再生成对应 `series` 阅读稿；综合或系列稿失败只跳过该组并留痕 | 已实现，已用真实 LLM 端到端实测（2026-12-28 那期生成 1 组 4 篇串讲，复跑命中综合缓存） | `src/pipeline/readers/series-synthesis.mjs`、`llm.mjs`、`daily.mjs` |
+| 单篇：八项底线 + 贯穿例子 / 步骤 / 公式白话 / 条件化总结 | 已实现（模板阅读器与真实 LLM 阅读器共用同一套章节骨架） | `src/pipeline/readers/` |
+| 阅读器统一接口（`canRead` / `read` / `describe`）与适配器注册表 | 已实现 | `src/pipeline/reader.mjs`、`readers/contract.mjs` |
+| 真实论文阅读器（OpenAI 兼容 Chat Completions）：证据原文核对、协议修复循环、5xx 重试、单篇失败隔离、`LLM_EXTRA_BODY` 附加请求参数（可关闭推理模型思考） | 已实现，已用真实 LLM 端到端实测（2026-12-28 那期 7 篇产稿、1 篇因逐字引文未命中被严格拦截、复跑 18 篇阅读稿全部命中缓存） | `src/pipeline/readers/llm.mjs`、`chat-client.mjs`、`prompts.mjs` |
+| LLM 阅读稿缓存：`content/llm-cache/` 阅读稿 + `.meta.json` 原始生成记录，复跑命中时不再调用模型并保留模型 / 用量 / 生成时间 / 材料来源；含串讲综合缓存 `<seriesId>__synthesis.json` | 已实现并测试（指纹变化自动失效） | `src/pipeline/readers/reading-cache.mjs`、`llm.mjs` |
+| 自包含 HTML（内联 CSS/JS，无外部运行时依赖，可离线打开） | 已实现 | `src/render/reading.mjs`、`src/render/theme.mjs` |
+| 公众号编辑器 Markdown（纯 Markdown，同批论文同底线） | 已实现 | `src/render/site.mjs`、`src/render/blocks.mjs` |
+| 严格候选、材料不足不生成正式阅读稿、Top picks 仅表示顺序 | 已实现并测试 | `src/pipeline/daily.mjs`、`src/pipeline/validate.mjs` |
+| 来源成功 / 失败 / 未配置记录与展示 | 已实现 | `adapters.mjs`、`sources/` 页 |
+| 内容与站点双重校验、失败不覆盖旧 `dist/` | 已实现 | `src/pipeline/validate.mjs`、`src/render/site.mjs` |
+| 定时任务 / Pages 部署工作流（默认 live：注入 `LLM_*` Secrets、缓存全文/阅读稿/图表、跑 `daily --live` → 发布 Pages；缺失 Secrets 时前置检查直接报错） | 已提供（尚未在真实 GitHub Actions 环境跑过） | `.github/workflows/daily.yml` |
+| 真实来源适配器：arXiv Atom API（关键词查询、时区日期窗口、去重、候选上限、关键词方向归类、失败如实记录） | 已实现，已用真实 arXiv API 端到端实测（2026-12-28：8 篇候选、7 篇全文成功、1 篇因 PDF 超限保留 `materials_missing`） | `src/pipeline/sources/arxiv.mjs`、`adapters.mjs` |
+| 真实情报来源适配器：RSS 2.0 / RSS 1.0(RDF) / Atom feed（实验室博客、会议博客、机器人/AI 新闻），日期窗口过滤、HTML 摘要清洗、关键词方向归类、单来源 `single_source`、跨源同链接/同标题合并为 `corroborated`、失败留状态 | 已实现，本地假服务测试 + 真实 feed 实跑验证 | `src/pipeline/sources/feeds.mjs`、`adapters.mjs`、`config/config.json` |
+| 全文获取：arXiv LaTeXML HTML 正文提取（优先）→ PDF 文本层提取（回退），写入 `content/fulltext/` 并接到 `paper.fullTextPath` | 已实现（零依赖自研；真实 arXiv 论文样本验证过文本提取） | `src/pipeline/sources/fulltext.mjs`、`html-text.mjs`、`pdf-text.mjs`、`http.mjs` |
+| 其他真实来源（OpenReview API、会议/期刊页面解析） | **未实现**（`openreview-live` 仅占位且 `enabled:false`，运行清单显示未配置） | `config/config.json`、`adapters.mjs` |
+| 论文图表本地化：从 arXiv LaTeXML HTML 的 `<figure>` 提取图片与图注，下载位图 / 安全 SVG 到 `content/figures/<paperId>/` 并写 `figures.meta.json`（原始 `sourceUrl` / `pageUrl` / 图注 / 字节数 / sha256 / 抓取时间），按魔数识别格式、拒绝非 http(s) 与含脚本 SVG；自包含 HTML 以 data URI 内嵌，Markdown 引用下载包内相对路径并保留图注与出处；PDF 论文如实记 `not_supported_pdf` 不提取图表 | 已实现并测试（本地假 arXiv 端到端 + 复跑缓存 + 强制重下） | `src/pipeline/sources/figures.mjs`、`fulltext.mjs`、`src/render/reading.mjs`、`src/render/site.mjs`、`src/pipeline/validate.mjs` |
+
+## 三个入口与信息底线
+
+一级导航始终只有 **雷达发现 / 同方向串讲 / 单篇精读**。首页只做导览；“进展 / 动态 / 重大事件”统一放在雷达内容区，不新增第四种阅读模式。`/sources/` 是来源与运行状态工具页，不计入内容入口。
+
+所有正式解读都必须覆盖八项信息底线：
+
+`背景 → 方向/任务 → 问题与前作缺口 → 解决思路 → 具体方法 → 主结果 → 消融/分析结论 → 带条件总结`
+
+- 模式只改变展开程度，不改变信息底线；导航卡可以短，正文必须能独立读懂。
+- 所有篇目同等覆盖；Top picks 只表示建议阅读顺序，相关提示必须包含“阅读顺序”。
+- **单篇精读**：结构化记录 + limu 启发的原创教学（不冒充李沐本人，不编造其评价）。给出具体输入输出、贯穿例子、操作步骤、公式白话、关键论证与带条件的实验判断；不设默认字数/屏数/步骤配额。
+- **同方向串讲**：每篇保留完整主线 + 演进/竞争/互补/不同约束的比较；不局限于同一作者、产品或代际；共同问题下的并行方案可以比较；没有证据不画继承箭头，不同协议不排统一榜。
+- **雷达发现**：每篇按“背景介绍 → 问题及解决思路 → 方法 → 实验及结果 → **关键消融（独立成节）** → 总结”展开；每篇都有自己的总结，不由全报告 recap 代替。HTML 与 Markdown 覆盖同一批论文。
+- **消融四态**：`reported`（已报告）/ `missing_material`（材料缺失）/ `not_reported`（未报告）/ `not_applicable`（不适用）；后三者不被写成“无效”，材料缺失与未报告严格区分。
+- **来源与候选**：来源状态为 `success / failed / unconfigured`；候选政策为 `strict`——给定候选不额外加篇；证据不足的候选列入“未完成候选”，保留状态、不生成正式解读、不进入 Top picks。
+
+## 本期演示内容（全部为虚构 fixture）
+
+`fixtures/demo/dataset.json` 提供 2026-12-28 的演示期：
+
+- 候选论文 **5 篇** → 正式解读 **4 篇** + 材料不足 **1 篇**（WAM 候选，只有标题摘要，不生成精读）
+- 同方向串讲 **2 组**：`从证据到行动`（证据选择 × 工具规划）、`从看见到行动`（VLM 定位 × VLA 分块）
+- 论文雷达稿每篇 6 节（背景 / 问题及解决思路 / 方法 / 实验及结果 / 关键消融 / 总结）
+- 进展、动态、重大事件 **3 条**（1 条多来源交叉、2 条单来源）
+- 来源：成功 3（arXiv fixture、社区博客、会议官网）、失败 1（实验室博客，fixture 模拟超时）、未配置 1（OpenReview）
+- Top picks：`demo-vla-chunking → demo-evidence-selection`（仅顺序）
+
+**提醒：fixture 中的论文、作者、机构、实验数字、引文、外部链接（`example.org`）与事件全部是演示虚构内容，不代表真实研究进展。**
+
+## 项目结构
+
+```text
+├─ config/config.json              # 站点、方向、来源、运行参数
+├─ fixtures/demo/dataset.json      # 虚构演示数据（论文 + seed + 情报 + 串讲）
+├─ src/
+│  ├─ cli.mjs                      # daily / demo / build / validate / serve
+│  ├─ serve.mjs                    # 本地静态预览服务（含路径穿越防护）
+│  ├─ lib/
+│  │  ├─ config.mjs                # 配置与 .env 读取
+│  │  ├─ schema.mjs                # 底线、模式、状态、四类消融、核实状态枚举
+│  │  └─ util.mjs                  # 原子写入、HTML 转义、日期等
+│  ├─ pipeline/
+│  │  ├─ adapters.mjs              # 采集适配器注册表（LIVE_ADAPTERS）+ demo/live 分支 + fixture 适配器
+│  │  ├─ sources/
+│  │  │  ├─ arxiv.mjs              # arXiv Atom API 适配器：查询、去重、日期窗口、方向归类、候选上限
+│  │  │  ├─ feeds.mjs              # 通用 RSS/Atom 情报适配器：解析、摘要清洗、归类、单来源标注、跨源合并
+│  │  │  ├─ fulltext.mjs           # 全文获取：HTML 优先 / PDF 回退、缓存、最小最大字符数、失败原因、接入图表本地化
+│  │  │  ├─ figures.mjs            # 论文图表本地化：<figure> 提取、图片格式嗅探、SVG 安全过滤、下载缓存与 figures.meta.json
+│  │  │  ├─ http.mjs               # 零依赖 HTTP 客户端：超时、429/5xx 重试与 Retry-After、限速、体积上限
+│  │  │  ├─ html-text.mjs          # HTML 正文提取（article 正文、去脚本导航、math alttext、表格/图注）
+│  │  │  └─ pdf-text.mjs           # 零依赖 PDF 文本提取（ObjStm/Flate/ToUnicode/Type0/TJ/Form XObject）
+│  │  ├─ reader.mjs                # 阅读器接口入口 + 适配器注册表（getReader / listReaders）
+│  │  ├─ series.mjs                # live 同方向串讲聚类：主方向分组、规模/数量上限、按期号固定 seriesId
+│  │  ├─ readers/
+│  │  │  ├─ contract.mjs           # PaperReader 接口、assertReader、错误类型
+│  │  │  ├─ protocol.mjs           # 章节骨架（id/标题/floor）、块归一化、深度检查、证据核对
+│  │  │  ├─ material.mjs           # 论文材料解析（fullText / fullTextPath / fixture seed / abstract）
+│  │  │  ├─ prompts.mjs            # 真实阅读器的系统/用户/修复提示词
+│  │  │  ├─ series-synthesis.mjs   # 串讲综合提示词、阅读稿摘要、结构/数字/排名校验、证据边界固定
+│  │  │  ├─ chat-client.mjs        # 零依赖 OpenAI 兼容 Chat Completions 客户端（超时/重试/JSON 提取）
+│  │  │  ├─ llm.mjs                # 真实论文阅读器 LlmReader（修复循环 + 校验 + 串讲综合 synthesizeSeries）
+│  │  │  ├─ reading-cache.mjs      # LLM 阅读稿与串讲综合缓存：阅读稿 + .meta.json、指纹与命中还原
+│  │  │  └─ template.mjs           # 模板阅读器 TemplateReader（演示/测试替身）
+│  │  ├─ daily.mjs                 # 采集→窗口→去重→严格候选→三模式阅读→校验→落盘→建站
+│  │  ├─ validate.mjs              # 内容校验 + 站点自包含/覆盖校验
+│  │  └─ store.mjs                 # content/ 持久化与读取
+│  └─ render/
+│     ├─ theme.mjs                 # 设计系统 CSS + 无依赖站点 JS
+│     ├─ blocks.mjs                # 段落/提示/步骤/公式/表格/消融/证据块的 HTML 与 MD 渲染
+│     ├─ reading.mjs               # 自包含文章页、目录、证据面板、情报卡片
+│     └─ site.mjs                  # 首页、三入口页面、下载、原子发布 dist/
+├─ content/                        # 生成后的归档内容（JSON），可纳入版本管理
+│  ├─ papers/  readings/  series/  issues/  runs/
+│  ├─ fulltext/                    # live 模式抓取并提取的论文全文文本（<paperId>.txt）与缓存元数据（<paperId>.meta.json）
+│  ├─ figures/                     # 论文图表本地副本（<paperId>/fig-01.<ext> + figures.meta.json；已 .gitignore，本地可再生）
+│  └─ llm-cache/                   # LLM 阅读稿与串讲综合缓存（<paperId>__<mode>.json、<seriesId>__synthesis.json + 同名 .meta.json；已 .gitignore，本地可再生）
+├─ dist/                           # 生成的静态站点（已 .gitignore；demo 后本地可预览）；含 downloads/figures/ 供 Markdown 引用的图表副本
+├─ tests/
+│  ├─ pipeline.test.mjs            # 10 项内容/站点/校验器/发布回退测试（node:test，无依赖）
+│  ├─ reader.test.mjs              # 9 项阅读器接口、LLM 适配、阅读稿缓存、LLM_EXTRA_BODY 与串讲综合测试（本地假 OpenAI 兼容服务）
+│  ├─ live.test.mjs                # 11 项真实来源测试（arXiv 解析/归类、feed 解析/清洗、HTML、PDF、live 采集、feed 情报采集与跨源合并、live 全链路、live 串讲聚类/综合/失败留痕、live 图表本地化与缓存、全失败）
+│  ├─ series.test.mjs              # 3 项串讲聚类与串讲综合校验/提示词测试
+│  └─ figures.test.mjs             # 3 项论文图表本地化测试（figure 提取、下载缓存与安全过滤、配置覆盖）
+└─ .github/workflows/daily.yml     # 每天 08:00（Asia/Shanghai）构建并部署 Pages
+```
+
+## 流水线与数据流
+
+```text
+collectSources (adapters)
+  → 日期窗口过滤 → 去重（arXiv/DOI/URL/标题）
+  → 严格候选集合 candidatePaperIds
+  → getReader(adapterId)（llm 或 template）
+      canRead(paper) 判断材料 → 不可读的候选保留 materials_missing
+      read(mode=single|radar|series) → 逐篇生成；单篇失败记 failed 并跳过，不阻断整期
+  → 串讲组装：fixture 用显式分组；live 按主方向自动聚类 → 先 synthesizeSeries 生成综合 → 成功后再逐篇生成 series 阅读稿
+  → Top picks 仅排序、未完成候选保留状态
+  → validateGenerated（内容校验，失败直接终止，不写 issue）
+  → 写入 content/papers, readings, series, issues, runs（原子写）
+  → buildSite：临时目录渲染 → validateSite → 原子替换 dist/（目标目录被占用时退化为逐文件同步）
+```
+
+核心文件：
+
+- `content/issues/<date>.json`：当期 issue（摘要、候选、论文 id、未完成候选、串讲、情报、来源状态、Top picks、manifest、校验结果）
+- `content/papers/<paperId>.json`：论文元数据
+- `content/readings/<paperId>__single.json`、`<paperId>__radar.json`、`<seriesId>__<paperId>__series.json`：三模式阅读稿
+- `content/series/<seriesId>.json`：串讲元数据、比较维度、证据边界
+- `content/runs/<date>.json`：运行清单与校验结果；校验失败会写 `<date>-failed-*.json`，不覆盖旧 issue
+
+阅读稿 JSON 的关键字段：
+
+```jsonc
+{
+  "paperId": "…", "mode": "single|series|radar", "seriesId": null,
+  "reader": "llm:deepseek-chat", "readingStatus": "full",
+  "generatedAt": "2026-12-28T00:00:00+08:00",
+  "deck": "一句话主旨",
+  "sections": [{
+    "id": "ablation", "floor": ["ablation_analysis"], "title": "关键消融：…",
+    "blocks": [
+      { "type": "p|callout|list|steps|formula|example|table|evidence|ablation", "…": "…" }
+    ]
+  }],
+  "evidence": [{ "id": "S1", "locator": "§3.1 式 (1)", "quote": "…", "supports": "…" }],
+  "limits": ["论文自述局限"],
+  "suggestedValidation": ["建议后续验证"],
+  // 仅阅读器产出时附带，用于审计：谁写的、用了几次尝试、基于哪类材料
+  "generation": {
+    "readerKind": "llm|template", "model": "deepseek-chat", "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1, "materialKind": "fulltext|seed", "materialChars": 12345,
+    "usage": { "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0 }
+  }
+}
+```
+
+雷达模式每个阅读稿 6 节，但 `floor` 映射保证八项底线一个不少：`背景介绍` 覆盖 `background + direction_task`，`问题及解决思路` 覆盖 `gap + solution`，`方法`、`实验及结果` 分别覆盖 `method`、`main_result`，`关键消融` 独立覆盖 `ablation_analysis`，`总结` 覆盖 `conditional_summary`。
+
+## 真实来源采集（live 模式）
+
+### 现状
+
+| 适配器 | 状态 | 说明 |
+| --- | --- | --- |
+| `arxiv` | 已实现（`modes: ["live"]`、`enabled: true`） | 按 `config/config.json` 中的 4 组关键词查询 arXiv Atom API（cs.CL/cs.LG、cs.CV、cs.RO、cs.AI/cs.MA）；把 UTC 发布时间换算为 Asia/Shanghai 日期后过滤日期窗口（默认 5 天）；按 `arxivId` 去重并按发布时间倒序取前 `maxCandidates` 篇（默认 8）；用 `classification.rules` 关键词规则自动判定主方向与次方向（主方向 + 得分 ≥ max(2, 0.4×最高分) 的次方向，最多 3 个）；`classification.genericKeywords` 中的跨方向泛词降权（标题命中按 1 计、摘要最多 2 计），最高分方向只命中泛词时以 arXiv 主分类 `categoryDefaults` 为先验（`method: "category-prior"`）；未命中关键词时回退到 `categoryDefaults` / 查询方向 |
+| `feeds` | 已实现（`modes: ["live"]`、`enabled: true`，7 个真实 feed） | 通用 RSS 2.0 / RSS 1.0(RDF) / Atom 适配器，一个来源对应一个 `feedUrl`，产出 `intel` 情报条目（`papers: []`）。当前配置：Google DeepMind 博客（update）、OpenAI News（update）、BAIR Blog（progress）、Microsoft Research Blog（progress）、IEEE Spectrum Robotics（update）、NeurIPS Blog（event）、MarkTechPost（update）；每源按 `maxItems` 取最新 N 条进入情报列表，其余记入 `cappedOut` |
+| `openreview-live` | 占位（`enabled: false`） | 运行清单中显示“未配置”，不产生条目 |
+| fixture 来源（5 个） | 已实现（`modes: ["demo"]`） | 仅 demo 模式读取；demo 模式下非 fixture 的来源会记为 `failed` 并说明“demo 模式只读取 fixture” |
+
+live 模式下 `collectSources()` 的行为：
+
+- 只遍历 `modes` 含 `live` 的来源；`enabled: false` 或 `adapter: null` 记为 `unconfigured`；未知适配器记为 `failed`（错误信息列出当前可用适配器）。
+- 适配器抛错（如全部查询失败）记为 `failed`，`error` 写明原因，**不伪造条目**，不影响其他来源；**若所有 live 来源都没有成功，`collectSources()` 抛错“live 模式全部真实来源均失败：……”**，流水线终止，不写期号也不覆盖旧 `dist/`。
+- 成功来源返回统一结构：`{ sourceId, name, kind, adapter, status, itemCount, paperCount, intelCount, error: null, note, …details }`，`details` 记录 `fetched / inWindow / selected / queries[]`（每条含名称、方向、URL、状态、命中数、错误）/ `cappedOut`（受候选上限未进入候选的论文或情报）/ `skipped` / `fulltext{requested, html, pdf, cached, failed, failures[]}`；`feeds` 来源另有 `feed{url, format, title, itemCount}` 与 `settings{intelKind, defaultDirection, maxItems}`。
+- 跨来源合并：不同来源的 feed 出现同一规范化链接（去掉 `utm_*` / `fbclid` / `gclid` / `ref` 等跟踪参数与末尾斜杠、忽略大小写）或完全相同的长标题（规范化后 ≥ 20 字符）时，合并为一条情报，`verification` 由 `single_source` 改为 `corroborated`（要求 ≥ 2 个独立 `sourceId`），`evidenceNote` 说明“仅表示多个来源发布了同一内容，不代表经过独立核实”；合并后按最终情报列表回算各来源的 `intelCount`。仅有一条来源的条目保持 `single_source`，绝不冒充多来源。
+- live 模式没有 fixture 论文候选，`manifest.givenCandidates = false`（主动发现）；情报来自已启用的 `feeds` 来源；正式解读的论文按主方向自动聚类生成同方向串讲（见下文“同方向串讲自动聚类与串讲综合”），聚类结果、跳过原因与未分组论文记入 `manifest.seriesClustering`；`manifest.knownLimitations` 与 `issue.summary` 会自动说明“关键词规则归类与串讲聚类、未人工标注”“全文来自 HTML/PDF 文本层、不还原公式版面（HTML 论文的 `<figure>` 图表会本地化内嵌，PDF 论文不提取图表）”“串讲仅按主方向聚类、比较维度由模型选择可能漏项、失败组不发布”等限制。
+
+### RSS/Atom 情报来源（`feeds` 适配器）
+
+`src/pipeline/sources/feeds.mjs` 是零依赖通用 feed 适配器，配置在 `config/config.json` 的 `sources[]` 中（`adapter: "feeds"`、`feedUrl`、`kind`、`intelKind: progress|update|event`、`defaultDirection`、`maxItems`、可选 `maxSummaryChars`）：
+
+- **解析**：支持 RSS 2.0（`<channel><item>`）、RSS 1.0/RDF（`<rdf:RDF><item>`）与 Atom（`<feed><entry>`）；链接取 RSS `<link>`/`<guid>` 或 Atom `rel="alternate"` 的 `href`；发布时间取 `pubDate` / `dc:date` / `published` / `updated`，用 `isoToDateString` 按站点时区换算日期（默认 `Asia/Shanghai`）。
+- **清洗**：摘要去 `<script>` / `<style>`、去标签、解码 XML 实体（包括 Atom `type="html"` 的实体转义 HTML），压成单行纯文本并按 `maxSummaryChars` 截断；无摘要时 `whatHappened` 如实写“feed 未附带摘要正文”，不补写内容。
+- **排序与窗口**：缺少标题 / http(s) 链接 / 可解析发布时间的条目跳过并记入 `skipped`（含原因）；落在 `[issueDate - windowDays, issueDate]` 之外的条目记入 `inWindow` 之外不返回；窗口内按发布时间倒序取 `maxItems` 条，其余记入 `cappedOut`。
+- **方向归类**：复用 `config.sources` 中含 `classification.rules` 的来源（默认 `arxiv` 来源的关键词规则）调用 `classifyArxivPaper`，未命中关键词时回退到来源的 `defaultDirection`（如 `ai-dynamics` / `embodied-dynamics`）。
+- **情报字段**：`id` 为 `intel-<sourceId>-<sha1(规范化链接)前 10 位>`（稳定可复现）；`whatHappened` 只用清洗后的 feed 摘要；`whyItMatters` 只说明归类依据（命中的关键词或默认方向），不编造影响与数字；`evidenceNote` 如实写明核实状态（`single_source` 或合并后的 `corroborated`）、原始发布时间与时区换算结果；`sources[]` 含 `sourceId / name / url / publishedAt`，供校验器核对“引用的来源必须已注册且成功”。
+- **失败处理**：请求失败（如 HTTP 500）或返回非 feed 内容时适配器抛错，由 `collectLiveSources` 记为 `failed` 并写明原因，不影响其他来源；`enabled: false` 的来源记为 `unconfigured`。
+- **环境变量**（可选）：`FEED_URL_<SOURCE_ID>`（大写、非字母数字转下划线，如 `FEED_URL_DEEPMIND_BLOG`，覆盖 `feedUrl` 便于镜像/测试）、`FEED_TIMEOUT_MS`、`FEED_MAX_RETRIES`、`FEED_RETRY_BASE_DELAY_MS`、`FEED_MAX_BYTES`（默认 4MB）、`FEED_USER_AGENT`。
+- 实测（`NODE_USE_ENV_PROXY=1 node src/cli.mjs daily --live --date 2026-12-28` 的采集阶段）：9 个 live 来源中 8 个成功、1 个未配置（`openreview-live`），7 个真实 feed 抓到 12 条窗口内情报（DeepMind 1、OpenAI 3、IEEE Robotics 3、MarkTechPost 5，其余 feed 窗口内 0 条），全部如实标为 `single_source`；`fetch` 走代理时部分 feed 可能需要重试，单源超时/失败只影响该源。
+
+### 全文获取（HTML 优先，PDF 回退）
+
+每个进入候选的 live 论文依次尝试：
+
+1. **HTML（`arxiv-html`）**：`links.html`（或由 `/abs/` 推导的 `/html/` 地址）。要求响应为 HTML/XML、含 LaTeXML 标记（`ltx_document` 等）或 `<article>`、正文长度 ≥ `minChars`，且正文提及论文标题的实词；404 视为“arXiv 没有该论文的 HTML 版本”。
+2. **PDF（`arxiv-pdf`）**：`links.pdf`。要求响应为 PDF（`%PDF-`），用自研零依赖解析器提取文本层：支持对象流（ObjStm）、FlateDecode / ASCIIHexDecode、ToUnicode CMap（bfchar / bfrange / codespacerange）、Type0 双字节与简单字体宽度、TJ 间距、Form XObject、加密检测；页数上限 `maxPages`，文本上限 `maxChars`。
+3. **缓存**：先查 `content/fulltext/<paperId>.txt`（`cache: true` 且未 `force` 时复用，不计入重新下载）。每次下载成功同时在旁边写 `content/fulltext/<paperId>.meta.json` 缓存元数据（`schemaVersion`、`paperId`、原始 `source`（`arxiv-html` / `arxiv-pdf`）、`url`、`chars`、`pages?`、`savedPath`、`fetchedAt`、`warnings`、原始 `attempts`）。命中缓存时据此还原：`paper.fulltext` 保留原始 `source`、`url`、`pages`、`fetchedAt`、`warnings`，另加 `cached: true`、`cachedAt`，`attempts[0]` 记为 `{ kind: "cache", message: "复用已保存的全文文本（原始来源：…）" }`，原始抓取尝试记录在 `originAttempts`。若缓存文件旁没有 `.meta.json`（旧版缓存或被手工删除），不臆造来源：`source` 退化为 `"cache"`、`url` 为 `null`，`attempts[0].message` 注明“缺少 .meta.json 缓存元数据，原始来源未知”。
+
+成功：写入 `content/fulltext/<paperId>.txt`（及 `.meta.json`），论文对象设置 `fullTextPath`、`readingStatus: "full"`、`fulltext: { source, url, chars, pages?, savedPath, fetchedAt, cached?, cachedAt?, attempts, originAttempts?, warnings? }`，阅读材料中会出现“全文来源：…”一行。失败：论文保留 `readingStatus: "materials_missing"` 与中文 `unresolvedReason`（说明已尝试 HTML/PDF 及最后原因），进入“未完成候选”，不生成正式解读。
+
+提取能力的已知边界：PDF 中是矢量路径或纯位图的公式/图表无法还原；CID 字体缺少 ToUnicode 映射的个别字形会被跳过并记入 `warnings`；LaTeXML HTML 的嵌套表格会被摊平成 `单元格 | 单元格` 文本行，不是严格表格结构。
+
+### 论文图表本地化（`src/pipeline/sources/figures.mjs`）
+
+全文成功从 arXiv LaTeXML HTML 获取时（`fulltext.prefer` 优先 HTML 的路径），同一轮还会把论文 HTML 里的图表下载到本地，避免页面依赖远程图片：
+
+- **提取**：只认 `<figure>` 块，取其中第一个 `<img>` 与 `<figcaption>`；`<math alttext>` 转回 `$tex$`、去标签并解码实体；相对地址按论文 HTML 页面地址补全（arXiv 无扩展名页面自动按目录补 `/`）；`data: / javascript: / file: / blob:` 与非 http(s) 地址直接跳过；按 `sourceUrl` 去重、跳过无图的 `<figure>`；每篇上限 `maxFigures`（默认 6，clamp 1–12）。每条候选生成稳定 id `fig-01`、`label`（`图 1`）、`caption`、`alt`、`pageUrl`（论文 HTML 页）、`sourceUrl`（原图地址）、`width/height`。
+- **下载与安全**：顺序下载，单图超时 `timeoutMs`（默认 30s）、字节上限 `maxBytes`（代码默认 2MB，`config/config.json` 当前设为 8MB 以容纳 arXiv 上 3MB+ 的大图），按魔数识别 PNG / JPEG / GIF / WebP / SVG（不信任响应头 `Content-Type`）；SVG 含 `<script>`、`<foreignObject>`、`javascript:`、`on*=` 事件属性或外链 `href` 时拒绝保存；单张失败只记 `status: "failed"` + `error`，不影响全文与其他图。
+- **落盘**：`content/figures/<paperId>/fig-01.<ext>` + `content/figures/<paperId>/figures.meta.json`（`schemaVersion: 1`、`paperId`、`pageUrl`、`fetchedAt`、`figures[]`，每项含 `id / label / caption / alt / pageUrl / sourceUrl / status / savedPath / contentType / ext / bytes / sha256 / fetchedAt` 或 `error`）。`paperId` 经 `sanitizeFigurePaperId` 归一化防路径穿越。`content/figures/` 已加入 `.gitignore`（本地可再生缓存，不随仓库分发）。
+- **缓存**：全文命中 `content/fulltext/` 缓存时只读 `figures.meta.json`，不发起网络请求；命中时保留原始 `fetchedAt / sourceUrl / caption`，条目加 `cached: true`、`cachedAt`，不改写 `figures.meta.json`。本地图片文件缺失时该图标 `failed` 并提示“可设置 `TRACKER_FIGURES_FORCE=1` 重新下载”。`TRACKER_FIGURES_FORCE=1` 时（全文已缓存也会按需重取一次 HTML 用于提取图表）强制重新下载并覆盖；重取失败保留已缓存结果，不丢图表。
+- **PDF 论文**：不提取图表，`paper.figures = []`，`paper.figureExtraction = { status: "not_supported_pdf", saved: 0, failed: 0, dir, metaPath: null, note: "PDF 版论文不提取图表（零依赖解析器只提取文本层），页面不展示论文图表。" }`。
+- **论文对象字段**：`paper.figures[]`（逐张记录，`status: "saved" | "failed"`）与 `paper.figureExtraction` 汇总（`status: saved | cached | failed | none | disabled | not_supported_pdf`，含 `saved / failed / cached? / cachedAt? / dir / metaPath / note?`）。
+- **渲染**：`single` / `series` / `radar` 页面与 `downloads/html/*.html` 在正文后加“论文图表：原文图表本地化”一节，图片以 `data:<contentType>;base64,...` 内嵌（自包含 HTML 断网可读、不出现远程 `<img src="http...">`），每张图保留图注与“出处：原图地址 · 论文 HTML”链接；`downloads/figures/<paperId>/<file>` 复制本地副本，供 `downloads/md/*.md` 以相对路径 `../figures/<paperId>/<file>` 引用，文首提示“发布到公众号等平台前请按目标编辑器要求上传或替换图片”。单篇页目录会自动加“论文图表”锚点。
+- **校验**：内容校验逐项检查 `paper.figures`（id 唯一、`sourceUrl` 为 http(s)、`saved` 必须有合法 `savedPath`/`contentType`/`bytes`、`failed` 必须有 `error`）；自包含校验拦截任何非 `data:` 的 `<img src>`；站点校验检查 `dist/downloads/figures/` 文件存在、单篇 HTML 内嵌 data URI 且含图注与出处、单篇 Markdown 含相对引用。
+- **环境变量**（可选）：`TRACKER_FIGURES`（`0/false/no/off` 关闭图表本地化，默认开启）、`TRACKER_FIGURES_DIR`（默认 `content/figures`）、`TRACKER_FIGURES_MAX`（默认 6，clamp 1–12）、`TRACKER_FIGURES_MAX_BYTES`（默认 2097152，最小 16KB）、`TRACKER_FIGURES_FORCE`（`1` 强制重新下载）。
+
+### 同方向串讲自动聚类与串讲综合（live 模式）
+
+live 模式中，正式解读的论文由 `src/pipeline/series.mjs` 聚类成同方向串讲（fixture 模式仍使用 `fixtures/demo/dataset.json#series` 的显式分组）：
+
+- **聚类规则**（`config.runtime.seriesOptions`）：只按论文**主方向** `primaryDirection` 分组，次要方向不参与；组内论文数 `< minClusterSize` 记入 `smallClusters`，不生成串讲；最多 `maxSeriesPerIssue` 组（超出记入 `skippedClusters`，按成员数降序 → 配置方向顺序 → 方向 id 字典序优先）；每组最多 `maxPapersPerSeries` 篇（超出记入该组 `skippedPaperIds` 与 `overflowReason`）；缺少主方向的论文记入 `ungrouped`。串讲 ID 固定为 `series-<issueDate>-<directionId>`（如期号重复运行覆盖同一组，不产生跨期残留）。
+- **串讲综合**（`LlmReader.synthesizeSeries`，提示词与校验在 `readers/series-synthesis.mjs`）：把每篇论文的标题/摘要/关键词/问题签名、单篇阅读稿摘要（`readingDigest`）与原文材料摘录交给模型，输出 `{ title, sharedProblem, comparisonRows[], synthesis[], chooseGuide[], openQuestions[], evidenceBoundaryNote }`，代码再包成完整串讲对象。
+  - 硬校验：`comparisonRows` 至少 2 个比较维度、最多 8 个、维度不重复、每篇论文在每个维度都要有非空值；比较单元格中的数字必须出现在**该篇**的材料或单篇阅读稿中（跨篇数字也算编造），综合/标题/共同问题中的数字必须在全组材料中可溯源；任何字段（含标题、共同问题、单元格、综合段落）不得出现“统一排行榜 / 综合排名 / 第一名 / 最佳论文 / 最强论文”等排名表述（“不排统一榜”等否定式不误伤）；不通过时把错误回传模型修复，最多 `LLM_MAX_REPAIRS` 轮。
+  - 证据边界由代码固定：`evidenceBoundary = { rankingPolicy: "no_unified_leaderboard", inheritanceEdges: [], note: <模型给的边界说明或默认文案> }`，模型在 JSON 中自带的 `evidenceBoundary`/`paperIds` 会被忽略。
+- **生成顺序与失败隔离**：每组先综合、再逐篇生成 `series` 阅读稿；综合失败或该组任一 `series` 阅读稿失败，整组不发布，记入 `manifest.skippedSeries`（`{ seriesId, reason }`）、`manifest.readerFailures`（`mode: "series-synthesis"` 或 `"series"`、`seriesId`，综合失败时 `paperId: null`）与运行告警，`manifest.seriesClustering.clusters[]` 中该组 `status: "skipped"` 并带 `reason`；不影响其他论文、情报与站点发布。
+- **审计字段**：`manifest.seriesClustering = { enabled, strategy: "primary-direction", minClusterSize, maxSeriesPerIssue, maxPapersPerSeries, clusters[], skippedClusters[], smallClusters[], ungrouped[] }`；生成的串讲对象带 `directionId` 与 `generation { readerKind: "llm", seriesSynthesis: true, model, promptVersion: "series-synthesis-v1", attempts, usage, generatedAt, cached?, cachedAt?, cacheKey?, cacheSavedPath? }`。
+- **缓存**：`content/llm-cache/<seriesId>__synthesis.json` + `.meta.json`，指纹含 `seriesId`、`issueDate`、模型、提示词版本、采样参数与每篇论文的材料哈希 / 单篇阅读稿内容哈希（不含 `generation` 运行时字段，因此复跑时即使单篇阅读稿命中缓存也能复用串讲综合）；命中后仍会用当前校验器再验一遍，缓存损坏或不达标会自动重新生成。
+- **模板阅读器**：`template` 没有 `synthesizeSeries`，live 模式若强制 `--reader template` 会记录“当前阅读器不支持串讲综合生成”，跳过串讲而不影响论文阅读稿。
+
+### 配置与调优
+
+`config/config.json` 的 `sources[arxiv]`：`apiUrl`、`queries[{name, direction, search, maxResults}]`、`maxCandidates`、`request{timeoutMs, maxRetries, retryBaseDelayMs, apiDelayMs, downloadDelayMs, userAgent}`、`fulltext{enabled, prefer: html-first|pdf-first|html-only|pdf-only, dir, cache, minChars, maxChars, htmlMaxBytes, pdfMaxBytes, htmlTimeoutMs, pdfTimeoutMs, maxPages, maxPapers}`、`classification{categoryDefaults, genericKeywords[], rules[{direction, keywords[]}]}`。`genericKeywords` 是跨方向泛词列表（如 `foundation model`、`large language model`、`transformer`、`test-time`、`alignment`、`fine-tuning`、`scaling law` 等）：命中时标题权重从 3 降为 1（最多 1 次）、摘要最多计 2 次；若最高分方向只命中泛词，而论文的主分类在 `categoryDefaults` 中有默认方向，则以默认方向为主（`method: "category-prior"`，泛词方向达到阈值时仍保留为次要方向，`classification.scores / matchedKeywords / method` 原样落盘便于审计）。
+
+环境变量（均可选，覆盖配置；见 `.env.example`）：`ARXIV_API_URL`、`ARXIV_MAX_CANDIDATES`、`ARXIV_API_DELAY_MS`（默认 3000，遵循 arXiv 礼貌抓取）、`ARXIV_DOWNLOAD_DELAY_MS`（默认 1200）、`ARXIV_TIMEOUT_MS`、`ARXIV_MAX_RETRIES`、`ARXIV_RETRY_BASE_DELAY_MS`、`ARXIV_USER_AGENT`、`TRACKER_FULLTEXT`（`0/false/no/off` 关闭全文获取）、`TRACKER_FULLTEXT_MIN_CHARS`（默认 300）、`TRACKER_FULLTEXT_MAX_CHARS`（默认 200000）、`TRACKER_FIGURES`（关闭图表本地化）、`TRACKER_FIGURES_DIR`、`TRACKER_FIGURES_MAX`、`TRACKER_FIGURES_MAX_BYTES`、`TRACKER_FIGURES_FORCE`。
+
+`config/config.json` 的 `runtime.seriesOptions`：`enabled`（默认 `true`，设 `false` 则 live 模式本期不生成任何串讲，论文全部进入 `ungrouped`）、`minClusterSize`（默认 `2`，clamp 2–5）、`maxSeriesPerIssue`（默认 `3`，clamp 1–6）、`maxPapersPerSeries`（默认 `5`，clamp 2–12）；聚类策略固定为 `primary-direction`。
+
+启用 live 模式：默认已启用（`runtime.dataMode=live`）；命令行加 `--live` 或把 `runtime.dataMode` 设为 `live` 同样生效，并配置 `LLM_*`（live 默认使用 `llm` 阅读器）。`TRACKER_DATA_MODE=demo|live` 可临时覆盖配置里的 `dataMode`（`--demo`/`--live` 优先级更高）。`HttpClient` 使用 Node 全局 `fetch`，默认不读取 `HTTP_PROXY/HTTPS_PROXY`；在需要代理的网络环境可用 Node 22 的实验特性 `NODE_USE_ENV_PROXY=1 node src/cli.mjs daily --live` 让请求走环境代理（代理不稳定时依赖 `ARXIV_MAX_RETRIES` 重试）。
+
+### 新增一个真实来源
+
+1. 新建 `src/pipeline/sources/<name>.mjs`，导出 `collect<Name>Source({ source, config, root, issueDate, windowDays, timezone, env, http })`，返回 `{ papers, intel, status, details }`；复用 `http.mjs` 的超时/重试/限速，把失败查询与跳过条目写入 `details`。
+2. 在 `adapters.mjs` 的 `LIVE_ADAPTERS` 注册；在 `config/config.json` 的 `sources` 增加 `adapter: "<name>"`、`modes: ["live"]`、`enabled: true` 的来源。
+3. 情报条目至少包含 `kind`（progress/update/event）、`whatHappened`、`whyItMatters`、`evidenceNote`、`verification`（corroborated / single_source / unverified）、`sources[].name/url/publishedAt/sourceId`；失败来源不得支撑情报引用（校验器会拦截）。
+4. 抓取内容视为不可信输入，防范提示词注入与 SSRF；只保存元数据、摘要、必要短引与自制摘要。
+
+> 说明：live 链路在真实外网用真实 arXiv API + 真实 LLM 网关端到端跑通过一期（2026-12-28：8 篇候选 → 7 篇正式解读 + 1 组 4 篇串讲 + 12 条情报，复跑全部命中缓存，见“已知限制”第 3 条）；同时 `tests/live.test.mjs` 仍用保存的真实 arXiv Atom/PDF/HTML 样本与本地假 arXiv 服务做离线回归。
+
+## 论文阅读器接口与真实 LLM 阅读器
+
+### 统一接口
+
+`src/pipeline/reader.mjs` 是阅读器入口：`getReader(adapterId, { config, env, root })` 返回一个实现了统一接口的对象，流水线只依赖接口，不关心内部是调用 LLM、外部命令还是模板。
+
+| 方法 | 约定 |
+| --- | --- |
+| `id` | 稳定标识，写入 `manifest.reader` 与 `reading.reader`；LLM 阅读器为 `llm:<模型名>` |
+| `kind` | `llm` / `template`；写入 `manifest.readerInfo` |
+| `canRead(paper)` | 该论文是否有可读材料（`fullText` ≥ 200 字符，或 fixture 的 `seed`）；返回 `false` 的候选进入“未完成候选（`materials_missing`）”，不会调用 `read()` |
+| `read({ paper, mode, issueDate, seriesId })` | 返回完整阅读稿；章节 id / 标题 / 八项底线 `floor` 由代码骨架固定，阅读器只提供每节内容块 |
+| `describe()` | 返回 `{ id, kind, model, … }`，写入 `manifest.readerInfo` 供审计与 `/sources/` 页展示 |
+
+适配器可选：`llm`（真实阅读器，live 模式默认）与 `template`（演示/测试替身，demo 模式默认）。未知 id 会报错并列出可选项；`assertReader()` 会拦截不符合接口的对象。接入外部论文阅读 skill（如命令行工具）时，实现一个继承 `PaperReader` 的类并在 `getReader()` 注册新 id 即可。
+
+### 真实 LLM 阅读器（`llm`）
+
+零依赖实现，直接调用 OpenAI 兼容的 `POST {LLM_BASE_URL}/chat/completions`（`chat-client.mjs`，使用 Node 22 全局 `fetch`）。
+
+配置（环境变量优先，其次 `config/config.json` 的 `runtime.readerOptions`）：
+
+| 变量 | 说明 | 默认 |
+| --- | --- | --- |
+| `LLM_BASE_URL` | OpenAI 兼容接口地址（可带或不带 `/v1`，以 `/chat/completions` 结尾也可） | `https://api.openai.com/v1` |
+| `LLM_API_KEY` | 密钥；本地免鉴权服务（Ollama / vLLM）可设 `LLM_ALLOW_NO_KEY=1` 跳过 | 必填（或 `LLM_ALLOW_NO_KEY=1`） |
+| `LLM_MODEL` | 模型名（如 `deepseek-chat`、`qwen-plus`、`gpt-4o-mini`） | 必填 |
+| `LLM_TEMPERATURE` / `LLM_MAX_TOKENS` / `LLM_TIMEOUT_MS` | 采样温度、输出上限、单次请求超时 | `0.2` / `4096` / `120000` |
+| `LLM_MAX_RETRIES` | 429/5xx/超时/网络错误的重试次数（指数退避，尊重 `Retry-After`） | `2` |
+| `LLM_MAX_REPAIRS` | 协议校验不通过时回传错误让模型修复的轮数 | `2` |
+| `LLM_JSON_MODE` | 是否请求 `response_format: {type:"json_object"}`；服务不支持时自动去掉重发 | `true` |
+| `LLM_EXTRA_BODY` | 附加到每次 Chat Completions 请求体的 JSON 对象（不能覆盖 `model/messages/temperature/max_tokens` 等核心字段）；用于关闭推理模型思考，如 `'{"reasoning_effort":"none"}'`，网关不支持时保持留空 | 空 |
+| `LLM_STRICT_GROUNDING` | 是否核对 `evidence[].quote` 必须逐字出现在材料中 | `true` |
+| `LLM_MIN_MATERIAL_CHARS` / `LLM_MAX_MATERIAL_CHARS` | 可读材料的最小/最大字符数（超长截断并记录 `materialTruncated`） | `200` / `60000` |
+| `LLM_RETRY_BASE_DELAY_MS` | 重试退避基数（测试用，可调小） | `600` |
+| `LLM_CACHE` | 是否复用 `content/llm-cache/` 阅读稿缓存（仅当运行环境提供 `root` 时生效；设 `0` 则不读不写） | `true` |
+| `LLM_CACHE_DIR` | 阅读稿缓存目录（相对项目根） | `content/llm-cache` |
+| `LLM_CACHE_FORCE` | 设为 `1` 时忽略已有缓存强制重新生成（并覆盖缓存与元数据） | `false` |
+
+阅读流程与硬保障：
+
+1. **材料**：`material.mjs` 依次取 `paper.fullText` → `paper.material.fullText` → `paper.fullTextPath` / `paper.material.path`（相对项目根或绝对路径）→ fixture `paper.seed`（仅 `isFixture` 论文）→ 摘要。只有 `fulltext`（≥ minChars）或 fixture `seed` 可读；仅摘要不入正式解读。
+2. **骨架固定**：代码按模式提供章节 id、顺序、标题和 `floor`（`protocol.mjs`），模型只返回 `sections` 对象（键为章节 id，值为内容块数组），因此不会漏掉八项底线；radar 固定 6 节且含独立“关键消融”和每篇自己的“总结”。
+3. **提示词**：`prompts.mjs` 把硬规则写进 system prompt——只用材料、数字不得编造、不冒充李沐、消融四态 `reported / missing_material / not_reported / not_applicable` 严格区分、证据必须逐字摘录、区分训练与推理 / 观察与推测 / 实测与建议验证、series 不排名不画继承箭头。输出限 9 种内容块（p / callout / list / steps / formula / example / table / evidence / ablation）。
+4. **校验与修复**：每份产出依次经过 `checkReading`（结构、底线、块合法性、表格列数、证据引用、消融状态、radar 独立消融与总结）→ `checkProtocolDepth`（方法节 ≥3 步 steps、ablation 块、总结 3 个列表 + callout、正文至少一个 evidence 块、single 方法节必须有 example）→ `groundingErrors`（`evidence[].quote` 必须是材料中的连续原文，忽略空白与标点差异）。不通过时把这些错误发回模型要求完整重写，最多 `LLM_MAX_REPAIRS` 轮；仍不通过抛 `ReaderOutputError`。
+5. **失败隔离**：`daily.mjs` 按篇捕获阅读失败——single 或 radar 任一失败，该篇不进入正式解读，写入“未完成候选”（`status: "failed"`，`reason: "阅读生成失败：…"`），同时写入 `manifest.readerFailures` 与运行告警；不影响其他论文、情报与站点发布。live 串讲中，若某组综合（`mode: "series-synthesis"`，`paperId: null`）或该组某篇 `series` 阅读稿失败，该组串讲整体跳过并记入 `manifest.skippedSeries` 与 `manifest.seriesClustering.clusters[].reason`。被保留的候选不会进入 Top picks，也不生成页面。
+6. **协议错误**：缺少 `LLM_MODEL` / `LLM_API_KEY`、`LLM_BASE_URL` 非法、401/403、404 会在开始阅读前或首轮调用时抛出带操作指引的中文错误并终止运行（不发布任何内容）。
+
+> 说明：`llm` 阅读器已通过本地假 OpenAI 兼容服务回归测试，并已用真实网关（`deepseek-v4.1-flash-1214`，`reasoning_effort=none` 关闭思考，`max_tokens=24576`）端到端跑通 2026-12-28 一期。**接入推理模型注意**：若模型返回 `reasoning_content` 且思考占满输出预算，会出现“LLM 返回了空内容，finish_reason=length”或 JSON 截断；用 `LLM_EXTRA_BODY='{"reasoning_effort":"none"}'`（或网关支持的 `{"thinking":{"type":"disabled"}}`）关闭思考，并把 `LLM_MAX_TOKENS` 提到 16384–24576 留足 8 节 JSON 与证据引文长度。真实模型下仍有单篇因 `evidence[].quote` 未逐字命中而在 3 次尝试后被严格拦下（该篇保留为 `failed` 未完成候选，不发布半成品），属预期行为。
+
+### LLM 阅读稿缓存（`content/llm-cache/`）
+
+与全文缓存（`content/fulltext/*.txt` + `.meta.json`）同一套思路：模型生成的阅读稿落盘缓存，旁边写 `.meta.json` 保存**原始生成记录**，复跑命中缓存时不再重复调用模型，也不会丢掉原始来源元数据（`reading-cache.mjs`）。
+
+- **文件**：`content/llm-cache/<paperId>__single.json`、`<paperId>__radar.json`、`<seriesId>__<paperId>__series.json`（阅读稿本体）及同名 `.meta.json`；串讲综合另存 `<seriesId>__synthesis.json` 及 `.meta.json`（meta 含 `seriesSynthesis: true`、`seriesId`、`paperIds`、`issueDate`、`directionId`、`model`、`promptVersion: "series-synthesis-v1"`、`attempts`、`usage`、`generatedAt`、`cacheKey`、`savedPath`）。仅在阅读器拿到 `root`（`daily.mjs` 会传）时启用；目录已加入 `.gitignore`，属本地可再生缓存，不随仓库分发。
+- **`.meta.json` 字段**：`schemaVersion: 1`、`paperId`、`mode`、`seriesId`、`issueDate`、`readerId`、`readerKind: "llm"`、`model`、`promptVersion`、`temperature`、`maxOutputTokens`、`cacheKey`、`materialKind`、`materialSource`、`materialChars`、`materialTruncated`、`materialOrigin?`（取自 `paper.fulltext` 的全文来源 `source` / `url` / `pages?` / `fetchedAt` / `cached?` 与 `path`）、`attempts`（含修复轮次的模型调用次数）、`usage`（token 用量）、`generatedAt`（原始生成时间）、`savedPath`。写入失败静默，不影响本次阅读稿返回。
+- **缓存指纹（`cacheKey`）**：`sha256`（`promptVersion`、模型、`temperature`、`maxOutputTokens`、模式、`seriesId`、`issueDate`、`readerId`、材料全文哈希与字符数，以及 key 格式版本）。其中任一项变化（换模型、改提示词版本、全文重新提取、换期号日期、串讲变化）都会自动失配并重新生成，不拿旧稿冒充当前结果。
+- **命中缓存**：读取阅读稿与 `.meta.json`，要求元数据合法且 `cacheKey` 一致，并重新走一遍协议校验（结构 / 深度 / 引文核对）；都通过才采用。返回的 `reading.generation` 保留原始的 `model`、`promptVersion`、`attempts`、`usage`、`generatedAt`、`materialKind`、`materialSource`、`materialChars`、`materialTruncated`、`materialOrigin`，另加 `cached: true`、`cachedAt`、`cacheKey`、`cacheSavedPath` 与 `cacheAttempts: [{ kind: "cache", message: "复用已保存的 LLM 阅读稿（原始来源：模型 … / prompt …，生成于 …）" }]`。**命中时不改写 `.meta.json`**，原始生成记录保持不变。
+- **未命中 / 不可信缓存**：缺少 `.meta.json`、元数据不合法、指纹不一致、正文文件缺失或校验不通过，一律视为未命中并重新生成（成功后会覆盖缓存与元数据）；模型调用失败或校验仍不通过时不会写入缓存（失败不进缓存，下次照常重试）。
+- **关闭与强制重生成**：`LLM_CACHE=0` 完全不读不写；`LLM_CACHE_FORCE=1` 忽略已有缓存强制重生成并覆盖。`manifest.readingCache` 记录本期 `{ hits, generated }`（single + radar + series 的 LLM 阅读稿篇数，不含串讲综合；串讲综合的命中与否看各串讲 `generation.cached / cachedAt / cacheSavedPath`），CLI 在有用量时打印 `[daily] 阅读稿缓存：复用 X 篇 · 新生成 Y 篇`。
+
+### 模板阅读器（`template`）
+
+`readers/template.mjs` 只把 fixture 的 `seed` 字段按模式重排，不调用 LLM；它实现同一接口、产出同一套章节骨架，用于在没有任何密钥时跑通页面、校验、导出与测试。它只接受 `readingStatus === "full"` 且带 `seed` 的 fixture 论文，不适用于真实论文。manifest 的 `readerInfo.kind === "template"` 与 `knownLimitations` 会明确标注本期由模板阅读器生成。
+
+## 校验与测试
+
+`src/pipeline/validate.mjs` 在发布前拦截：
+
+- 任一阅读稿缺少八项底线、章节为空、公式没有白话、表格列数不一致、证据引用不存在的编号；
+- 雷达没有独立“关键消融”或缺少自己的总结；
+- 严格候选模式下出现候选集合之外的论文、未完成候选被生成正式稿；
+- Top picks 提示未说明“仅阅读顺序”或包含未解读论文；
+- 串讲缺少证据边界、排名政策不是 `no_unified_leaderboard`、存在没有 `evidenceRef` 的继承箭头、缺标题或共同问题、综合判断含空段落；
+- 串讲综合在生成阶段另有硬校验（`readers/series-synthesis.mjs`）：比较维度不足/重复/漏论文、单元格数字在该篇材料中找不到（含跨篇数字）、任意字段出现排名/统一榜单表述、输出不是合法 JSON；不通过则走修复循环，耗尽后该组跳过。
+- 情报来源缺失/非法、非成功来源被引用、单来源冒充 `corroborated`；
+- 失败来源没有错误信息；
+- 站点自包含 HTML 出现外部样式表、外部脚本、CSS `@import`、远程 CSS/运行时资源；Markdown 缺少同批论文或章节；HTML 下载副本与站内页面不一致。
+
+`npm test` 共 36 项（`node --test tests/*.test.mjs`）：
+
+- `tests/pipeline.test.mjs`（10 项）：三种模式底线、严格候选、来源状态、四类消融、串讲边界、自包含 HTML 与 Markdown 覆盖、幂等重跑、校验器负例（缺底线 / 候选外加篇 / 无证据箭头 / 假多来源 / Top picks 提示）、读取落盘内容与本地预览服务，以及目标目录被占用时的逐文件同步发布（覆盖变更、跳过同内容、清理多余文件与空目录）。
+- `tests/reader.test.mjs`（9 项）：阅读器接口契约与未知适配器报错、缺少 LLM 配置的中文错误与 `LLM_EXTRA_BODY` 校验、`LLM_EXTRA_BODY` 附加到请求体但不覆盖核心字段、通过本地假 OpenAI 兼容服务生成完整阅读稿并断言请求体（模型、`response_format`、Bearer 头、系统/用户提示词）、协议修复循环与编造引文拦截（`ReaderOutputError`）、5xx 重试与 `response_format` 回退、真实阅读器接入流水线后的单篇失败隔离（`failed` 未完成候选、串讲跳过、落盘文件与 run 报告）、LLM 阅读稿缓存（写入 `.meta.json` 原始生成记录；复跑命中不再调用模型且保留模型 / 用量 / 时间 / 材料来源；材料或模型变化自动失效；缺少 `.meta.json` 重新生成；`LLM_CACHE_FORCE=1` 强制重生成；`LLM_CACHE=0` 不读不写）、LLM 串讲综合（基于各篇阅读稿生成比较材料、证据边界由代码固定、单元格编造/排名表述触发修复与耗尽报错、串讲综合缓存写入与复跑命中）。
+- `tests/live.test.mjs`（11 项）：arXiv Atom 解析与方向归类（含真实 feed 样本回归，若 `.cache/feed.xml` 存在）、RSS/Atom feed 解析与摘要清洗/URL 规范化/环境变量覆盖、HTML 正文提取（取 `<article>`、剥离脚本/导航、`math alttext` 保留为 `$tex$`、表格与图注）、零依赖 PDF 文本提取（ObjStm 对象流 + FlateDecode + ToUnicode bfrange/bfchar + Type0 双字节 + TJ 间距 + 加密/非 PDF/无文本错误码）、live 来源采集（503 重试、HTML 优先、PDF 回退、失败留状态、候选上限与 `cappedOut`、缓存复用并保留 `.meta.json` 原始来源、旧缓存缺元数据时退化为 `cache`、部分查询失败、全部失败抛错）、live 情报来源采集（本地假 RSS/Atom 服务：窗口过滤、无日期跳过、无摘要如实说明、关键词归类、默认方向、单来源 `single_source`、跨源同链接合并为 `corroborated` 并回算 `intelCount`、HTTP 500 与非 feed 内容记为 `failed`、未启用来源记为 `unconfigured`）、live 模式全链路（假 arXiv + 假 feed + 假 LLM → 校验通过 → 站点产物含论文标题、情报、来源与未完成候选 → 同参数复跑命中阅读稿缓存、不重复调用模型且 `readingCache: { hits: 4, generated: 0 }`）、live 同方向串讲（假 arXiv 两篇 VLM 论文 → 按主方向聚类为 `series-2026-12-28-vlm` → LLM 综合带固定证据边界 → 每篇生成 series 阅读稿 → 串讲页与 Markdown 产物 → 复跑 7 次调用全部命中缓存且串讲 `.meta.json` 不被改写）、live 串讲综合校验失败时跳过该组并留痕（`skippedSeries`、`readerFailures(mode: "series-synthesis")`、`seriesClustering.clusters[].status: "skipped"`）且不阻断整期发布与其余阅读稿、live 论文图表本地化（假 arXiv 的 LaTeXML HTML 带 `<img>`，下载到 `content/figures/` 并写 `figures.meta.json`、PDF 论文记 `not_supported_pdf`、单篇/雷达页面内嵌 data URI 且保留图注与出处、`downloads/figures/` 副本与 Markdown 相对引用、复跑走缓存不重复请求、`TRACKER_FIGURES_FORCE=1` 强制重下且保留出处）、全部真实来源失败时不发布空期。
+- `tests/series.test.mjs`（3 项）：同方向串讲聚类（主方向分组、最小规模、每组上限截断、每组数量上限、按期号固定 ID、跳过/未分组原因、`seriesOptions` 解析与 clamp）、串讲综合校验（覆盖每篇、逐篇数字溯源与跨篇数字拦截、未知论文 ID、维度重复、排名表述拦截、否定式边界说明不误伤、证据边界由代码覆盖固定、空值/维度不足/空综合报错）、串讲综合提示词与阅读稿摘要（系统提示硬规则、用户提示含共同方向与每篇材料、摘要截断）。
+- `tests/figures.test.mjs`（3 项）：图表提取（`<figure>` 第一个 `<img>` + `<figcaption>`、`<math alttext>` 转 `$tex$`、相对地址补全与 arXiv 无扩展名页面补 `/`、拒绝 `data:/javascript:/file:`、按 URL 去重、无图 figure 跳过、`maxFigures` 截断、`sanitizeFigurePaperId` 防路径穿越）、图表下载与缓存（按魔数识别并保存位图、单张失败留痕不影响其余、含脚本 SVG 拦截、元数据字段与 sha256、命中缓存不重复请求且保留原始 `fetchedAt/sourceUrl/caption`、`force` 重下、本地文件缺失标失败、关闭/无元数据/无图状态、`summarizeFigureExtraction`）、图表配置（默认值、`TRACKER_FIGURES*` 环境变量覆盖与 clamp、`enabled` 布尔解析）。
+
+试跑校验失败：`node -e` 改坏 `content/` 中任一 reading 后执行 `npm run validate`，应返回非零退出码并打印具体错误。
+
+## 部署与定时
+
+- **GitHub Pages**：`.github/workflows/daily.yml` 每天 `0 0 * * *`（08:00 Asia/Shanghai）和手动触发时依次执行 `npm test` → 检查 Secrets（`LLM_MODEL / LLM_API_KEY` 必填，`LLM_BASE_URL` 为空会告警并回退 `https://api.openai.com/v1`，`LLM_EXTRA_BODY` 非法 JSON 直接报错）→ `node src/cli.mjs daily --live` → 上传 Pages artifact → 部署。需在仓库 Settings → Pages 中选择 GitHub Actions 作为来源。
+  **工作流默认按 live 发布真实内容**：先在 Settings → Secrets and variables → Actions 配置 Secrets `LLM_BASE_URL`（必须是 GitHub 托管 runner 公网可达的 OpenAI 兼容接口；内网网关如 `192.168.x.x` 托管 runner 不可达，需改用公网服务或自建 `runs-on: self-hosted`）、`LLM_API_KEY`、`LLM_MODEL`；可选仓库 Variables：`LLM_MAX_TOKENS`（工作流默认 24576）、`LLM_TIMEOUT_MS`（默认 300000）、`LLM_EXTRA_BODY`（推理模型需 `{"reasoning_effort":"none"}` 关闭思考，否则推理内容会占满输出预算导致正文为空/截断）、`ARXIV_MAX_CANDIDATES` 等（未设置时用工作流默认值或 `config/config.json`）。
+  live 模式需要外网访问 `export.arxiv.org` 与 `arxiv.org`，如超出 GitHub Actions 默认配额还需在 `config/config.json` 调整限速与超时。工作流用 `actions/cache@v4` 缓存 `content/fulltext`、`content/llm-cache`、`content/figures`（恢复最新一份、每次运行保存新快照），避免 GitHub 全新 runner 丢掉全文/阅读稿/图表缓存。
+  若要临时发布演示期，把 `runtime.dataMode` 改回 `demo` 并去掉 `--live`（`TRACKER_DATA_MODE=demo` 配合 `daily --demo` 也可），此时不需要 LLM Secrets。站点链接全部是相对路径，可直接部署在 `https://<user>.github.io/<repo>/` 子路径下，无需 basePath 配置。
+- **其他静态托管**：`dist/` 是纯静态、相对链接的站点，可直接部署到 Cloudflare Pages、Vercel、Netlify、对象存储或 Nginx；`npm run build` 重建，`npm run serve` 本地预览。
+- **本地调度**：任意调度器每天执行 `node src/cli.mjs daily` 即可。时区用 `TRACKER_TZ` 覆盖，默认 `Asia/Shanghai`。
+- 站点不含任何前端密钥；`.env` 已被 `.gitignore` 忽略，`.env.example` 仅保留占位变量；`.workbuddy/`（本地工作区记忆）、`dist/`、`.cache/`、`content/fulltext|llm-cache|figures` 与 `dist.bak-*/` 同样不进入版本库。
+
+## 已知限制与上线前 TODO
+
+1. **默认已切换为 live，并已用真实 LLM + 真实 arXiv 端到端跑通一期（2026-12-28）**：`runtime.dataMode` 默认 `live`，`node src/cli.mjs daily` 与定时工作流都会走真实 arXiv + feed 采集与 `llm` 阅读器，需要配置 `LLM_*`；未配置时会在阅读阶段（或工作流前置检查）报错终止，不会悄悄退回演示数据。演示模式仍可用 `--demo`、`--reader template` 或 `TRACKER_DATA_MODE=demo` 运行，`fixtures/demo` 中的论文、作者、机构、实验数字、引文与事件全部是虚构内容，页面会显著标注“演示 fixture”，不要当成真实内容发布。首期实测的 `content/runs/2026-12-28.json`、`content/fulltext/`、`content/figures/`、`content/llm-cache/` 均为本机可再生缓存（已 `.gitignore`），换机器/首次部署需重新生成，耗时为采集数分钟 + 每篇阅读数十秒到数分钟（取决于模型与是否关闭思考）。首次发布前已从 `content/` 清理掉早期演示期遗留的 4 篇 demo 论文、2 组 demo 串讲及对应 12 份阅读稿（`fixtures/demo/` 仅保留给演示模式与测试使用），站点 `dist/` 不再含任何 `demo-*` 页面。
+2. **真实来源已接入 arXiv + 7 个 RSS/Atom 情报源，OpenReview 与会议/期刊页面解析仍未实现**：`openreview-live` 仍是 `unconfigured` 占位；情报目前全部来自单来源 feed（`single_source`），跨源 `corroborated` 仅在多个已配置 feed 出现相同规范化链接/长标题时由代码自动合并，实际运行中尚未出现；同方向串讲已能在 live 模式按论文主方向自动聚类并生成 LLM 综合，但仅按主方向分组（见第 7 条）。真实 feed 的抓取受各站点可用性影响（实测 Hugging Face Blog、Google Research Blog 等在本机代理环境连接失败，未纳入配置；TechCrunch 等综合科技 feed 会混入与 AI 方向无关的时政/安全条目，也未纳入）。
+3. **真实外网端到端已跑通一期（2026-12-28），但样本仅一期且存在网络与模型波动**：实际执行 `node src/cli.mjs daily --live --date 2026-12-28`：arXiv 全部查询成功，8 篇窗口内候选获取到 7 篇全文（均为 LaTeXML HTML），1 篇因 PDF 超过 26MB 大小上限保留 `materials_missing`；7 篇论文各生成 `single` + `radar`、1 组 4 篇 VLM 串讲综合 + 4 篇 `series` 阅读稿，共 12 条情报（6 个 feed 成功、1 个超时重试后成功、OpenReview 未配置）。首跑过程中曾出现：早期缓存（11:13）不含图表元数据、推理模型在 4096 tokens 下输出正文为空、`<img src>` 带论文目录前缀导致图表 URL 重复段 404（已修复并加真实回归测试）、PDF 下载偶发超时（重跑后补齐）、单篇 `evidence[].quote` 未逐字命中被严格拦截（重跑后通过；仍可能发生，属预期的严格校验行为）。复跑（同一参数）4 分钟内完成，`readingCache { hits: 18, generated: 0 }`、7 篇 `figureExtraction.status: "cached"`、串讲 `generation.cached: true`，内容与站点校验零告警。由于样本只有一期，模型质量（章节深度、比较维度覆盖、公众号排版）仍需持续抽检。图表侧共 31 张图全部 saved：arxiv-2612.41449 的 fig-04.jpg（3,184,893 字节）最初超过 2MB 默认上限失败，已将 config/config.json 的单图上限提高到 8MB 并 TRACKER_FIGURES_FORCE=1 重下（该篇 6/6 成功）。重新发布时曾遇到目标 dist 目录被预览进程持有句柄、整体 rename 报 EPERM，现在 buildSite 在替换失败时会自动退化为逐文件同步发布（覆盖变更、跳过同内容、删除多余文件与空目录），build/daily 日志会注明“已改为逐文件同步发布”。
+4. **PDF/HTML 文本提取的边界**：`pdf-text.mjs` 是零依赖自研解析器，只提取文本层——矢量路径/位图形式的公式与图表无法还原，CID 字体缺少 ToUnicode 映射的个别字形会被跳过并记入 `warnings`，LaTeXML HTML 的嵌套表格会被摊平成 `单元格 | 单元格` 文本行；扫描版 PDF（无文本层）会失败并让该篇进入未完成候选。方向归类完全依赖 `classification.rules` 关键词规则，未做人工标注，正式阅读稿中的方向与任务判断以论文全文为准。中文/日文等非拉丁语系 PDF 的断词与竖排、双栏阅读顺序也未专门处理。
+5. **成本与篇数**：一期默认最多 8 篇候选（`maxCandidates`），每篇生成 `single` + `radar` 两份阅读稿，全文截断上限 `maxChars = 200000`、阅读器材料截断上限 `LLM_MAX_MATERIAL_CHARS = 60000`；live 模式每组串讲另需 1 次综合调用 + 每篇 1 份 `series` 阅读稿（默认最多 3 组 × 5 篇）。上线后需结合模型价格与每期篇幅预算调整这些上限。同一期参数不变时复跑会命中 `content/llm-cache/` 阅读稿与串讲综合缓存，不重复计费；换模型、改 `promptVersion` 或全文变化会自动重新生成，`LLM_CACHE_FORCE=1` 可强制重生成。
+6. **图表本地化只覆盖 HTML 版论文**：只有全文来自 arXiv LaTeXML HTML（或 HTML 可用且 `TRACKER_FIGURES_FORCE=1` 重取成功）的论文才会提取 `<figure>` 里的位图 / 安全 SVG 并内嵌；PDF 论文不提取图表（`figureExtraction.status: "not_supported_pdf"`）。只取 `<figure>` 中第一个 `<img>`，不解析 LaTeXML 矢量图/表格重绘，不做 OCR，不改写图注；单篇上限 6 张、单图上限 8MB（`config/config.json` 当前值；代码默认 2MB，可用 `TRACKER_FIGURES_MAX_BYTES` 覆盖），超时或下载失败的图保留 `failed` 状态与原因，不影响全文与其他图。SVG 含脚本/`foreignObject`/事件属性/外链会被拒绝。公众号 Markdown 里的图片是下载包内相对路径（`../figures/<paperId>/`），发布前需按目标编辑器要求上传或替换。
+7. **串讲聚类与综合的边界**：live 串讲只按论文主方向分组，不识别跨方向的共同问题，也不做引用/继承关系推断（`inheritanceEdges` 固定为空）；同一主方向本期不足两篇不生成；比较维度由模型选择（至少 2 个），可能漏掉重要维度；数字虽逐篇核对可溯源，但不同论文的指标、数据集、预算与协议不同，比较表只用于说明机制差异，不排统一榜；综合或该组任一 `series` 阅读稿生成失败时该组不发布并留痕在 `manifest.skippedSeries`。已用真实模型跑通 1 组 4 篇串讲（2026-12-28），但覆盖篇数增多后比较维度是否稳定仍需持续抽检。
+8. **公众号编辑器兼容性需实测**：Markdown 为纯 Markdown（无 HTML、无脚本、表格列数适中），但不同编辑器（如 mdnice、壹伴、秀米等）对表格与代码块的支持不同，发布前应在目标工具中预览。
+9. **单期容量与成本**：目前严格候选优先于软上限，超过 `maxPapersPerIssue` 只记录 `softCapExceeded` 而不丢候选；真实上线需要结合成本预算决定发现阶段选多少候选，而不是在 strict 集合里删论文。
+10. **本地仓库已初始化并完成首次提交，但尚未关联远程仓库/推送，定时工作流也未在真实 GitHub Actions 上跑过**：`.github/workflows/daily.yml` 已按 live 配置（Secrets 校验、`LLM_MAX_TOKENS / LLM_TIMEOUT_MS / LLM_EXTRA_BODY` 默认值、`actions/cache` 缓存、`daily --live`）。上线仍需人工完成：在 GitHub 建空仓库 → `git remote add origin <url>` → `git push -u origin main` → Settings → Pages 的 Source 选 GitHub Actions → 配置 Secrets / Variables（见“部署与定时”）→ Actions 页手动 Run workflow 首跑。首次提交使用了占位作者（本机未配置 GitHub 身份），配置好 `user.name / user.email` 后可 `git commit --amend --reset-author --no-edit` 更正。真实运行时需留意 Actions 的 6 小时任务上限、外网可达性（`LLM_BASE_URL` 必须公网可达）与 arXiv 限速。
