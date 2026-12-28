@@ -120,7 +120,7 @@ node src/cli.mjs serve --port 4321
 - `library/assets/**`：插图（40 张，带 `loading="lazy"`）；样式复用站点根 `assets/site.css`；`llms.txt`：站点与资料库的纯文本索引（含全部条目链接）。
 
 **零依赖 Markdown 渲染（`src/render/markdown-lite.mjs`）**
-- 覆盖资料库语料用到的全部语法：标题与锚点（VitePress 风格 slug + 别名兜底，117 篇 unresolved anchors = 0）、表格（含 `\|` 转义）、列表与任务列表、`:::` 提示容器（details / warning / tip 等）、围栏代码块（Mermaid 解析为可交互图示 + 可折叠源码）、`$` 公式块、原始 HTML 片段（逐行重写 `href` / `src` 并给外链加 `rel`）、`[[wiki]]` 双中括号内链、可信度标记包装（⚠️ 自评 / ✅ 已核 / 待核）。
+- 覆盖资料库语料用到的全部语法：标题与锚点（VitePress 风格 slug + 别名兜底，117 篇 unresolved anchors = 0）、表格（含 `\|` 转义）、列表与任务列表、`:::` 提示容器（details / warning / tip 等）、围栏代码块（Mermaid 解析为构建期静态图示 + 可折叠源码）、`$` 公式块、原始 HTML 片段（逐行重写 `href` / `src` 并给外链加 `rel`）、`[[wiki]]` 双中括号内链、可信度标记包装（⚠️ 自评 / ✅ 已核 / 待核）。
 - 参考站 4 个 Vue 组件标签以静态版替代（`renderComponent`）：`<LineageMap>` 谱系图 → 按技术路线分组的 `.lib-chart` 列表；`<BenchmarkBoard>` → 按基准 / split 分组的静态成绩表 + 基准目录表；`<DatasetCatalog>` → 按类型分组的数据集图鉴表；`<RoadmapGraph>` → 阶段泳道式学习路线看板（顶部 6 轨道图例、每阶段一列、`@container` 宽屏切 4 列并显示 `↓`/`→` 流向徽章，节点带轨道色条、「↗ 参考站」外链与「← 前置」依赖）。组件内嵌 HTML 的 54 个类名样式从参考站 `custom.css` 抽取并改写到本站 CSS 变量，生成 `src/render/library-extra.mjs`（勿手改）。
 - 站内链接重写（`src/lib/library-refs.mjs`）：`/vla/papers/<slug>`、`/vla/guide`、`/vla/`、相对 `*.md` 等统一解析到资料库路由；未收录页面落为 external 回链参考站；相对图片引用映射到 `library/assets/**`，缺失时回链原站。
 
@@ -129,7 +129,7 @@ node src/cli.mjs serve --port 4321
 - 专注阅读：`[data-focus-toggle]` 切换 `body.focus-mode`，隐藏侧栏与目录列、正文单栏 1080px。
 - 已读记录：卡片、侧栏导航项与「标记已读」按钮统一用 `data-read-key`，状态存 `localStorage['radar-library-read']`（卡片显示「已读」徽章，导航项显示 ✓）。
 - 图片灯箱（点击 `.md-img` 放大，Esc / 点击空白关闭）、回到页首（滚动 600px 后出现 `.to-top`，正文末尾另有 `.lib-back-top-inline`）。
-- Mermaid 图示（`src/render/mermaid-runtime.js`，随 `SITE_JS` 打包进 `assets/site.js`）：构建期 `src/render/mermaid.mjs` 把 ```` ```mermaid ```` 解析为 `flow`（`flowchart` / `graph` 的 `TD/TB/LR/RL/BT`，支持 `subgraph` + `direction`、6 种节点形状、`<br/>` / `\n` 多行、`|label|` / `-. label .->` / `-- "label" -->` 带标签边、虚线 / 粗线 / 双向 / `--x` / `--o`、链式与 `&` 多源多目标、`~~~` 隐形链、`classDef` / `class` / `style` / `click`）或 `sequence`（`sequenceDiagram` 静态步骤视图 `figure.mmd-seq-fig`，参与方 + 消息 / Note 时间线），其余类型降级为带说明的源码块；运行期在 `DOMContentLoaded` 后测量节点 → 分层布局（最长路径分层 + 重心法排序 + 邻居对齐，含成环容忍）→ 绝对定位 → 绘制 SVG 三次贝塞尔连线与箭头 / 叉 / 圆 marker、标签避让；支持 `−` / `重置缩放` / `＋`（0.5–2.4 倍），最窄 0.78 倍保证可读，更宽时横向滚动并提示「可横向滚动查看 →」；每张图下方保留「查看 Mermaid 源码」折叠块。资料库 69 个图块全部渲染为图示（0 个降级）。
+- Mermaid 图示（`src/render/mermaid-runtime.js`，随 `SITE_JS` 打包进 `assets/site.js`）：构建期 `src/render/mermaid.mjs` 把 ```` ```mermaid ```` 解析为 `flow`（`flowchart` / `graph` 的 `TD/TB/LR/RL/BT`，支持 `subgraph` + `direction`、6 种节点形状、`<br/>` / `\n` 多行、`|label|` / `-. label .->` / `-- "label" -->` 带标签边、虚线 / 粗线 / 双向 / `--x` / `--o`、链式与 `&` 多源多目标、`~~~` 隐形链、`classDef` / `class` / `style` / `click`）或 `sequence`（`sequenceDiagram` 静态步骤视图 `figure.mmd-seq-fig`，参与方 + 消息 / Note 时间线），其余类型降级为带说明的源码块。分层布局（最长路径分层 + 重心法排序 + 邻居对齐，含成环容忍，`layoutLayers` / `edgePath` 与运行期共用同一份实现）在**构建期**直接算好：节点 / 分组带 `left/top/width/height` 内联坐标，SVG 三次贝塞尔连线与箭头 / 叉 / 圆 marker、标签避让结果一并烘焙进 HTML（`figure.mmd[data-mmd-static="1"]`、`data-mmd-w/h`），**不依赖浏览器 JS 也能看到完整图示排版**；运行期 `src/render/mermaid-runtime.js`（打包进 `assets/site.js`）对静态图只做缩放适配（`−` / `重置缩放` / `＋`，0.5–2.4 倍，最窄 0.78 倍保证可读，更宽时横向滚动并提示「可横向滚动查看 →」）与字体 / `resize` 重算；每张图下方保留「查看 Mermaid 源码」折叠块。资料库 69 个图块全部渲染为图示（0 个降级），深色主题下分组底色与标题色随主题变量切换。
 
 **并入站点研究方向（与三入口的互通）**
 - 单篇精读索引（`single/index.html`）：在方向筛选作用域内新增「同方向延伸阅读 · 学习资料库」区块，VLA / WAM 全部篇目以普通卡片直接列出，与本站单篇精读共用同一方向筛选 chips（`?dir=vla` / `?dir=wam`）、搜索框与计数；资料库主线与 `config.directions` 中的方向同名（`vla` / `wam`）时自动并入，无需额外配置。
@@ -138,9 +138,9 @@ node src/cli.mjs serve --port 4321
 - 资料库页面反向入口：侧栏「关联入口」与总览 Hero 提供「该方向单篇精读（每日更新）」「该方向各期雷达」；首页侧栏「工具 · Tools」与全站页头导航均有「学习资料库」入口。
 
 **校验与测试**
-- `validateSite(..., { library })` 在 `library-data/library.json` 存在时（`buildSite` 自动判断，`cli validate` 同）强制校验：`library/index.html`、`library/vla|wam/index.html`、全部细读 / 专题详情页（存在 + 外链样式 + 正文 + 来源归属）、`library/assets` 非空、`llms.txt`、首页 `href="./library/"`、顶部导航入口；另断言资料库页面不含 `md-mermaid-wrap` 降级块，`library/vla/models-spec/` 含图示结构（`data-mmd-kind="flow"`、`mmd-group`、`mmd-node`、`data-mmd-hint`、源码折叠），`library/vla/pi07/` 含时序图步骤视图，`library/vla/roadmap/` 含阶段泳道 / 图例 / 前置依赖且无未解析节点链接，`assets/site.js` 含 `function layoutLayers`、`assets/site.css` 含 `.mmd-toolbar` 与 `.lib-road-board`。
-- `tests/pipeline.test.mjs` 新增「学习资料库」用例（导入快照完整性、真实构建、资料库页面 / 首页 / 单篇精读 / 雷达归档 / 首页方向筛选条 / `llms.txt` 断言）与「Mermaid 图示」用例（全量图块 0 降级、解析器语法分支、渲染输出、假 DOM 执行运行期分层布局的坐标与环容忍断言）。
-- 体积：资料库新增约 118 个 HTML 页面 + 9.4 MB 插图，`dist/` 由约 15 MB 增至约 32 MB；图片均为 `loading="lazy"`，页面复用同一份外链 `assets/site.css`（约 101 KB） / `site.js`（约 36 KB，含图示运行期），无 CDN、无 `node_modules`。
+- `validateSite(..., { library })` 在 `library-data/library.json` 存在时（`buildSite` 自动判断，`cli validate` 同）强制校验：`library/index.html`、`library/vla|wam/index.html`、全部细读 / 专题详情页（存在 + 外链样式 + 正文 + 来源归属）、`library/assets` 非空、`llms.txt`、首页 `href="./library/"`、顶部导航入口；另断言资料库页面不含 `md-mermaid-wrap` 降级块，`library/vla/models-spec/` 含图示结构（`data-mmd-kind="flow"`、`data-mmd-static="1"`、`class="mmd-edges"`、`<path class="mmd-edge`、`mmd-group`、`mmd-node`、`data-mmd-hint`、源码折叠）且节点内联样式带 `left/top/width/height` 静态坐标，`library/vla/pi07/` 含时序图步骤视图，`library/vla/roadmap/` 含阶段泳道 / 图例 / 前置依赖且无未解析节点链接，页面外链 `assets/site.css?v=<8位哈希>` / `assets/site.js?v=<8位哈希>`，`assets/site.js` 含 `function layoutLayers` / `setupScaling` / 静态图示分支、`assets/site.css` 含 `.mmd-toolbar`、`[data-mmd-static="1"]` 与 `.lib-road-board`。
+- `tests/pipeline.test.mjs` 新增「学习资料库」用例（导入快照完整性、真实构建、资料库页面 / 首页 / 单篇精读 / 雷达归档 / 首页方向筛选条 / `llms.txt` 断言）与「Mermaid 图示」用例（全量图块 0 降级、解析器语法分支、渲染输出含静态坐标 / SVG 连线 / 边标签、假 DOM 执行运行期分层布局的坐标与环容忍断言）。
+- 体积：资料库新增约 118 个 HTML 页面 + 9.4 MB 插图，`dist/` 由约 15 MB 增至约 32 MB；图片均为 `loading="lazy"`，页面复用同一份外链 `assets/site.css`（约 101 KB） / `site.js`（约 37 KB，含图示运行期），两个地址都带内容哈希 `?v=` 防止旧缓存导致样式 / 脚本与 HTML 错配；无 CDN、无 `node_modules`。
 
 ## 本期演示内容（全部为虚构 fixture）
 
@@ -198,8 +198,8 @@ node src/cli.mjs serve --port 4321
 │     ├─ blocks.mjs                # 段落/提示/步骤/公式/表格/消融/证据块的 HTML 与 MD 渲染
 │     ├─ reading.mjs               # 自包含文章页、目录、证据面板、情报卡片
 │     ├─ markdown-lite.mjs         # 零依赖 Markdown 渲染（资料库语料）
-│     ├─ mermaid.mjs               # 构建期 Mermaid 解析（flowchart / sequenceDiagram）→ 图示 HTML + 边数据
-│     ├─ mermaid-runtime.js        # 图示运行期：分层布局、SVG 连线、缩放与横向滚动（拼入 assets/site.js）
+│     ├─ mermaid.mjs               # 构建期 Mermaid 解析 + 静态分层布局（坐标 / SVG 连线 / 标签烘焙进 HTML）
+│     ├─ mermaid-runtime.js        # 图示运行期：静态图缩放适配 / 按钮 / 横向提示（拼入 assets/site.js）
 │     ├─ library.mjs               # 学习资料库：加载快照、首页、详情页、静态组件（含阶段泳道路线图）、llms.txt
 │     ├─ library-extra.mjs         # 参考站内嵌 HTML 类名样式适配（由抽取脚本生成，勿手改）
 │     ├─ library-ui.mjs            # 资料库专用样式（三栏布局、Markdown 排版、方向嵌入、灯箱等）

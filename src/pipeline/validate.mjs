@@ -572,6 +572,9 @@ export async function validateSite(outDir, generated, options = {}) {
         for (const needle of [`../../assets/site.css`, '../../assets/site.js', 'data-cred-scope', 'data-cred-lens', 'md-body', '具身星图']) {
           if (!overview.includes(needle)) errors.push(`资料库 ${trackId} 总览页缺少内容：${needle}`);
         }
+        if (!/assets\/site\.css\?v=[0-9a-f]{8}/.test(overview) || !/assets\/site\.js\?v=[0-9a-f]{8}/.test(overview)) {
+          errors.push(`资料库 ${trackId} 总览页未给外链样式 / 脚本加内容哈希版本号（?v=）`);
+        }
       }
     }
     const libraryDir = path.join(outDir, 'library');
@@ -592,8 +595,11 @@ export async function validateSite(outDir, generated, options = {}) {
           }
           if (html.includes('md-mermaid-wrap')) errors.push(`${relative} 含未渲染为图示的 Mermaid 源码块`);
           if (relative === 'library/vla/models-spec/index.html') {
-            for (const needle of ['data-mmd-kind="flow"', 'data-mmd-hint', 'mmd-group', 'mmd-node', '查看 Mermaid 源码']) {
+            for (const needle of ['data-mmd-kind="flow"', 'data-mmd-static="1"', 'class="mmd-edges"', '<path class="mmd-edge', 'data-mmd-hint', 'mmd-group', 'mmd-node', '查看 Mermaid 源码']) {
               if (!html.includes(needle)) errors.push(`${relative} 图示缺少内容：${needle}`);
+            }
+            if (!/<div class="mmd-node [^"]*" data-node="[^"]+"[^>]*style="[^"]*left:\d/.test(html)) {
+              errors.push(`${relative} 图示节点缺少构建期静态坐标（style 中应含 left/top/width/height）`);
             }
           }
           if (relative === 'library/vla/pi07/index.html' && !html.includes('mmd-seq-fig')) errors.push(`${relative} 缺少时序图步骤视图 mmd-seq-fig`);
@@ -608,9 +614,13 @@ export async function validateSite(outDir, generated, options = {}) {
       if (detailPages === 0) errors.push('资料库没有任何细读 / 专题详情页');
     }
     const siteJs = await read('assets/site.js');
-    if (siteJs && !siteJs.includes('function layoutLayers')) errors.push('assets/site.js 缺少 Mermaid 图示运行期布局代码');
+    if (siteJs && (!siteJs.includes('function layoutLayers') || !siteJs.includes('data-mmd-static') || !siteJs.includes('setupScaling'))) {
+      errors.push('assets/site.js 缺少 Mermaid 图示运行期布局 / 静态图示缩放代码');
+    }
     const siteCss = await read('assets/site.css');
-    if (siteCss && (!siteCss.includes('.mmd-toolbar') || !siteCss.includes('.lib-road-board'))) errors.push('assets/site.css 缺少图示 / 路线图样式');
+    if (siteCss && (!siteCss.includes('.mmd-toolbar') || !siteCss.includes('.lib-road-board') || !siteCss.includes('[data-mmd-static="1"]'))) {
+      errors.push('assets/site.css 缺少图示 / 路线图样式');
+    }
     const assetsDir = path.join(outDir, 'library', 'assets');
     if (!(await pathExists(assetsDir)) || (await fs.readdir(assetsDir)).length === 0) {
       errors.push('资料库缺少 library/assets 静态资源');

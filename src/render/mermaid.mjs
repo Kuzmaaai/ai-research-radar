@@ -8,10 +8,12 @@
  *  - sequenceDiagram：participant / 消息 / Note over → 静态时序步骤视图；
  *  - 解析失败或嵌套 subgraph 等超出子集的写法 → 返回空串，由调用方降级为源码块。
  *
- * 输出：<figure class="mmd">（含语义化的分组/节点 DOM 作为无 JS 降级与运行期测量来源）+ JSON 边数据。
- * 真正的分层坐标、SVG 连线与缩放由运行期 mermaid-runtime.js 完成；无 JS 时仍按分组盒子 + 卡片流式排布。
+ * 输出：<figure class="mmd" data-mmd-static="1">，坐标与 SVG 连线在构建期直接烘焙进 HTML
+ * （不依赖浏览器 JS 也能看到完整图示排版）；运行期 mermaid-runtime.js 只负责缩放适配与按钮交互。
  */
 import { escapeHtml } from '../lib/util.mjs';
+// 运行期脚本无 DOM 时只注册 globalThis.__MMD_RUNTIME__（layoutLayers / edgePath），构建期直接复用同一套布局算法
+import './mermaid-runtime.js';
 
 const EDGE_KIND = { solid: 0, dotted: 1, thick: 2 };
 const EDGE_CAP = { none: 0, arrow: 1, cross: 2, circle: 3 };
@@ -481,8 +483,9 @@ export function parseMermaid(source) {
 
 /* --------------------------------- HTML 输出 --------------------------------- */
 
-function styleAttr(style) {
+function styleAttr(style, extra) {
   const parts = [];
+  if (extra && extra.length) parts.push(...extra);
   if (style.fill) parts.push(`--mmd-fill:${escapeHtml(style.fill)}`);
   if (style.stroke) parts.push(`--mmd-stroke:${escapeHtml(style.stroke)}`);
   if (style.strokeWidth) parts.push(`--mmd-stroke-w:${escapeHtml(style.strokeWidth)}`);
@@ -492,30 +495,26 @@ function styleAttr(style) {
   return parts.length ? ` style="${parts.join(';')}"` : '';
 }
 
-function nodeHtml(node) {
+function nodeHtml(node, pos) {
   const lines = node.lines.map((line) => `<span class="mmd-line">${escapeHtml(line)}</span>`).join('');
   const cls = `mmd-node mmd-shape-${escapeHtml(node.shape)}${node.href ? ' mmd-link' : ''}`;
   const attrs = `${node.href ? ` href="${escapeHtml(node.href)}" target="_blank" rel="noopener noreferrer"` : ''}${node.title ? ` title="${escapeHtml(node.title)}"` : ''}`;
   const tag = node.href ? 'a' : 'div';
-  return `<${tag} class="${cls}" data-node="${escapeHtml(node.id)}"${attrs}${styleAttr(node.style)}>${lines}</${tag}>`;
+  const box = pos ? boxStyle(pos.left, pos.top, pos.w, pos.h) : null;
+  return `<${tag} class="${cls}" data-node="${escapeHtml(node.id)}"${attrs}${styleAttr(node.style, box)}>${lines}</${tag}>`;
 }
 
 function groupHtml(group, nodeById) {
-  const members = group.nodes.map((id) => nodeById.get(id)).filter(Boolean).map(nodeHtml).join('');
+  const members = group.nodes.map((id) => nodeById.get(id)).filter(Boolean).map((node) => nodeHtml(node)).join('');
   const title = group.titleLines.map((line) => escapeHtml(line)).join('<br>');
   return `<div class="mmd-group" data-group="${escapeHtml(group.id)}"${group.dir ? ` data-dir="${escapeHtml(group.dir)}"` : ''}${styleAttr(group.style)}><div class="mmd-group-title"><span>${title}</span></div><div class="mmd-group-body">${members}</div></div>`;
-}
-
-function sourceDetails(source) {
-  return `<details class="mmd-src"><summary>查看 Mermaid 源码</summary><pre class="md-code" data-lang="mermaid"><code>${escapeHtml(source)}</code></pre></details>`;
 }
 
 function safeJson(value) {
   return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
 }
 
-function renderFlow(model, source) {
-  const nodeById = new Map(model.nodes.map((node) => [node.id, node]));
+function flowFallbackHtml(model, source, nodeById, dirLabel) {
   const grouped = new Set();
   for (const group of model.groups) for (const id of group.nodes) grouped.add(id);
   const topNodes = model.nodes.filter((node) => !grouped.has(node.id));
@@ -523,7 +522,6 @@ function renderFlow(model, source) {
     ...model.groups.map((group) => groupHtml(group, nodeById)),
     ...topNodes.map((node) => nodeHtml(node)),
   ].join('');
-  const dirLabel = model.dir === 'LR' ? '横向' : '纵向';
   const data = {
     dir: model.dir,
     nodes: model.nodes.map((node) => node.id),
@@ -537,6 +535,256 @@ ${sourceDetails(source)}
 <script type="application/json" class="mmd-data">${safeJson(data)}</script>
 </figure>`;
 }
+
+function renderFlow(model, source) {
+  const nodeById = new Map(model.nodes.map((node) => [node.id, node]));
+  const dirLabel = model.dir === 'LR' ? '横向' : '纵向';
+  const data = {
+    dir: model.dir,
+    nodes: model.nodes.map((node) => node.id),
+    groups: model.groups.map((group) => ({ id: group.id, nodes: group.nodes })),
+    edges: model.edges,
+  };
+  if (!MMD_RUNTIME) return flowFallbackHtml(model, source, nodeById, dirLabel);
+  const layout = layoutFlowStatic(model);
+  if (!layout.canvasW || !layout.canvasH) return flowFallbackHtml(model, source, nodeById, dirLabel);
+  figureSeq += 1;
+  const uid = `mmd${figureSeq}`;
+  const groupMarkup = layout.groups
+    .map((item) => {
+      const title = item.group.titleLines.map((line) => escapeHtml(line)).join('<br>');
+      const members = item.nodes.map((entry) => nodeHtml(entry.node, entry)).join('');
+      return `<div class="mmd-group" data-group="${escapeHtml(item.group.id)}"${item.group.dir ? ` data-dir="${escapeHtml(item.group.dir)}"` : ''}${styleAttr(item.group.style, boxStyle(item.left, item.top, item.w, item.h))}><div class="mmd-group-title"><span>${title}</span></div><div class="mmd-group-body">${members}</div></div>`;
+    })
+    .join('');
+  const freeMarkup = layout.freeNodes.map((entry) => nodeHtml(entry.node, entry)).join('');
+  const labelMarkup = layout.labels
+    .map((label) => `<span class="mmd-edge-label" style="left:${label.left}px;top:${label.top}px">${escapeHtml(label.text)}</span>`)
+    .join('');
+  const stageInner = `${edgeSvgHtml(layout, uid)}${groupMarkup}${freeMarkup}${labelMarkup}`;
+  const width = layout.canvasW;
+  const height = layout.canvasH;
+  return `<figure class="mmd" data-mmd-kind="flow" data-mmd-dir="${model.dir}" data-mmd-static="1" data-mmd-w="${width}" data-mmd-h="${height}" aria-label="Mermaid 流程图（${dirLabel}）">
+<div class="mmd-toolbar"><span class="mmd-title">流程图 · ${dirLabel} · ${model.nodes.length} 个节点${model.groups.length ? ` · ${model.groups.length} 个分组` : ''}</span><span class="mmd-hint" data-mmd-hint${width > 1040 ? '' : ' hidden'}>可横向滚动查看 →</span><span class="mmd-tools"><button type="button" class="mmd-zoom" data-mmd-zoom="out" aria-label="缩小">−</button><button type="button" class="mmd-zoom" data-mmd-zoom="reset">重置缩放</button><button type="button" class="mmd-zoom" data-mmd-zoom="in" aria-label="放大">＋</button></span></div>
+<div class="mmd-viewport"><div class="mmd-sizer" style="width:${width}px;height:${height}px"><div class="mmd-stage" data-mmd-canvas style="width:${width}px;height:${height}px">${stageInner}</div></div></div>
+${sourceDetails(source)}
+<script type="application/json" class="mmd-data">${safeJson(data)}</script>
+</figure>`;
+}
+
+function sourceDetails(source) {
+  return `<details class="mmd-src"><summary>查看 Mermaid 源码</summary><pre class="md-code" data-lang="mermaid"><code>${escapeHtml(source)}</code></pre></details>`;
+}
+
+/* ------------------------------ 构建期静态布局 ------------------------------ */
+
+const MMD_RUNTIME = globalThis.__MMD_RUNTIME__ || null;
+const MMD_PAD = 16;
+const NODE_FONT = 12.5;
+const NODE_LINE_H = 19;
+const NODE_PAD_Y = 7;
+const NODE_PAD_X = 11;
+const NODE_MAX_W = 210;
+const GROUP_PAD_L = 14;
+const GROUP_PAD_R = 14;
+const GROUP_PAD_T = 34;
+const GROUP_PAD_B = 16;
+let figureSeq = 0;
+
+function round1(value) {
+  return Math.round(value * 10) / 10;
+}
+
+/** 单个字符的估算宽度（相对字号倍率）：全角/宽字符 1em，希腊字母与符号 0.68em，拉丁字母与数字 0.58em */
+function glyphRatio(code) {
+  if (code >= 0x1100 && code <= 0x115f) return 1;
+  if (code >= 0x2e80 && code <= 0xa4cf) return 1;
+  if (code >= 0xac00 && code <= 0xd7a3) return 1;
+  if (code >= 0xf900 && code <= 0xfaff) return 1;
+  if (code >= 0xfe30 && code <= 0xfe6f) return 1;
+  if (code >= 0xff00 && code <= 0xff60) return 1;
+  if (code >= 0xffe0 && code <= 0xffe6) return 1;
+  if (code >= 0x1f000 && code <= 0x1faff) return 1;
+  if (code === 0x20) return 0.32;
+  if (code >= 0x0370 && code <= 0x2e7f) return 0.68;
+  if (code > 0x7f) return 0.62;
+  return 0.58;
+}
+
+function textWidth(text, size) {
+  let sum = 0;
+  for (const ch of String(text)) sum += glyphRatio(ch.codePointAt(0)) * size;
+  return sum;
+}
+
+/** 估算节点盒尺寸（与 library-ui.mjs 中 .mmd-node 的字号 / 内边距 / max-width 对齐；盒子尺寸会写死进内联样式，所以估算结果自洽） */
+function nodeBox(node) {
+  const lines = (node.lines && node.lines.length ? node.lines : ['—']).map(String);
+  let extra = 0;
+  if (node.shape === 'diamond') extra = 18;
+  else if (node.shape === 'cyl') extra = 12;
+  else if (node.shape === 'round') extra = 8;
+  const padX = NODE_PAD_X + extra;
+  const limit = NODE_MAX_W - padX * 2 - 2;
+  let visual = 0;
+  let widest = 0;
+  for (const line of lines) {
+    const w = textWidth(line, NODE_FONT) * 1.05 + 2;
+    if (w <= limit) {
+      visual += 1;
+      if (w > widest) widest = w;
+    } else {
+      const parts = Math.ceil(w / limit);
+      visual += parts;
+      if (limit > widest) widest = limit;
+    }
+  }
+  const w = Math.min(NODE_MAX_W, Math.max(56, Math.ceil(widest + padX * 2 + 2)));
+  const h = Math.max(34, Math.ceil(visual * NODE_LINE_H + NODE_PAD_Y * 2 + 2));
+  return { w, h };
+}
+
+/**
+ * 用运行期同一套 layoutLayers / edgePath 在 Node 侧算好全部坐标，返回可直接拼装的静态几何数据。
+ * 步骤与 mermaid-runtime.js 的 initFigure 一致：分组内布局 → 顶层（分组 + 未分组节点）布局 → 边路径与标签避让。
+ */
+export function layoutFlowStatic(model) {
+  const { layoutLayers, edgePath } = MMD_RUNTIME;
+  const dir = model.dir === 'LR' ? 'LR' : 'TD';
+  const nodeById = new Map(model.nodes.map((node) => [node.id, node]));
+  const size = new Map(model.nodes.map((node) => [node.id, nodeBox(node)]));
+  const memberOf = new Map();
+  const groupLayout = new Map();
+  for (const group of model.groups) {
+    const members = group.nodes.filter((id) => nodeById.has(id));
+    for (const id of members) memberOf.set(id, group.id);
+    const memberSet = new Set(members);
+    const entities = members.map((id) => ({ id, w: size.get(id).w, h: size.get(id).h }));
+    const innerEdges = model.edges
+      .filter((edge) => memberSet.has(edge[0]) && memberSet.has(edge[1]) && edge[0] !== edge[1])
+      .map((edge) => ({ from: edge[0], to: edge[1] }));
+    const innerDir = group.dir === 'LR' ? 'LR' : group.dir === 'TD' ? 'TD' : dir;
+    const res = layoutLayers(entities, innerEdges, innerDir, 30, 14);
+    const titleW = Math.max(0, ...group.titleLines.map((line) => Math.ceil(textWidth(line, 11.5) * 1.05 + 2)));
+    const contentW = res.width + GROUP_PAD_L + GROUP_PAD_R;
+    const gw = Math.ceil(Math.max(contentW, titleW + 26, 140));
+    const gh = Math.ceil(GROUP_PAD_T + res.height + GROUP_PAD_B);
+    const offsetX = GROUP_PAD_L + Math.max(0, (gw - contentW) / 2);
+    groupLayout.set(group.id, { pos: res.pos, offsetX, offsetY: GROUP_PAD_T, w: gw, h: gh });
+  }
+
+  const outerEntities = [];
+  const entityOf = new Map();
+  for (const group of model.groups) {
+    const gl = groupLayout.get(group.id);
+    if (!gl) continue;
+    outerEntities.push({ id: group.id, w: gl.w, h: gl.h });
+    entityOf.set(group.id, group.id);
+  }
+  for (const node of model.nodes) {
+    const gid = memberOf.get(node.id);
+    entityOf.set(node.id, gid || node.id);
+    if (!gid) outerEntities.push({ id: node.id, w: size.get(node.id).w, h: size.get(node.id).h });
+  }
+  const outerEdges = [];
+  for (const edge of model.edges) {
+    const a = entityOf.get(edge[0]);
+    const b = entityOf.get(edge[1]);
+    if (a && b && a !== b) outerEdges.push({ from: a, to: b });
+  }
+  const outer = layoutLayers(outerEntities, outerEdges, dir, dir === 'LR' ? 48 : 34, dir === 'LR' ? 24 : 26);
+  const canvasW = Math.ceil(outer.width + MMD_PAD * 2);
+  const canvasH = Math.ceil(outer.height + MMD_PAD * 2);
+
+  const rects = {};
+  const groupsOut = [];
+  for (const group of model.groups) {
+    const gl = groupLayout.get(group.id);
+    const rect = outer.pos[group.id];
+    if (!gl || !rect) continue;
+    const gx = round1(rect.x + MMD_PAD);
+    const gy = round1(rect.y + MMD_PAD);
+    rects[group.id] = { x: gx, y: gy, w: gl.w, h: gl.h };
+    const nodesOut = [];
+    for (const id of group.nodes) {
+      const node = nodeById.get(id);
+      const p = gl.pos[id];
+      if (!node || !p) continue;
+      const s = size.get(id);
+      const lx = round1(gl.offsetX + p.x);
+      const ly = round1(gl.offsetY + p.y);
+      rects[id] = { x: round1(gx + lx), y: round1(gy + ly), w: s.w, h: s.h };
+      nodesOut.push({ node, left: lx, top: ly, w: s.w, h: s.h });
+    }
+    groupsOut.push({ group, left: gx, top: gy, w: gl.w, h: gl.h, nodes: nodesOut });
+  }
+  const freeNodes = [];
+  for (const node of model.nodes) {
+    if (memberOf.has(node.id)) continue;
+    const rect = outer.pos[node.id];
+    if (!rect) continue;
+    const s = size.get(node.id);
+    const x = round1(rect.x + MMD_PAD);
+    const y = round1(rect.y + MMD_PAD);
+    rects[node.id] = { x, y, w: s.w, h: s.h };
+    freeNodes.push({ node, left: x, top: y, w: s.w, h: s.h });
+  }
+
+  const paths = [];
+  const labels = [];
+  const placed = [];
+  for (const edge of model.edges) {
+    if (edge[6] === 1) continue;
+    const from = rects[edge[0]];
+    const to = rects[edge[1]];
+    if (!from || !to) continue;
+    const geo = edgePath(from, to, edge[0] === edge[1]);
+    paths.push({ d: geo.d, kind: edge[3] || 0, start: edge[4] || 0, end: edge[5] || 0, title: `${edge[0]} → ${edge[1]}${edge[2] ? `：${edge[2]}` : ''}` });
+    const labelText = edge[2];
+    if (!labelText) continue;
+    let lx = geo.labelX;
+    let ly = geo.labelY;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      let hit = false;
+      for (const pl of placed) {
+        if (Math.abs(pl.x - lx) < 54 && Math.abs(pl.y - ly) < 20) {
+          ly += attempt % 2 === 0 ? 22 : -44;
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) break;
+    }
+    placed.push({ x: lx, y: ly });
+    labels.push({ text: labelText, left: round1(lx), top: round1(ly) });
+  }
+
+  return { dir, canvasW, canvasH, groups: groupsOut, freeNodes, paths, labels };
+}
+
+const CAP_NAME = { 1: 'arrow', 2: 'cross', 3: 'circle' };
+
+function edgeSvgHtml(layout, uid) {
+  const markers = [
+    `<marker id="${uid}-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0.5,1 L9,5 L0.5,9 z" class="mmd-mk-fill"></path></marker>`,
+    `<marker id="${uid}-cross" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M1,1 L9,9 M9,1 L1,9" fill="none" stroke-width="1.8" class="mmd-mk-stroke"></path></marker>`,
+    `<marker id="${uid}-circle" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><circle cx="5" cy="5" r="3.4" fill="none" stroke-width="1.8" class="mmd-mk-stroke"></circle></marker>`,
+  ].join('');
+  const paths = layout.paths
+    .map((edge) => {
+      const cls = `mmd-edge${edge.kind === 1 ? ' is-dotted' : edge.kind === 2 ? ' is-thick' : ''}`;
+      const start = edge.start && CAP_NAME[edge.start] ? ` marker-start="url(#${uid}-${CAP_NAME[edge.start]})"` : '';
+      const end = edge.end && CAP_NAME[edge.end] ? ` marker-end="url(#${uid}-${CAP_NAME[edge.end]})"` : '';
+      return `<path class="${cls}"${start}${end} d="${edge.d}"><title>${escapeHtml(edge.title)}</title></path>`;
+    })
+    .join('');
+  return `<svg class="mmd-edges" width="${layout.canvasW}" height="${layout.canvasH}" viewBox="0 0 ${layout.canvasW} ${layout.canvasH}" aria-hidden="true"><defs>${markers}</defs>${paths}</svg>`;
+}
+
+function boxStyle(left, top, w, h) {
+  return [`left:${left}px`, `top:${top}px`, `width:${w}px`, `height:${h}px`];
+}
+
 
 function renderSequence(model, source) {
   const parts = model.participants

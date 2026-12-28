@@ -293,10 +293,21 @@
   function initFigure(fig) {
     if (fig.getAttribute('data-mmd-ready') === '1') return;
     var stage = fig.querySelector('[data-mmd-canvas]');
-    var dataEl = fig.querySelector('script.mmd-data');
     var viewport = fig.querySelector('.mmd-viewport');
     var sizer = fig.querySelector('.mmd-sizer');
-    if (!stage || !dataEl || !viewport || !sizer) return;
+    if (!stage || !viewport || !sizer) return;
+
+    // 构建期已烘焙好坐标与 SVG 连线（data-mmd-static="1"）：只需接管缩放 / 按钮 / 横向滚动提示
+    if (fig.getAttribute('data-mmd-static') === '1') {
+      var staticW = parseFloat(fig.getAttribute('data-mmd-w')) || 0;
+      var staticH = parseFloat(fig.getAttribute('data-mmd-h')) || 0;
+      if (!staticW || !staticH) return;
+      setupScaling(fig, viewport, sizer, stage, staticW, staticH);
+      return;
+    }
+
+    var dataEl = fig.querySelector('script.mmd-data');
+    if (!dataEl) return;
     var model;
     try {
       model = JSON.parse(dataEl.textContent || '{}');
@@ -524,6 +535,11 @@
     stage.insertBefore(svg, stage.firstChild);
 
     // 6) 缩放 / 适应宽度
+    setupScaling(fig, viewport, sizer, stage, canvasW, canvasH);
+  }
+
+  /* 缩放 / 适应宽度 / 缩放按钮：静态图示与运行期布局共用 */
+  function setupScaling(fig, viewport, sizer, stage, canvasW, canvasH) {
     var zoom = 1;
     var hintEl = fig.querySelector('[data-mmd-hint]');
     function applyScale() {

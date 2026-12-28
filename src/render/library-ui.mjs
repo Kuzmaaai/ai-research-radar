@@ -258,11 +258,11 @@ body.focus-mode .lib-layout { grid-template-columns: minmax(0, 1fr); max-width: 
 .md-body .mmd-shape-diamond { padding-left: 18px; padding-right: 18px; border-radius: 0; clip-path: polygon(11px 0, calc(100% - 11px) 0, 100% 50%, calc(100% - 11px) 100%, 11px 100%, 0 50%); }
 .md-body .mmd-shape-round { padding-left: 16px; padding-right: 16px; border-radius: 999px; }
 .md-body .mmd-shape-cyl { padding-left: 18px; padding-right: 18px; border-radius: 50% / 18px; box-shadow: inset 0 7px 0 -3px rgba(14, 29, 48, .10), 0 1px 2px rgba(14, 29, 48, .07); }
-.md-body .mmd[data-mmd-ready="1"] .mmd-stage { display: block; position: relative; }
-.md-body .mmd[data-mmd-ready="1"] .mmd-group { z-index: 1; padding: 0; gap: 0; }
-.md-body .mmd[data-mmd-ready="1"] .mmd-group-title { position: absolute; left: 10px; right: 10px; top: 7px; padding: 0; overflow: hidden; max-height: 30px; line-height: 1.35; }
-.md-body .mmd[data-mmd-ready="1"] .mmd-group-body { position: static; display: block; }
-.md-body .mmd[data-mmd-ready="1"] .mmd-node { position: absolute; z-index: 2; }
+.md-body .mmd[data-mmd-static="1"] .mmd-stage { display: block; position: relative; padding: 0; }
+.md-body .mmd[data-mmd-static="1"] .mmd-group { display: block; position: absolute; z-index: 1; padding: 0; gap: 0; min-width: 0; margin: 0; }
+.md-body .mmd[data-mmd-static="1"] .mmd-group-title { position: absolute; left: 10px; right: 10px; top: 7px; padding: 0; overflow: hidden; max-height: 30px; line-height: 1.35; color: var(--ink); }
+.md-body .mmd[data-mmd-static="1"] .mmd-group-body { position: static; display: block; }
+.md-body .mmd[data-mmd-static="1"] .mmd-node { position: absolute; z-index: 2; margin: 0; }
 .md-body .mmd-edges { position: absolute; left: 0; top: 0; z-index: 0; overflow: visible; pointer-events: none; }
 .md-body .mmd-edges .mmd-mk-fill { fill: var(--muted); }
 .md-body .mmd-edges .mmd-mk-stroke { stroke: var(--muted); fill: none; }
@@ -271,6 +271,10 @@ body.focus-mode .lib-layout { grid-template-columns: minmax(0, 1fr); max-width: 
 .md-body .mmd-edge.is-thick { stroke-width: 2.6; }
 .md-body .mmd-edge-label { position: absolute; z-index: 3; transform: translate(-50%, -50%); max-width: 190px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); color: var(--muted); font-size: 11px; line-height: 1.5; text-align: center; white-space: pre-line; box-shadow: var(--shadow-sm); pointer-events: none; }
 .md-body .mmd-src { border-top: 1px solid var(--line); }
+/* 深色主题：分组底色改为更淡的混色，避免 classDef 的浅色填充把分组染成亮块；节点与文字保持主题对比度 */
+:root[data-theme="dark"] .md-body .mmd-group { background: color-mix(in srgb, var(--mmd-fill, var(--paper-2)) 16%, var(--paper)); border-color: color-mix(in srgb, var(--mmd-stroke, var(--line-strong)) 45%, var(--line-strong)); }
+:root[data-theme="dark"] .md-body .mmd-node { box-shadow: 0 1px 2px rgba(0, 0, 0, .35); }
+:root[data-theme="dark"] .md-body .mmd-viewport { background-color: var(--paper-2); background-image: radial-gradient(var(--line-strong) 1px, transparent 1px); }
 .md-body .mmd-src > summary { list-style: none; cursor: pointer; padding: 8px 14px; font-size: 11.5px; color: var(--faint); }
 .md-body .mmd-src > summary::-webkit-details-marker { display: none; }
 .md-body .mmd-src > summary::before { content: "▸ "; }

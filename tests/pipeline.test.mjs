@@ -527,13 +527,17 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     assert.ok(folder.includes('../library/vla/') && folder.includes('getting-started'));
     assert.equal(renderLibraryFolderHtml(library, 'not-a-track'), '');
 
-    // Mermaid 图示：models-spec 渲染为分组 + 节点 + 连线数据，pi07 含时序图步骤视图，roadmap 为阶段泳道
+    // Mermaid 图示：models-spec 渲染为构建期静态定位的分组 + 节点 + SVG 连线，pi07 含时序图步骤视图，roadmap 为阶段泳道
     const modelsSpec = await fs.readFile(path.join(outDir, 'library', 'vla', 'models-spec', 'index.html'), 'utf8');
-    for (const needle of ['data-mmd-kind="flow"', 'data-mmd-hint', 'mmd-group', 'data-node="RT1b"', '查看 Mermaid 源码']) {
+    for (const needle of ['data-mmd-kind="flow"', 'data-mmd-static="1"', 'class="mmd-edges"', '<path class="mmd-edge', 'data-mmd-hint', 'mmd-group', 'data-node="RT1b"', '查看 Mermaid 源码']) {
       assert.ok(modelsSpec.includes(needle), `models-spec 页应含图示内容 ${needle}`);
     }
     assert.ok((modelsSpec.match(/class="mmd-group"/g) || []).length === 6, 'models-spec 图应含 6 个分组');
+    assert.ok((modelsSpec.match(/<path class="mmd-edge/g) || []).length >= 6, 'models-spec 图应烘焙静态 SVG 连线');
+    assert.ok(/<div class="mmd-node [^"]*" data-node="RT1b"[^>]*style="[^"]*left:\d+(\.\d+)?px;top:\d+(\.\d+)?px;width:\d+px;height:\d+px/.test(modelsSpec), '图示节点应带构建期静态坐标');
+    assert.ok(/<div class="mmd-group" data-group="A" style="left:\d+(\.\d+)?px;top:\d+(\.\d+)?px;width:\d+px;height:\d+px/.test(modelsSpec), '图示分组应带构建期静态坐标');
     assert.ok(!modelsSpec.includes('md-mermaid-wrap'), 'models-spec 不应再展示纯文本 Mermaid 源码');
+    assert.ok(/assets\/site\.css\?v=[0-9a-f]{8}/.test(modelsSpec) && /assets\/site\.js\?v=[0-9a-f]{8}/.test(modelsSpec), '资料库页外链样式 / 脚本应带内容哈希版本号');
     const pi07Page = await fs.readFile(path.join(outDir, 'library', 'vla', 'pi07', 'index.html'), 'utf8');
     assert.ok(pi07Page.includes('mmd-seq-fig') && pi07Page.includes('mmd-seq-note'), 'pi07 时序图应渲染为步骤视图');
     const robovlmsPage = await fs.readFile(path.join(outDir, 'library', 'vla', 'robovlms', 'index.html'), 'utf8');
@@ -602,9 +606,16 @@ test('Mermaid 图示：资料库全部图块解析为结构化图示，运行期
   assert.ok(labeledDotted && labeledDotted[2] === '虚线标签' && labeledDotted[3] === 1, '虚线标签边应正确解析');
 
   const figure = renderMermaidFigure(source);
-  for (const needle of ['<figure class="mmd"', 'data-mmd-kind="flow"', 'mmd-group', 'mmd-shape-diamond', 'mmd-shape-cyl', '--mmd-fill:#ffe9a8', 'href="https://example.com/a"', 'mmd-data', '查看 Mermaid 源码']) {
+  for (const needle of ['<figure class="mmd"', 'data-mmd-kind="flow"', 'data-mmd-static="1"', 'class="mmd-edges"', 'mmd-group', 'mmd-shape-diamond', 'mmd-shape-cyl', '--mmd-fill:#ffe9a8', 'href="https://example.com/a"', 'mmd-data', '查看 Mermaid 源码', 'mmd-edge-label']) {
     assert.ok(figure.includes(needle), `图示输出缺 ${needle}`);
   }
+  // 静态图示不依赖浏览器 JS：坐标与 SVG 连线全部烘焙在 HTML 中
+  assert.ok(/<path class="mmd-edge[^"]*" marker-end="url\(#mmd\d+-arrow\)" d="M[\d.]+,[\d.]+ C/.test(figure), '应烘焙带箭头的 SVG 边路径');
+  assert.ok(/<(?:div|a) class="mmd-node [^"]*" data-node="A"[^>]*style="[^"]*left:[\d.]+px;top:[\d.]+px;width:[\d.]+px;height:[\d.]+px/.test(figure), '节点应带静态坐标与尺寸');
+  assert.ok(/<div class="mmd-group" data-group="G" style="left:[\d.]+px;top:[\d.]+px;width:[\d.]+px;height:[\d.]+px/.test(figure), '分组应带静态坐标与尺寸');
+  assert.equal((figure.match(/data-node="D"/g) || []).length, 1, '被 ~~~ 隐形链连接的节点也应出现且仅出现一次');
+  assert.ok(figure.includes('data-mmd-w=') && figure.includes('data-mmd-h='), '图示应携带画布尺寸供运行期缩放');
+  assert.ok(figure.includes('<span class="mmd-edge-label" style="left:'), '边标签应静态定位');
   const seq = renderMermaidFigure('sequenceDiagram\n  participant A as 甲方\n  participant B as 乙方\n  A->>B: 请求\n  B-->>A: 响应\n  Note over A: 备注说明');
   for (const needle of ['mmd-seq-fig', 'mmd-seq-part', 'mmd-seq-msg', 'mmd-seq-note', '请求']) {
     assert.ok(seq.includes(needle), `时序图输出缺 ${needle}`);
