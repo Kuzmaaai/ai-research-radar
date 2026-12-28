@@ -223,6 +223,23 @@ test('自包含 HTML 可离线阅读；公众号 Markdown 覆盖同一批论文�
   }
   assert.ok(radarMd.includes('进展、动态与重大事件'));
 
+  const homeHtml = await fs.readFile(path.join(dist, 'index.html'), 'utf8');
+  for (const item of generated.intel) {
+    const detailHtml = await fs.readFile(path.join(dist, 'intel', item.id, 'index.html'), 'utf8');
+    assert.ok(detailHtml.includes(escapeHtml(item.title)), `intel 详情页缺标题 ${item.id}`);
+    assert.ok(detailHtml.includes('发生了什么'));
+    assert.ok(detailHtml.includes('为什么值得关注'));
+    assert.ok(detailHtml.includes('证据与不确定性'));
+    assert.ok(detailHtml.includes('来源与元数据'));
+    assert.ok(detailHtml.includes('../../assets/site.css'), '情报详情页应复用站点样式');
+    for (const source of item.sources) {
+      assert.ok(detailHtml.includes(escapeHtml(source.url)), `intel 详情页缺来源 ${source.name}`);
+    }
+    assert.ok(detailHtml.includes(`../../radar/${DATE}/#${item.id}`), '详情页应有返回本期雷达的锚点链接');
+    assert.ok(radarHtml.includes(`href="../../intel/${item.id}/"`), '雷达页应链接到情报详情页');
+    assert.ok(homeHtml.includes(`href="./intel/${item.id}/"`), '首页应链接到情报详情页');
+  }
+
   for (const series of generated.series) {
     const md = await fs.readFile(path.join(dist, 'downloads', 'md', `series-${series.id}.md`), 'utf8');
     for (const paperId of series.paperIds) {
@@ -306,7 +323,9 @@ test('读取已落盘内容与站点校验一致，本地预览服务可访问�
   const server = await startStaticServer({ root: path.join(tempRoot, 'dist'), port: 0 });
   try {
     const base = `http://127.0.0.1:${server.address().port}`;
-    for (const route of ['/', '/radar/2026-12-28/', '/series/evidence-to-action/', '/single/demo-vla-chunking/', '/sources/']) {
+    const routes = ['/', '/radar/2026-12-28/', '/series/evidence-to-action/', '/single/demo-vla-chunking/', '/sources/'];
+    for (const item of view.intel.slice(0, 2)) routes.push(`/intel/${item.id}/`);
+    for (const route of routes) {
       const response = await fetch(`${base}${route}`);
       assert.equal(response.status, 200, route);
       assert.match(response.headers.get('content-type') || '', /text\/html/);

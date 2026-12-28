@@ -259,7 +259,7 @@ export function renderFiguresMarkdown(figures = [], { headingLevel = 2, paperId 
   return lines.join('\n');
 }
 
-export function renderIntelCardHtml(item, config) {
+export function renderIntelCardHtml(item, config, { detailHref = '' } = {}) {
   const kind = INTEL_KIND[item.kind] || { label: item.kind, tone: 'neutral' };
   const verify = VERIFICATION[item.verification] || { label: item.verification, tone: 'neutral' };
   const sources = item.sources
@@ -268,13 +268,20 @@ export function renderIntelCardHtml(item, config) {
         `<li><a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.name)}</a><span>${escapeHtml(source.publishedAt || '')}</span><span class="source-kind">${escapeHtml(source.sourceId || 'source')}</span></li>`,
     )
     .join('');
+  const titleHtml = detailHref
+    ? `<a href="${escapeHtml(detailHref)}">${inlineHtml(item.title)}</a>`
+    : inlineHtml(item.title);
+  const detailAction = detailHref
+    ? `<div class="card-actions intel-actions"><a class="intel-detail-link" href="${escapeHtml(detailHref)}">查看详情 →</a></div>`
+    : '';
   return `<article class="card intel-card" id="${escapeHtml(item.id)}" data-search-item data-directions="${escapeHtml((item.directionIds || []).join(' '))}" data-search="${escapeHtml([item.title, item.whatHappened, item.whyItMatters, item.evidenceNote].join(' ').toLowerCase())}">
 <div class="card-topline"><span class="badge badge-${escapeHtml(kind.tone)}">${escapeHtml(kind.label)}</span><span class="badge badge-${escapeHtml(verify.tone)}">${escapeHtml(verify.label)}</span>${item.directionIds.map((id) => directionBadge(config, id)).join('')}</div>
-<h3>${inlineHtml(item.title)}</h3>
+<h3>${titleHtml}</h3>
 <p><span class="intel-label">发生了什么：</span>${inlineHtml(item.whatHappened)}</p>
 <p><span class="intel-label">为什么值得关注：</span>${inlineHtml(item.whyItMatters)}</p>
 <p><span class="intel-label">证据与不确定性：</span>${inlineHtml(item.evidenceNote)}</p>
 <ul class="intel-sources">${sources}</ul>
+${detailAction}
 </article>`;
 }
 

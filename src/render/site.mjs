@@ -40,6 +40,12 @@ import {
 import { BASE_CSS, SITE_JS } from './theme.mjs';
 
 const INTEL_ORDER = ['progress', 'update', 'event'];
+const IMPORTANCE_LABEL = { high: '高', medium: '中', low: '低' };
+const VERIFICATION_NOTE = {
+  corroborated: '至少两个独立来源对同一事实做了交叉支持；即便如此，仍建议打开外链原文自行核对，本站不代替原文下结论。',
+  single_source: '目前只有单一来源，尚未经其他来源交叉核实；本条只陈述“该来源发布了这条内容”，不作为定论，需等待更多来源确认。',
+  unverified: '尚未证实，仅作线索保留；在获得可靠来源之前，不要据此下判断。',
+};
 
 function fixtureBanner(view) {
   if (!view.isFixture) return '';
@@ -573,6 +579,149 @@ function sourceTableHtml(view) {
   return `<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">来源</th><th scope="col">状态</th><th scope="col">返回</th><th scope="col">说明</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
+/* ------------------------------------------------------------------ */
+/* 进展、动态与重大事件详情页                                            */
+/* ------------------------------------------------------------------ */
+
+function intelPageHtml({ item, issue, config, relatedIntel = [] }) {
+  const root = '../../';
+  const kind = INTEL_KIND[item.kind] || { label: item.kind, tone: 'neutral' };
+  const verify = VERIFICATION[item.verification] || { label: item.verification, tone: 'neutral' };
+  const directions = item.directionIds || [];
+  const primaryDirection = item.primaryDirection || directions[0] || '';
+  const direction = config.directionById.get(primaryDirection);
+  const radarHref = `../../radar/${escapeHtml(issue.date)}/#${escapeHtml(item.id)}`;
+  const sourceItems = (item.sources || [])
+    .map(
+      (source) =>
+        `<li><a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.name)}</a><span>${escapeHtml(source.publishedAt || '标注发布时间未提供')}</span><span class="source-kind">${escapeHtml(source.sourceId || 'source')}</span></li>`,
+    )
+    .join('');
+  const metaRows = [
+    ['条目 ID', `<code>${escapeHtml(item.id)}</code>`],
+    ['类型', escapeHtml(kind.label)],
+    ['核实状态', escapeHtml(verify.label)],
+    ['所属方向', escapeHtml(directions.map((id) => config.directionById.get(id)?.name || id).join(' / ') || '未分类')],
+    ...(item.importance
+      ? [['重要程度', escapeHtml(`${IMPORTANCE_LABEL[item.importance] || item.importance}（${item.importance}）`)]]
+      : []),
+    ['标注发布时间', escapeHtml(item.publishedAt || '未提供')],
+    ['收录期号', `<a href="../../radar/${escapeHtml(issue.date)}/">${escapeHtml(issue.date)} 期雷达</a>`],
+    ...(item.feed?.url
+      ? [
+          ['原始 Feed', `<a href="${escapeHtml(item.feed.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.feed.url)}</a>`],
+          ['Feed 格式', escapeHtml(String(item.feed.format || '未提供').toUpperCase())],
+          ...(item.feed.rawPublishedAt ? [['Feed 原始时间', escapeHtml(item.feed.rawPublishedAt)]] : []),
+          ...(item.feed.timezone ? [['归档时区', escapeHtml(item.feed.timezone)]] : []),
+          ...(item.feed.canonicalUrl
+            ? [
+                [
+                  'Canonical URL',
+                  `<a href="${escapeHtml(item.feed.canonicalUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.feed.canonicalUrl)}</a>`,
+                ],
+              ]
+            : []),
+        ]
+      : []),
+    ...(item.classification
+      ? [
+          ['分类方法', escapeHtml(item.classification.method || '未提供')],
+          ['命中关键词', escapeHtml((item.classification.matchedKeywords || []).join('、') || '无（按来源默认方向归档）')],
+          [
+            '方向得分',
+            escapeHtml(
+              Object.keys(item.classification.scores || {}).length
+                ? JSON.stringify(item.classification.scores)
+                : '无',
+            ),
+          ],
+        ]
+      : []),
+  ]
+    .map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`)
+    .join('');
+
+  const tocItems = [
+    ['#intel-what', '发生了什么', '01'],
+    ['#intel-why', '为什么值得关注', '02'],
+    ['#intel-evidence', '证据与不确定性', '03'],
+    ['#intel-meta', '来源与元数据', '04'],
+    ...(relatedIntel.length ? [['#intel-related', '本期同方向情报', '05']] : []),
+  ];
+
+  const relatedHtml = relatedIntel.length
+    ? `<section class="reading-section" id="intel-related">
+<h2><span class="sec-num">05</span><span>本期同方向的其他情报</span></h2>
+<p>同一方向下本期还收录了以下条目，按本期列表顺序排列，不表示重要程度排名；每条同样逐条标注来源与核实状态。</p>
+<ul class="intel-related-list">${relatedIntel
+        .map((other) => {
+          const otherKind = INTEL_KIND[other.kind] || { label: other.kind, tone: 'neutral' };
+          const otherVerify = VERIFICATION[other.verification] || { label: other.verification, tone: 'neutral' };
+          return `<li><a href="../${escapeHtml(other.id)}/">${inlineHtml(other.title)}</a><span class="badge badge-${escapeHtml(otherKind.tone)}">${escapeHtml(otherKind.label)}</span><span class="badge badge-${escapeHtml(otherVerify.tone)}">${escapeHtml(otherVerify.label)}</span><span class="intel-related-meta">${escapeHtml(other.publishedAt || '')}</span></li>`;
+        })
+        .join('')}</ul>
+</section>`
+    : '';
+
+  const directionLinks = primaryDirection
+    ? `<a class="btn" href="../../single/?dir=${escapeHtml(primaryDirection)}">${escapeHtml(direction?.name || primaryDirection)}单篇精读</a><a class="btn" href="../../radar/#dir-${escapeHtml(primaryDirection)}">${escapeHtml(direction?.name || primaryDirection)}各期雷达</a>`
+    : '';
+
+  const body = `<main class="article-shell intel-detail" id="top">
+${issue.isFixture ? '<div class="fixture-banner"><strong>演示 fixture：</strong>本条情报为虚构演示数据，仅用于验证站点结构、阅读协议与校验链路。</div>' : ''}
+<header class="article-hero">
+<p class="kicker">进展、动态与重大事件 · INTEL · ${escapeHtml(kind.label)}</p>
+<h1>${inlineHtml(item.title)}</h1>
+<div class="article-meta"><span class="badge badge-${escapeHtml(kind.tone)}">${escapeHtml(kind.label)}</span><span class="badge badge-${escapeHtml(verify.tone)}">${escapeHtml(verify.label)}</span>${directions.map((id) => directionBadge(config, id)).join('')}<span class="badge badge-neutral">发布 ${escapeHtml(item.publishedAt || '未提供')}</span><span class="badge badge-neutral">收录于 ${escapeHtml(issue.date)} 期</span></div>
+<div class="btn-row">
+<a class="btn btn-primary" href="${radarHref}">返回 ${escapeHtml(issue.date)} 期雷达</a>
+${item.sources?.[0]?.url ? `<a class="btn" href="${escapeHtml(item.sources[0].url)}" target="_blank" rel="noopener noreferrer">打开原始来源</a>` : ''}
+<a class="btn" href="../../index.html#home-intel">首页进展与事件</a>
+${directionLinks}
+</div>
+</header>
+<div class="reading-layout">
+${customToc(tocItems)}
+<div class="reading-body intel-detail-body">
+<section class="reading-section" id="intel-what">
+<h2><span class="sec-num">01</span><span>发生了什么</span></h2>
+<p>${inlineHtml(item.whatHappened)}</p>
+</section>
+<section class="reading-section" id="intel-why">
+<h2><span class="sec-num">02</span><span>为什么值得关注</span></h2>
+<p>${inlineHtml(item.whyItMatters)}</p>
+</section>
+<section class="reading-section" id="intel-evidence">
+<h2><span class="sec-num">03</span><span>证据与不确定性</span></h2>
+<p>${inlineHtml(item.evidenceNote)}</p>
+<div class="callout note"><p class="callout-title">核实状态：${escapeHtml(verify.label)}（${escapeHtml(item.verification)}）</p><p class="callout-text">${escapeHtml(VERIFICATION_NOTE[item.verification] || '请以外链原文为准，本条不构成结论。')}</p></div>
+</section>
+<section class="reading-section" id="intel-meta">
+<h2><span class="sec-num">04</span><span>来源与元数据</span></h2>
+<p>本条情报的来源、发布时间与归档元数据如下；所有外链均指向原始发布页面，便于自行核对。</p>
+<ul class="intel-sources intel-detail-sources">${sourceItems}</ul>
+<dl class="intel-meta-grid">${metaRows}</dl>
+</section>
+${relatedHtml}
+<div class="btn-row">
+<a class="btn" href="${radarHref}">返回 ${escapeHtml(issue.date)} 期雷达</a>
+<a class="btn" href="../../radar/">全部期数</a>
+<a class="btn" href="#top">回到篇首</a>
+</div>
+</div>
+</div>
+</main>`;
+
+  return renderSiteDocument({
+    title: `${item.title}｜${kind.label}`,
+    description: item.whatHappened,
+    root,
+    active: 'radar',
+    body,
+    config,
+  });
+}
+
 function radarPageHtml({ view, config, data, figuresByPaper = new Map() }) {
   const root = '../../';
   const issue = view.issue;
@@ -668,7 +817,7 @@ ${view.unresolvedCandidates
     const items = view.intel.filter((item) => item.kind === kind);
     if (items.length === 0) return '';
     return `<h3 style="font-family:var(--serif);font-size:22px;margin:24px 0 10px">${escapeHtml(INTEL_KIND[kind].label)}</h3><div class="intel-list">${items
-      .map((item) => renderIntelCardHtml(item, config))
+      .map((item) => renderIntelCardHtml(item, config, { detailHref: `../../intel/${item.id}/` }))
       .join('')}</div>`;
   }).join('\n');
 
@@ -832,7 +981,7 @@ ${toolLinks}
   const paperCards = formal.map((paper) => paperCardHtml({ paper, issueDate: latest.date, config })).join('\n');
 
   const intelSection = latest.intel.length > 0
-    ? `<div class="intel-list">${latest.intel.map((item) => renderIntelCardHtml(item, config)).join('')}</div>`
+    ? `<div class="intel-list">${latest.intel.map((item) => renderIntelCardHtml(item, config, { detailHref: `./intel/${item.id}/` })).join('')}</div>`
     : '<div class="empty-state">本期没有符合条件的非论文情报。</div>';
 
   const seriesQuick = latest.series.length > 0
@@ -1260,6 +1409,23 @@ async function renderAll(outDir, data, root = null) {
     await writeFile(outDir, `downloads/md/radar-${issue.date}.md`, radarMarkdown({ view, config, data, figuresByPaper }));
   }
   await writeFile(outDir, 'radar/index.html', radarIndexHtml({ data, config }));
+
+  // 进展、动态与重大事件详情页（同一 id 若跨期出现，取最新一期）
+  const seenIntelIds = new Set();
+  for (const issue of data.issues) {
+    const view = viewsByDate.get(issue.date);
+    const items = view.intel || [];
+    for (const item of items) {
+      if (seenIntelIds.has(item.id)) continue;
+      seenIntelIds.add(item.id);
+      const itemDirections = item.directionIds || [];
+      const relatedIntel = items.filter(
+        (other) => other.id !== item.id && (other.directionIds || []).some((id) => itemDirections.includes(id)),
+      );
+      const html = intelPageHtml({ item, issue: view.issue, config, relatedIntel });
+      await writeFile(outDir, `intel/${item.id}/index.html`, html);
+    }
+  }
 
   // 单篇精读
   const papers = [...data.papersById.values()]

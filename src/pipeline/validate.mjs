@@ -10,7 +10,7 @@ import {
   VERIFICATION,
   isNonEmptyString,
 } from '../lib/schema.mjs';
-import { escapeHtml } from '../lib/util.mjs';
+import { escapeHtml, inlineHtml } from '../lib/util.mjs';
 
 const BLOCK_TYPES = new Set([
   'p',
@@ -257,6 +257,9 @@ export function validateGenerated(generated) {
 
   for (const item of generated.intel) {
     if (!Object.hasOwn(INTEL_KIND, item.kind)) errors.push(`情报 ${item.id} 类型非法`);
+    if (!isNonEmptyString(item.id) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(item.id)) {
+      errors.push(`情报 id 非法（将用于详情页目录名）：${item.id}`);
+    }
     if (!Object.hasOwn(VERIFICATION, item.verification)) errors.push(`情报 ${item.id} 核实状态非法`);
     if (!isNonEmptyString(item.title)) errors.push(`情报 ${item.id} 缺标题`);
     for (const field of ['whatHappened', 'whyItMatters', 'evidenceNote']) {
@@ -496,6 +499,33 @@ export async function validateSite(outDir, generated, options = {}) {
   }
   const radarDownload = await read(`downloads/html/radar-${issue.date}.html`);
   if (radarDownload) assertSelfContained(radarDownload, `radar-${issue.date}.html`, errors, figurePolicy);
+
+  // 进展、动态与重大事件详情页：每条情报都有独立页面，雷达页与首页的卡片都要能点进去
+  for (const item of generated.intel) {
+    const detailHtml = await read(`intel/${item.id}/index.html`);
+    if (detailHtml) {
+      if (!detailHtml.includes(inlineHtml(item.title))) errors.push(`intel/${item.id} 缺标题`);
+      if (!detailHtml.includes(escapeHtml(INTEL_KIND[item.kind].label))) errors.push(`intel/${item.id} 缺类型标签`);
+      if (!detailHtml.includes(escapeHtml(VERIFICATION[item.verification].label))) {
+        errors.push(`intel/${item.id} 缺核实状态标签`);
+      }
+      for (const field of ['whatHappened', 'whyItMatters', 'evidenceNote']) {
+        if (!detailHtml.includes(inlineHtml(item[field]))) errors.push(`intel/${item.id} 缺字段 ${field}`);
+      }
+      for (const source of item.sources) {
+        if (!detailHtml.includes(escapeHtml(source.url))) errors.push(`intel/${item.id} 缺来源链接 ${source.name}`);
+      }
+      if (!detailHtml.includes(`../../radar/${issue.date}/#${escapeHtml(item.id)}`)) {
+        errors.push(`intel/${item.id} 缺返回本期雷达链接`);
+      }
+    }
+    if (radarHtml && !radarHtml.includes(`href="../../intel/${item.id}/"`)) {
+      errors.push(`radar 页面缺情报 ${item.id} 的详情链接`);
+    }
+    if (home && home.includes(`id="${item.id}"`) && !home.includes(`href="./intel/${item.id}/"`)) {
+      errors.push(`首页缺情报 ${item.id} 的详情链接`);
+    }
+  }
 
   for (const series of generated.series) {
     const html = await read(`series/${series.id}/index.html`);

@@ -356,6 +356,23 @@ strong { font-weight: 700; }
 .intel-sources { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: 12.5px; }
 .intel-sources li { display: flex; flex-wrap: wrap; gap: 5px 10px; }
 .intel-sources .source-kind { color: var(--faint); font-family: var(--mono); font-size: 11px; }
+.intel-card h3 a { color: inherit; text-decoration: none; }
+.intel-card h3 a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.intel-actions { margin-top: 12px; }
+.intel-detail-link { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 700; color: var(--accent); text-decoration: none; }
+.intel-detail-link:hover { color: var(--accent-strong); text-decoration: underline; text-underline-offset: 3px; }
+.intel-detail .article-hero h1 { font-size: clamp(24px, 3.2vw, 34px); }
+.intel-detail-body p { font-size: 15px; line-height: 1.85; margin: 0 0 12px; }
+.intel-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 24px; margin: 16px 0 0; padding: 0; }
+.intel-meta-grid > div { border-top: 1px solid var(--line); padding-top: 9px; min-width: 0; }
+.intel-meta-grid dt { font-size: 11.5px; letter-spacing: 0.04em; color: var(--faint); margin: 0 0 4px; }
+.intel-meta-grid dd { margin: 0; font-size: 13px; color: var(--ink); word-break: break-word; line-height: 1.6; }
+.intel-meta-grid dd code { font-family: var(--mono); font-size: 11.5px; }
+.intel-related-list { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; }
+.intel-related-list li { border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; background: var(--paper); display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.intel-related-list a { font-weight: 700; color: var(--ink); text-decoration: none; }
+.intel-related-list a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.intel-related-list .intel-related-meta { color: var(--faint); font-size: 12px; }
 .unresolved-card { border: 1px dashed var(--gold); background: var(--gold-soft); border-radius: 12px; padding: 13px 15px; margin: 10px 0; }
 .unresolved-card h3 { margin: 0 0 4px; font-size: 15.5px; }
 .unresolved-card p { margin: 0 0 4px; font-size: 13.5px; color: var(--muted); }
