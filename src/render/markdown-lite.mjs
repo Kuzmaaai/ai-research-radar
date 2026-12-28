@@ -358,8 +358,7 @@ export function renderMarkdown(source, options = {}) {
     if (typeof options.renderComponent !== 'function') return '';
     const componentHtml = options.renderComponent(m[1], attrs);
     if (componentHtml) return `\n${componentHtml}\n`;
-    const fallback = `https://zhuyun97.github.io/embodied-ai-learning/vla/papers/${attrs.track === 'wam' ? 'wam' : ''}`;
-    return `\n<div class="md-comp-fallback"><p>该交互组件在本站以静态形式提供受限展示，完整交互见参考站：<a class="md-link-ext" href="${fallback}" target="_blank" rel="noopener noreferrer">具身星图</a>。</p></div>\n`;
+    return `\n<div class="md-comp-fallback"><p>该交互组件在本站以静态形式提供受限展示。</p></div>\n`;
   };
 
   const parseBlocks = (blockLines) => {

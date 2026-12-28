@@ -111,18 +111,18 @@ node src/cli.mjs serve --port 4321
 - 内容以一次性导入快照存放在 `library-data/`（`library.json` 元信息 + 参考站数据层快照、`docs.json` 正文、`media/` 插图），由 `scripts/import-library.mjs` 生成；构建只读快照，不依赖参考仓库在本机：
   `node scripts/import-library.mjs [--ref <参考仓库 docs 目录>] [--out library-data]`
 - 收录范围：VLA（82 篇）+ WAM（35 篇）两条主线的总览、阅读指南、88 篇论文细读与 26 篇专题速查，共 117 篇、40 张插图；未纳入参考站的每日论文雷达（`/papers/latest`）、新闻、生态地图、自动调研与小红书内容（相关链接会回链参考站原页）。
-- 参考仓库未附 LICENSE 文件。本站仅在页头元信息（作者与原站链接）、`llms.txt` 与构建脚本注释中保留来源与作者信息，版权仍归原作者所有；页脚 / 侧栏 / 资料库首页底部原有的「内容来源与归属」「来源与归属」说明块已按需求移除；如原作者不希望被镜像，删除 `library-data/` 后重新构建即可整体下线资料库。
+- 参考仓库未附 LICENSE 文件。本站仅在页头元信息（作者与来源名，纯文本）、`llms.txt` 与构建脚本注释中保留来源与作者信息，版权仍归原作者所有；页脚 / 侧栏 / 资料库首页底部原有的「内容来源与归属」「来源与归属」说明块、页脚「打开参考站原文」按钮、总览页「打开参考站原页」按钮、页头「来源」外链、组件降级块里的参考站外链均已按需求移除；如原作者不希望被镜像，删除 `library-data/` 后重新构建即可整体下线资料库。
 
 **页面与路由**
 - `library/index.html`：资料库首页（全站搜索 + 类别筛选：VLA / WAM / 论文细读 / 专题速查 / 入门路线；速查入口；两条主线卡片）。
 - `library/<track>/index.html`：VLA / WAM 总览报告（`.lib-hero` 标题卡 + 正文 + 目录）。
-- `library/<track>/<slug>/index.html`：论文细读 / 专题 / 指南页（三栏 `.lib-layout`：左侧资料库导航、中间正文、右侧本页目录；上一篇 / 下一篇 + 打开参考站原文 / 返回资料库首页 / 回到页首）。
+- `library/<track>/<slug>/index.html`：论文细读 / 专题 / 指南页（三栏 `.lib-layout`：左侧资料库导航、中间正文、右侧本页目录；上一篇 / 下一篇 + 返回资料库首页 / 回到页首；页头元信息只以纯文本标注来源，不再外链参考站）。
 - `library/assets/**`：插图（40 张，带 `loading="lazy"`）；样式随站点 CSS 内联进页面；`llms.txt`：站点与资料库的纯文本索引（含全部条目链接）。
 
 **零依赖 Markdown 渲染（`src/render/markdown-lite.mjs`）**
 - 覆盖资料库语料用到的全部语法：标题与锚点（VitePress 风格 slug + 别名兜底，117 篇 unresolved anchors = 0）、表格（含 `\|` 转义）、列表与任务列表、`:::` 提示容器（details / warning / tip 等）、围栏代码块（Mermaid 解析为构建期静态图示 + 可折叠源码）、`$` 公式块、原始 HTML 片段（逐行重写 `href` / `src` 并给外链加 `rel`）、`[[wiki]]` 双中括号内链、可信度标记包装（⚠️ 自评 / ✅ 已核 / 待核）。
 - 参考站 4 个 Vue 组件标签以静态版替代（`renderComponent`）：`<LineageMap>` 谱系图 → 按技术路线分组的 `.lib-chart` 列表；`<BenchmarkBoard>` → 按基准 / split 分组的静态成绩表 + 基准目录表；`<DatasetCatalog>` → 按类型分组的数据集图鉴表；`<RoadmapGraph>` → 阶段泳道式学习路线看板（顶部 6 轨道图例、每阶段一列、`@container` 宽屏切 4 列并显示 `↓`/`→` 流向徽章，节点带轨道色条、「↗ 参考站」外链与「← 前置」依赖）。组件内嵌 HTML 的 54 个类名样式从参考站 `custom.css` 抽取并改写到本站 CSS 变量，生成 `src/render/library-extra.mjs`（勿手改）。
-- 站内链接重写（`src/lib/library-refs.mjs`）：`/vla/papers/<slug>`、`/vla/guide`、`/vla/`、相对 `*.md` 等统一解析到资料库路由；未收录页面落为 external 回链参考站；相对图片引用映射到 `library/assets/**`，缺失时回链原站。
+- 站内链接重写（`src/lib/library-refs.mjs`）：`/vla/papers/<slug>`、`/vla/guide`、`/vla/`、相对 `*.md` 等统一解析到资料库路由；未收录页面落为 external 指向参考站（仅剩正文中的少量引用，如新闻 / 生态图谱；界面按钮与页头外链已移除）；相对图片引用映射到 `library/assets/**`，缺失时回链原站。
 
 **资料库交互（`SITE_JS`）**
 - 可信度透镜：页头 `[data-cred-lens="all|dim|verified"]` 切换「全部 / 弱化存疑 / 仅看已核」，对正文与表格中带 `data-cred="check"` 的块弱化或隐藏（只作用于展示，不改原文），并统计本页 ⚠️ / 待核 / ✅ 数量。

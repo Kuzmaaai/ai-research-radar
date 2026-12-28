@@ -134,13 +134,6 @@ export async function loadLibrary(root) {
   return { meta, docs, docByKey, docKeys, trackIds, origPathMap, mediaFiles, tracks, trackById: new Map(tracks.map((track) => [track.id, track])) };
 }
 
-function refOriginalUrl(doc) {
-  const site = REF_SITE_BASE;
-  if (doc.kind === 'overview') return `${site}/${doc.track}/`;
-  if (doc.kind === 'guide') return `${site}/${doc.track}/guide`;
-  return `${site}/${doc.track}/papers/${doc.slug}`;
-}
-
 function joinExternalUrl(base, query, anchor) {
   const hashIndex = base.indexOf('#');
   let out = hashIndex >= 0 ? base.slice(0, hashIndex) : base;
@@ -461,7 +454,7 @@ function renderLibraryDocPage({ library, doc, config }) {
 <h1 class="page-title">${escapeHtml(track.name)}</h1>
 <p class="page-lead">${escapeHtml(doc.description || '')}</p>
 <ul class="hero-stats"><li><strong>${track.docCount}</strong>收录篇目</li><li><strong>${track.paperGroups.reduce((sum, group) => sum + group.docs.length, 0)}</strong>论文细读</li><li><strong>${track.paperGroups.length}</strong>技术路线</li></ul>
-<div class="btn-row"><a class="btn" href="${escapeHtml(rel('library/'))}">返回资料库首页</a><a class="btn" href="${escapeHtml(rel(`library/${track.id === 'vla' ? 'wam' : 'vla'}/`))}">${track.id === 'vla' ? '转到 WAM 调研' : '转到 VLA 调研'}</a><a class="btn" href="${escapeHtml(rel('single/'))}?dir=${encodeURIComponent(track.id)}">该方向单篇精读 →</a><a class="btn" href="${escapeHtml(rel('radar/'))}#dir-${escapeHtml(track.id)}">该方向各期雷达 →</a><a class="btn" href="${escapeHtml(refOriginalUrl(doc))}" target="_blank" rel="noopener noreferrer">打开参考站原页</a></div>
+<div class="btn-row"><a class="btn" href="${escapeHtml(rel('library/'))}">返回资料库首页</a><a class="btn" href="${escapeHtml(rel(`library/${track.id === 'vla' ? 'wam' : 'vla'}/`))}">${track.id === 'vla' ? '转到 WAM 调研' : '转到 VLA 调研'}</a><a class="btn" href="${escapeHtml(rel('single/'))}?dir=${encodeURIComponent(track.id)}">该方向单篇精读 →</a><a class="btn" href="${escapeHtml(rel('radar/'))}#dir-${escapeHtml(track.id)}">该方向各期雷达 →</a></div>
 </section>`
     : '';
 
@@ -471,7 +464,7 @@ ${isOverview ? '' : `<h1 class="lib-doc-title">${escapeHtml(doc.title)}</h1>`}
 ${!isOverview && doc.description ? `<p class="lib-doc-desc">${escapeHtml(doc.description)}</p>` : ''}
 <div class="lib-doc-meta">
 ${metaBadges}
-<span class="lib-doc-meta-text">来源：<a href="${escapeHtml(library.meta.source.site)}" target="_blank" rel="noopener noreferrer">${escapeHtml(library.meta.source.name)}</a>（${escapeHtml(library.meta.source.author)}）</span>
+<span class="lib-doc-meta-text">来源：${escapeHtml(library.meta.source.name)}（${escapeHtml(library.meta.source.author)}）</span>
 <span class="lib-doc-meta-text">约 ${doc.readMinutes} 分钟</span>
 <span class="lib-doc-meta-text">导入快照 ${escapeHtml(library.meta.source.snapshotDate)}</span>
 </div>
@@ -502,7 +495,7 @@ ${rendered.html}
 </div>
 <footer class="lib-doc-foot">
 <div class="lib-pager">${pagerLink(prevDoc, 'prev')}${pagerLink(nextDoc, 'next')}</div>
-<div class="lib-doc-links"><a href="${escapeHtml(refOriginalUrl(doc))}" target="_blank" rel="noopener noreferrer">打开参考站原文</a><span>·</span><a href="${escapeHtml(rel('library/'))}">返回资料库首页</a><span>·</span><a href="#top">回到页首</a></div>
+<div class="lib-doc-links"><a href="${escapeHtml(rel('library/'))}">返回资料库首页</a><span>·</span><a href="#top">回到页首</a></div>
 </footer>
 </article>
 </main>
