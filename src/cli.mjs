@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { loadLocalEnv } from './lib/config.mjs';
 import { runDaily } from './pipeline/daily.mjs';
 import { buildSite } from './render/site.mjs';
+import { loadLibrary } from './render/library.mjs';
 import { loadLatestView } from './pipeline/store.mjs';
 import { validateGenerated, validateSite } from './pipeline/validate.mjs';
 import { startStaticServer } from './serve.mjs';
@@ -113,7 +114,7 @@ async function cmdValidate() {
   const { data, view } = await loadLatestView(ROOT);
   const contentResult = validateGenerated(view);
   const outDir = path.join(ROOT, data.config.runtime.siteOutputDir || 'dist');
-  const siteResult = await validateSite(outDir, view, { config: data.config });
+  const siteResult = await validateSite(outDir, view, { config: data.config, library: Boolean(await loadLibrary(ROOT)) });
   const all = [...contentResult.errors, ...siteResult.errors];
   const warnings = [...contentResult.warnings, ...siteResult.warnings];
   console.log(`[validate] 期号 ${view.date} · 论文 ${view.papers.length} 篇 · 串讲 ${view.series.length} 组 · 情报 ${view.intel.length} 条`);

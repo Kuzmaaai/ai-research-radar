@@ -37,7 +37,8 @@ import {
   renderTocHtml,
   statusBadge,
 } from './reading.mjs';
-import { BASE_CSS, SITE_JS } from './theme.mjs';
+import { SITE_CSS, SITE_JS } from './theme.mjs';
+import { loadLibrary, renderLibraryEmbedHtml, renderLibraryFolderHtml, libraryDirectionTracks, renderLibrarySite } from './library.mjs';
 
 const INTEL_ORDER = ['progress', 'update', 'event'];
 const IMPORTANCE_LABEL = { high: '高', medium: '中', low: '低' };
@@ -887,7 +888,7 @@ function paperCardHtml({ paper, issueDate, config, root = './' }) {
 </article>`;
 }
 
-function homePageHtml({ latest, data, config }) {
+function homePageHtml({ latest, data, config, library = null }) {
   const root = './';
   const inlineFigures = figureOptionsFromConfig(config).mode === 'inline';
   const formal = latest.papers;
@@ -947,6 +948,18 @@ function homePageHtml({ latest, data, config }) {
     )
     .join('\n');
   const toolLinks = [
+    ...(library
+      ? [
+          dirItem({
+            href: './library/',
+            icon: '📚',
+            title: '学习资料库',
+            en: 'Library',
+            desc: 'VLA / WAM 调研与速查（独立长期阅读区）',
+            count: library.docs.length,
+          }),
+        ]
+      : []),
     dirItem({ href: './sources/', icon: '🛠', title: '来源与运行状态', en: 'Sources', desc: '来源状态、候选记录与校验' }),
   ].join('\n');
   const sidebarHtml = `<aside class="sidebar">
@@ -1017,6 +1030,7 @@ ${fixtureBanner(latest)}
 <span class="topic-filter-count" data-topic-count></span>
 <a class="btn" data-topic-single href="./single/">该方向单篇精读 →</a>
 <a class="btn" data-topic-radar href="./radar/">该方向各期雷达 →</a>
+<a class="btn" data-topic-library data-library-topics="${escapeHtml(libraryDirectionTracks(library, config).map((track) => track.id).join(' '))}" href="./library/" hidden>该方向学习资料库 →</a>
 <button type="button" class="clear-search" data-topic-clear>查看全部</button>
 </div>
 <div class="home-content" id="home-content">
@@ -1075,7 +1089,7 @@ ${intelSection}
   });
 }
 
-function radarIndexHtml({ data, config }) {
+function radarIndexHtml({ data, config, library = null }) {
   const root = '../';
   const issueEntries = data.issues.map((issue) => ({ issue, view: buildIssueView(data, issue) }));
   const cards = issueEntries
@@ -1098,7 +1112,8 @@ function radarIndexHtml({ data, config }) {
           return papers.length ? { date: issue.date, title: issue.title, papers } : null;
         })
         .filter(Boolean);
-      if (entries.length === 0) return null;
+      const libTrack = library ? library.trackById.get(direction.id) : null;
+      if (entries.length === 0 && !libTrack) return null;
       const issueCount = entries.length;
       const paperCount = entries.reduce((sum, entry) => sum + entry.papers.length, 0);
       const issueLinks = entries
@@ -1111,11 +1126,14 @@ function radarIndexHtml({ data, config }) {
             .join('')}</span></li>`,
         )
         .join('\n');
+      const folderActions = `<span class="folder-actions"><a class="btn" href="../single/?dir=${encodeURIComponent(direction.id)}">该方向单篇精读 →</a>${libTrack ? `<a class="btn" href="../library/${escapeHtml(libTrack.id)}/">该方向学习资料库 →</a>` : ''}</span>`;
+      const folderIssues = issueLinks
+        ? `<ul class="issue-links">\n${issueLinks}\n</ul>`
+        : '<p class="note-line">本期归档中暂无该方向论文，可先阅读同方向学习资料库。</p>';
       return `<article class="card direction-folder" id="dir-${escapeHtml(direction.id)}">
-<div class="folder-head"><span class="dir-icon" aria-hidden="true">${directionIcon(direction.id)}</span><div><h3>${escapeHtml(direction.name)}<small>${issueCount} 期 · ${paperCount} 篇</small></h3><p>${escapeHtml(direction.description || '')}</p></div><a class="btn" href="../single/?dir=${encodeURIComponent(direction.id)}">该方向单篇精读 →</a></div>
-<ul class="issue-links">
-${issueLinks}
-</ul>
+<div class="folder-head"><span class="dir-icon" aria-hidden="true">${directionIcon(direction.id)}</span><div><h3>${escapeHtml(direction.name)}<small>${issueCount} 期 · ${paperCount} 篇${libTrack ? ` · 资料库 ${libTrack.docCount} 篇` : ''}</small></h3><p>${escapeHtml(direction.description || '')}</p></div>${folderActions}</div>
+${folderIssues}
+${libTrack ? renderLibraryFolderHtml(library, direction.id) : ''}
 </article>`;
     })
     .filter(Boolean);
@@ -1155,18 +1173,23 @@ ${directionSection}
   });
 }
 
-function singleIndexHtml({ data, config, paperIssueDate, paperSeries }) {
+function singleIndexHtml({ data, config, paperIssueDate, paperSeries, library = null }) {
   const root = '../';
   const papers = [...data.papersById.values()]
     .filter((paper) => data.readings.single[paper.id])
     .sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)) || naturalCompare(a.id, b.id));
   const presentDirections = [...new Set(papers.flatMap((paper) => paper.directionIds))];
-  const chips = presentDirections
+  const directionTracks = libraryDirectionTracks(library, config);
+  const chipDirections = [...new Set([...presentDirections, ...directionTracks.map((track) => track.id)])];
+  const chips = chipDirections
     .map((id) => {
       const name = config.directionById.get(id)?.name || id;
       return `<button type="button" class="filter-chip" data-filter-chip="${escapeHtml(id)}" aria-pressed="false">${escapeHtml(name)}</button>`;
     })
     .join('');
+  const embedHtml = library ? renderLibraryEmbedHtml(library, config) : '';
+  const embedCount = directionTracks.reduce((sum, track) => sum + track.docs.filter((doc) => doc.kind !== 'overview').length, 0);
+  const totalCards = papers.length + embedCount;
   const cards = papers
     .map((paper) => {
       const issueDate = paperIssueDate.get(paper.id) || data.issues[0].date;
@@ -1185,13 +1208,14 @@ function singleIndexHtml({ data, config, paperIssueDate, paperSeries }) {
 </section>
 <div data-filter-scope>
 <div class="filter-bar">
-<input class="search-input" type="search" data-filter-input placeholder="搜索标题、任务、问题签名或关键词" aria-label="搜索单篇精读">
+<input class="search-input" type="search" data-filter-input placeholder="搜索标题、任务、问题签名或关键词${embedHtml ? '（含同方向资料库篇目）' : ''}" aria-label="搜索单篇精读">
 <button type="button" class="filter-chip is-active" data-filter-chip="all" aria-pressed="true">全部方向</button>
 ${chips}
 <button type="button" class="clear-search" data-filter-clear hidden>清除</button>
-<span class="filter-count"><span data-filter-count>${papers.length}</span> / ${papers.length} 篇</span>
+<span class="filter-count"><span data-filter-count>${totalCards}</span> / ${totalCards} 篇</span>
 </div>
 <div class="paper-grid">${cards || '<div class="empty-state">还没有单篇精读。</div>'}</div>
+${embedHtml}
 <div class="empty-state" data-empty hidden>没有匹配的论文，试试清空搜索词或切换方向。</div>
 </div>
 </div></main>`;
@@ -1371,7 +1395,8 @@ ${unresolvedRows ? `<h3 style="font-family:var(--serif);font-size:20px;margin:22
 
 async function renderAll(outDir, data, root = null) {
   const config = data.config;
-  await writeFile(outDir, 'assets/site.css', BASE_CSS);
+  const library = await loadLibrary(root);
+  await writeFile(outDir, 'assets/site.css', SITE_CSS);
   await writeFile(outDir, 'assets/site.js', SITE_JS);
   const figureOptions = figureOptionsFromConfig(config);
   const figuresByPaper = await loadPaperFigures(root, data, figureOptions);
@@ -1408,7 +1433,7 @@ async function renderAll(outDir, data, root = null) {
     await writeFile(outDir, `downloads/html/radar-${issue.date}.html`, html);
     await writeFile(outDir, `downloads/md/radar-${issue.date}.md`, radarMarkdown({ view, config, data, figuresByPaper }));
   }
-  await writeFile(outDir, 'radar/index.html', radarIndexHtml({ data, config }));
+  await writeFile(outDir, 'radar/index.html', radarIndexHtml({ data, config, library }));
 
   // 进展、动态与重大事件详情页（同一 id 若跨期出现，取最新一期）
   const seenIntelIds = new Set();
@@ -1456,7 +1481,7 @@ async function renderAll(outDir, data, root = null) {
       singleMarkdown({ paper, reading, config, issueDate, figures }),
     );
   }
-  await writeFile(outDir, 'single/index.html', singleIndexHtml({ data, config, paperIssueDate, paperSeries }));
+  await writeFile(outDir, 'single/index.html', singleIndexHtml({ data, config, paperIssueDate, paperSeries, library }));
 
   // 同方向串讲
   const allSeries = [...data.seriesById.values()]
@@ -1488,8 +1513,16 @@ async function renderAll(outDir, data, root = null) {
   }
   await writeFile(outDir, 'series/index.html', seriesIndexHtml({ data, config }));
 
-  await writeFile(outDir, 'index.html', homePageHtml({ latest, data, config }));
+  await writeFile(outDir, 'index.html', homePageHtml({ latest, data, config, library }));
   await writeFile(outDir, 'sources/index.html', sourcesPageHtml({ data, latest, config }));
+  if (library) {
+    await renderLibrarySite({
+      write: (relative, content) => writeFile(outDir, relative, content),
+      library,
+      config,
+      root,
+    });
+  }
 }
 
 async function pathExists(target) {
@@ -1679,7 +1712,8 @@ export async function buildSite({ root = process.cwd(), outDir = null } = {}) {
 
   try {
     await renderAll(staging, data, root);
-    const validation = await validateSite(staging, latestView, { config: data.config });
+    const hasLibrary = await pathExists(path.join(root, 'library-data', 'library.json'));
+    const validation = await validateSite(staging, latestView, { config: data.config, library: hasLibrary });
     if (!validation.ok) {
       throw new Error(`站点校验失败，已放弃发布并保留旧版 dist：\n- ${validation.errors.join('\n- ')}`);
     }

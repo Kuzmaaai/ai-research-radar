@@ -8,6 +8,7 @@ export function renderHeaderHtml(root, active, config) {
     ['radar', `${root}radar/`, '雷达发现'],
     ['series', `${root}series/`, '同方向串讲'],
     ['single', `${root}single/`, '单篇精读'],
+    ['library', `${root}library/`, '学习资料库'],
   ];
   const nav = links
     .map(([key, href, label]) => `<a class="nav-link${active === key ? ' active' : ''}" href="${href}">${label}</a>`)
@@ -16,7 +17,7 @@ export function renderHeaderHtml(root, active, config) {
 }
 
 export function renderFooterHtml(root, config) {
-  return `<footer class="site-footer"><div class="footer-inner"><span>${escapeHtml(config.site.name)} · ${escapeHtml(config.site.tagline)}</span><span><a href="${root}sources/">来源与运行状态</a> · <a href="https://github.com/Kuzmaaai/ai-research-radar" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> · 仅三个内容入口：雷达发现 / 同方向串讲 / 单篇精读</span></div></footer>`;
+  return `<footer class="site-footer"><div class="footer-inner"><span>${escapeHtml(config.site.name)} · ${escapeHtml(config.site.tagline)}</span><span><a href="${root}sources/">来源与运行状态</a> · <a href="https://github.com/Kuzmaaai/ai-research-radar" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> · 三内容入口：雷达发现 / 同方向串讲 / 单篇精读 · 另有独立学习资料库</span></div></footer>`;
 }
 
 function renderHeadAssets() {
@@ -40,6 +41,7 @@ ${renderHeadAssets()}
 ${renderHeaderHtml(root, active, config)}
 ${body}
 ${renderFooterHtml(root, config)}
+<button type="button" class="to-top" data-back-top hidden aria-label="回到页首">↑</button>
 </body>
 </html>
 `;

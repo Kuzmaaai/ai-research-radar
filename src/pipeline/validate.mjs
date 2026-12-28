@@ -552,5 +552,53 @@ export async function validateSite(outDir, generated, options = {}) {
     if (download) assertSelfContained(download, `series-${series.id}.html`, errors, figurePolicy);
   }
 
+  if (options.library) {
+    const libHome = await read('library/index.html');
+    if (libHome) {
+      for (const needle of ['学习资料库', 'href="./vla/"', 'href="./wam/"', 'data-filter-scope', '具身星图']) {
+        if (!libHome.includes(needle)) errors.push(`资料库首页缺少内容：${needle}`);
+      }
+    }
+    if (home && !home.includes('href="./library/"')) errors.push('首页缺少学习资料库入口链接 href="./library/"');
+    const llms = await read('llms.txt');
+    if (llms) {
+      for (const needle of ['# ', '学习资料库', 'library/', '具身星图']) {
+        if (!llms.includes(needle)) errors.push(`llms.txt 缺少内容：${needle}`);
+      }
+    }
+    for (const trackId of ['vla', 'wam']) {
+      const overview = await read(`library/${trackId}/index.html`);
+      if (overview) {
+        for (const needle of [`../../assets/site.css`, '../../assets/site.js', 'data-cred-scope', 'data-cred-lens', 'md-body', '具身星图']) {
+          if (!overview.includes(needle)) errors.push(`资料库 ${trackId} 总览页缺少内容：${needle}`);
+        }
+      }
+    }
+    const libraryDir = path.join(outDir, 'library');
+    if (await pathExists(libraryDir)) {
+      const entries = await fs.readdir(libraryDir, { withFileTypes: true });
+      let detailPages = 0;
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name === 'assets') continue;
+        const trackDir = path.join(libraryDir, entry.name);
+        for (const sub of await fs.readdir(trackDir, { withFileTypes: true })) {
+          if (!sub.isDirectory()) continue;
+          const relative = `library/${entry.name}/${sub.name}/index.html`;
+          const html = await fs.readFile(path.join(outDir, relative), 'utf8').catch(() => null);
+          if (html === null) continue;
+          detailPages += 1;
+          for (const needle of ['../../assets/site.css', 'md-body', '内容来源与归属', '具身星图', 'ZhuYun97']) {
+            if (!html.includes(needle)) errors.push(`${relative} 缺少内容：${needle}`);
+          }
+        }
+      }
+      if (detailPages === 0) errors.push('资料库没有任何细读 / 专题详情页');
+    }
+    const assetsDir = path.join(outDir, 'library', 'assets');
+    if (!(await pathExists(assetsDir)) || (await fs.readdir(assetsDir)).length === 0) {
+      errors.push('资料库缺少 library/assets 静态资源');
+    }
+  }
+
   return { ok: errors.length === 0, errors, warnings };
 }

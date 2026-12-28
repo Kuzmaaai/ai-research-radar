@@ -462,3 +462,71 @@ test('站点保留策略：超过 maxIssues 的旧期从站点下线，但 conte
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('学习资料库：导入快照完整、页面可访问、并归入同方向的研究方向入口', async () => {
+  const { loadLibrary, renderLibraryEmbedHtml, renderLibraryFolderHtml } = await import('../src/render/library.mjs');
+  const library = await loadLibrary(PROJECT_ROOT);
+  assert.ok(library, '应能读取 library-data/ 快照');
+  assert.equal(library.tracks.length, 2);
+  const docCount = library.docs.length;
+  assert.ok(docCount >= 100, `收录篇目应不少于 100，实际 ${docCount}`);
+  assert.ok(library.mediaFiles.size >= 30, `应复制插图表，实际 ${library.mediaFiles.size}`);
+  assert.ok(library.docByKey.has('vla/rt2') && library.docByKey.has('wam/index'), '应包含 VLA 细读与 WAM 总览');
+  for (const doc of library.docs) {
+    assert.ok(doc.title && doc.track && doc.slug, `条目字段缺失：${doc.key}`);
+    assert.ok(!doc.markdown.includes('\r'), `条目正文不应含 CR：${doc.key}`);
+  }
+
+  const outDir = await fs.mkdtemp(path.join(os.tmpdir(), 'research-radar-library-'));
+  try {
+    const result = await buildSite({ root: PROJECT_ROOT, outDir });
+    assert.equal(result.validation.ok, true, result.validation.errors.join('\n'));
+    assert.ok(result.validation.errors.filter((error) => error.includes('资料库')).length === 0);
+
+    const home = await fs.readFile(path.join(outDir, 'library', 'index.html'), 'utf8');
+    for (const needle of ['学习资料库', 'href="./vla/"', 'href="./wam/"', '具身星图', 'ZhuYun97']) {
+      assert.ok(home.includes(needle), `资料库首页缺 ${needle}`);
+    }
+    assert.ok((home.match(/lib-card/g) || []).length >= 100, '资料库首页应列出全部卡片');
+    assert.ok(home.includes('../assets/site.css'), '资料库首页应引用站点外链样式');
+
+    const overview = await fs.readFile(path.join(outDir, 'library', 'vla', 'index.html'), 'utf8');
+    for (const needle of ['../../assets/site.css', 'lib-chart', 'data-cred-scope', 'data-cred-lens', 'md-body', '具身星图']) {
+      assert.ok(overview.includes(needle), `VLA 总览页缺 ${needle}`);
+    }
+    const detail = await fs.readFile(path.join(outDir, 'library', 'vla', 'rt2', 'index.html'), 'utf8');
+    for (const needle of ['../../assets/site.css', 'data-read-toggle', 'data-focus-toggle', 'data-lightbox', 'md-body', '内容来源与归属', '单篇精读']) {
+      assert.ok(detail.includes(needle), `VLA 细读页缺 ${needle}`);
+    }
+    assert.ok(detail.includes('该方向各期雷达'), '资料库详情页应回链同方向雷达');
+
+    // llms.txt 为 .txt：在受控目录之外可能被透明加密，这里只校验体积；内容由构建期 validateSite 在暂存目录校验
+    const llmsStat = await fs.stat(path.join(outDir, 'llms.txt'));
+    assert.ok(llmsStat.size > 10000, `llms.txt 应包含完整资料库索引，实际 ${llmsStat.size} 字节`);
+
+    const single = await fs.readFile(path.join(outDir, 'single', 'index.html'), 'utf8');
+    assert.ok(single.includes('同方向延伸阅读 · 学习资料库'), '单篇精读索引应内嵌资料库区块');
+    assert.ok(single.includes('../library/vla/'), '单篇精读索引应链接资料库 VLA 页面');
+    assert.ok(single.includes('data-directions="wam"'), '资料库卡片应参与方向筛选');
+    assert.ok((single.match(/lib-embed-card/g) || []).length >= 100, '同方向资料库卡片应直接列出');
+
+    const radar = await fs.readFile(path.join(outDir, 'radar', 'index.html'), 'utf8');
+    assert.ok(radar.includes('../library/vla/') && radar.includes('该方向学习资料库'), '雷达方向文件夹应指向同方向资料库');
+    assert.ok(radar.includes('同方向延伸阅读 · 学习资料库'), '雷达方向文件夹应包含延伸阅读链接');
+
+    const siteHome = await fs.readFile(path.join(outDir, 'index.html'), 'utf8');
+    assert.ok(siteHome.includes('href="./library/"'), '首页应包含资料库入口');
+    assert.ok(siteHome.includes('data-topic-library') && siteHome.includes('data-library-topics="vla wam"'), '首页方向筛选条应同步资料库入口');
+
+    const sourcesPage = await fs.readFile(path.join(outDir, 'sources', 'index.html'), 'utf8');
+    assert.ok(sourcesPage.includes('../library/'), '顶部导航应包含学习资料库入口');
+
+    const embed = renderLibraryEmbedHtml(library, { directions: [{ id: 'vla', name: 'VLA' }, { id: 'wam', name: 'WAM' }], directionById: new Map([['vla', { name: 'VLA' }], ['wam', { name: 'WAM' }]]) });
+    assert.ok(embed.includes('data-filter-card') && embed.includes('data-directions="vla"'));
+    const folder = renderLibraryFolderHtml(library, 'vla');
+    assert.ok(folder.includes('../library/vla/') && folder.includes('getting-started'));
+    assert.equal(renderLibraryFolderHtml(library, 'not-a-track'), '');
+  } finally {
+    await fs.rm(outDir, { recursive: true, force: true });
+  }
+});
