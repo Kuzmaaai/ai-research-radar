@@ -268,7 +268,7 @@ export function renderIntelCardHtml(item, config) {
         `<li><a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.name)}</a><span>${escapeHtml(source.publishedAt || '')}</span><span class="source-kind">${escapeHtml(source.sourceId || 'source')}</span></li>`,
     )
     .join('');
-  return `<article class="card intel-card" id="${escapeHtml(item.id)}" data-search-item data-search="${escapeHtml([item.title, item.whatHappened, item.whyItMatters, item.evidenceNote].join(' ').toLowerCase())}">
+  return `<article class="card intel-card" id="${escapeHtml(item.id)}" data-search-item data-directions="${escapeHtml((item.directionIds || []).join(' '))}" data-search="${escapeHtml([item.title, item.whatHappened, item.whyItMatters, item.evidenceNote].join(' ').toLowerCase())}">
 <div class="card-topline"><span class="badge badge-${escapeHtml(kind.tone)}">${escapeHtml(kind.label)}</span><span class="badge badge-${escapeHtml(verify.tone)}">${escapeHtml(verify.label)}</span>${item.directionIds.map((id) => directionBadge(config, id)).join('')}</div>
 <h3>${inlineHtml(item.title)}</h3>
 <p><span class="intel-label">发生了什么：</span>${inlineHtml(item.whatHappened)}</p>

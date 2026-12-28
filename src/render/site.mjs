@@ -74,11 +74,12 @@ function directionIcon(id) {
   return DIRECTION_ICONS[id] || '📄';
 }
 
-function dirItem({ href, icon, title, en = '', desc = '', count = '' }) {
+function dirItem({ href, icon, title, en = '', desc = '', count = '', attrs = '' }) {
   const countHtml = count === '' || count === null || count === undefined ? '' : `<span class="dir-count">${escapeHtml(String(count))}</span>`;
   const enHtml = en ? `<small>${escapeHtml(en)}</small>` : '';
   const descHtml = desc ? `<span class="dir-desc">${escapeHtml(desc)}</span>` : '';
-  return `<a class="dir-item" href="${href}"><span class="dir-icon" aria-hidden="true">${icon}</span><span class="dir-body"><span class="dir-title">${escapeHtml(title)}${enHtml}</span>${descHtml}</span>${countHtml}</a>`;
+  const attrsHtml = attrs ? ` ${attrs}` : '';
+  return `<a class="dir-item" href="${href}"${attrsHtml}><span class="dir-icon" aria-hidden="true">${icon}</span><span class="dir-body"><span class="dir-title">${escapeHtml(title)}${enHtml}</span>${descHtml}</span>${countHtml}</a>`;
 }
 
 function shortTitle(title, max = 18) {
@@ -786,12 +787,13 @@ function homePageHtml({ latest, data, config }) {
   const topicLinks = directionItems
     .map((direction) =>
       dirItem({
-        href: `./single/?dir=${encodeURIComponent(direction.id)}`,
+        href: '#home-papers',
         icon: direction.icon,
         title: direction.name,
         en: direction.short && direction.short !== direction.name ? direction.short : '',
         desc: direction.desc,
         count: direction.count,
+        attrs: `data-topic-filter="${escapeHtml(direction.id)}" data-topic-name="${escapeHtml(direction.name)}" aria-controls="home-content"`,
       }),
     )
     .join('\n');
@@ -815,7 +817,7 @@ ${toolLinks}
         .map((paperId, index) => {
           const paper = data.papersById.get(paperId);
           const title = paper?.title || paperId;
-          return `<li data-search-item data-search="${escapeHtml([title, paper?.task || '', paperId].join(' ').toLowerCase())}"><span class="rank">${pad2(index + 1)}</span><a href="./radar/${escapeHtml(latest.date)}/#paper-${escapeHtml(paperId)}">${escapeHtml(title)}</a></li>`;
+          return `<li data-search-item data-directions="${escapeHtml((paper?.directionIds || []).join(' '))}" data-search="${escapeHtml([title, paper?.task || '', paperId].join(' ').toLowerCase())}"><span class="rank">${pad2(index + 1)}</span><a href="./radar/${escapeHtml(latest.date)}/#paper-${escapeHtml(paperId)}">${escapeHtml(title)}</a></li>`;
         })
         .join('')}</ol>
 <p class="note-line">${escapeHtml(latest.topPicksNote)}</p>`
@@ -836,7 +838,7 @@ ${toolLinks}
   const seriesQuick = latest.series.length > 0
     ? `<div class="paper-grid">${latest.series
         .map(
-          (series) => `<article class="card paper-card" data-search-item data-search="${escapeHtml([series.title, series.sharedProblem, '同方向串讲'].join(' ').toLowerCase())}"><div class="card-topline"><span class="badge badge-ok">同方向串讲</span><span class="badge badge-neutral">${series.paperIds.length} 篇工作</span><span class="badge badge-neutral">不排统一榜</span></div><h3><a href="./series/${escapeHtml(series.id)}/">${escapeHtml(series.title)}</a></h3><p>${inlineHtml(series.sharedProblem)}</p><div class="card-actions"><a class="btn" href="./series/${escapeHtml(series.id)}/">进入串讲</a></div></article>`,
+          (series) => `<article class="card paper-card" data-search-item data-directions="${escapeHtml([...new Set((series.paperIds || []).flatMap((paperId) => data.papersById.get(paperId)?.directionIds || []))].join(' '))}" data-search="${escapeHtml([series.title, series.sharedProblem, '同方向串讲'].join(' ').toLowerCase())}"><div class="card-topline"><span class="badge badge-ok">同方向串讲</span><span class="badge badge-neutral">${series.paperIds.length} 篇工作</span><span class="badge badge-neutral">不排统一榜</span></div><h3><a href="./series/${escapeHtml(series.id)}/">${escapeHtml(series.title)}</a></h3><p>${inlineHtml(series.sharedProblem)}</p><div class="card-actions"><a class="btn" href="./series/${escapeHtml(series.id)}/">进入串讲</a></div></article>`,
         )
         .join('')}</div>`
     : '';
@@ -860,8 +862,16 @@ ${fixtureBanner(latest)}
 </div>
 <p class="search-meta" data-site-status data-default-text="本期共 ${totalSearchable} 条可搜索内容：支持论文标题、任务、方向、关键词，以及串讲与情报正文。">本期共 ${totalSearchable} 条可搜索内容：支持论文标题、任务、方向、关键词，以及串讲与情报正文。</p>
 </div>
-<div class="home-content">
-<section class="content-section" id="home-modes" data-search-section>
+<div class="topic-filter-bar" data-topic-bar hidden>
+<span class="topic-filter-label">正在查看方向</span>
+<strong data-topic-name></strong>
+<span class="topic-filter-count" data-topic-count></span>
+<a class="btn" data-topic-single href="./single/">该方向单篇精读 →</a>
+<a class="btn" data-topic-radar href="./radar/">该方向各期雷达 →</a>
+<button type="button" class="clear-search" data-topic-clear>查看全部</button>
+</div>
+<div class="home-content" id="home-content">
+<section class="content-section" id="home-modes" data-search-section data-topic-hide>
 <div class="section-heading"><h2>仅三个内容入口</h2><p>首页只做导览，不新增第四种阅读模式；动态与事件收在雷达里</p></div>
 ${modeCards}
 </section>

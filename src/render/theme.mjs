@@ -371,6 +371,17 @@ strong { font-weight: 700; }
 .figure-source { display: block; margin-top: 4px; font-size: 12px; color: var(--faint); word-break: break-all; }
 .figures-note { font-size: 12.5px; color: var(--muted); margin: 0 0 8px; }
 
+/* ---------- Home: in-page topic filter ---------- */
+.topic-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 18px; padding: 11px 15px; border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 13px; font-size: 13px; color: var(--accent-strong); }
+.topic-filter-label { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); font-weight: 700; }
+.topic-filter-bar strong { font-family: var(--display); font-size: 16.5px; font-weight: 800; letter-spacing: -0.01em; }
+.topic-filter-count { color: var(--muted); font-size: 12.5px; }
+.topic-filter-bar .btn { min-height: 30px; padding: 3px 10px; font-size: 12px; background: var(--paper); }
+.topic-filter-bar .clear-search { margin-left: auto; }
+.dir-item.is-active { background: var(--paper); border-color: var(--line-strong); color: var(--ink); }
+.dir-item.is-active .dir-icon { background: var(--accent); color: var(--on-accent); }
+.dir-item.is-active .dir-count { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+
 /* ---------- Radar archive: grouped by direction ---------- */
 .direction-folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 18px; margin-top: 14px; }
 .direction-folder { padding: 18px 20px; scroll-margin-top: 92px; }
@@ -572,25 +583,42 @@ export const SITE_JS = `
     apply();
   });
 
+  var topicLinks = Array.prototype.slice.call(document.querySelectorAll('[data-topic-filter]'));
+  var topicBar = document.querySelector('[data-topic-bar]');
+  var topicNameEl = topicBar ? topicBar.querySelector('[data-topic-name]') : null;
+  var topicCountEl = topicBar ? topicBar.querySelector('[data-topic-count]') : null;
+  var topicSingle = topicBar ? topicBar.querySelector('[data-topic-single]') : null;
+  var topicRadar = topicBar ? topicBar.querySelector('[data-topic-radar]') : null;
+  var topicClear = topicBar ? topicBar.querySelector('[data-topic-clear]') : null;
+
   var siteScopes = document.querySelectorAll('[data-site-search]');
   siteScopes.forEach(function (scope) {
     var input = scope.querySelector('[data-site-input]');
     var clear = scope.querySelector('[data-site-clear]');
     var items = Array.prototype.slice.call(scope.querySelectorAll('[data-search-item]'));
     var sections = Array.prototype.slice.call(scope.querySelectorAll('[data-search-section]'));
+    var topicSections = Array.prototype.slice.call(scope.querySelectorAll('[data-topic-hide]'));
     var status = scope.querySelector('[data-site-status]');
     var empty = scope.querySelector('[data-site-empty]');
     var baseStatus = status ? (status.getAttribute('data-default-text') || status.textContent) : '';
+    var activeTopic = '';
 
     var apply = function () {
       var raw = input ? input.value.trim() : '';
       var q = raw.toLowerCase();
       var shown = 0;
+      var topicMatched = 0;
       items.forEach(function (item) {
         var text = (item.getAttribute('data-search') || item.textContent || '').toLowerCase();
-        var ok = !q || text.indexOf(q) !== -1;
+        var dirs = (item.getAttribute('data-directions') || '').split(/\s+/).filter(Boolean);
+        var okQuery = !q || text.indexOf(q) !== -1;
+        var okTopic = !activeTopic || dirs.length === 0 || dirs.indexOf(activeTopic) !== -1;
+        var ok = okQuery && okTopic;
         item.hidden = !ok;
-        if (ok) shown += 1;
+        if (ok) {
+          shown += 1;
+          if (dirs.length > 0) topicMatched += 1;
+        }
       });
       sections.forEach(function (section) {
         var own = Array.prototype.slice.call(section.querySelectorAll('[data-search-item]'));
@@ -599,21 +627,81 @@ export const SITE_JS = `
           if (!own[i].hidden) { any = true; break; }
         }
         section.hidden = !any;
-        if (any && q && section.tagName === 'DETAILS') section.open = true;
+        if (any && (q || activeTopic) && section.tagName === 'DETAILS') section.open = true;
+      });
+      topicSections.forEach(function (section) {
+        if (activeTopic) section.hidden = true;
       });
       if (clear) clear.hidden = !q;
-      if (empty) empty.hidden = !(q && shown === 0);
+      var noTopicMatch = Boolean(activeTopic) && topicMatched === 0;
+      if (empty) empty.hidden = !(noTopicMatch || (!activeTopic && q && shown === 0));
+      if (topicCountEl) {
+        topicCountEl.textContent = activeTopic
+          ? (q ? '命中 ' + topicMatched + ' 条' : '共 ' + topicMatched + ' 条内容')
+          : '';
+      }
       if (status) {
-        status.textContent = q
-          ? (shown > 0 ? '找到 ' + shown + ' 条与“' + raw + '”相关的内容' : '没有找到相关内容，试试更短的关键词。')
-          : baseStatus;
+        if (activeTopic) {
+          status.textContent = q
+            ? (topicMatched > 0 ? '在当前方向内找到 ' + topicMatched + ' 条与“' + raw + '”相关的内容' : '当前方向内没有找到相关内容。')
+            : baseStatus;
+        } else {
+          status.textContent = q
+            ? (shown > 0 ? '找到 ' + shown + ' 条与“' + raw + '”相关的内容' : '没有找到相关内容，试试更短的关键词。')
+            : baseStatus;
+        }
       }
     };
+
+    var setTopic = function (id, opts) {
+      var valid = false;
+      topicLinks.forEach(function (link) {
+        var on = Boolean(id) && link.getAttribute('data-topic-filter') === id;
+        link.classList.toggle('is-active', on);
+        if (on) {
+          valid = true;
+          if (topicNameEl) topicNameEl.textContent = link.getAttribute('data-topic-name') || '';
+        }
+      });
+      activeTopic = valid ? id : '';
+      if (topicNameEl && !activeTopic) topicNameEl.textContent = '';
+      if (topicBar) topicBar.hidden = !activeTopic;
+      if (activeTopic) {
+        if (topicSingle) topicSingle.href = './single/?dir=' + encodeURIComponent(activeTopic);
+        if (topicRadar) topicRadar.href = './radar/#dir-' + encodeURIComponent(activeTopic);
+      }
+      try {
+        var url = new URL(location.href);
+        if (activeTopic) url.searchParams.set('topic', activeTopic);
+        else url.searchParams.delete('topic');
+        if (history.replaceState) history.replaceState(null, '', url.toString());
+      } catch (e) {}
+      apply();
+      if (activeTopic && opts && opts.scroll && topicBar) {
+        var y = topicBar.getBoundingClientRect().top + (window.pageYOffset || 0) - 84;
+        window.scrollTo({ top: y > 0 ? y : 0, behavior: 'smooth' });
+      }
+    };
+
+    topicLinks.forEach(function (link) {
+      link.addEventListener('click', function (event) {
+        event.preventDefault();
+        var id = link.getAttribute('data-topic-filter');
+        setTopic(activeTopic === id ? '' : id, { scroll: activeTopic !== id });
+      });
+    });
+    if (topicClear) {
+      topicClear.addEventListener('click', function () { setTopic('', { scroll: false }); });
+    }
     if (input) input.addEventListener('input', apply);
     if (clear) clear.addEventListener('click', function () {
       if (input) { input.value = ''; input.focus(); }
       apply();
     });
+    try {
+      var initialTopic = new URLSearchParams(location.search).get('topic');
+      if (initialTopic) setTopic(initialTopic, { scroll: false });
+    } catch (e) {}
     apply();
   });
 })();
