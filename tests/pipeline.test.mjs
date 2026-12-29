@@ -565,8 +565,11 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     assert.ok(!topicTokens.includes('ai-dynamics'), '没有资料库归档的方向不应出现在资料库入口中');
 
     const seriesIndex = await fs.readFile(path.join(outDir, 'series', 'index.html'), 'utf8');
-    for (const needle of ['id="series-by-direction"', 'id="dir-vlm"', '../library/vlm/', 'data-filter-chip="vlm"', 'data-filter-chip="embodied-dynamics"', '该方向学习资料库', '同方向资料库']) {
-      assert.ok(seriesIndex.includes(needle), `串讲索引应包含方向浏览与资料库入口：${needle}`);
+    for (const needle of ['data-filter-chip="vlm"', 'data-filter-chip="embodied-dynamics"', '同方向资料库', '../library/vlm/']) {
+      assert.ok(seriesIndex.includes(needle), `串讲索引应包含方向筛选与资料库入口：${needle}`);
+    }
+    for (const needle of ['series-by-direction', '按方向浏览', 'class="card direction-folder"', 'id="dir-vlm"', '该方向学习资料库']) {
+      assert.ok(!seriesIndex.includes(needle), `串讲索引不应再包含按方向浏览区块：${needle}`);
     }
     const vlmSeries = await fs.readFile(path.join(outDir, 'series', 'series-2026-12-28-vlm', 'index.html'), 'utf8');
     for (const needle of ['id="library-series"', '同方向延伸阅读：学习资料库', 'series-lib-card', '../../library/vlm/', '../../library/vla/', '../../single/?dir=vlm', '../../radar/#dir-vlm', '../?dir=vlm', 'href="#library-series"', '同方向资料库 12 篇']) {

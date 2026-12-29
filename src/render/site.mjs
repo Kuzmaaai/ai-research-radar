@@ -1355,46 +1355,12 @@ function seriesIndexHtml({ data, config, library = null }) {
 </article>`;
     })
     .join('\n');
-  const directionFolders = (config.directions || [])
-    .map((direction) => {
-      const entries = allSeries.filter((series) => seriesDirectionId(series, data.papersById, config) === direction.id);
-      if (!entries.length) return null;
-      const libCount = libCountFor(direction.id);
-      const items = entries
-        .map((series) => {
-          const papers = series.paperIds.map((id) => data.papersById.get(id));
-          return `<li><a class="issue-date" href="./${escapeHtml(series.id)}/" title="${escapeHtml(series.title)}">${escapeHtml(shortTitle(series.title, 24))}</a><span class="issue-paper-links">${papers
-            .map(
-              (paper) =>
-                `<a href="./${escapeHtml(series.id)}/#paper-${escapeHtml(paper.id)}" title="${escapeHtml(paper.title)}">${escapeHtml(shortTitle(paper.title, 15))}</a>`,
-            )
-            .join('')}</span></li>`;
-        })
-        .join('\n');
-      const folderActions = `<span class="folder-actions"><a class="btn" href="../single/?dir=${encodeURIComponent(direction.id)}">该方向单篇精读 →</a>${libCount ? `<a class="btn" href="../${escapeHtml(libraryDirectionPath(direction.id))}">该方向学习资料库 →</a>` : ''}<a class="btn" href="../radar/#dir-${escapeHtml(direction.id)}">该方向各期雷达 →</a></span>`;
-      return `<article class="card direction-folder" id="dir-${escapeHtml(direction.id)}">
-<div class="folder-head"><span class="dir-icon" aria-hidden="true">${directionIcon(direction.id)}</span><div><h3>${escapeHtml(direction.name)}<small>${entries.length} 组串讲${libCount ? ` · 资料库 ${libCount} 篇` : ''}</small></h3><p>${escapeHtml(direction.description || '')}</p></div>${folderActions}</div>
-<ul class="issue-links">${items}</ul>
-${libCount ? renderLibraryFolderHtml(library, direction.id, config) : ''}
-</article>`;
-    })
-    .filter(Boolean);
-  const directionSection = directionFolders.length
-    ? `<section class="content-section" id="series-by-direction">
-<div class="section-heading"><h2>按方向浏览 · 同方向串讲</h2><p>${directionFolders.length} 个方向 · ${allSeries.length} 组</p></div>
-<p class="note-line">每个方向列出该方向的串讲与组内论文直达链接，同时给出该方向单篇精读、学习资料库与各期雷达入口；方向按内容归档，资料库归档篇目可在同方向延伸阅读。</p>
-<div class="direction-folders">
-${directionFolders.join('\n')}
-</div>
-</section>`
-    : '';
   const body = `<main class="page-main"><div class="container">
 <section class="archive-hero">
 <p class="kicker">SERIES · 同方向串讲</p>
 <h1 class="page-title">同方向串讲</h1>
 <p class="page-lead">同一任务/方向下的多篇工作：每篇保留完整主线，再补充演进、竞争、互补或不同约束的比较。不局限于同一作者、产品或代际系列；没有证据不画继承箭头，不同比较协议不排统一榜，共同问题下的并行方案可以并列比较。</p>
 </section>
-${directionSection ? `<ul class="mini-nav"><li><a href="#series-by-direction">按方向浏览同方向串讲</a></li></ul>` : ''}
 <div data-filter-scope>
 <div class="filter-bar">
 <input class="search-input" type="search" data-filter-input placeholder="搜索串讲标题、共同问题或论文" aria-label="搜索同方向串讲">
@@ -1406,7 +1372,6 @@ ${chips}
 <div class="paper-grid">${cards || '<div class="empty-state">还没有同方向串讲。</div>'}</div>
 <div class="empty-state" data-empty hidden>没有匹配的串讲，试试清空搜索词或切换方向；该方向暂无串讲时可先查看同方向学习资料库。</div>
 </div>
-${directionSection}
 </div></main>`;
   return renderSiteDocument({
     title: '同方向串讲',
