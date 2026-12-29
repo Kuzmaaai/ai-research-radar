@@ -36,6 +36,49 @@ function siteBase(config) {
   return String(config?.site?.baseUrl || '').replace(/\/+$/, '');
 }
 
+const LEAD_LABEL_RE = /^\s*(?:核心主张|核心结论|一句话总结|一句话主旨|这项工作改了什么|这项工作做了什么|这篇论文做了什么|论文摘要|摘要|结论|主旨|要点)\s*[：:]\s*/;
+
+/** 去掉阅读稿 deck 的模板前缀（如「核心主张：」「这项工作改了什么：」），得到纯一句话主旨。 */
+export function stripLeadLabel(text) {
+  return String(text ?? '').replace(LEAD_LABEL_RE, '').replace(/\s+/g, ' ').trim();
+}
+
+/** 截断到 maxLen 左右，优先在句/逗号边界断开，避免把一句话拦腰截断。 */
+export function clipOneLiner(text, maxLen = 60) {
+  const s = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  if (s.length <= maxLen) return s;
+  const slice = s.slice(0, maxLen);
+  const stops = ['。', '；', '！', '？', '，', '、', ';', ',', ' '];
+  let cut = -1;
+  for (const stop of stops) cut = Math.max(cut, slice.lastIndexOf(stop));
+  const base = cut >= Math.floor(maxLen * 0.55) ? slice.slice(0, cut) : slice;
+  return `${base.replace(/[，、；,;\s]+$/, '')}…`;
+}
+
+/** 论文核心一句话：优先阅读稿 deck，其次论文 task / 摘要首句。 */
+export function paperOneLiner(paper, reading, maxLen = 60) {
+  const deck = reading?.deck || reading?.summary || '';
+  const raw = stripLeadLabel(deck) || String(paper?.task || '').trim() || String(paper?.abstract || '').match(/^[^.!?。！？]+[.!?。！？]?/)?.[0] || '';
+  return clipOneLiner(raw, maxLen);
+}
+
+/** 动态/事件核心一句话：优先 keyPoints 首条（最具体的事实），其次 whatHappened 首句、whyItMatters 或标题。 */
+export function intelOneLiner(item, maxLen = 56) {
+  const keyPoint = String((item?.keyPoints || [])[0] || '').trim();
+  const happened = String(item?.whatHappened || '').trim();
+  const sentence = happened.match(/^[^。！？!?]+[。！？!?]?/)?.[0] || happened;
+  const raw = keyPoint || sentence || String(item?.whyItMatters || '').trim() || String(item?.title || '').trim();
+  return clipOneLiner(raw.replace(/[。！？!?]+$/, ''), maxLen);
+}
+
+const INTEL_KIND_LABEL = { update: '动态', progress: '进展', event: '事件', paper: '论文' };
+
+function leadIntel(intel) {
+  const rank = { high: 0, medium: 1, low: 2 };
+  return [...(intel || [])].sort((a, b) => (rank[a.importance] ?? 1) - (rank[b.importance] ?? 1))[0] || null;
+}
+
 export function composeSuccessMail({ view, config, date, pdf, pdfNote = '', runUrl = '' }) {
   const base = siteBase(config);
   const papers = view.papers || [];
@@ -48,17 +91,43 @@ export function composeSuccessMail({ view, config, date, pdf, pdfNote = '', runU
   const warnings = view.validation?.warnings || [];
   const dirName = (id) => config.directionById?.get?.(id)?.name || id;
 
+  const readings = view.readings || {};
+  const readingFor = (paper) => readings.single?.[paper.id] || readings.radar?.[paper.id] || null;
+
   const paperLines = papers.map((paper, index) => {
     const letter = String.fromCharCode(65 + index);
     const dirs = (paper.directionIds || []).map(dirName).join(' / ');
-    return `  ${letter}. ${paper.title}${dirs ? `（${dirs}）` : ''}`;
+    const oneLiner = paperOneLiner(paper, readingFor(paper), 72);
+    return `  ${letter}. ${paper.title}${dirs ? `（${dirs}）` : ''}${oneLiner ? `\n     核心：${oneLiner}` : ''}`;
   });
   const seriesLines = series.map((item) => `  - ${item.title}（${item.paperIds.length} 篇）`);
+  const intelLines = intel.map((item) => {
+    const kind = INTEL_KIND_LABEL[item.kind] || item.kind || '动态';
+    const oneLiner = intelOneLiner(item, 72);
+    return `  - [${kind}] ${item.title}${oneLiner ? `\n     核心：${oneLiner}` : ''}`;
+  });
+
+  // 主题：先给当日最值得看的 1 篇论文与 1 条动态的“核心一句话”，再给数量汇总
+  const topIds = new Set(view.topPicks || []);
+  const topPapers = papers.filter((paper) => topIds.has(paper.id));
+  const subjectPapers = (topPapers.length ? topPapers : papers.slice(0, 1)).slice(0, 1);
+  const leads = [];
+  for (const paper of subjectPapers) {
+    const line = paperOneLiner(paper, readingFor(paper), 48).replace(/[。！？!?；;，,\s]+$/, '');
+    if (line) leads.push(line);
+  }
+  const topIntel = leadIntel(intel);
+  if (topIntel) {
+    const line = intelOneLiner(topIntel, 44).replace(/[。！？!?；;，,\s]+$/, '');
+    if (line) leads.push(line);
+  }
+  const subjectHead = leads.length ? `${date}：${leads.join('；')}` : `${date} 已更新`;
+  const subject = `【研究方向雷达】${subjectHead}（${papers.length} 篇论文 · ${series.length} 组串讲 · ${intel.length} 条动态）`;
+
   const attachmentLine = pdf
     ? `附件：radar-${date}.pdf（整期雷达页完整 PDF，约 ${(pdf.bytes / 1024 / 1024).toFixed(1)} MB）`
     : `附件：无${pdfNote ? `（${pdfNote}）` : ''}`;
 
-  const subject = `【研究方向雷达】${date} 已更新：${papers.length} 篇论文 · ${series.length} 组串讲 · ${intel.length} 条动态`;
   const text = [
     `研究方向雷达 ${date} 期已生成并上线。`,
     '',
@@ -73,11 +142,14 @@ export function composeSuccessMail({ view, config, date, pdf, pdfNote = '', runU
     cache ? `- 阅读稿缓存：复用 ${cache.hits} 篇，新生成 ${cache.generated} 篇` : '',
     warnings.length ? `- 校验告警 ${warnings.length} 条：${warnings.join('；')}` : '- 内容校验：通过，无告警',
     '',
-    '本期论文',
+    '本期论文（标题 · 核心一句话）',
     ...(paperLines.length ? paperLines : ['  （本期没有正式解读论文）']),
     '',
     '同方向串讲',
     ...(seriesLines.length ? seriesLines : ['  （本期没有达到成组条件的串讲）']),
+    '',
+    '本期动态与事件（标题 · 核心一句话）',
+    ...(intelLines.length ? intelLines : ['  （本期没有动态条目）']),
     '',
     attachmentLine,
     ...(runUrl ? ['', `本次运行：${runUrl}`] : []),
@@ -98,9 +170,24 @@ export function composeSuccessMail({ view, config, date, pdf, pdfNote = '', runU
     warnings.length ? `<li>校验告警：${escapeHtml(warnings.join('；'))}</li>` : '<li>内容校验：通过，无告警</li>',
     '</ul>',
     papers.length
-      ? `<h3>本期论文</h3><ol>${papers.map((paper) => `<li>${escapeHtml(paper.title)}</li>`).join('')}</ol>`
+      ? `<h3>本期论文</h3><ol>${papers
+          .map((paper) => {
+            const dirs = (paper.directionIds || []).map(dirName).join(' / ');
+            const oneLiner = paperOneLiner(paper, readingFor(paper), 90);
+            return `<li><strong>${escapeHtml(paper.title)}</strong>${dirs ? `（${escapeHtml(dirs)}）` : ''}${oneLiner ? `<br><span style="color:#555">${escapeHtml(oneLiner)}</span>` : ''}</li>`;
+          })
+          .join('')}</ol>`
       : '',
     series.length ? `<h3>同方向串讲</h3><ul>${series.map((item) => `<li>${escapeHtml(item.title)}（${item.paperIds.length} 篇）</li>`).join('')}</ul>` : '',
+    intel.length
+      ? `<h3>本期动态与事件</h3><ul>${intel
+          .map((item) => {
+            const kind = INTEL_KIND_LABEL[item.kind] || item.kind || '动态';
+            const oneLiner = intelOneLiner(item, 90);
+            return `<li><strong>[${escapeHtml(kind)}] ${escapeHtml(item.title)}</strong>${oneLiner ? `<br><span style="color:#555">${escapeHtml(oneLiner)}</span>` : ''}</li>`;
+          })
+          .join('')}</ul>`
+      : '',
     `<p>${escapeHtml(attachmentLine)}</p>`,
     runUrl ? `<p>本次运行：<a href="${escapeHtml(runUrl)}">${escapeHtml(runUrl)}</a></p>` : '',
     '<p style="color:#666;font-size:12px">本邮件由研究方向雷达每日任务自动发送；内容均标注来源与证据边界，不替代原文。</p>',

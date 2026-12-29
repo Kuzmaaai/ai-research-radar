@@ -345,3 +345,54 @@ test('pdf 工具函数：本地文件 URL 编码与浏览器探测', () => {
   assert.deepEqual(findBrowsers({ env: { RADAR_BROWSER: path.join(ROOT, 'package.json') }, candidates: [] }).length, 1);
   assert.equal(findBrowsers({ env: {}, candidates: [path.join(ROOT, 'definitely-missing-browser')] }).length, 0);
 });
+
+test('成功邮件：主题与正文都带论文/动态的核心一句话（不只是标题）', async () => {
+  const { composeSuccessMail, paperOneLiner, intelOneLiner } = await import('../src/notify/report.mjs');
+  // 辅助函数：去掉模板前缀、按句读截断
+  assert.equal(paperOneLiner({ id: 'p', title: 'T', task: '任务描述' }, { deck: '核心主张：先选证据再写答案，再给结论。' }), '先选证据再写答案，再给结论。');
+  assert.equal(intelOneLiner({ title: 'H', whatHappened: '某团队发布了新框架，显著降低推理成本。第二句不应出现。' }, 80), '某团队发布了新框架，显著降低推理成本');
+  assert.equal(paperOneLiner({ id: 'p', title: 'T', task: '只靠任务字段也能总结' }, null), '只靠任务字段也能总结');
+
+  const view = {
+    papers: [
+      { id: 'paper-a', title: 'Paper A Title', directionIds: ['dir-a'], task: '论文任务兜底' },
+      { id: 'paper-b', title: 'Paper B Title', directionIds: ['dir-b'], task: '另一篇论文任务' },
+    ],
+    series: [],
+    intel: [
+      { id: 'intel-a', title: 'Event Headline', kind: 'update', importance: 'high', whatHappened: '某公司上线新模型并开放 API 访问。后续细节。' },
+      { id: 'intel-b', title: 'Progress Headline', kind: 'progress', importance: 'medium', whatHappened: '某研究团队提出更低成本的训练方案。' },
+    ],
+    topPicks: ['paper-a'],
+    manifest: {},
+    sourceSummary: { success: 2, failed: 0, unconfigured: 0 },
+    validation: { warnings: [] },
+    readings: {
+      single: { 'paper-a': { deck: '核心主张：表格基础模型按查询选上下文的增益多来自固定规则。' } },
+      radar: { 'paper-b': { deck: '这项工作改了什么：用双通道优势修复组合优化求解。' } },
+    },
+  };
+  const config = {
+    site: { baseUrl: 'https://example.test/radar/' },
+    directionById: new Map([
+      ['dir-a', { name: 'LLM 基础' }],
+      ['dir-b', { name: 'Agentic' }],
+    ]),
+  };
+  const mail = composeSuccessMail({ view, config, date: '2026-12-29', pdf: null });
+  // 主题：包含精选论文与动态的核心一句话 + 数量汇总
+  assert.match(mail.subject, /^【研究方向雷达】2026-12-29：/);
+  assert.equal(mail.subject.includes('表格基础模型按查询选上下文的增益多来自固定规则'), true);
+  assert.equal(mail.subject.includes('某公司上线新模型并开放 API 访问'), true);
+  assert.equal(mail.subject.includes('2 篇论文 · 0 组串讲 · 2 条动态'), true);
+  // 纯文本：每篇论文、每条动态都跟一句核心摘要
+  assert.equal(mail.text.includes('核心：表格基础模型按查询选上下文的增益多来自固定规则。'), true);
+  assert.equal(mail.text.includes('核心：用双通道优势修复组合优化求解'), true);
+  assert.equal(mail.text.includes('[动态] Event Headline'), true);
+  assert.equal(mail.text.includes('核心：某公司上线新模型并开放 API 访问'), true);
+  assert.equal(mail.text.includes('核心：某研究团队提出更低成本的训练方案'), true);
+  // HTML：标题 + 摘要，且对动态内容做转义
+  assert.equal(mail.html.includes('本期动态与事件'), true);
+  assert.equal(mail.html.includes('表格基础模型按查询选上下文的增益多来自固定规则'), true);
+  assert.equal(mail.html.includes('某研究团队提出更低成本的训练方案'), true);
+});
