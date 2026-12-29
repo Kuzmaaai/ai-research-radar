@@ -275,7 +275,8 @@ export class LlmReader extends PaperReader {
         parsed = extractJsonObject(response.content);
       } catch (error) {
         const truncated = response.finishReason === 'length' ? '（输出可能因长度上限被截断，finish_reason=length）' : '';
-        lastErrors = [`输出不是合法 JSON 对象：${error.message}${truncated}`];
+        const detail = error.message && error.message !== '输出不是合法 JSON 对象' ? `：${error.message}` : '';
+        lastErrors = [`输出不是合法 JSON 对象${detail}${truncated}`];
         continue;
       }
 
@@ -432,7 +433,8 @@ export class LlmReader extends PaperReader {
         parsed = extractJsonObject(response.content);
       } catch (error) {
         const truncated = response.finishReason === 'length' ? '（输出可能因长度上限被截断，finish_reason=length）' : '';
-        lastErrors = [`输出不是合法 JSON 对象：${error.message}${truncated}`];
+        const detail = error.message && error.message !== '输出不是合法 JSON 对象' ? `：${error.message}` : '';
+        lastErrors = [`输出不是合法 JSON 对象${detail}${truncated}`];
         continue;
       }
 

@@ -299,3 +299,43 @@ test('串讲综合提示词与阅读稿摘要：包含共同方向、每篇材�
   assert.ok(user.includes('4.2 points on ChartQA'));
   assert.ok(!user.includes('VLM 图表定位与空间推理'), '提示词不应包含示例输出标题');
 });
+
+test('串讲综合数字校验：LaTeX 千分位与区间/集合标点不误判，编造数字仍被拦截', () => {
+  const context = makeContext();
+  context.materialsByPaperId[PAPER_A.id] = [
+    'Grounded Vision-Language Models for Dense Charts ... improves chart question answering accuracy by 4.2 points on ChartQA.',
+    'Experiments use horizon $T=256{,}000$, action set $K\\in\\{5,10\\}$, tolerance $0.1$ with $\\alpha\\in(0,1]$, and coverage $92.30 \\pm 0.87\\%$.',
+  ].join('\n');
+  context.readingsByPaperId[PAPER_A.id] = {
+    deck: '核心主张：区域视觉定位监督提升图表问答',
+    sections: [
+      {
+        id: 'setup',
+        title: '实验设定',
+        blocks: [
+          {
+            type: 'p',
+            text: '有限动作线性实验取 $T=256\\,000$，动作数 $K\\in\\{5,10\\}$，$\\alpha\\in(0,1]$，覆盖率 92.30 ± 0.87%。',
+          },
+        ],
+      },
+    ],
+    evidence: [{ id: 'S1', locator: '§4 表 1', quote: 'improves ... by 4.2 points', supports: '主结果' }],
+    limits: [],
+  };
+
+  // 综合里用普通写法引用材料中的 LaTeX 数字：256{,}000 / 256\,000 → 256,000，{5,10} 不是 510，(0,1] 不是 01
+  const payload = validSeriesPayload();
+  payload.comparisonRows[0].values[PAPER_A.id] = '时间步写成 256,000 与 256000 两种形式，动作集 {5,10}，区间 (0,1]，容差 0.1。';
+  payload.comparisonRows[1].values[PAPER_A.id] = '报告图表问答提升 4.2 分，覆盖率 92.30%（±0.87）。';
+  const ok = validateSeriesSynthesis(payload, context);
+  assert.deepEqual(ok.errors, []);
+  assert.ok(ok.normalized.comparisonRows[0].values[PAPER_A.id].includes('256,000'));
+
+  // 真正编造的数字仍然被拦截
+  const fabricated = validSeriesPayload();
+  fabricated.comparisonRows[0].values[PAPER_A.id] = '时间步 999999，提升 9.9 分。';
+  const errors = validateSeriesSynthesis(fabricated, context).errors;
+  assert.ok(errors.some((error) => error.includes('999999') && error.includes('不得编造数字')), errors.join('；'));
+  assert.ok(errors.some((error) => error.includes('9.9') && error.includes('不得编造数字')), errors.join('；'));
+});

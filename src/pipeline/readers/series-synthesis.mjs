@@ -192,26 +192,32 @@ ${list.map((error, index) => `${index + 1}. ${error}`).join('\n')}
 
 提醒：
 - comparisonRows 至少 3 个有效维度，每个维度都要为全部论文给出非空单元格；
-- 单元格中的数字必须来自对应论文的材料或单篇阅读稿，不得编造；
+- 单元格与综合文本中的数字必须来自对应论文的材料或单篇阅读稿，不得编造、换算或把不同数字拼成新数字；某个数字找不到出处时，删掉该数字或改用材料里确实出现的表述；
 - 不得出现排名、统一排行榜或“最好 / 最强”等跨篇优劣判断；
 - 不得声称继承或引用关系；evidenceBoundaryNote 应说明并行方案、无继承证据、协议不同不排统一榜。`;
 }
 
-const NUMBER_RE = /(?<![A-Za-z0-9])(\d+(?:[.,]\d+)?)(%?)/g;
+// 数字只认小数点；逗号先按千分位/LaTeX 排版处理，避免 (0,1]、{5,10} 被当成 01、510
+const NUMBER_RE = /(?<![A-Za-z0-9])(\d+(?:\.\d+)?)(%?)/g;
 
 function normalizeNumberText(value) {
   return String(value ?? '')
     .toLowerCase()
-    .replace(/(\d),(?=\d{3}(?!\d))/g, '$1');
+    // LaTeX 千分位与稀疏排版：256{,}000 与 256\,000 都还原为 256000
+    .replace(/\{\s*,\s*\}/g, ',')
+    .replace(/(\d)\\,(?=(\d{3})+(?!\d))/g, '$1')
+    .replace(/(\d)\\ (?=(\d{3})+(?!\d))/g, '$1')
+    // 千分位逗号：256,000 / 1,256,000 → 256000 / 1256000；小数点仍保留
+    .replace(/(\d),(?=(\d{3})+(?!\d))/g, '$1');
 }
 
 function numbersIn(value) {
   const found = [];
-  const text = String(value ?? '');
+  const text = normalizeNumberText(value);
   NUMBER_RE.lastIndex = 0;
   let match;
   while ((match = NUMBER_RE.exec(text))) {
-    const token = `${match[1].replace(/,/g, '')}${match[2] || ''}`;
+    const token = `${match[1]}${match[2] || ''}`;
     // 只核对两位以上或带小数的数字：避免把“2 篇”“3 个维度”这类结构计数误判为编造数据
     const core = token.replace('%', '');
     if (core.length >= 2 || core.includes('.')) found.push(token);

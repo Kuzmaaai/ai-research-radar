@@ -1,0 +1,650 @@
+{
+  "paperId": "arxiv-2612.43536",
+  "mode": "series",
+  "seriesId": "series-2026-12-29-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T05:55:50.535Z",
+  "deck": "本篇主线：冻结VLM用同场景同失真分组自比较，无训练校准质量排序方向。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "无参考图像质量评估（IQA）要在没有原始清晰参考图的条件下预测人类评分。冻结的视觉-语言模型（VLM）可以零样本做这件事：把照片与“对焦清晰的照片”“模糊的照片”这类提示词对比，用文本方向与视觉特征的投影得到质量分数。问题在于，这个分数未必反映模型视觉特征里已经存在的质量差异。论文开篇给出一个具体现象：图1a中栏杆在图像A里更锐利，观看者给A更高评分，模型却给B更高分。"
+        },
+        {
+          "type": "p",
+          "text": "这个现象有两种解释：模型没有捕捉到锐度差异，或者视觉特征捕捉到了但文本分数没有反映出来。如果是后者，纠正排序所需的信息其实已经在模型内部。但直接拿模型自己的预测去纠正，又有强化同一错误的风险。论文要回答的问题是：冻结模型能否仅靠自己的比较，在没有人类评分、没有原始参考图的条件下，找回初始分数忽略的质量信息？"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把“自校准”做成了一个可分析、可证伪的机制：不训练、不改编码器，只改一个评分方向向量；同时用理论分析区分“分数范围被放大”和“质量信息被恢复”，并用分组与配对干预实验说明什么条件下校准有效、什么条件下失效。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于“冻结视觉-语言模型做无参考IQA”这条线：图像和文本编码器都保持冻结，不训练、不用人类评分、不用原始参考图，只利用模型自身的文本分数和视觉特征来改进质量排序。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "一张待评图像x；一组预定义的正/负质量提示词对（论文用N=16对）；一组用于校准的图像分组（同场景、同失真类型的不同失真程度版本）"
+            ],
+            [
+              "输出",
+              "一个校准后的单位评分方向v，以及新图像的质量分数Q(x)=v^T f(x)"
+            ],
+            [
+              "成功标准",
+              "与人类平均意见分（MOS）的Spearman秩相关（SRCC）和Pearson相关（PLCC）在五个数据库上平均提升；校准一次后对新图像独立打分"
+            ],
+            [
+              "约束",
+              "编码器冻结；无训练；无人类评分；无原始参考图；无提示词学习"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文在五个数据库上评估：CSIQ和KADID-10k含合成失真，LIVE Challenge、KonIQ-10k和SPAQ含真实失真。校准在TID2013的600个分组上做一次，同一个v用于五个数据库。八个编码器共享同一套16对提示词。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有路线各有卡点。视觉嵌入可以沿线性方向编码序数属性，取属性两端的样本相减就能估计排序轴；但对图像质量来说，如何识别“两端样本”本身就是难点。QualiCLIP在训练时利用已知失真等级，QDA依赖原始参考图建立排序。论文问：能否同时摆脱这两类信息？"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "RankIQA、QualiCLIP：训练时使用已知失真等级，需要失真等级标签或训练过程。",
+            "QDA：用与原始参考图的相似度给同一照片的多个版本排序，需要原始参考图。",
+            "CLIP-IQA、ZEN-IQA、MA-CLIP等冻结VLM方法：直接用文本分数或属性聚合打分，分数可能忽略视觉特征中已有的质量差异。",
+            "自训练/测试时适应：用模型自身预测改进性能，但有强化自身错误的风险；论文指出IQA中两张图的分数差可以在模型仍排错时被拉大。",
+            "直接让模型在图像集合中选最高分和最低分：对场景的偏好会干扰选择，把场景内容与失真混在一起。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "冻结VLM的文本分数可能漏掉视觉特征里已有的质量信息，而现有方法要么需要失真等级或原始参考图，要么直接信任自身预测而可能强化错误；缺少一种不依赖外部标签、又能控制场景混淆的自校准方法。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“评分方向”这个环节，而不是改编码器、加训练或换提示词。理由是：初始分数T(x)=t^T f(x)只用了视觉特征在文本方向t上的一个投影；两张图特征差中垂直于t的分量被分数完全忽略，但可能携带质量信息。如果能从模型自己的比较中估计出这个垂直分量，就可以旋转t，而不动任何特征。"
+        },
+        {
+          "type": "p",
+          "text": "关键取舍是“保持场景内容不变”：只在同一张照片、同一失真类型的不同失真程度版本之间比较，让模型自己选出组内最高分和最低分。这样场景内容在组内抵消，比较只反映失真程度；同时不需要失真等级标签，也不需要原始参考图。代价是必须事先有按场景和失真类型组织的分组，且分组方式本身成为方法的一部分。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "文本分数只负责“选谁和谁比、谁高谁低”，选完之后分数就被丢弃；真正用来更新方向的是被选两张图的完整视觉特征差。这样即使模型排错了一些对，跨场景汇总时反复出现的质量线索仍可能相互加强，而场景特有的变化相互抵消。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：视觉嵌入的线性可排序性，以及同场景分组对场景混淆的控制。代价：需要预先分组；更新方向可能转得过大（论文用平行分量限制旋转，并测试了减半更新）；分组假设“质量变化沿同一方向”在跨场景或属性主要随场景变化时可能不成立。适用边界：论文在IQA上验证，并初步测试了场景属性、鞋子属性和计数任务，其中SUN属性、鞋子属性等出现下降。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "SC2（self-calibration by comparison）分三步：先用提示词对构造文本评分方向t；再在每个同场景同失真类型的分组里用文本分数选出最高分和最低分两张图；最后汇总所有组的视觉特征差，得到更新向量m，把t旋转为v，用v给新图像打分。整个过程编码器冻结，校准一次后新图像独立打分。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出一览",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "构造文本方向",
+              "N=16对正/负质量提示词",
+              "单位方向t"
+            ],
+            [
+              "选择比较对",
+              "每个分组内所有图像的文本分数T(x)",
+              "组内最高分图x_c^H和最低分图x_c^L"
+            ],
+            [
+              "校准方向",
+              "所有组的视觉特征差d_c",
+              "更新向量m，校准方向v=U(t+m)"
+            ],
+            [
+              "测试打分",
+              "新图像x的视觉特征f(x)",
+              "Q(x)=v^T f(x)"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "构造文本评分方向",
+              "text": "对每对提示词(p_j^+, p_j^-)，取单位文本嵌入之差并归一化，再对N对求和后归一化，得到t。每对等权。"
+            },
+            {
+              "title": "按场景和失真类型分组并选端点",
+              "text": "把同一张照片、同一失真类型的不同失真程度版本放在一组；用T(x)=t^T f(x)在组内选最高分和最低分两张图。选择只依赖组内相对顺序，分数不需要跨场景可比。"
+            },
+            {
+              "title": "汇总视觉特征差",
+              "text": "对每组计算d_c=f(x_c^H)-f(x_c^L)，按总特征距离S=sum_c ||d_c||归一化后求和，得到m。方向一致时||m||接近1，相互抵消时变小。"
+            },
+            {
+              "title": "旋转评分方向并打分",
+              "text": "令v=U(t+m)，用Q(x)=v^T f(x)给新图像打分。t的平行分量保留在m中，用来限制垂直分量能把t转多远。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "t = U( sum_j U(e(p_j^+) - e(p_j^-)) ),  m = (1/S) sum_c d_c,  v = U(t + m),  Q(x) = v^T f(x)",
+          "plain": "白话解释：t是提示词对给出的初始质量方向；d_c是每组最高分图与最低分图的视觉特征差；S是所有组特征差长度之和，用来让方向一致时m大、相互抵消时m小；v是t加上m后归一化的新方向；Q(x)是新图像特征在v上的投影，即校准后的质量分数。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：图1a的桥栏杆",
+          "text": "ViT-L/14初始用文本分数给两张桥栏杆照片打分，把更模糊的B排在更清晰的A前面。SC2在TID2013的600个分组上校准一次，得到新方向v；用同一套视觉特征重新打分后，A排在B前面，与观看者一致。校准没有用A、B这两张图，也没有用人类评分或原始参考图。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：八个编码器（CLIP RN50、ViT-L/14、OpenCLIP、SigLIP、SigLIP 2、PE-Core、EVA-02、MobileCLIP2）共享16对提示词；在TID2013的600个分组上校准一次，同一个v用于CSIQ、KADID-10k、LIVE Challenge、KonIQ-10k、SPAQ五个数据库；图像短边上限448像素，取全图和四个象限共五个视图的平均嵌入。"
+        },
+        {
+          "type": "table",
+          "caption": "表1：八个编码器在五个数据库上的平均SRCC/PLCC（来自材料表1）",
+          "headers": [
+            "评分方向",
+            "CSIQ",
+            "KADID",
+            "LIVE-C",
+            "KonIQ",
+            "SPAQ",
+            "Mean"
+          ],
+          "rows": [
+            [
+              "Text alone",
+              "0.655 / 0.665",
+              "0.607 / 0.606",
+              "0.700 / 0.701",
+              "0.655 / 0.690",
+              "0.737 / 0.726",
+              "0.671 / 0.678"
+            ],
+            [
+              "Text + random signs",
+              "0.656 / 0.665",
+              "0.606 / 0.605",
+              "0.699 / 0.701",
+              "0.653 / 0.688",
+              "0.736 / 0.725",
+              "0.670 / 0.677"
+            ],
+            [
+              "Visual update alone",
+              "0.765 / 0.817",
+              "0.650 / 0.650",
+              "0.614 / 0.655",
+              "0.600 / 0.635",
+              "0.782 / 0.781",
+              "0.682 / 0.707"
+            ],
+            [
+              "Text + visual update (SC2)",
+              "0.783 / 0.818",
+              "0.685 / 0.681",
+              "0.731 / 0.753",
+              "0.709 / 0.743",
+              "0.821 / 0.816",
+              "0.746 / 0.762"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：SC2把八个编码器的五数据库平均SRCC从0.671提到0.746，PLCC从0.678提到0.762。单独用视觉更新m在LIVE Challenge和KonIQ-10k上不如初始文本分数，但t+m的组合超过两者，说明平行分量和垂直分量互补。随机翻转特征差符号后平均增益消失（0.670/0.677），说明增益来自特征差的方向而非分数范围放大。论文报告SC2在40个编码器-数据库组合中的36个提升SRCC。"
+        },
+        {
+          "type": "p",
+          "text": "与现有方法比较（表2）：在表2列出的配置中，SC2（ViT-L/14）取得最高的五数据库平均SRCC/PLCC（0.791/0.806）。它在两个合成数据库上SRCC领先Q-Debias，但在三个真实数据库上落后；去掉任一合成数据库会反转两者的平均SRCC顺序。QDA（RN50）平均SRCC为0.759，高于SC2（RN50）的0.749；QDA（ViT-L/14）为0.558，低于SC2（ViT-L/14）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "表1支持“SC2平均提升且组合优于单独分量”；正文支持“36/40提升”和“随机符号消除增益”；表2支持“SC2（ViT-L/14）在所列配置中平均最高，但与Q-Debias在合成/真实数据库上各有胜负”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "平均提升不等于每个编码器-数据库都提升：论文报告40个组合中36个SRCC提升，ViT-L/14和EVA-02在LIVE Challenge、KonIQ-10k上SRCC下降。表2的“最高平均”依赖五个数据库等权平均，去掉任一合成数据库会改变与Q-Debias的顺序。校准在TID2013上做一次，测试数据库与校准数据库不同，但分组方式依赖同场景同失真类型。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "随机翻转特征差符号（Text + random signs）",
+              "setup": "对SC2选出的每对特征差以1/2概率独立翻转符号",
+              "result": "平均SRCC/PLCC为0.670/0.677，与Text alone的0.671/0.678基本持平",
+              "conclusion": "增益来自特征差的方向一致性，而非分数范围放大",
+              "status": "reported"
+            },
+            {
+              "name": "单独视觉更新m vs 组合t+m",
+              "setup": "比较Visual update alone与Text + visual update",
+              "result": "m单独在LIVE-C和KonIQ上低于t，但t+m在五个数据库上均最高",
+              "conclusion": "平行分量与垂直分量互补，组合优于任一单独分量",
+              "status": "reported"
+            },
+            {
+              "name": "分组方式：同场景 vs 混合场景",
+              "setup": "保持文本分数不变，把每组五张图从同一场景改为来自不同场景",
+              "result": "混合场景去掉56.7%的平均SRCC增益（0.703 vs 0.746）",
+              "conclusion": "保持场景内容不变是校准有效的主要因素",
+              "status": "reported"
+            },
+            {
+              "name": "排序线索：文本分数 vs 已知失真等级 vs 参考图相似度",
+              "setup": "同场景分组下，分别用文本分数、已知失真等级、与原始参考图的相似度选端点",
+              "result": "三者平均SRCC分别为0.746、0.744、0.743，相差在0.003以内",
+              "conclusion": "在控制场景后，提供失真顺序帮助很小；模型自身分数足以选端点",
+              "status": "reported"
+            },
+            {
+              "name": "校准场景数量：4个场景 vs 25个场景",
+              "setup": "按场景和失真类型分组，只用4个场景（480张图）与全部25个场景（3000张图）比较",
+              "result": "4个场景恢复90.7%的平均增益（0.739 vs 0.746），并超过25个场景随机分组的0.713",
+              "conclusion": "分组正确时少量场景即可获得大部分增益",
+              "status": "reported"
+            },
+            {
+              "name": "每组配对数：1对端点 vs 全部10对协方差",
+              "setup": "SC2用组内最高最低分一对；协方差规则用全部10对特征差按分数差加权",
+              "result": "从4组起两者平均SRCC差小于0.002；1-2组时协方差领先",
+              "conclusion": "端点配对在组数足够时与全配对效果相当",
+              "status": "reported"
+            },
+            {
+              "name": "更新幅度：λ=1 vs λ=0.5",
+              "setup": "在U(t+λm)中把λ从1减到0.5",
+              "result": "λ=0.5时40个测试全部提升，但平均SRCC/PLCC为0.741/0.754，低于λ=1的0.746/0.762",
+              "conclusion": "减小旋转可避免个别下降但牺牲平均增益",
+              "status": "reported"
+            },
+            {
+              "name": "跨场景交换配对（选择前/选择后）",
+              "setup": "在同一失真类型内跨场景交换更失真图像（选择前）或交换低分图像（选择后）",
+              "result": "选择前交换在相邻失真等级损失0.056、极端等级损失0.012；选择后交换只改变更新范数，QDA-SC2不变",
+              "conclusion": "比较伙伴通过影响端点选择起作用，相邻等级更敏感",
+              "status": "reported"
+            },
+            {
+              "name": "提示词数量：4/8/16/32对",
+              "setup": "每类取1、2、4、8对提示词，重新计算t并重选端点",
+              "result": "4对时SC2平均SRCC已高于初始16对；16对平均最高",
+              "conclusion": "校准缩小了提示词数量带来的差距，但默认16对最好",
+              "status": "reported"
+            },
+            {
+              "name": "象限视图：全图 vs 五视图",
+              "setup": "校准和测试分别用全图或全图加四个象限",
+              "result": "全图校准增益0.073，五视图0.075；象限主要改善测试表示",
+              "conclusion": "校准增益对视图数量不敏感",
+              "status": "reported"
+            },
+            {
+              "name": "跨任务迁移：场景属性、鞋子属性、计数",
+              "setup": "把同一更新规则用于Transient Attributes、SUN、WhittleSearch、UT-Zappos50K、CountBench、CARPK、FSC147",
+              "result": "Transient Attributes 8/8提升；SUN 0/8提升（0.244→0.213）；鞋子属性多数下降；CountBench 7/8提升；FSC147类内2/8提升",
+              "conclusion": "当属性主要随场景变化时，保持场景不变会移除信号本身",
+              "status": "reported"
+            },
+            {
+              "name": "相关噪声下的偏差分析",
+              "setup": "理论分析中把各向同性噪声换成共同协方差Σ",
+              "result": "等质量时条件均值Rk不必平行于t，归一化后偏差可能保留",
+              "conclusion": "相关特征变化可使残差在无质量差异时偏向场景变化方向",
+              "status": "reported"
+            },
+            {
+              "name": "校准系数λ的完整扫描（除0.5和1外的取值）",
+              "setup": "材料只报告λ=0.5和λ=1",
+              "result": "材料未提供其他λ值的结果",
+              "conclusion": "无法判断最优λ是否在两者之间",
+              "status": "missing_material"
+            },
+            {
+              "name": "不同提示词措辞的独立消融",
+              "setup": "论文测试了三个公开提示词池和4/8/16/32对子集，但每个规模只测一组",
+              "result": "论文自述差异同时反映数量和措辞",
+              "conclusion": "无法单独分离措辞效应",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的主线很清楚——增益来自特征差的方向一致性（随机符号消除增益），场景分组比失真顺序重要得多（混合场景去掉56.7%增益，而三种排序线索相差不到0.003），端点配对在组数足够时与全配对相当。代价方面：更新幅度过大时个别编码器-数据库下降（λ=1时36/40提升，λ=0.5时40/40但平均更低）；跨场景交换配对在相邻失真等级损失更大；跨任务迁移显示当属性主要随场景变化时，保持场景不变反而移除信号。理论分析还指出，相关噪声可在等质量时产生偏差，且小样本场景估计的协方差方向跨场景迁移性差（同半0.980，另一半0.297）。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料中明确提到的）",
+          "items": [
+            "保持场景不变会掩盖其他属性的变化；对主要随场景变化的属性，这一限制会移除信号本身（第7、8节）。",
+            "质量方向可能随内容和失真类型变化；跨场景排序改进不一定成立（第4.2节）。",
+            "相关噪声可在等质量时使残差偏向场景变化方向（附录A.4）。",
+            "从少量场景估计的协方差方向跨场景迁移性差（附录G.4）。",
+            "提示词子集测试每个规模只测一组，差异同时反映数量和措辞（附录B）。",
+            "跨场景交换的相邻等级损失在KADIS上复现，但小MOS差距不必然预测大损失（附录G.3）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "冻结VLM可以用自身文本分数选出同场景同失真类型的最高/最低分图像，用其视觉特征差校准评分方向，无需训练、人类评分或原始参考图。",
+            "SC2在五个数据库上把八个编码器的平均SRCC从0.671提到0.746，PLCC从0.678提到0.762；40个编码器-数据库组合中36个SRCC提升。",
+            "在表2所列配置中，SC2（ViT-L/14）取得最高的五数据库平均SRCC/PLCC（0.791/0.806），但在三个真实失真数据库上SRCC落后Q-Debias。",
+            "保持场景内容不变比提供失真顺序更重要：混合场景去掉56.7%的平均增益，而文本分数、已知失真等级、参考图相似度三种排序线索的平均SRCC相差在0.003以内。",
+            "随机翻转特征差符号会消除平均增益，说明增益来自方向一致性而非分数范围放大。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "校准分组按同一照片、同一失真类型组织；分组方式错误（混合场景）会大幅削弱增益。",
+            "质量变化在组内沿一个相对一致的方向；当属性主要随场景变化时（如SUN属性），同一限制会移除信号。",
+            "校准数据与测试数据来自不同数据库时平均增益成立，但个别编码器在真实失真数据库上可能下降。",
+            "更新幅度适中；λ=1时平均更高但并非全部提升，λ=0.5时全部提升但平均更低。",
+            "比较伙伴在相邻失真等级时更敏感；跨场景交换配对在相邻等级损失更大。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告λ在0.5与1之间的完整扫描，无法判断最优更新幅度。",
+            "提示词措辞与数量的效应未分离（每个规模只测一组）。",
+            "跨任务迁移中SUN属性、鞋子属性下降的机制只做了相关性分析（场景内评分变化与增益的Spearman相关），未给出因果解释。",
+            "理论分析假设各向同性高斯噪声和跨组共享质量方向；真实特征的相关噪声和方向变化对校准的影响只有部分诊断。",
+            "与同方向其他工作的系统比较需与其他篇的证据对照后再比较；本篇材料只提供表2所列基线的结果。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "冻结VLM的文本分数可以只用来“选比较对象”，真正的质量信息可以从被选图像的视觉特征差中汇总出来；但前提是分组控制住了场景内容，且要控制旋转幅度——分组错了，信号会被场景偏好淹没。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.2 表1",
+      "quote": "Text + visual update (SC2) | $\\mathbf{0.783}$ / $\\mathbf{0.818}$ | $\\mathbf{0.685}$ / $\\mathbf{0.681}$ | $\\mathbf{0.731}$ / $\\mathbf{0.753}$ | $\\mathbf{0.709}$ / $\\mathbf{0.743}$ | $\\mathbf{0.821}$ / $\\mathbf{0.816}$ | $\\mathbf{0.746}$ / $\\mathbf{0.762}$",
+      "supports": "SC2在五个数据库上的平均SRCC/PLCC为0.746/0.762，高于Text alone的0.671/0.678"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.2 第2段",
+      "quote": "SC2 improves mean SRCC for all eight encoders and raises SRCC in $36$ of $40$ encoder–database pairs (Fig. B.1).",
+      "supports": "八个编码器平均提升，40个组合中36个SRCC提升"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.2 第2段",
+      "quote": "The order matters: randomizing the signs of the same feature differences removes the mean gain.",
+      "supports": "随机翻转特征差符号消除平均增益，说明增益来自方向一致性"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.3 第1段",
+      "quote": "Among the configurations in Table 2, SC2 with ViT-L/14 has the highest five-database means.",
+      "supports": "SC2（ViT-L/14）在表2所列配置中五数据库平均最高"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.3 第1段",
+      "quote": "It leads Q-Debias (Chen et al., 2026) in SRCC on both synthetic databases but trails it on all three authentic ones.",
+      "supports": "SC2与Q-Debias在合成/真实数据库上各有胜负"
+    },
+    {
+      "id": "S6",
+      "locator": "§6.1 第2段",
+      "quote": "Drawing the five images from different scenes instead of one removes $56.7\\%$ of the mean SRCC gain over the initial score (Table 3).",
+      "supports": "混合场景去掉56.7%的平均SRCC增益"
+    },
+    {
+      "id": "S7",
+      "locator": "§6.1 第2段",
+      "quote": "Selecting the two endpoints by text score, known severity or similarity to the pristine image gives mean SRCCs within $0.003$ of one another.",
+      "supports": "控制场景后，三种排序线索的平均SRCC相差在0.003以内"
+    },
+    {
+      "id": "S8",
+      "locator": "§6.2 第1段",
+      "quote": "With just four scenes, such groups recover $90.7\\%$ of the mean gain from all $25$ and outperform random grouping with all $25$ (Table E.3).",
+      "supports": "4个场景恢复90.7%的平均增益，并超过25个场景随机分组"
+    },
+    {
+      "id": "S9",
+      "locator": "§6.2 第2段",
+      "quote": "From four groups on, mean SRCC differs by less than $0.002$ (Table E.4).",
+      "supports": "从4组起端点配对与全配对协方差规则的平均SRCC差小于0.002"
+    },
+    {
+      "id": "S10",
+      "locator": "§6.3 第2段",
+      "quote": "Mean SRCC falls for SC2 but stays unchanged for QDA-SC2, whose prototypes depend only on the two means.",
+      "supports": "选择后交换低分图像只改变SC2的更新范数，不改变QDA-SC2"
+    },
+    {
+      "id": "S11",
+      "locator": "§6.4 第2段",
+      "quote": "With the default update, swapping partners costs $0.056$ in mean SRCC at adjacent levels and $0.012$ at the extremes.",
+      "supports": "跨场景交换配对在相邻失真等级损失0.056，极端等级损失0.012"
+    },
+    {
+      "id": "S12",
+      "locator": "§7 表4",
+      "quote": "On FSC147, all eight encoders improve on pooled pairs, but only two improve within classes.",
+      "supports": "跨任务迁移中，FSC147类内只有2/8编码器提升"
+    },
+    {
+      "id": "S13",
+      "locator": "§7 第2段",
+      "quote": "For every encoder, calibration raises mAP on unseen cameras but lowers it on SUN.",
+      "supports": "SUN属性上校准使mAP下降，说明保持场景不变会移除信号"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.1 第2段",
+      "quote": "Since $S>0$ whenever the scoring direction changes, any rotation by SC2 strictly increases the total score range, even on pure noise.",
+      "supports": "SC2在纯噪声上也会严格增大总分数范围，范围放大不等于排序改进"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.2 Proposition 4.1",
+      "quote": "Even if the model misranks some pairs, the expected residual points along $\\mathbf{P}\\mathbf{u}$ when quality varies within groups.",
+      "supports": "理论分析：组内质量有变化时，期望残差指向质量方向的正交分量"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.2 第3段",
+      "quote": "Yet for both encoders, SRCC rises on SPAQ and falls on LIVE Challenge and KonIQ-10k.",
+      "supports": "ViT-L/14和EVA-02在真实失真数据库上SRCC下降"
+    },
+    {
+      "id": "S17",
+      "locator": "附录C 第4段",
+      "quote": "At $\\lambda=0.5$, both correlations improve over text in all $40$ tests. At $\\lambda=1$, SRCC improves in $36$ and PLCC in $37$, but their means are higher ( $0.746/0.762$ vs. $0.741/0.754$ ).",
+      "supports": "λ=0.5时40个测试全部提升但平均更低；λ=1时平均更高但并非全部提升"
+    },
+    {
+      "id": "S18",
+      "locator": "附录G.4 第2段",
+      "quote": "The mean cosine with $\\widehat{\\boldsymbol{\\Sigma}}_{\\mathrm{scene}}\\mathbf{t}$ is $0.980$ for the same half but $0.297$ for the other half",
+      "supports": "从少量场景估计的协方差方向跨场景迁移性差"
+    },
+    {
+      "id": "S19",
+      "locator": "§5.1 第2段",
+      "quote": "We calibrate each encoder once on all $600$ groups and use the same $\\mathbf{v}$ on five databases.",
+      "supports": "校准一次，同一个v用于五个数据库"
+    },
+    {
+      "id": "S20",
+      "locator": "§5.2 第2段",
+      "quote": "Even with four prompt pairs, SC2 achieves higher mean SRCC than the initial score with all $16$ (Fig. B.2).",
+      "supports": "4对提示词时SC2平均SRCC已高于初始16对"
+    }
+  ],
+  "limits": [
+    "保持场景不变会掩盖其他属性的变化；对主要随场景变化的属性，这一限制会移除信号本身（第7、8节）。",
+    "质量方向可能随内容和失真类型变化，跨场景排序改进不一定成立（第4.2节）。",
+    "相关噪声可在等质量时使残差偏向场景变化方向（附录A.4）。",
+    "从少量场景估计的协方差方向跨场景迁移性差（附录G.4）。",
+    "提示词子集测试每个规模只测一组，差异同时反映数量和措辞（附录B）。",
+    "跨场景交换的相邻等级损失在KADIS上复现，但小MOS差距不必然预测大损失（附录G.3）。"
+  ],
+  "suggestedValidation": [
+    "在更多编码器和更多数据库上验证SC2的平均增益与个别下降是否稳定，尤其是真实失真数据库。",
+    "系统扫描更新系数λ（0到1之间）和更新范数h，确认最优旋转幅度是否随编码器变化。",
+    "在提示词措辞固定、只改变数量的条件下重复提示词消融，分离数量与措辞效应。",
+    "在质量方向随场景或失真类型变化的设定下测试SC2，检验理论假设的边界。",
+    "在更多非IQA属性任务上验证“保持什么不变取决于要排序什么”这一结论。",
+    "与同方向其他冻结VLM校准方法在相同分组和相同特征上做对照，需与其他篇的证据对照后再比较。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.43536.txt",
+    "materialChars": 116022,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 37024,
+      "completion_tokens": 8067,
+      "total_tokens": 45091
+    },
+    "generatedAt": "2026-12-29T05:55:50.535Z",
+    "cached": true,
+    "cachedAt": "2026-12-29T06:03:51.834Z",
+    "cacheKey": "4321de53ab1555b3c610adb9c89b2e45c147bd0684942871c54754ce93b803e5",
+    "cacheSavedPath": "content/llm-cache/series-2026-12-29-vlm__arxiv-2612.43536__series.json",
+    "cacheAttempts": [
+      {
+        "kind": "cache",
+        "url": "content/llm-cache/series-2026-12-29-vlm__arxiv-2612.43536__series.json",
+        "status": "success",
+        "message": "复用已保存的 LLM 阅读稿（原始来源：模型 deepseek-v4.1-flash-1214 / paper-reader-protocol-v1，生成于 2026-12-29T05:55:50.535Z）"
+      }
+    ],
+    "materialOrigin": {
+      "source": "arxiv-html",
+      "url": "https://arxiv.org/html/2612.43536v1",
+      "fetchedAt": "2026-12-29T05:33:01.758Z",
+      "path": "content/fulltext/arxiv-2612.43536.txt"
+    }
+  }
+}

@@ -236,18 +236,166 @@ export function checkProtocolDepth(reading, mode) {
 }
 
 /**
- * 证据原文核对：evidence[].quote 必须是材料中的连续原文片段（忽略空白与常见标点差异）。
- * 用于拦住模型“顺手改写引文”或编造引文。
+ * 证据原文核对：evidence[].quote 必须是材料中的连续原文片段。
+ * 归一化只抹平“排版差异”，不抹平“内容改写”：
+ * - 忽略空白与常见中英文标点、Markdown 强调符号；
+ * - 忽略 LaTeX 数学/表格排版符号（$ \ { } _ ^ ~ | 等）并把常见命令还原为对应符号
+ *   （例如 $\mathbf{C}_{t}$ 与 C_t 等价、$+37$ 与 +37 等价、$\pm$ 与 ± 等价）；
+ * - 但字母/数字/词语本身的差异一律不放过，模型顺手改写引文仍会被拦下。
  */
+const LATEX_SYMBOL_MAP = {
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε', zeta: 'ζ', eta: 'η',
+  theta: 'θ', iota: 'ι', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ',
+  sigma: 'σ', tau: 'τ', upsilon: 'υ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
+  pm: '±', mp: '∓', times: '×', div: '÷', cdot: '·', le: '≤', leq: '≤', ge: '≥', geq: '≥',
+  ne: '≠', neq: '≠', approx: '≈', sim: '∼', propto: '∝', to: '→', rightarrow: '→', leftarrow: '←',
+  Rightarrow: '⇒', infty: '∞', sum: '∑', prod: '∏', sqrt: '√', partial: '∂', nabla: '∇',
+  in: '∈', notin: '∉', subset: '⊂', cup: '∪', cap: '∩', forall: '∀', exists: '∃',
+  ldots: '…', cdots: '…', dots: '…', quad: ' ', qquad: ' ', '%': '%', '$': '$', '&': '&', '#': '#',
+  '{': '{', '}': '}', _: '_',
+  // 纯排版命令：只影响字体/样式，直接丢弃命令名（保留花括号里的内容）
+  mathbf: '', mathrm: '', mathcal: '', mathit: '', mathbb: '', mathsf: '', mathtt: '',
+  boldsymbol: '', bm: '', text: '', textbf: '', textit: '', textrm: '', operatorname: '',
+  left: '', right: '', big: '', bigl: '', bigr: '', Big: '', Bigl: '', Bigr: '',
+  displaystyle: '', textstyle: '', limits: '', nolimits: '',
+};
+
+const GROUNDING_DROP_CHAR_RE = /[\s\u3000，。；：、！？,.;:!?"'“”‘’（）()【】\[\]「」《》〈〉…|*`~_{}^$]/;
+const DASH_CHARS = new Set(['-', '–', '—', '−', '‐', '‑', '‒', '﹣', '－']);
+
+function normalizeForGroundingWithMap(value) {
+  const source = String(value ?? '');
+  let text = '';
+  const map = [];
+  const push = (str, origIndex) => {
+    for (const ch of str) {
+      text += ch;
+      map.push(origIndex);
+    }
+  };
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === '\\') {
+      const next = source[i + 1] ?? '';
+      if (/[A-Za-z]/.test(next)) {
+        let j = i + 1;
+        while (j < source.length && /[A-Za-z]/.test(source[j])) j += 1;
+        const command = source.slice(i + 1, j);
+        const mapped = Object.hasOwn(LATEX_SYMBOL_MAP, command)
+          ? LATEX_SYMBOL_MAP[command]
+          : (LATEX_SYMBOL_MAP[command.toLowerCase()] ?? '');
+        if (mapped) push(mapped.toLowerCase(), i);
+        i = j;
+        continue;
+      }
+      // 控制符号（\, \; \! \ 等）直接丢弃；\% \{ \} \_ \^ \& \# \$ 等转义字符交给下一轮按普通字符处理
+      if (next && '%$&#_{}'.includes(next)) {
+        i += 1;
+        continue;
+      }
+      i += next ? 2 : 1;
+      continue;
+    }
+    if (DASH_CHARS.has(ch)) {
+      push('-', i);
+      i += 1;
+      continue;
+    }
+    if (GROUNDING_DROP_CHAR_RE.test(ch)) {
+      i += 1;
+      continue;
+    }
+    push(ch.toLowerCase(), i);
+    i += 1;
+  }
+  return { text, map };
+}
+
 export function normalizeForGrounding(value) {
-  return String(value ?? '')
-    .toLowerCase()
-    .replace(/[\s\u3000]+/g, '')
-    .replace(/[，。；：、！？,.;:!?"'“”‘’（）()【】\[\]「」《》〈〉…]/g, '');
+  return normalizeForGroundingWithMap(value).text;
+}
+
+function commonPrefixLengthAt(haystack, quote, pos) {
+  const max = Math.min(quote.length, haystack.length - pos);
+  let k = 0;
+  while (k < max && haystack[pos + k] === quote[k]) k += 1;
+  return k;
+}
+
+/**
+ * 引文核对失败时，从材料原文里找出与引文最接近的连续片段（按最长公共前缀定位），
+ * 回填到修复提示里，帮助模型按原文逐字复制，而不是继续猜。
+ */
+export function nearestMaterialSnippet(materialText, normalizedQuote, haystack = null) {
+  const source = String(materialText ?? '');
+  const norm = haystack || normalizeForGroundingWithMap(source);
+  const { text, map } = norm;
+  const quote = String(normalizedQuote ?? '');
+  if (!quote || text.length === 0 || map.length !== text.length) return '';
+
+  let lo = 0;
+  let hi = quote.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (text.includes(quote.slice(0, mid))) lo = mid;
+    else hi = mid - 1;
+  }
+  if (lo < 4) return '';
+
+  // 用较短种子列出候选位置，选与引文连续匹配最长的位置，避免命中材料里另一处相似表述
+  const seed = quote.slice(0, Math.min(lo, 16));
+  let bestPos = -1;
+  let bestLen = -1;
+  let from = 0;
+  for (let count = 0; count < 40; count += 1) {
+    const found = text.indexOf(seed, from);
+    if (found < 0) break;
+    const len = commonPrefixLengthAt(text, quote, found);
+    if (len > bestLen) {
+      bestLen = len;
+      bestPos = found;
+    }
+    from = found + 1;
+  }
+  if (bestPos < 0 || bestLen < 4) return '';
+
+  const origStart = map[bestPos];
+  const origEnd = map[bestPos + bestLen - 1] + 1;
+  // 尽量把片段前缀扩到最近的句首/换行（最多往前 80 字符），方便模型对照原文定位
+  let start = origStart;
+  const backLimit = Math.max(0, origStart - 80);
+  const before = source.slice(backLimit, origStart);
+  const boundary = Math.max(
+    before.lastIndexOf('\n'),
+    before.lastIndexOf('. '),
+    before.lastIndexOf('。'),
+    before.lastIndexOf('! '),
+    before.lastIndexOf('? '),
+  );
+  if (boundary >= 0) {
+    start = backLimit + boundary + (before[boundary] === '\n' ? 1 : 2);
+    if (start > origStart) start = origStart;
+  } else if (backLimit > 0) {
+    const space = before.lastIndexOf(' ');
+    if (space >= 0) start = Math.max(origStart, backLimit + space + 1);
+  } else {
+    start = 0;
+  }
+  let end = Math.min(source.length, Math.max(origEnd + 60, start + 120));
+  if (end < source.length) {
+    const prevBreak = source.lastIndexOf(' ', end);
+    const nextBreak = source.indexOf(' ', end);
+    if (prevBreak > origEnd && end - prevBreak < 30) end = prevBreak;
+    else if (nextBreak > 0 && nextBreak - end < 20) end = nextBreak;
+  }
+  let snippet = source.slice(start, end).replace(/\s+/g, ' ').trim();
+  if (snippet.length > 220) snippet = snippet.slice(0, 220).trim();
+  return snippet;
 }
 
 export function groundingErrors(reading, materialText) {
-  const haystack = normalizeForGrounding(materialText);
+  const haystack = normalizeForGroundingWithMap(materialText);
   const errors = [];
   for (const item of reading.evidence || []) {
     const quote = normalizeForGrounding(item.quote);
@@ -255,9 +403,11 @@ export function groundingErrors(reading, materialText) {
       errors.push(`证据 ${item.id || '?'} 的引文（quote）太短或为空，必须是从材料中逐字摘录的原文片段`);
       continue;
     }
-    if (!haystack.includes(quote)) {
+    if (!haystack.text.includes(quote)) {
+      const snippet = nearestMaterialSnippet(materialText, quote, haystack);
+      const hint = snippet ? `；材料中最接近的原文片段是：“${snippet}”，请按原文逐字复制（公式与表格符号保持原样）` : '';
       errors.push(
-        `证据 ${item.id || '?'} 的引文未在论文材料中找到原文（不得改写或编造）：“${String(item.quote).slice(0, 48)}”`,
+        `证据 ${item.id || '?'} 的引文未在论文材料中找到原文（不得改写或编造）：“${String(item.quote).slice(0, 48)}”${hint}`,
       );
     }
   }

@@ -431,7 +431,7 @@ export async function runDaily({
     `另有 ${intel.length} 条研究进展、动态与重大事件，逐条标注来源与核实状态。`,
   ];
   if (collection.isFixture) summaryParts.push('全部内容为演示 fixture（虚构数据），仅用于验证站点结构与阅读协议。');
-  else summaryParts.push('本期论文来自真实来源采集（当前接入 arXiv API），动态情报来自已启用的 RSS/Atom feed；方向归类由关键词规则自动完成，同方向串讲按论文主方向自动聚类，均未做人工筛选或标注。');
+  else summaryParts.push('本期论文来自真实来源采集（当前接入 arXiv API），动态情报来自已启用的 RSS/Atom feed 与 OpenReview 会议投稿公共检索（只含标题、摘要等元数据，未抓全文）；方向归类由关键词规则自动完成，同方向串讲按论文主方向自动聚类，均未做人工筛选或标注。');
 
   const readerKind = readerInfo.kind || 'unknown';
   const knownLimitations = [];
@@ -444,7 +444,7 @@ export async function runDaily({
         : '本期阅读稿由真实 LLM 阅读器基于 fixture 种子材料生成，材料本身仍为虚构演示数据。',
     );
   } else {
-    knownLimitations.push('live 模式论文来自真实来源采集（当前接入 arXiv API），动态情报来自已启用的 RSS/Atom feed（只含标题、链接与摘要，未抓正文）；方向归类与同方向串讲聚类由关键词规则和论文主方向自动完成，未做人工标注，正式阅读稿中的方向与任务判断以论文全文为准。');
+    knownLimitations.push('live 模式论文来自真实来源采集（当前接入 arXiv API），动态情报来自已启用的 RSS/Atom feed 与 OpenReview 公共检索（只含标题、链接与摘要等元数据，未抓正文；OpenReview 条目是投稿/更新记录，不代表录用或同行评审结论）；方向归类与同方向串讲聚类由关键词规则和论文主方向自动完成，未做人工标注，正式阅读稿中的方向与任务判断以论文全文为准。');
     knownLimitations.push('全文优先取 arXiv LaTeXML HTML，缺失时回退到 PDF 文本层提取；PDF 提取不还原公式版面，可能丢失部分符号与表格结构；HTML 论文的 <figure> 图表会下载到 content/figures/ 并内嵌到自包含页面（保留图注与出处），PDF 论文不提取图表。');
     knownLimitations.push('同方向串讲（series）只按论文主方向聚类：同一主方向本期至少入选两篇才生成一组，次要方向不参与聚类；串讲综合依据各篇单篇阅读稿生成，比较单元格中的数字须与对应论文材料一致，但比较维度由模型选择，可能仍有漏项；不排统一榜、没有证据不画继承箭头；综合或串讲阅读稿生成失败时该组不发布并在 manifest.skippedSeries 留痕。');
     if (readerKind === 'template') {

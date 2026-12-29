@@ -703,6 +703,17 @@ function intelPageHtml({ item, issue, config, relatedIntel = [] }) {
             : []),
         ]
       : []),
+    ...(item.openReview
+      ? [
+          ...(item.openReview.venue ? [['OpenReview 会议/venue', escapeHtml(item.openReview.venue)]] : []),
+          ...(item.openReview.updatedAt ? [['OpenReview 记录更新时间', escapeHtml(item.openReview.updatedAt)]] : []),
+          ...(item.openReview.keywords?.length ? [['OpenReview 关键词', escapeHtml(item.openReview.keywords.join('、'))]] : []),
+          [
+            'OpenReview 链接',
+            `<a href="${escapeHtml(item.openReview.forumUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.openReview.forumUrl)}</a>`,
+          ],
+        ]
+      : []),
     ...(item.classification
       ? [
           ['分类方法', escapeHtml(item.classification.method || '未提供')],

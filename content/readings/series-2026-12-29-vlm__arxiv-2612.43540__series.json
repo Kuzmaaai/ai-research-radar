@@ -1,0 +1,1424 @@
+{
+  "paperId": "arxiv-2612.43540",
+  "mode": "series",
+  "seriesId": "series-2026-12-29-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T05:55:18.836Z",
+  "deck": "本篇主线：正确答案可能掩盖中间错误：用可执行图验证多跳视觉推理的中间状态。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "多跳视觉推理要求模型在图像上做一连串选择或计算，最后给出一个答案。现实中的评测通常只看最终答案对不对，但论文开篇就给出一个反例：模型在找“离滑板 A 与最远自行车中点最近的物体”时，把最远自行车选成了 E（正确是 D），却仍然给出了正确答案 B，因为 B 同时是这两个错误中点中较近的那个。也就是说，两条不同的视觉决策序列可以通向同一个答案。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它没有停留在“最终答案准确率”上，而是追问：模型答对时，中间状态有多少是错的？它把问题、参考解和模型回答放在同一张可执行图上，使得中间值可以被逐项核对，并且能在固定图像上改变计算深度，观察“答对”与“过程正确”之间的差距如何随深度变化。"
+        },
+        {
+          "type": "p",
+          "text": "论文的出发点是：如果一张照片里只有一辆自行车，问“最远的那辆”只是多了一步，并没有真正要求比较；如果去掉某个条件后答案仍然唯一，这个条件就不是必要的。因此，一个受控的多跳基准需要同时满足两件事：每个条件对答案都是必要的，并且中间状态可以被验证。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇工作属于 VLM 的多跳视觉推理评测线，具体任务是构建一个带可验证中间状态的受控基准，并评估模型在给出最终答案时，其报告的中间值是否与参考计算一致。它覆盖三个视觉域：照片上的空间选择与运动排序、Python 函数截图上的返回值预测、数字电路图上的寄存器更新。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "带标记的照片、Python 函数截图、数字电路图，以及一个多跳问题"
+            ],
+            [
+              "输出",
+              "最终答案，以及（在可检查时）中间状态值，如选中的物体、函数返回值、寄存器字"
+            ],
+            [
+              "成功标准",
+              "最终答案正确（FA）；以及所有规定的中间值都被证据支持（FSA）"
+            ],
+            [
+              "失败类型",
+              "最终答案错误/缺失/截断记为 W；答案正确但中间值矛盾记为 E；答案正确但中间值缺失或歧义记为 U"
+            ],
+            [
+              "深度定义",
+              "问题被表示为有向无环图，输入深度为 0，操作节点深度为 1 加父节点最大深度，答案节点深度为参考深度"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "基准共 5,877 道题，其中 1,050 道为留出评测题。留出集包含 250 道照片题（106 张照片）和每个计算域各 400 道题；每个计算域有 100 个程序或电路，每个在深度 3 到 6 各出一道题，同一系列内图像固定。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在三个地方。第一，多跳问题里的某些条件可能对答案并不必要：论文在 CLEVR 和 GQA-Sub 上做条件删除实验，发现大量编辑后答案不变。第二，即使条件必要，检查最后一个对象也常常无法发现前面的选择错误：在串行 CLEVR 程序上做单对象替换，检查最后一个对象只能检测 28.0% 的保持答案的替换，即使每题选最有信息的位置也最多 47.7%。第三，支持性问题或步骤评分方法要么只测孤立操作，要么依赖语义相似度，不能核对模型在单次回答中实际报告的值。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "CLEVR、GQA 等组合式 VQA 基准：把问题描述为场景上的程序，但论文的条件删除实验显示，去掉最后一个属性过滤或关系后，大量问题的答案保持不变（GQA-Sub 上 10,296 次编辑中 4,228 次保留答案），说明问题未必真正要求该操作。",
+            "支持性问题与步骤一致性方法（如 GQA-Sub、SQuINT、TRACE 等）：测试单个操作的预测是否与组合问题的答案一致，但论文指出，即使完美定位最终物体，也无法区分前面两个被替换的对象。",
+            "多跳空间基准与视觉推理追踪器（MultihopSpatial、Visual Reasoning Tracer）：增加空间定位或要求定位中间物体，但论文的例子显示，定位最终球体仍无法区分圆柱和立方体。",
+            "程序生成与执行方法（VisProg、ViperGPT）：生成并执行程序来解视觉任务，论文借用其思路，执行生成问题的图来获得参考值，用于核对单次回答。",
+            "步骤评分方法（Math-Shepherd、MPBench、CRYSTAL）：学习给数学步骤打分、判断单步或按语义相似度与顺序评分，但论文要核对的是回答中报告的具体值，而不是步骤的语义相似度。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有基准和评测要么无法保证每个条件对答案必要，要么只检查最终答案或孤立步骤，缺少一个能在同一可执行图上验证中间状态、并在固定图像上控制计算深度的受控评测。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“评测的构造与核对环节”，而不是改模型或改提示。理由来自问题签名本身：两条视觉决策序列可以通向同一个答案，所以只看最终答案无法判断模型走了哪条路。要检测中间错误，必须知道参考计算中每一步应该产生什么值，并且这些值在模型回答中可被观察到。"
+        },
+        {
+          "type": "p",
+          "text": "具体做法是：用同一张可执行有向无环图同时生成问题和参考状态；在构造阶段删除条件并重跑，检验答案是否仍然唯一；在评测阶段把模型回答中报告的值与图中操作之间传递的值逐项比对。对于程序和电路，还可以在固定图像上改变嵌套深度或更新次数，从而把“深度”作为受控变量。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“答案对不对”拆成“答案对不对”和“中间状态是否被证据支持”两个分数，并用同一张图保证两者可比。这样，最终准确率与全状态准确率之间的差距就直接度量了“答对但过程有错或无法验证”的比例。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：程序与电路可以由同一份源描述渲染并计算输出，因此参考值可靠且可复现；照片则通过标记物体中心并用同一坐标计算距离和关系。代价：中间状态的可检查性依赖模型是否在回答或保存的推理轨迹中报告这些值；闭源接口只暴露最终回复时，很多中间值无法验证，会被记为 U。适用边界：该方法检查的是“报告出来的值”是否与参考一致，不能证明模型内部真的依赖了这些值；论文也明确说，即使所有报告值都正确，也无法判断模型是否使用了它们。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法的核心是把每道题表示成一张有向无环图，并在构造和评测两个阶段复用这张图。构造阶段用它检验条件的必要性；评测阶段用它生成参考中间值，并与模型回答逐项比对。下面按输入到输出说明。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出/产物"
+          ],
+          "rows": [
+            [
+              "构造",
+              "照片标记、程序源码、电路图",
+              "有向无环图、参考状态序列、必要性检验结果"
+            ],
+            [
+              "评测",
+              "模型对问题的回答（及保存的推理轨迹）",
+              "最终答案标签 W/F，中间状态标签 V/E/U"
+            ],
+            [
+              "深度控制",
+              "同一程序或电路图像",
+              "深度 3 到 6 的配对问题"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "构建可执行图",
+              "text": "把问题表示为有向无环图：输入节点指向标记位置、程序参数或电路信号；每个操作节点记录它传给后继的值。输入深度为 0，操作节点深度为 1 加父节点最大深度，答案节点深度即参考深度。"
+            },
+            {
+              "title": "检验条件必要性",
+              "text": "对程序和电路，选择对同一初始状态的两个观测。要求两个观测的交集唯一确定初始状态，并且每个观测单独都不能确定答案。对照片，则通过删除条件并重跑程序，检查答案是否仍然唯一。"
+            },
+            {
+              "title": "生成参考中间值",
+              "text": "执行图，记录每个操作传给后继的值：照片中是选中的物体身份和运动约束，Python 中是函数返回值和隐藏位，电路中是寄存器字。这些值构成每道题的检查清单。"
+            },
+            {
+              "title": "核对模型回答",
+              "text": "从可见回复和保存的推理轨迹中提取模型报告的值。若最终答案错误、缺失、格式错误或截断，记为 W；若答案正确但至少一个采用的值与参考矛盾，记为 E；若所有规定值都被证据支持，记为 V；否则记为 U。"
+            },
+            {
+              "title": "计算分数",
+              "text": "用同一分母 N 计算最终准确率 FA 和全状态准确率 FSA，并分别报告 E/F 和 U/F，以区分“观察到错误”和“证据不足”。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$d(v)=1+\\max_{u\\in P(v)}d(u)$",
+          "plain": "白话解释：一个操作节点的深度等于它所有父节点中最大深度加 1。输入节点深度为 0。答案节点的深度就是参考深度。这个定义把“计算需要多少层”变成可比较的数字。"
+        },
+        {
+          "type": "formula",
+          "expression": "$|C_{1}\\cap C_{2}|=1,\\qquad|\\{f(s):s\\in C_{i}\\}|>1\\quad(i=1,2).$",
+          "plain": "白话解释：C_i 是与第 i 个观测相容的所有初始状态集合，f 把初始状态映射到答案。第一个条件要求两个观测合起来唯一确定初始状态；第二个条件要求每个观测单独都不能确定答案。这样两个观测对确定答案都是必要的。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathrm{FA}=\\frac{F}{N},\\qquad\\mathrm{FSA}=\\frac{V}{N},\\qquad\\mathrm{FA}-\\mathrm{FSA}=\\frac{E+U}{N}.$",
+          "plain": "白话解释：F 是最终答案正确的次数（V+E+U），N 是全部尝试次数，V 是所有中间值都被证据支持的次数。FA 是最终准确率，FSA 是全状态准确率，两者之差就是“答对但中间有矛盾或无法验证”的比例。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：电路中的错误寄存器值仍给出正确答案",
+          "text": "图 1 的电路有两个观测，分别约束同一个三位寄存器。两个观测合起来唯一确定初始字为 111。按参考计算，第一次更新得到 110，第二次更新得到 010，第三次更新得到最终答案 011。但模型在回答中把第二次更新写成 101；从 101 出发，第三次更新同样得到 011。于是最终答案正确，中间值却与参考矛盾，记为 E。如果模型只给出最终字 011，没有报告中间值，则记为 U，因为 011 本身无法区分 010 和 101。这个例子说明：检查初始状态和最终答案还不够，错误可能发生在两者之间。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在 1,050 道留出题上评估五个模型，每个模型对每道题回答一次，共 5,250 条原始图像回答。最终答案从可见回复评分；中间状态从回复和保存的推理轨迹中检查。GPT-6 Luna 和 Claude Haiku 5.5 的闭源接口只暴露回复，其余模型在保存轨迹时使用轨迹。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果：各域最终答案与中间状态（原始图像，5,250 条回答）",
+          "headers": [
+            "域",
+            "尝试数",
+            "W",
+            "F",
+            "V",
+            "E",
+            "U",
+            "FA",
+            "FSA",
+            "E/F",
+            "U/F"
+          ],
+          "rows": [
+            [
+              "照片",
+              "1,250",
+              "629",
+              "621",
+              "408",
+              "105",
+              "108",
+              "49.7",
+              "32.6",
+              "16.9",
+              "17.4"
+            ],
+            [
+              "Python",
+              "2,000",
+              "60",
+              "1,940",
+              "1,856",
+              "54",
+              "30",
+              "97.0",
+              "92.8",
+              "2.8",
+              "1.5"
+            ],
+            [
+              "电路",
+              "2,000",
+              "155",
+              "1,845",
+              "1,585",
+              "213",
+              "47",
+              "92.3",
+              "79.3",
+              "11.5",
+              "2.5"
+            ],
+            [
+              "合计",
+              "5,250",
+              "844",
+              "4,406",
+              "3,849",
+              "372",
+              "185",
+              "83.9",
+              "73.3",
+              "8.4",
+              "4.2"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "在 4,406 条最终答案正确的回答中，3,849 条通过所有检查，372 条（8.4%）包含明确的中间值矛盾，185 条（4.2%）至少有一个值无法确定。明确错误占最终准确率（83.9%）与全状态准确率（73.3%）之间差距的三分之二。两个计算域的最终准确率都超过 90%，Python 比电路高 4.75 个百分点；在全状态评估下差距扩大到 13.55 个百分点，主要来自明确错误：Python 正确回答中矛盾率为 2.8%，电路为 11.5%。"
+        },
+        {
+          "type": "p",
+          "text": "在计算域中，267 条正确回答包含明确矛盾。其中 102 条的初始状态错误，1 条初始状态无法确定；其余 164 条（61.4%）的初始状态和最终答案都正确，错误发生在中间的函数调用（43 例）或寄存器更新（121 例）。只检查两端会漏掉每个证据组中超过一半的矛盾。"
+        },
+        {
+          "type": "p",
+          "text": "深度分析显示：在固定图像上，从深度 3 到 6，两个计算域的最终准确率都下降 4.6 个百分点，但全状态准确率在 Python 下降 9.8 个百分点、在电路下降 12.2 个百分点。最终与全状态准确率之间的差距在 Python 从 2.0 扩大到 7.2 个百分点（配对增加 5.2，95% 区间 [3.0,7.4]），在电路从 9.0 扩大到 16.6 个百分点（增加 7.6，[3.6,11.6]）。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字来自五个模型各一次回答、原始图像、特定推理努力设置；中间状态的可检查性取决于接口是否暴露推理轨迹。论文明确说，不同证据来源下的全状态准确率不可直接跨模型排名。此外，深度增加时问题本身的操作也可能变化，因此“差距随深度扩大”是问题层面的观察，不等于每个操作错误率上升。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持主结果中的核心数字：4,406 条正确回答中 372 条（8.4%）有明确中间错误；Python 和电路最终准确率超过 90%，全状态准确率分别为 92.8% 和 79.3%；深度从 3 到 6 时差距分别扩大 5.2 和 7.6 个百分点。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "计算深度（固定图像，深度 3 到 6）",
+              "setup": "同一程序或电路图像，深度 3 到 6 各 100 题，五个模型，配对比较",
+              "result": "最终准确率两域均下降 4.6 个百分点；全状态准确率 Python 下降 9.8、电路下降 12.2；FA-FSA 差距 Python 增加 5.2（[3.0,7.4]），电路增加 7.6（[3.6,11.6]）",
+              "conclusion": "深度增加时，最终答案与中间状态验证之间的差距扩大；明确矛盾是主要来源",
+              "status": "reported"
+            },
+            {
+              "name": "视觉呈现方式（原始/纸张/屏幕）",
+              "setup": "同一问题和答案，渲染为模拟纸张和屏幕，共 8,000 条额外回答",
+              "result": "电路最终准确率从 92.3% 降到纸张 62.1%、屏幕 84.8%；Python 从截图到纸张的损失从深度 3 的 16.0 个百分点扩大到深度 6 的 35.4 个百分点，配对增加 19.4（[13.4,25.4]）",
+              "conclusion": "视觉呈现显著影响最终准确率，且纸张损失随深度扩大；屏幕损失变化较小（1.8，[-1.2,4.8]）",
+              "status": "reported"
+            },
+            {
+              "name": "推理努力设置（GPT-6 Luna Low vs Max）",
+              "setup": "同一 1,050 道原始题和 1,600 道渲染题，配对比较 Low 与 Max",
+              "result": "原始图像上最终准确率从 26.1% 升到 88.8%，全状态准确率从 16.1% 升到 71.2%；Max 答对而 Low 答错的 683 题中，537 题通过所有状态检查，15 题有矛盾，131 题证据不足",
+              "conclusion": "提高推理努力大幅提升最终和全状态准确率，但仍有部分正确回答无法验证中间状态",
+              "status": "reported"
+            },
+            {
+              "name": "证据来源（仅回复 vs 回复加保存轨迹）",
+              "setup": "按接口分组：Luna Max 和 Haiku Max 仅回复；GLM、DeepSeek、Qwen 使用回复加保存轨迹",
+              "result": "仅回复组 2,100 条回答中 E/F=9.9%、U/F=9.0%；回复加轨迹组 3,150 条中 E/F=7.4%、U/F=0.7%",
+              "conclusion": "轨迹能减少无法确定的比例并暴露更多矛盾，但两组覆盖不同模型，差异不能单独归因于轨迹",
+              "status": "reported"
+            },
+            {
+              "name": "条件必要性检验（删除条件后答案是否唯一）",
+              "setup": "在 CLEVR、CoGenT、GQA-Sub 上删除最后一个属性过滤或关系并重跑",
+              "result": "GQA-Sub 10,296 次编辑中 4,228 次保留答案；CLEVR 149,947 次可编辑中 70,005 次同集合、6,519 次新集合但答案不变",
+              "conclusion": "现有基准中大量条件对答案并非必要，支持论文构造受控问题的动机",
+              "status": "reported"
+            },
+            {
+              "name": "单对象替换下的检查位置覆盖",
+              "setup": "在 13,434 个串行 CLEVR 程序上做单对象替换并重放后缀",
+              "result": "90,165 次保持答案的替换中，检查最后一个对象只检测 28.0%，每题选最有信息位置最多 47.7%；6,000 题需要检查每个选择位置",
+              "conclusion": "只检查最终对象不足以发现早期选择错误，需要按题确定检查位置",
+              "status": "reported"
+            },
+            {
+              "name": "模型内部是否依赖报告值",
+              "setup": "论文讨论部分指出，即使所有报告值正确，也无法判断模型是否使用了这些值",
+              "result": "材料未报告针对该问题的实验",
+              "conclusion": "这是方法边界，不是可消融组件；论文明确将其列为无法判断的事项",
+              "status": "not_reported"
+            },
+            {
+              "name": "错误初始状态的重放分析（区分误读与隐藏错误）",
+              "setup": "论文讨论部分提出需要重放模型实际报告的错误的初始状态，并比较更新结果",
+              "result": "材料未报告该实验",
+              "conclusion": "论文将其列为后续需要的工作，当前结果不能区分电路矛盾更多是因为误读门还是因为早期错误更容易被隐藏",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "这些分析说明：深度和视觉呈现会显著影响最终准确率，但中间状态验证揭示了最终准确率看不到的差距；证据来源会影响可验证性，因此跨接口比较全状态准确率需要谨慎。条件必要性检验和替换分析则支持了基准构造的动机：现有问题中大量条件并非必要，且只检查最终对象会漏掉早期错误。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "中间状态的可检查性取决于接口：闭源接口只暴露回复时，很多中间值无法验证，会被记为 U；论文因此避免跨证据设置按全状态准确率排名模型。",
+            "即使所有报告值都正确，也无法判断模型是否真的依赖了这些值；解释可能省略影响答案的线索。",
+            "重放无法发现标注与答案键共享的错误。",
+            "模拟视图同时改变了多个视觉因素，区间反映的是按来源抽样、每个输入和配置只运行一次的不确定性。",
+            "深度增加时问题本身的操作可能变化，问题层面的差距扩大不一定意味着每个操作错误率上升；参考图也可能高估求解器所需的工作量。",
+            "照片域的深度比较不是匹配比较，因为不同深度涉及不同任务，且深度 6 只有 13 道题。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在 5,250 条原始图像回答中，4,406 条最终答案正确，其中 372 条（8.4%）包含明确的中间值矛盾，185 条（4.2%）至少有一个值无法确定。",
+            "Python 和电路的最终准确率都超过 90%，但全状态准确率分别为 92.8% 和 79.3%，差距主要来自明确矛盾。",
+            "在计算域 267 条有明确矛盾的正确回答中，164 条（61.4%）的初始状态和最终答案都正确，错误发生在中间步骤。",
+            "在固定图像上，深度从 3 到 6 时，最终与全状态准确率的差距在 Python 扩大 5.2 个百分点、在电路扩大 7.6 个百分点。",
+            "现有基准中大量条件对答案并非必要；只检查最终对象最多检测 47.7% 的保持答案的单对象替换。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "结论基于五个模型各一次回答、特定推理努力设置和原始图像；渲染视图和 Low/Max 比较是额外分析。",
+            "中间状态验证依赖模型在回复或保存轨迹中报告的值；仅回复接口下无法验证的值被记为 U，而不是错误。",
+            "深度比较在程序和电路上使用固定图像，但问题中的操作可以变化；照片域的深度比较不是匹配比较。",
+            "条件必要性检验和替换分析是在 CLEVR、CoGenT、GQA-Sub 等外部基准上做的，用于支持基准构造动机，不是对本基准模型的直接消融。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "模型内部是否真的依赖其报告的中间值，论文明确说无法判断。",
+            "电路矛盾多于 Python 是因为误读门更多，还是因为早期错误更容易被隐藏，论文说需要重放模型实际报告的错误初始状态来区分，材料未报告该实验。",
+            "不同证据来源（仅回复 vs 回复加轨迹）覆盖不同模型，差异不能单独归因于轨迹。",
+            "模拟视图同时改变多个视觉因素，无法分离单一因素的影响。",
+            "照片域深度 6 只有 13 道题，深度趋势的统计稳定性有限。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "最终答案正确不等于多跳视觉推理正确：在可执行图上核对中间状态，才能看到“答对但过程有错”的比例，而且这个比例随计算深度增加而扩大。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要",
+      "quote": "Of 4,406 responses with correct answers on the original images, 372 (8.4%) contain an explicit intermediate error.",
+      "supports": "主结果中正确回答里明确中间错误的比例为 8.4%。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要",
+      "quote": "Final accuracy exceeds 90% on both Python and circuits. Requiring evidence for every specified intermediate value yields full-state accuracies of 92.8% and 79.3%, respectively.",
+      "supports": "两个计算域最终准确率超过 90%，全状态准确率分别为 92.8% 和 79.3%。"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要",
+      "quote": "In both domains, the gap between final and full-state accuracy grows as questions about the same image become deeper.",
+      "supports": "深度增加时最终与全状态准确率差距扩大。"
+    },
+    {
+      "id": "S4",
+      "locator": "§I Introduction 第 1 段",
+      "quote": "In one response to this question, a model chose bicycle E. The farthest bicycle was D. Yet the model gave the correct answer, B, and correctly located it in the photograph.",
+      "supports": "背景中的反例：错误中间选择仍可给出正确答案。"
+    },
+    {
+      "id": "S5",
+      "locator": "§II-A 第 2 段",
+      "quote": "On GQA-Sub, 4,228 of 10,296 edits preserve the answer.",
+      "supports": "现有基准中大量条件对答案并非必要。"
+    },
+    {
+      "id": "S6",
+      "locator": "§II-B 第 2 段",
+      "quote": "Checking the last object detects only 28.0% of the substitutions. Even if we choose the single most informative position separately for each question, we detect at most 47.7%.",
+      "supports": "只检查最终对象不足以发现早期选择错误。"
+    },
+    {
+      "id": "S7",
+      "locator": "§III-A 公式 (1)",
+      "quote": "$d(v)=1+\\max_{u\\in P(v)}d(u).$",
+      "supports": "参考深度的定义。"
+    },
+    {
+      "id": "S8",
+      "locator": "§III-C 公式 (2)",
+      "quote": "$|C_{1}\\cap C_{2}|=1,\\qquad|\\{f(s):s\\in C_{i}\\}|>1\\quad(i=1,2).$",
+      "supports": "两个观测对确定初始状态和答案的必要性条件。"
+    },
+    {
+      "id": "S9",
+      "locator": "§IV-B 公式 (3)",
+      "quote": "$\\mathrm{FA}=\\frac{F}{N},\\qquad\\mathrm{FSA}=\\frac{V}{N},\\qquad\\mathrm{FA}-\\mathrm{FSA}=\\frac{E+U}{N}.$",
+      "supports": "最终准确率、全状态准确率及其差距的定义。"
+    },
+    {
+      "id": "S10",
+      "locator": "§V 表 IV",
+      "quote": "Pooled | 5,250 | 844 | 4,406 | 3,849 | 372 | 185 | 83.9 | 73.3 | 8.4 | 4.2",
+      "supports": "主结果汇总表：5,250 条回答中 4,406 条正确，372 条矛盾，185 条无法确定。"
+    },
+    {
+      "id": "S11",
+      "locator": "§V-B 第 3 段",
+      "quote": "In the remaining 164 (61.4%), both endpoints are correct. The error lies in a function call in 43 cases and a register update in 121 (Table S14).",
+      "supports": "多数明确矛盾发生在初始状态和最终答案都正确的中间步骤。"
+    },
+    {
+      "id": "S12",
+      "locator": "§V-C 第 2 段",
+      "quote": "In Python the gap between the two scores grows from 2.0 to 7.2 points, a paired increase of 5.2 points (95% interval $[3.0,7.4]$ ).",
+      "supports": "Python 深度 3 到 6 的差距扩大 5.2 个百分点。"
+    },
+    {
+      "id": "S13",
+      "locator": "§V-C 第 2 段",
+      "quote": "In circuits the gap grows from 9.0 to 16.6 points, an increase of 7.6 points ( $[3.6,11.6]$ ).",
+      "supports": "电路深度 3 到 6 的差距扩大 7.6 个百分点。"
+    },
+    {
+      "id": "S14",
+      "locator": "§V-D 第 1 段",
+      "quote": "On circuits, final accuracy falls from 92.3% on the original diagrams to 62.1% on paper and 84.8% on screens (Table S18a).",
+      "supports": "视觉呈现方式对电路最终准确率的影响。"
+    },
+    {
+      "id": "S15",
+      "locator": "§V-D 第 2 段",
+      "quote": "The drop in Python final accuracy from screenshot to paper grows from 16.0 points at depth three to 35.4 at depth six (Fig. 4).",
+      "supports": "Python 纸张呈现的准确率损失随深度扩大。"
+    },
+    {
+      "id": "S16",
+      "locator": "§VI Discussion 第 5 段",
+      "quote": "We therefore avoid ranking models by full-state accuracy across evidence settings.",
+      "supports": "论文自述局限：不同证据来源下不应按全状态准确率排名模型。"
+    },
+    {
+      "id": "S17",
+      "locator": "§VI Discussion 第 5 段",
+      "quote": "Even when every reported value is correct, we cannot tell whether the model relied on it.",
+      "supports": "论文自述局限：无法判断模型是否真的依赖报告值。"
+    },
+    {
+      "id": "S18",
+      "locator": "§VI Discussion 第 6 段",
+      "quote": "Replay cannot catch errors shared by an annotation and its answer key.",
+      "supports": "论文自述局限：重放无法发现标注与答案键共享的错误。"
+    },
+    {
+      "id": "S19",
+      "locator": "§VI Discussion 第 4 段",
+      "quote": "To separate these effects, we would need to replay the wrong starts that models actually reported and compare the resulting updates with their responses.",
+      "supports": "论文指出区分电路矛盾来源需要后续重放实验，材料未报告该实验。"
+    },
+    {
+      "id": "S20",
+      "locator": "§VI Discussion 第 3 段",
+      "quote": "A widening gap at the question level need not imply a higher error rate per operation.",
+      "supports": "论文自述局限：问题层面的差距扩大不等于每个操作错误率上升。"
+    },
+    {
+      "id": "S21",
+      "locator": "§V-C 第 4 段",
+      "quote": "Only 13 questions reach depth six. We therefore report the spatial results by depth without treating them as a matched comparison.",
+      "supports": "照片域深度比较不是匹配比较，深度 6 题量少。"
+    },
+    {
+      "id": "S22",
+      "locator": "§V-A 第 1 段",
+      "quote": "Explicit errors account for two thirds of the gap between final accuracy (83.9%) and full-state accuracy (73.3%).",
+      "supports": "明确错误占最终与全状态准确率差距的三分之二。"
+    },
+    {
+      "id": "S23",
+      "locator": "§V-A 第 2 段",
+      "quote": "Conflicts occur in 2.8% of correct Python responses and 11.5% of correct circuit responses.",
+      "supports": "Python 与电路正确回答中的矛盾率差异。"
+    },
+    {
+      "id": "S24",
+      "locator": "§V-B 第 1 段",
+      "quote": "At least one alternative produces the reference answer on 197 of 400 circuit questions and just 16 of 400 Python questions.",
+      "supports": "电路问题更容易存在另一个初始状态给出相同答案。"
+    },
+    {
+      "id": "S25",
+      "locator": "§V-B 第 2 段",
+      "quote": "Of the 475 correct circuit answers, 34 (7.2%) come with a wrong starting word. In Python the corresponding count is 2 of 495 (0.4%).",
+      "supports": "深度 3 时电路正确回答中错误初始状态的比例高于 Python。"
+    },
+    {
+      "id": "S26",
+      "locator": "§V-C 第 3 段",
+      "quote": "All 23 Python conflicts at depth six occur on images for which the same model passed every check at depth three.",
+      "supports": "同一模型在同一图像上可以浅层全对、深层出现中间矛盾。"
+    },
+    {
+      "id": "S27",
+      "locator": "§V-D 第 3 段",
+      "quote": "A possible explanation is that deeper questions ask for a different final operation.",
+      "supports": "深度变化可能伴随最终操作变化，是解释差距扩大的一个可能因素。"
+    },
+    {
+      "id": "S28",
+      "locator": "§V-D 第 2 段",
+      "quote": "Well-formed but incorrect answers rise from 28 to 150 on paper and from 2 to 27 on the original screenshots.",
+      "supports": "纸张呈现下格式正确但答案错误的回答增加。"
+    },
+    {
+      "id": "S29",
+      "locator": "§V 表 III",
+      "quote": "Pooled | – | 49.7 | 97.0 | 92.3 | 83.9",
+      "supports": "五个模型汇总的最终准确率：照片 49.7、Python 97.0、电路 92.3、总体 83.9。"
+    },
+    {
+      "id": "S30",
+      "locator": "§V 表 III",
+      "quote": "GPT-6 Luna | Max. | 63.6 | 95.8 | 97.5 | 88.8",
+      "supports": "单个模型在三个域的最终准确率示例。"
+    },
+    {
+      "id": "S31",
+      "locator": "§V 表 III",
+      "quote": "Qwen3.5-4B | Max. | 41.6 | 93.3 | 79.8 | 75.8",
+      "supports": "小模型在三个域的最终准确率示例。"
+    },
+    {
+      "id": "S32",
+      "locator": "§V 表 IV",
+      "quote": "Photo | 1,250 | 629 | 621 | 408 | 105 | 108 | 49.7 | 32.6 | 16.9 | 17.4",
+      "supports": "照片域最终准确率 49.7、全状态准确率 32.6，矛盾与无法确定比例接近。"
+    },
+    {
+      "id": "S33",
+      "locator": "§V 表 IV",
+      "quote": "Python | 2,000 | 60 | 1,940 | 1,856 | 54 | 30 | 97.0 | 92.8 | 2.8 | 1.5",
+      "supports": "Python 域最终准确率 97.0、全状态准确率 92.8。"
+    },
+    {
+      "id": "S34",
+      "locator": "§V 表 IV",
+      "quote": "Circuit | 2,000 | 155 | 1,845 | 1,585 | 213 | 47 | 92.3 | 79.3 | 11.5 | 2.5",
+      "supports": "电路域最终准确率 92.3、全状态准确率 79.3。"
+    },
+    {
+      "id": "S35",
+      "locator": "§V-A 第 2 段",
+      "quote": "Final accuracy exceeds 90% in both computational domains, with Python ahead of circuits by 4.75 percentage points. The difference grows to 13.55 points under full-state evaluation.",
+      "supports": "Python 与电路最终准确率差 4.75 个百分点，全状态评估下扩大到 13.55 个百分点。"
+    },
+    {
+      "id": "S36",
+      "locator": "§V-C 第 1 段",
+      "quote": "From depth three to six, final accuracy falls by exactly 4.6 percentage points in both computational domains on fixed images (Fig. 3).",
+      "supports": "固定图像上深度 3 到 6 最终准确率两域均下降 4.6 个百分点。"
+    },
+    {
+      "id": "S37",
+      "locator": "§V-C 第 1 段",
+      "quote": "Full-state accuracy falls by 9.8 points in Python and 12.2 in circuits.",
+      "supports": "深度 3 到 6 全状态准确率下降幅度。"
+    },
+    {
+      "id": "S38",
+      "locator": "§V-C 第 2 段",
+      "quote": "Among 500 responses per depth, conflicts rise from 2 to 23 and unresolved cases from 8 to 13.",
+      "supports": "Python 深度 3 到 6 矛盾与无法确定数量的变化。"
+    },
+    {
+      "id": "S39",
+      "locator": "§V-C 第 2 段",
+      "quote": "Conflicts account for 5.0 points of this increase and unresolved values for 2.6 (Table S17).",
+      "supports": "电路差距扩大中矛盾与无法确定各自的贡献。"
+    },
+    {
+      "id": "S40",
+      "locator": "§V-C 第 3 段",
+      "quote": "In circuits, this holds for 50 of 59 conflicts (Fig. S2).",
+      "supports": "电路深度 6 的矛盾多数发生在同一模型深度 3 全对的图像上。"
+    },
+    {
+      "id": "S41",
+      "locator": "§V-D 第 2 段",
+      "quote": "We observe this pattern in all three program families, with an overall increase of 19.4 points ( $[13.4,25.4]$ ).",
+      "supports": "Python 纸张损失随深度扩大的总体配对增加 19.4 个百分点。"
+    },
+    {
+      "id": "S42",
+      "locator": "§V-D 第 2 段",
+      "quote": "For simulated screens, the gap widens by 1.8 points ( $[-1.2,4.8]$ ).",
+      "supports": "屏幕呈现下差距扩大不显著。"
+    },
+    {
+      "id": "S43",
+      "locator": "§V-D 第 3 段",
+      "quote": "Even in this comparison the gap between screenshots and paper grows by 12.0 points ( $[5.8,18.2]$ , Supplement G).",
+      "supports": "控制最终操作相同后，纸张损失仍随深度扩大 12.0 个百分点。"
+    },
+    {
+      "id": "S44",
+      "locator": "§V-A 第 3 段",
+      "quote": "GPT-6 Luna accounts for 101 of the 108 unresolved responses (Table S16a).",
+      "supports": "照片域无法确定主要来自仅暴露回复的模型。"
+    },
+    {
+      "id": "S45",
+      "locator": "§V-B 第 3 段",
+      "quote": "Checking only the endpoints would miss more than half the conflicts in each evidence group.",
+      "supports": "只检查初始和最终状态会漏掉多数中间矛盾。"
+    },
+    {
+      "id": "S46",
+      "locator": "§V-B 第 3 段",
+      "quote": "For Luna and Haiku, we see this pattern in 77 of 144 cases from the replies alone.",
+      "supports": "仅回复接口下也能观察到端点正确但中间矛盾的模式。"
+    },
+    {
+      "id": "S47",
+      "locator": "§V-B 第 3 段",
+      "quote": "For the other three models, we find it in 87 of 123 cases using replies and any saved traces (Supplement F.2).",
+      "supports": "使用回复加轨迹的模型中也观察到该模式。"
+    },
+    {
+      "id": "S48",
+      "locator": "§VI Discussion 第 1 段",
+      "quote": "An operation can matter to the answer even when the answer fails to identify its result.",
+      "supports": "操作对答案重要，但答案本身不能识别该操作的结果。"
+    },
+    {
+      "id": "S49",
+      "locator": "§VI Discussion 第 2 段",
+      "quote": "Although 6,000 of the programs in Sec. 2.2 require every selection to be checked, 441 admit no answer-preserving substitution at all (Table S7).",
+      "supports": "需要检查的位置因题而异，部分题不存在保持答案的替换。"
+    },
+    {
+      "id": "S50",
+      "locator": "§VI Discussion 第 4 段",
+      "quote": "Longer questions also give a response more opportunities to fail a check.",
+      "supports": "更长的问题给回答更多失败检查的机会，是差距扩大的一个解释。"
+    },
+    {
+      "id": "S51",
+      "locator": "§VI Discussion 第 4 段",
+      "quote": "The reference graph itself can overstate the work a solver needs.",
+      "supports": "参考图可能高估求解器所需工作量。"
+    },
+    {
+      "id": "S52",
+      "locator": "§VI Discussion 第 5 段",
+      "quote": "All 796 correct native replies from Qwen3.5-4B contain only a final line.",
+      "supports": "部分模型的正确回复只含最终行，中间状态需依赖保存轨迹。"
+    },
+    {
+      "id": "S53",
+      "locator": "§VI Discussion 第 5 段",
+      "quote": "Saved traces verify every required value in 727 cases and reveal conflicts in 62 (Table S15).",
+      "supports": "保存轨迹可以验证或揭示仅回复无法检查的中间状态。"
+    },
+    {
+      "id": "S54",
+      "locator": "§VI Discussion 第 6 段",
+      "quote": "The simulated views vary several visual factors together.",
+      "supports": "模拟视图同时改变多个视觉因素，无法分离单一因素。"
+    },
+    {
+      "id": "S55",
+      "locator": "§VI Discussion 第 6 段",
+      "quote": "Intervals reflect sampling across sources with one run per input and configuration.",
+      "supports": "区间反映按来源抽样、每个输入和配置只运行一次的不确定性。"
+    },
+    {
+      "id": "S56",
+      "locator": "§VII Conclusion",
+      "quote": "Across programs and circuits, more than half of the observed conflicts among correct answers occur between a correct start and a correct finish.",
+      "supports": "结论：多数明确矛盾发生在正确的初始状态和正确的最终答案之间。"
+    },
+    {
+      "id": "S57",
+      "locator": "§VII Conclusion",
+      "quote": "On the same images, deeper questions widen the gap between getting the answer right and supporting it with correct intermediate values.",
+      "supports": "结论：同一图像上更深的问题扩大最终答案与中间状态支持之间的差距。"
+    },
+    {
+      "id": "S58",
+      "locator": "§III-D 第 1 段",
+      "quote": "Each of 100 programs and 100 circuits supplies one question at each depth from three to six.",
+      "supports": "留出集深度设计：每个程序或电路在深度 3 到 6 各出一题。"
+    },
+    {
+      "id": "S59",
+      "locator": "§III-D 第 1 段",
+      "quote": "The evaluation set contains 250 questions on 106 photographs and 400 questions in each computational domain (Table II).",
+      "supports": "留出集规模：照片 250 题，每个计算域 400 题。"
+    },
+    {
+      "id": "S60",
+      "locator": "§V 第 1 段",
+      "quote": "We pool 5,250 responses on the original (native) images.",
+      "supports": "主结果基于 5,250 条原始图像回答。"
+    },
+    {
+      "id": "S61",
+      "locator": "§V 第 1 段",
+      "quote": "Each model answers each question once per view.",
+      "supports": "每个模型对每道题每个视图回答一次。"
+    },
+    {
+      "id": "S62",
+      "locator": "§IV-A 第 2 段",
+      "quote": "The closed-source interfaces for GPT-6 Luna and Claude Haiku 5.5 exposed only replies.",
+      "supports": "部分闭源接口只暴露回复，影响中间状态可检查性。"
+    },
+    {
+      "id": "S63",
+      "locator": "§IV-A 第 3 段",
+      "quote": "We accept explicit corrections and values uniquely implied by later steps.",
+      "supports": "评分规则接受显式修正和后续步骤唯一蕴含的值。"
+    },
+    {
+      "id": "S64",
+      "locator": "§IV-B 第 1 段",
+      "quote": "We count an incorrect, missing, malformed or truncated final answer as W.",
+      "supports": "最终答案错误、缺失、格式错误或截断记为 W。"
+    },
+    {
+      "id": "S65",
+      "locator": "§IV-B 第 1 段",
+      "quote": "A response with at least one adopted value that contradicts the reference receives E.",
+      "supports": "答案正确但至少一个采用值与参考矛盾记为 E。"
+    },
+    {
+      "id": "S66",
+      "locator": "§IV-B 第 1 段",
+      "quote": "If the evidence supports every required value, it receives V.",
+      "supports": "所有规定值都被证据支持记为 V。"
+    },
+    {
+      "id": "S67",
+      "locator": "§IV-B 第 1 段",
+      "quote": "Otherwise, one or more values are missing or ambiguous and we assign U (Supplement E.2).",
+      "supports": "值缺失或歧义且无矛盾记为 U。"
+    },
+    {
+      "id": "S68",
+      "locator": "§III-C 第 1 段",
+      "quote": "Identifying a unique start is insufficient.",
+      "supports": "仅唯一确定初始状态还不够，还需每个观测单独不能确定答案。"
+    },
+    {
+      "id": "S69",
+      "locator": "§III-C 第 3 段",
+      "quote": "Every tested bypass changes the answer on the 1,500 eligible Python questions and all 2,000 circuit questions.",
+      "supports": "绕过单个操作会改变答案，支持操作对答案的必要性。"
+    },
+    {
+      "id": "S70",
+      "locator": "§III-C 第 3 段",
+      "quote": "At finer granularity, 177 questions contain unused assignments.",
+      "supports": "更细粒度下存在未使用的赋值，说明操作必要性需按粒度判断。"
+    },
+    {
+      "id": "S71",
+      "locator": "§III-C 第 4 段",
+      "quote": "For each of the 2,000 schedules, every shallower candidate disagrees with the reference on at least one of the eight starts (Supplement B).",
+      "supports": "电路深度下界：更浅的候选调度在至少一个初始状态上与参考不同。"
+    },
+    {
+      "id": "S72",
+      "locator": "§III-C 第 4 段",
+      "quote": "This bound concerns the function over all starts. Two starting words can still yield the same output on an individual question.",
+      "supports": "深度下界是关于所有初始状态的函数，单个问题上仍可能两个初始字给出相同输出。"
+    },
+    {
+      "id": "S73",
+      "locator": "§III-B 第 1 段",
+      "quote": "We mark object centers on COCO images [14] and use the same coordinates to compute distances and spatial relations.",
+      "supports": "照片域使用标记中心坐标计算距离和空间关系。"
+    },
+    {
+      "id": "S74",
+      "locator": "§III-B 第 2 段",
+      "quote": "We adapt return-value prediction [15] to screenshots of functions that share two hidden bits.",
+      "supports": "Python 域使用共享两个隐藏位的函数截图做返回值预测。"
+    },
+    {
+      "id": "S75",
+      "locator": "§III-B 第 3 段",
+      "quote": "Here two measurements constrain a three-bit register.",
+      "supports": "电路域用两个观测约束三位寄存器。"
+    },
+    {
+      "id": "S76",
+      "locator": "§III-A 第 2 段",
+      "quote": "In all three domains, we represent a question as a directed acyclic graph.",
+      "supports": "三个域的问题都表示为有向无环图。"
+    },
+    {
+      "id": "S77",
+      "locator": "§III-A 第 2 段",
+      "quote": "Executing the graph records the value each operation passes to its successors.",
+      "supports": "执行图记录每个操作传给后继的值，作为参考中间状态。"
+    },
+    {
+      "id": "S78",
+      "locator": "§III-A 第 2 段",
+      "quote": "The depth of the answer node is the reference depth.",
+      "supports": "答案节点深度即参考深度。"
+    },
+    {
+      "id": "S79",
+      "locator": "§III-A 第 2 段",
+      "quote": "A solver using a different algorithm may take fewer steps.",
+      "supports": "参考深度不等于求解器实际所需步数。"
+    },
+    {
+      "id": "S80",
+      "locator": "§III-A 第 1 段",
+      "quote": "A program or circuit lets us change the computation while keeping its visual description intact.",
+      "supports": "程序和电路允许在保持视觉描述不变的情况下改变计算。"
+    },
+    {
+      "id": "S81",
+      "locator": "§III-A 第 1 段",
+      "quote": "We use photographs to study object selection in real scenes and the two computational domains to compare depths on matched images.",
+      "supports": "照片用于研究真实场景中的物体选择，计算域用于匹配图像上的深度比较。"
+    },
+    {
+      "id": "S82",
+      "locator": "§III-C 第 2 段",
+      "quote": "All 5,877 graphs reproduce their answer keys.",
+      "supports": "所有 5,877 张图都能复现答案键。"
+    },
+    {
+      "id": "S83",
+      "locator": "§IV-A 第 1 段",
+      "quote": "For the circuit in Fig. 1, we check the starting word and the first two updates.",
+      "supports": "电路检查初始字和前两次更新，第三次更新给出最终答案。"
+    },
+    {
+      "id": "S84",
+      "locator": "§IV-A 第 1 段",
+      "quote": "We can thus check a register value without prescribing how to evaluate the gates.",
+      "supports": "检查寄存器值不规定如何评估门，允许不同求解算法。"
+    },
+    {
+      "id": "S85",
+      "locator": "§IV-A 第 2 段",
+      "quote": "We take the intersection of the fields specified for all configurations and views before inspecting any reported values.",
+      "supports": "检查清单在查看回答前确定，避免事后选择。"
+    },
+    {
+      "id": "S86",
+      "locator": "§IV-A 第 2 段",
+      "quote": "At depth five, 57 of the 100 Python questions require four intermediate values because two calls feed a common operation.",
+      "supports": "分支影响检查清单长度。"
+    },
+    {
+      "id": "S87",
+      "locator": "§IV-A 第 3 段",
+      "quote": "We score final answers from visible replies alone.",
+      "supports": "最终答案仅从可见回复评分。"
+    },
+    {
+      "id": "S88",
+      "locator": "§IV-A 第 3 段",
+      "quote": "For intermediate values, we examine the reply and any saved reasoning trace.",
+      "supports": "中间值从回复和保存的推理轨迹检查。"
+    },
+    {
+      "id": "S89",
+      "locator": "§IV-A 第 3 段",
+      "quote": "GPT-6.3 Astra reviewed the saved traces.",
+      "supports": "保存轨迹由 GPT-6.3 Astra 审查。"
+    },
+    {
+      "id": "S90",
+      "locator": "§IV-A 第 3 段",
+      "quote": "We manually checked ambiguous cases and audited a stratified sample of correct answers (Supplement E.2).",
+      "supports": "歧义案例人工检查，正确回答做分层抽样审计。"
+    },
+    {
+      "id": "S91",
+      "locator": "§IV-A 第 3 段",
+      "quote": "In Fig. 1, the final word 011 alone cannot distinguish 010 from 101.",
+      "supports": "最终字本身无法区分两个中间值。"
+    },
+    {
+      "id": "S92",
+      "locator": "§IV-B 第 2 段",
+      "quote": "We report $E/F$ and $U/F$ separately.",
+      "supports": "分别报告矛盾率和无法确定率。"
+    },
+    {
+      "id": "S93",
+      "locator": "§IV-B 第 2 段",
+      "quote": "Only the former counts correct answers with an observed error.",
+      "supports": "只有 E/F 计入观察到错误的正确回答。"
+    },
+    {
+      "id": "S94",
+      "locator": "§IV-B 第 2 段",
+      "quote": "The latter measures how often the available record leaves the computation unresolved.",
+      "supports": "U/F 度量可用记录留下未解决计算的比例。"
+    },
+    {
+      "id": "S95",
+      "locator": "§V 第 1 段",
+      "quote": "We use one setting per model (Table III) and compare two effort settings of GPT-6 Luna separately in Supplement H.",
+      "supports": "主比较每个模型一个设置，Luna 的两个努力设置单独比较。"
+    },
+    {
+      "id": "S96",
+      "locator": "§V 第 1 段",
+      "quote": "For paired comparisons we average differences across models within each source image and bootstrap over sources (Supplement E.1).",
+      "supports": "配对比较按来源图像平均模型差异并对来源自助抽样。"
+    },
+    {
+      "id": "S97",
+      "locator": "§V-A 第 1 段",
+      "quote": "Of 4,406 correct answers, 3,849 pass every check, 372 contain a conflicting value and 185 leave at least one value unresolved (Table IV).",
+      "supports": "正确回答的三种结果分布。"
+    },
+    {
+      "id": "S98",
+      "locator": "§V-A 第 2 段",
+      "quote": "Unresolved values are less common in both domains (1.5% and 2.5%, respectively).",
+      "supports": "两个计算域无法确定率较低。"
+    },
+    {
+      "id": "S99",
+      "locator": "§V-A 第 3 段",
+      "quote": "On photographs, conflicts and unresolved values occur about equally often.",
+      "supports": "照片域矛盾与无法确定比例接近。"
+    },
+    {
+      "id": "S100",
+      "locator": "§V-A 第 3 段",
+      "quote": "Only its visible reply was available, so a correct answer without further evidence leaves the earlier selections unverified.",
+      "supports": "仅回复接口下，正确回答缺少进一步证据时早期选择无法验证。"
+    },
+    {
+      "id": "S101",
+      "locator": "§V-B 第 1 段",
+      "quote": "Could the model start from the wrong register word, carry out every update correctly and still give the right answer?",
+      "supports": "提出错误初始状态仍给出正确答案的可能性。"
+    },
+    {
+      "id": "S102",
+      "locator": "§V-B 第 1 段",
+      "quote": "In the circuit of Fig. 1, for example, three other starting words also end in 011 (Table S3).",
+      "supports": "图 1 电路中有三个其他初始字也以 011 结束。"
+    },
+    {
+      "id": "S103",
+      "locator": "§V-B 第 2 段",
+      "quote": "At depth three both domains require exactly one intermediate value, the starting state.",
+      "supports": "深度 3 时两个计算域只要求一个中间值，即初始状态。"
+    },
+    {
+      "id": "S104",
+      "locator": "§V-B 第 2 段",
+      "quote": "The difference is already visible when the two checklists have the same length (Table S13).",
+      "supports": "在检查清单长度相同时，电路与 Python 的初始状态错误差异已可见。"
+    },
+    {
+      "id": "S105",
+      "locator": "§V-B 第 3 段",
+      "quote": "Across all depths, 267 correct Python and circuit answers contain an explicit conflict.",
+      "supports": "计算域所有深度共有 267 条正确回答含明确矛盾。"
+    },
+    {
+      "id": "S106",
+      "locator": "§V-B 第 3 段",
+      "quote": "The starting state is wrong in 102 responses and unresolved in one.",
+      "supports": "267 条矛盾中 102 条初始状态错误，1 条无法确定。"
+    },
+    {
+      "id": "S107",
+      "locator": "§V-C 第 2 段",
+      "quote": "Conflicts rise from 2 to 23 and unresolved cases from 8 to 13.",
+      "supports": "Python 深度 3 到 6 矛盾从 2 升到 23，无法确定从 8 升到 13。"
+    },
+    {
+      "id": "S108",
+      "locator": "§V-C 第 3 段",
+      "quote": "In circuits, this holds for 50 of 59 conflicts (Fig. S2).",
+      "supports": "电路深度 6 的 59 个矛盾中 50 个发生在深度 3 全对的图像上。"
+    },
+    {
+      "id": "S109",
+      "locator": "§V-C 第 3 段",
+      "quote": "A model can thus solve one question about an image in full and give a correct answer with an intermediate error on a deeper question.",
+      "supports": "同一模型可在同一图像上浅层全对、深层出现中间错误。"
+    },
+    {
+      "id": "S110",
+      "locator": "§V-C 第 3 段",
+      "quote": "The paired questions share an image but can involve different operations.",
+      "supports": "配对问题共享图像但可能涉及不同操作。"
+    },
+    {
+      "id": "S111",
+      "locator": "§V-C 第 4 段",
+      "quote": "At depth five, 26 of 73 correct answers contain a conflict (Table S13).",
+      "supports": "照片域深度 5 时 73 条正确回答中 26 条含矛盾。"
+    },
+    {
+      "id": "S112",
+      "locator": "§V-D 第 1 段",
+      "quote": "We render the programs and circuits on simulated paper and screens, keeping the questions and answers fixed.",
+      "supports": "渲染实验保持问题和答案固定。"
+    },
+    {
+      "id": "S113",
+      "locator": "§V-D 第 1 段",
+      "quote": "This gives 8,000 additional responses.",
+      "supports": "渲染实验增加 8,000 条回答。"
+    },
+    {
+      "id": "S114",
+      "locator": "§V-D 第 1 段",
+      "quote": "For each Python program, the same screenshot and paper rendering serve all four depths.",
+      "supports": "每个 Python 程序的同一截图和纸张渲染用于所有四个深度。"
+    },
+    {
+      "id": "S115",
+      "locator": "§V-D 第 3 段",
+      "quote": "At depths four and six the last function and its public argument are identical within each program.",
+      "supports": "深度 4 和 6 的最终函数及公开参数在程序内相同。"
+    },
+    {
+      "id": "S116",
+      "locator": "§VI Discussion 第 1 段",
+      "quote": "In Fig. 1, bypassing the second update sends 110 to the last update and gives the wrong answer, 010.",
+      "supports": "绕过第二次更新会给出错误答案 010。"
+    },
+    {
+      "id": "S117",
+      "locator": "§VI Discussion 第 1 段",
+      "quote": "Substituting 101 instead gives the correct 011.",
+      "supports": "用 101 替代 010 仍给出正确 011。"
+    },
+    {
+      "id": "S118",
+      "locator": "§VI Discussion 第 2 段",
+      "quote": "A useful place to check a visual decision is just before two alternatives become indistinguishable.",
+      "supports": "检查视觉决策的有用位置是两个替代方案变得不可区分之前。"
+    },
+    {
+      "id": "S119",
+      "locator": "§VI Discussion 第 2 段",
+      "quote": "The need for a check depends on the particular scene.",
+      "supports": "检查需求取决于具体场景。"
+    },
+    {
+      "id": "S120",
+      "locator": "§VI Discussion 第 3 段",
+      "quote": "Why do we observe more conflicts in circuits than in Python?",
+      "supports": "提出电路矛盾多于 Python 的原因问题。"
+    },
+    {
+      "id": "S121",
+      "locator": "§VI Discussion 第 3 段",
+      "quote": "Models may misread gates more often than code, but a circuit can also hide an early mistake more easily.",
+      "supports": "两种可能解释：误读门更多，或电路更容易隐藏早期错误。"
+    },
+    {
+      "id": "S122",
+      "locator": "§VI Discussion 第 3 段",
+      "quote": "More circuit questions admit another start with the same answer (Sec. 5.2).",
+      "supports": "更多电路问题存在另一个初始状态给出相同答案。"
+    },
+    {
+      "id": "S123",
+      "locator": "§VI Discussion 第 4 段",
+      "quote": "For example, a solver can apply the inverse transformation to the anchor alone and rank the original points by distance.",
+      "supports": "求解器可以用不同算法减少步骤，参考图可能高估工作量。"
+    },
+    {
+      "id": "S124",
+      "locator": "§VI Discussion 第 4 段",
+      "quote": "In our analysis of AlgoPuzzleVQA [17], some prescribed moves leave the queried sum unchanged (Supplements A and C).",
+      "supports": "外部基准中某些规定移动不改变查询和，支持参考图可能高估工作量的观点。"
+    },
+    {
+      "id": "S125",
+      "locator": "§VI Discussion 第 5 段",
+      "quote": "What we can check depends on the interface.",
+      "supports": "可检查性取决于接口。"
+    },
+    {
+      "id": "S126",
+      "locator": "§VI Discussion 第 5 段",
+      "quote": "Explanations can omit cues that influenced an answer [18], and the effect of changing a reasoning step varies across tasks [19].",
+      "supports": "解释可能省略影响答案的线索，改变推理步骤的效果因任务而异。"
+    },
+    {
+      "id": "S127",
+      "locator": "§VI Discussion 第 6 段",
+      "quote": "Replay cannot catch errors shared by an annotation and its answer key.",
+      "supports": "重放无法发现标注与答案键共享的错误。"
+    },
+    {
+      "id": "S128",
+      "locator": "§VI Discussion 第 6 段",
+      "quote": "The simulated views vary several visual factors together.",
+      "supports": "模拟视图同时改变多个视觉因素。"
+    },
+    {
+      "id": "S129",
+      "locator": "§VI Discussion 第 6 段",
+      "quote": "Intervals reflect sampling across sources with one run per input and configuration.",
+      "supports": "区间反映按来源抽样、每个输入和配置只运行一次。"
+    },
+    {
+      "id": "S130",
+      "locator": "§VII Conclusion",
+      "quote": "A correct answer tells us least about an earlier decision when several choices lead to the same result.",
+      "supports": "结论：多个选择通向同一结果时，正确答案对早期决策提供的信息最少。"
+    },
+    {
+      "id": "S131",
+      "locator": "§VII Conclusion",
+      "quote": "In the opening example, the decisive evidence was the identity of the bicycle, even though the question asked for a different object.",
+      "supports": "开篇例子中决定性证据是自行车的身份，尽管问题问的是另一个物体。"
+    },
+    {
+      "id": "S132",
+      "locator": "§VII Conclusion",
+      "quote": "Across programs and circuits, more than half of the observed conflicts among correct answers occur between a correct start and a correct finish.",
+      "supports": "结论：计算域多数明确矛盾发生在正确初始状态和正确最终答案之间。"
+    },
+    {
+      "id": "S133",
+      "locator": "§VII Conclusion",
+      "quote": "On the same images, deeper questions widen the gap between getting the answer right and supporting it with correct intermediate values.",
+      "supports": "结论：同一图像上更深的问题扩大最终答案与中间状态支持之间的差距。"
+    },
+    {
+      "id": "S134",
+      "locator": "§V 表 III",
+      "quote": "GLM-5.3 Flash | High | 40.0 | 99.3 | 96.0 | 83.9",
+      "supports": "GLM 模型在三个域的最终准确率。"
+    },
+    {
+      "id": "S135",
+      "locator": "§V 表 III",
+      "quote": "DeepSeek-V4.1 Flash | Low | 46.0 | 99.3 | 92.0 | 83.8",
+      "supports": "DeepSeek 模型在三个域的最终准确率。"
+    },
+    {
+      "id": "S136",
+      "locator": "§V 表 III",
+      "quote": "Claude Haiku 5.5 | Max. | 57.2 | 97.5 | 96.0 | 87.3",
+      "supports": "Claude Haiku 模型在三个域的最终准确率。"
+    },
+    {
+      "id": "S137",
+      "locator": "§V 表 IV",
+      "quote": "Pooled | 5,250 | 844 | 4,406 | 3,849 | 372 | 185 | 83.9 | 73.3 | 8.4 | 4.2",
+      "supports": "汇总结果：最终准确率 83.9，全状态准确率 73.3，矛盾率 8.4，无法确定率 4.2。"
+    },
+    {
+      "id": "S138",
+      "locator": "§V-A 第 1 段",
+      "quote": "Explicit errors account for two thirds of the gap between final accuracy (83.9%) and full-state accuracy (73.3%).",
+      "supports": "明确错误占最终与全状态准确率差距的三分之二。"
+    },
+    {
+      "id": "S139",
+      "locator": "§V-A 第 2 段",
+      "quote": "The difference grows to 13.55 points under full-state evaluation.",
+      "supports": "全状态评估下 Python 与电路差距扩大到 13.55 个百分点。"
+    },
+    {
+      "id": "S140",
+      "locator": "§V-A 第 2 段",
+      "quote": "Most of this separation comes from explicit errors.",
+      "supports": "差距主要来自明确错误。"
+    },
+    {
+      "id": "S141",
+      "locator": "§V-B 第 2 段",
+      "quote": "Of the 475 correct circuit answers, 34 (7.2%) come with a wrong starting word.",
+      "supports": "深度 3 电路正确回答中 34/475 初始字错误。"
+    },
+    {
+      "id": "S142",
+      "locator": "§V-B 第 2 段",
+      "quote": "In Python the corresponding count is 2 of 495 (0.4%).",
+      "supports": "深度 3 Python 正确回答中 2/495 初始字错误。"
+    },
+    {
+      "id": "S143",
+      "locator": "§V-C 第 2 段",
+      "quote": "In circuits the gap grows from 9.0 to 16.6 points, an increase of 7.6 points ( $[3.6,11.6]$ ).",
+      "supports": "电路差距从 9.0 扩大到 16.6，增加 7.6 个百分点。"
+    },
+    {
+      "id": "S144",
+      "locator": "§V-C 第 2 段",
+      "quote": "Conflicts account for 5.0 points of this increase and unresolved values for 2.6 (Table S17).",
+      "supports": "电路差距扩大中矛盾贡献 5.0 个百分点，无法确定贡献 2.6 个百分点。"
+    },
+    {
+      "id": "S145",
+      "locator": "§V-D 第 2 段",
+      "quote": "The drop in Python final accuracy from screenshot to paper grows from 16.0 points at depth three to 35.4 at depth six (Fig. 4).",
+      "supports": "Python 纸张损失从深度 3 的 16.0 扩大到深度 6 的 35.4 个百分点。"
+    },
+    {
+      "id": "S146",
+      "locator": "§V-D 第 2 段",
+      "quote": "We observe this pattern in all three program families, with an overall increase of 19.4 points ( $[13.4,25.4]$ ).",
+      "supports": "三个程序族都观察到该模式，总体增加 19.4 个百分点。"
+    },
+    {
+      "id": "S147",
+      "locator": "§V-D 第 2 段",
+      "quote": "Well-formed but incorrect answers rise from 28 to 150 on paper and from 2 to 27 on the original screenshots.",
+      "supports": "纸张上格式正确但错误的回答从 28 升到 150，原始截图上从 2 升到 27。"
+    },
+    {
+      "id": "S148",
+      "locator": "§V-D 第 3 段",
+      "quote": "Even in this comparison the gap between screenshots and paper grows by 12.0 points ( $[5.8,18.2]$ , Supplement G).",
+      "supports": "控制最终操作相同后，截图与纸张差距仍扩大 12.0 个百分点。"
+    },
+    {
+      "id": "S149",
+      "locator": "§V-D 第 2 段",
+      "quote": "For simulated screens, the gap widens by 1.8 points ( $[-1.2,4.8]$ ).",
+      "supports": "屏幕呈现下差距扩大 1.8 个百分点，区间跨零。"
+    },
+    {
+      "id": "S150",
+      "locator": "§V-A 第 3 段",
+      "quote": "GPT-6 Luna accounts for 101 of the 108 unresolved responses (Table S16a).",
+      "supports": "照片域 108 条无法确定中 101 条来自 GPT-6 Luna。"
+    }
+  ],
+  "limits": [
+    "中间状态的可检查性取决于接口：闭源接口只暴露回复时，很多中间值无法验证，会被记为 U；论文因此避免跨证据设置按全状态准确率排名模型。",
+    "即使所有报告值都正确，也无法判断模型是否真的依赖了这些值；解释可能省略影响答案的线索。",
+    "重放无法发现标注与答案键共享的错误。",
+    "模拟视图同时改变了多个视觉因素，区间反映的是按来源抽样、每个输入和配置只运行一次的不确定性。",
+    "深度增加时问题本身的操作可能变化，问题层面的差距扩大不一定意味着每个操作错误率上升；参考图也可能高估求解器所需的工作量。",
+    "照片域的深度比较不是匹配比较，因为不同深度涉及不同任务，且深度 6 只有 13 道题。"
+  ],
+  "suggestedValidation": [
+    "在更多模型和更多接口（尤其是暴露完整推理轨迹的接口）上重复中间状态验证，检验 8.4% 矛盾率和深度趋势是否稳定。",
+    "重放模型实际报告的错误初始状态，比较其后续更新与回答，以区分电路矛盾更多是因为误读门还是因为早期错误更容易被隐藏。",
+    "设计实验检验模型是否真的依赖其报告的中间值，例如在保持最终答案不变的情况下扰动中间值，观察回答是否变化。",
+    "在视频和工具使用等新领域验证“在两个替代方案变得不可区分之前检查”的原则是否适用。",
+    "对模拟视图做单因素控制实验，分离纸张、屏幕、倾斜等视觉因素对准确率损失的各自贡献。",
+    "在照片域增加深度 6 的题量，或设计匹配的深度比较，以检验空间推理的深度趋势。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.43540.txt",
+    "materialChars": 61386,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 19212,
+      "completion_tokens": 17884,
+      "total_tokens": 37096
+    },
+    "generatedAt": "2026-12-29T05:55:18.836Z",
+    "cached": true,
+    "cachedAt": "2026-12-29T06:03:51.828Z",
+    "cacheKey": "32f4e93bd624d627e6410e6fb65f0181618a530bf903e7c1aa735e9e32a45428",
+    "cacheSavedPath": "content/llm-cache/series-2026-12-29-vlm__arxiv-2612.43540__series.json",
+    "cacheAttempts": [
+      {
+        "kind": "cache",
+        "url": "content/llm-cache/series-2026-12-29-vlm__arxiv-2612.43540__series.json",
+        "status": "success",
+        "message": "复用已保存的 LLM 阅读稿（原始来源：模型 deepseek-v4.1-flash-1214 / paper-reader-protocol-v1，生成于 2026-12-29T05:55:18.836Z）"
+      }
+    ],
+    "materialOrigin": {
+      "source": "arxiv-html",
+      "url": "https://arxiv.org/html/2612.43540v1",
+      "fetchedAt": "2026-12-29T05:32:57.725Z",
+      "path": "content/fulltext/arxiv-2612.43540.txt"
+    }
+  }
+}

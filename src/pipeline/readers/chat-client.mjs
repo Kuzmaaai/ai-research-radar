@@ -7,11 +7,11 @@ const DEFAULT_OPTIONS = {
   maxOutputTokens: 4096,
   timeoutMs: 120000,
   maxRetries: 2,
-  maxRepairAttempts: 2,
+  maxRepairAttempts: 3,
   jsonMode: true,
   strictGrounding: true,
   minMaterialChars: 200,
-  maxMaterialChars: 60000,
+  maxMaterialChars: 150000,
   allowNoKey: false,
   retryBaseDelayMs: 600,
 };

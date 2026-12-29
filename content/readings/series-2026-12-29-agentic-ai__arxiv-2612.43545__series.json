@@ -1,0 +1,659 @@
+{
+  "paperId": "arxiv-2612.43545",
+  "mode": "series",
+  "seriesId": "series-2026-12-29-agentic-ai",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T06:04:41.483Z",
+  "deck": "本篇主线：FAPO用双通道优势与可行目标增强，让LLM组合优化先可行再最优。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "组合优化（CO）广泛出现在物流、制造、医疗等现实决策场景中。论文开篇强调一个基本事实：在CO里，约束决定一个候选解是否“可用”，目标函数只在可用解之间排序质量。例如CVRP中一条更短的路线如果违反车辆容量约束就不可用，MIS中一个更大的顶点集如果包含相邻顶点就不可行。因此对学习型CO求解器而言，可行性不是与目标质量平级的软偏好，而是目标优化能产生实际价值的前提条件。"
+        },
+        {
+          "type": "p",
+          "text": "近期工作把大语言模型（LLM）当作端到端CO求解器：输入文本化的问题实例，直接自回归生成文本解。这种范式的好处是跨问题共用同一接口、推理时不依赖问题特定的建模或求解器调用；代价是模型必须把可行性学进自己的输出分布里。论文正是在这个端到端设定下，追问一个训练信号层面的问题：当用GRPO微调LLM直接生成CO解时，奖励设计是否真的在鼓励“先可行、再最优”。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把问题定位得很具体：不是提出新的网络结构或新的解码约束，而是指出GRPO在“可行性+目标质量”标量化奖励下的优势符号错位，并给出一个只改训练信号、不改推理接口的修正方案。对关心LLM强化学习训练动力学、以及关心端到端CO求解器可行性内化的读者，这是一条可复用的诊断与修复思路。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于“端到端LLM组合优化求解器 + 强化学习训练信号设计”这条线。它不把LLM当辅助工具去写启发式或调用外部求解器，而是让LLM直接完成从文本实例到文本解的映射；训练上沿用LLMCoSolver的SFT后接GRPO式RL的两阶段流程，但重新设计了RL阶段的优势构造。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "论文中的定义"
+          ],
+          "rows": [
+            [
+              "输入",
+              "文本化的问题实例 $\\phi(x)$，采用LLMCoSolver的text-attributed instance表示，Alpaca风格包装（### Instruction: / ### Input: / ### Response:）"
+            ],
+            [
+              "输出",
+              "自回归生成的文本解 $s_x \\sim \\pi_\\theta(\\cdot\\mid\\phi(x))$，由问题特定解析器 $\\psi_x$ 映射为结构化候选 $\\hat{y}_x$；不可解析的输出视为不可行"
+            ],
+            [
+              "成功标准一",
+              "可行性率 $\\operatorname{Fea}(\\mathcal{D})$：可行解占测试集的比例"
+            ],
+            [
+              "成功标准二",
+              "平均最优性间隙 $\\operatorname{Gap}(\\mathcal{D})$：仅在可行解上计算，越小越好"
+            ],
+            [
+              "评测问题",
+              "TSP、OP、CVRP、MIS、MVC五个NP-hard问题；模型为Qwen2.5-7B，每个问题单独训练一个求解器"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "需要特别注意的是，论文的可行性率定义把“不可解析”也算作不可行，而最优性间隙只在可行解集合 $\\mathcal{D}_{\\mathrm{fea}}$ 上求平均。这意味着一个方法可以通过大量不可行输出“逃避”间隙惩罚，所以读结果时必须把可行性与间隙放在一起看，不能只看其中一个。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有LLM-based CO求解器提升可行性主要有两条路线。第一条是把可行性写进训练目标，代表工作是LLMCoSolver：它用GRPO，把约束满足和目标质量压成一个标量奖励 $R_i=R_C(y_i)+\\alpha R_O(y_i)$，再在采样组内做归一化得到优势。问题在于，GRPO的优势符号由“样本是否高于组均值”决定，而不是由“样本是否满足约束”决定。于是可能出现：一个可行但目标质量相对较弱的解拿到负优势，被抑制；一个不可行但复合奖励高于均值的解拿到正优势，被强化。论文把这种现象称为可行性–优势符号错位，它直接违背“可行性优先”的原则。"
+        },
+        {
+          "type": "p",
+          "text": "第二条路线是在生成之后强制可行性，例如FALCON用推理时修复层保证输出可行。这条路线能兜底，但引入额外推理开销，并且把一部分可行性负担从策略学习转移到了后处理阶段，本身并不能保证基础策略把可行性内化为端到端生成能力。论文明确选择第一条路线：设计让策略自己内化可行性的强化学习信号。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "LLMCoSolver（GRPO + 标量化可行性/目标奖励）：组内联合归一化使优势符号反映“高于/低于组均值”而非可行性状态，可行解可能被负优势抑制，不可行解可能被正优势强化。",
+            "FALCON（推理时修复/语法约束解码）：能保证输出可行，但增加推理开销，且不改变基础策略是否内化可行性；论文将其定位为正交路线而非替代对象。",
+            "通用/推理LLM提示与提示优化方法（GPT-4o、DeepSeek-R1、OPRO、SGE等）：表1显示这些方法可行性普遍偏低，或在高可行性时伴随明显更大的最优性间隙与更长推理时间。",
+            "神经CO求解器（注意力构造、图扩散等）：常依赖问题特定编码器、解码器或可行性掩码，与LLM端到端文本接口的设定不同。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "在端到端LLM+GRPO的CO训练中，把可行性与目标质量压进一个标量奖励并跨可行/不可行样本联合归一化，会让优势符号与可行性脱钩；而全不可行组又只有负反馈、缺少正样本，策略没有“该往哪走”的可行目标。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改的是RL阶段的优势构造，而不是网络结构、解码约束或推理后处理。理由很直接：在GRPO里，优势的符号是策略更新的主要方向信号——正优势倾向于提高该样本的似然，负优势倾向于降低它。如果符号本身与可行性错位，那么无论奖励数值设计得多精细，更新方向都会在可行/不可行边界上出错。因此最该动的手术刀是“让可行性决定优势符号”，而不是在别处打补丁。"
+        },
+        {
+          "type": "p",
+          "text": "具体做法分两层。第一层是双通道优势：把采样组按可行性切成可行集 $\\mathcal{F}$ 和不可行集 $\\mathcal{I}$，两个通道各自做组内归一化，可行通道只输出正优势、不可行通道只输出负优势；通道内再用目标质量（可行通道）和约束违反程度（不可行通道）调节优势幅度。这样既保留了“可行解之间比质量、不可行解之间比谁更接近可行”的信息，又不再跨可行性边界做比较。"
+        },
+        {
+          "type": "p",
+          "text": "第二层针对一个双通道解决不了的死角：当整个采样组都不可行时（$\\mathcal{F}=\\varnothing$），符号对齐只能给出全负反馈，告诉策略“别这样”，却没告诉它“该怎样”。论文为此引入可行目标增强（FTA）：把可解析的不可行输出修复成经评估器验证的可行目标，作为额外的正样本训练信号，并按修复目标与源输出的结构重叠度加权，避免结构改动过大的目标主导训练。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“可行性”从奖励数值的一部分提升为优势符号的硬约束：可行必正、不可行必负；把“目标质量/违反程度”降级为通道内的幅度调节。再用FTA补上全不可行组的正样本缺口。改动集中在训练信号，推理接口完全不变。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：GRPO本身不需要价值模型，确定性评估器可直接打分，因此按可行性切分通道是低成本可实现的。代价：FTA依赖问题特定的修复与改进算子（附录D给出TSP/OP/CVRP/MIS/MVC的具体流程），且修复只在训练时使用、推理时不需要；修复算子有编辑预算（最多 $B=10$ 次修复编辑、$H=200$ 次改进移动），修复失败的目标会被丢弃。适用边界：方法假设存在可解析的不可行输出可供修复；对完全不可解析的输出，FTA无从下手，只能退回纯负反馈。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "FAPO（Feasibility-Aligned Policy Optimization）在一个文本实例上构造训练损失，流程由Algorithm 1给出：采样一组解、解析评估、按可行性分通道、计算通道内优势、必要时构造修复目标、组合损失。下面按输入到输出拆开讲。"
+        },
+        {
+          "type": "table",
+          "caption": "FAPO的输入与输出",
+          "headers": [
+            "阶段",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "文本实例 $\\phi(x)$、当前策略 $\\pi_\\theta$、组大小 $G$（实验中 $G=8$）"
+            ],
+            [
+              "中间产物",
+              "采样组 $\\mathcal{S}=\\{s_i\\}_{i=1}^G$；解析后的结构化候选 $y_i=\\psi_x(s_i)$；可行索引集 $\\mathcal{F}$ 与不可行索引集 $\\mathcal{I}$"
+            ],
+            [
+              "输出",
+              "用于策略更新的损失 $\\mathcal{L}$：混合通道损失 $\\mathcal{L}_{\\mathrm{mix}}$、全不可行损失 $\\mathcal{L}_{\\mathrm{all\\text{-}inf}}$，或纯不可行通道损失"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "FAPO单实例训练流程",
+          "items": [
+            {
+              "title": "采样与解析评估",
+              "text": "从当前策略采样 $G$ 个文本解，用问题特定解析器 $\\psi_x$ 转成结构化候选；不可解析的输出直接归入不可行集。评估器把样本切成可行集 $\\mathcal{F}$ 和不可行集 $\\mathcal{I}$。"
+            },
+            {
+              "title": "可行通道：正优势 + 目标质量调幅",
+              "text": "对 $i\\in\\mathcal{F}$，用最优性感知奖励 $R_i^{\\mathrm{O}}=1/(\\operatorname{Gap}(y_i)+1)$ 在可行集内做组相对归一化，再经平移与均值归一化得到严格为正的优势 $A_i^{+}$；$\\lambda_{\\mathrm{O}}$ 控制通道内对比强度。"
+            },
+            {
+              "title": "不可行通道：负优势 + 违反程度调幅",
+              "text": "对 $i\\in\\mathcal{I}$，用约束感知奖励 $R_i^{\\mathrm{C}}\\in[0,1)$（越大表示越接近满足约束）在不可行集内归一化，再经平移与均值归一化得到严格为负的优势 $A_i^{-}$；$\\lambda_{\\mathrm{C}}$ 控制通道内对比强度。"
+            },
+            {
+              "title": "组合损失",
+              "text": "当两个通道都非空时，先在每个通道内对损失取平均，再以 $1/2$ 权重相加得到 $\\mathcal{L}_{\\mathrm{mix}}$；只有一个通道非空时直接使用该通道的期望。"
+            },
+            {
+              "title": "全不可行组的可行目标增强（FTA）",
+              "text": "当 $\\mathcal{F}=\\varnothing$ 时，对每个可解析的不可行解做 $\\bar{y}_k=\\operatorname{Improve}_x(\\operatorname{Repair}_x(y_k))$，只保留评估器验证可行的目标；用可行通道公式给这些目标正优势 $A_k^{P}$，并按结构重叠度 $\\kappa$ 的平方根归一化得到权重 $\\omega_k$，与不可行样本的负优势损失各占一半组合成 $\\mathcal{L}_{\\mathrm{all\\text{-}inf}}$。若没有可修复目标，退回纯不可行通道损失。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$A_i^{+}=\\frac{u_i^{+}}{\\mathbb{E}_{j\\in\\mathcal{F}}[u_j^{+}]},\\quad u_i^{+}=1+\\lambda_{\\mathrm{O}}\\left(z_{\\mathcal{F}}(R_i^{\\mathrm{O}})-\\min_{j\\in\\mathcal{F}}z_{\\mathcal{F}}(R_j^{\\mathrm{O}})\\right)$",
+          "plain": "白话解释：$z_{\\mathcal{F}}$ 是可行通道内的组相对标准化分数（减均值除标准差），$R_i^{\\mathrm{O}}$ 是目标质量奖励（间隙越小奖励越大）。减去通道内最小值再加1，保证 $u_i^{+}\\ge 1$；再除以通道均值，使可行通道的平均优势恰好为 $+1$。$\\lambda_{\\mathrm{O}}$ 越大，通道内质量差异带来的优势幅度差异越大，但平均强度不变。"
+        },
+        {
+          "type": "formula",
+          "expression": "$A_i^{-}=-\\frac{u_i^{-}}{\\mathbb{E}_{j\\in\\mathcal{I}}[u_j^{-}]},\\quad u_i^{-}=1+\\lambda_{\\mathrm{C}}\\left(\\max_{j\\in\\mathcal{I}}z_{\\mathcal{I}}(R_j^{\\mathrm{C}})-z_{\\mathcal{I}}(R_i^{\\mathrm{C}})\\right)$",
+          "plain": "白话解释：不可行通道用约束感知奖励 $R_i^{\\mathrm{C}}$（越接近满足约束越大）。用通道内最大值减去当前分数再加1，保证 $u_i^{-}\\ge 1$；前面加负号并除以通道均值，使不可行通道的平均优势恰好为 $-1$。约束违反越严重，$z_{\\mathcal{I}}$ 越低，$u_i^{-}$ 越大，负优势幅度越大，即被抑制得越狠。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\kappa(y,\\bar{y})=\\frac{1+|T(y)\\cap T(\\bar{y})|}{1+|T(y)\\cup T(\\bar{y})|},\\quad \\omega_k=\\frac{\\sqrt{\\kappa(y_k,\\bar{y}_k)}}{\\sum_{j\\in\\mathcal{K}}\\sqrt{\\kappa(y_j,\\bar{y}_j)}}$",
+          "plain": "白话解释：$T(y)$ 是用于比较的问题结构（路径问题是边多重集，图问题是选中顶点集）。$\\kappa$ 是源候选与修复目标的结构重叠度，取值在0到1之间；重叠越高说明修复改动越小。$\\omega_k$ 把重叠度的平方根归一化成权重，让保留更多策略生成结构的目标在辅助损失中影响更大。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：CVRP上一个全不可行采样组",
+          "text": "设某CVRP实例采样 $G=8$ 个解，解析后全部违反容量约束，即 $\\mathcal{F}=\\varnothing$。双通道此时只能给8个解各一个负优势 $A_i^{-}$，幅度由各自容量违反程度决定：超载最严重的解负优势最大。但策略只被告知“这些都别要”，没有正样本。FTA介入：对每个可解析解调用Repair（规范化路线起止于仓库、去重、把缺失客户插入容量可行的最小增量位置、对超载路线做可行的客户迁移），再做容量保持的SWAP*改进，得到候选目标；评估器验证可行的目标进入集合 $\\mathcal{K}$。假设其中3个目标通过验证，它们与各自源解的结构重叠度 $\\kappa$ 分别为0.9、0.6、0.3，则权重按 $\\sqrt{\\kappa}$ 归一化后，改动最小的那个目标获得最大权重。最终损失为 $\\mathcal{L}_{\\mathrm{all\\text{-}inf}}=\\frac{1}{2}(\\text{不可行样本负优势损失}+\\sum_{k\\in\\mathcal{K}}\\omega_k\\ell_k^{P})$：一半在压低不可行输出，一半在抬高这些经修复验证的可行目标。注意修复只在训练时发生，推理时模型仍直接生成文本解。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在五个NP-hard CO问题（TSP、OP、CVRP、MIS、MVC）上进行，模型为Qwen2.5-7B，每个问题单独训练：先做问题特定SFT，再以SFT检查点为RL初始化。LLMCoSolver和FAPO的RL阶段都用三个随机种子运行，表1结果是三次运行的平均。训练用Unsloth框架加LoRA微调；SFT用NVIDIA H800，RL用NVIDIA A40。推理协议沿用LLMCoSolver：贪心解码用温度0；Best-of-8用 $N=8$、top-$p$ 采样 $p=0.7$，在可行候选中选目标最好的，没有可行候选的实例计为不可行。"
+        },
+        {
+          "type": "table",
+          "caption": "表1（节选）：端到端LLM求解器在五个问题上的可行性与最优性间隙",
+          "headers": [
+            "方法",
+            "TSP fea./opt.",
+            "OP fea./opt.",
+            "CVRP fea./opt.",
+            "MIS fea./opt.",
+            "MVC fea./opt.",
+            "时间"
+          ],
+          "rows": [
+            [
+              "LLMCoSolver (Greedy)",
+              "92% / 2.22%±1.9",
+              "95.67% / 4.43%±2.8",
+              "79.67% / 8.99%±6.4",
+              "88% / 2.03%±4.4",
+              "97.67% / 2.48%±3.2",
+              "8.7s"
+            ],
+            [
+              "FAPO (Greedy)",
+              "94% / 2.14%±1.8",
+              "98.67% / 5.13%±3.2",
+              "85.33% / 8.52%±6.1",
+              "92.67% / 2.96%±5.6",
+              "98.67% / 2.34%±3.4",
+              "8.6s"
+            ],
+            [
+              "LLMCoSolver (Best-of-8)",
+              "100% / 1.34%±1.0",
+              "100% / 2.37%±1.9",
+              "99% / 4.52%±3.1",
+              "93% / 1.6%±3.7",
+              "100% / 1.51%±2.1",
+              "19.2s"
+            ],
+            [
+              "FAPO (Best-of-8)",
+              "100% / 1.18%±1.0",
+              "100% / 2.93%±2.2",
+              "100% / 4.32%±3.1",
+              "100% / 2.83%±5.6",
+              "100% / 1.38%±2.3",
+              "19s"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：贪心解码下，FAPO在全部五个问题上都提高了可行性，其中CVRP提升5.66个百分点（79.67%→85.33%）、MIS提升4.67个百分点（88%→92.67%），OP和MVC达到98.67%。Best-of-8下FAPO在五个问题上都达到100%可行性，而LLMCoSolver在CVRP（99%）和MIS（93%）上仍有失败实例。目标质量方面，FAPO在TSP、CVRP、MVC上间隙最低；在OP和MIS上间隙高于LLMCoSolver（贪心：OP 5.13% vs 4.43%，MIS 2.96% vs 2.03%），论文明确把这解释为可行性与目标精化之间的权衡，并称FAPO在这两个问题上仍处于目标质量前三。推理时间两者接近（贪心8.6s vs 8.7s，Best-of-8 19s vs 19.2s）。"
+        },
+        {
+          "type": "p",
+          "text": "与领域特定方法的比较（表2）使用更大的测试集，按小（10–30节点）、中（40–60）、大（70–100）三档报告。论文称FAPO在全部10个“问题×规模”设定中取得最低Gap，在30项Gap@K比较中取得最佳或并列最佳29项，并称改进在小、中规模实例上最显著。表2中FAPO与LLMCoSolver在部分设定上互有胜负（例如OP小规模LLMCoSolver Gap 2.02%优于FAPO 2.80%，MIS大规模LLMCoSolver 3.40%优于FAPO 5.97%），读表时需注意表2的Gap只在返回可行解的实例上平均，而Gap@K是全体实例中可行且间隙低于K%的比例。"
+        },
+        {
+          "type": "p",
+          "text": "泛化方面，论文在五个TSPLIB实例上比较，FAPO在全部五个实例上取得最低间隙，平均间隙从LLMCoSolver的2.11%降到1.78%，并在st70上达到0.00%间隙；附录F的八个CVRPLib实例上，平均间隙从8.8237%降到6.9418%。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，可行性率把不可解析输出计为不可行，而最优性间隙只在可行解上平均，因此高可行性方法可能因可行解质量一般而间隙偏大，反之亦然，必须成对看。第二，表1的LLMCoSolver与FAPO结果均为三个随机种子的平均，但材料未报告方差或显著性检验。第三，表2的领域特定基线结果和表4的AEL/ReEvo/MCTS-AHD结果均标注为“adopted from LLMCoSolver”，不是本文重新运行。第四，Best-of-8的100%可行性是经验可行性，论文结论部分明确承认不保证每个采样解都可行。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持“贪心解码下FAPO在全部五个问题上可行性高于LLMCoSolver”；S2支持“Best-of-8下FAPO在五个问题上均达100%可行性”；S3支持“FAPO在TSP、CVRP、MVC上间隙最低，在OP和MIS上间隙高于LLMCoSolver”。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "双通道优势（dual-channel advantages）",
+              "setup": "CVRP，相同训练设置，贪心解码；从完整FAPO中移除双通道优势，保留其余组件",
+              "result": "可行性80.33%，间隙8.71%（完整FAPO为85.33%、8.52%；LLMCoSolver为79.67%、8.99%）",
+              "conclusion": "移除后可行性下降5.00个百分点，支持双通道优势对可行性的贡献；间隙略低于完整FAPO，说明该组件主要作用于可行性而非目标精化",
+              "status": "reported"
+            },
+            {
+              "name": "可行目标增强（FTA）",
+              "setup": "CVRP，相同训练设置，贪心解码；从完整FAPO中移除FTA",
+              "result": "可行性83.00%，间隙9.08%",
+              "conclusion": "移除后可行性下降2.33个百分点，支持FTA对全不可行组的补充作用；间隙略高于完整FAPO",
+              "status": "reported"
+            },
+            {
+              "name": "结构重叠权重（uniform FTA weights）",
+              "setup": "CVRP，相同训练设置，贪心解码；把FTA的结构重叠权重替换为均匀权重",
+              "result": "可行性81.33%，间隙8.63%",
+              "conclusion": "均匀权重下可行性低于完整FAPO，论文据此认为结构重叠是有用的加权信号；间隙略低于完整FAPO",
+              "status": "reported"
+            },
+            {
+              "name": "通道对比系数 $\\lambda_{\\mathrm{O}}$、$\\lambda_{\\mathrm{C}}$ 敏感性",
+              "setup": "CVRP，两个系数各自在 {0.5, 1, 1.5, 2} 上变化",
+              "result": "可行性与间隙均不随系数单调变化；$\\lambda_{\\mathrm{O}}=1.5$、$\\lambda_{\\mathrm{C}}=1$ 并列最高可行性且间隙有竞争力，被选为全部实验的共享设置",
+              "conclusion": "增大通道内对比并不稳定地改善性能；该分析是敏感性扫描而非组件消融",
+              "status": "reported"
+            },
+            {
+              "name": "一步更新机制诊断（可行性一致更新率、修复目标似然变化）",
+              "setup": "CVRP，从SFT策略采样构造20个rollout批次，各方法从相同SFT参数出发做一次更新，计算逐token对数似然变化 $\\Delta\\log\\pi$",
+              "result": "在LLMCoSolver下存在优势符号错位的样本子集上，FAPO w/o FTA和FAPO把可行性一致更新率从28.3%提高到52.8%和54.3%（配对增益24.5和26.0个百分点）；加入FTA使修复目标的平均 $\\Delta\\log\\pi$ 提高 $1.03\\times 10^{-3}$/token（无双通道时）和 $1.06\\times 10^{-3}$/token（有双通道时）",
+              "conclusion": "支持双通道优势使更新方向更常与可行性一致、FTA使修复目标在一次更新后更可能被生成",
+              "status": "reported"
+            },
+            {
+              "name": "其他四个问题上的组件消融",
+              "setup": "TSP、OP、MIS、MVC上的逐组件消融",
+              "result": "材料未提供",
+              "conclusion": "现有材料只给出CVRP上的表3消融，不能判断其他问题上各组件是否同样有效",
+              "status": "missing_material"
+            },
+            {
+              "name": "FTA修复算子本身的消融（如去掉Improve、改变编辑预算B/H）",
+              "setup": "对Repair与Improve分别消融，或扫描 $B=10$、$H=200$ 的取值",
+              "result": "材料未报告",
+              "conclusion": "论文未报告修复算子内部设计的消融，无法判断Improve步骤或预算取值的独立贡献",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：表3的三个消融都在CVRP、贪心解码下进行，完整FAPO同时取得最高可行性和最低间隙。移除双通道优势或FTA分别使可行性下降5.00和2.33个百分点，论文据此认为两者互补：双通道保证可行解正优势、不可行解负优势，FTA为全不可行组提供可行目标。均匀FTA权重使可行性下降，支持结构重叠作为加权信号。需要注意的是，三个消融变体的间隙都略低于完整FAPO（8.71%、9.08%、8.63% vs 8.52%），论文没有对此展开讨论；从数字看，这些组件主要买的是可行性，目标质量上的收益并不一致。图2的一步更新诊断进一步把机制落到似然变化上：双通道把错位样本上的可行性一致更新率从28.3%提到约53–54%，FTA把修复目标的似然提高约 $10^{-3}$/token量级。这些是单步、单问题（CVRP）的诊断，不能直接外推到多步训练后的最终性能。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "结论部分明确承认：FAPO不保证从学习到的策略中采样的每个解都可行。",
+            "论文提出未来工作可探索更细粒度的约束反馈，以进一步增强策略内在生成可行解的能力。",
+            "材料未明确列出其他自述局限（例如对修复算子依赖、跨问题迁移、计算成本等方面的讨论）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在GRPO+标量化可行性/目标奖励下，跨可行/不可行样本的联合组归一化会产生优势符号错位：可行解可能得负优势，不可行解可能得正优势。",
+            "FAPO的双通道优势让可行解恒为正优势、不可行解恒为负优势，通道内分别由目标质量和约束违反程度调节幅度，且两通道平均优势分别为 $+1$ 和 $-1$。",
+            "FTA把可解析的不可行输出修复为评估器验证的可行目标，并按结构重叠度加权，为全不可行组提供正样本；修复只在训练时使用。",
+            "在五个NP-hard问题、Qwen2.5-7B、三个随机种子平均的设置下，FAPO贪心解码可行性在全部五个问题上高于LLMCoSolver，Best-of-8下五个问题均达100%经验可行性，目标质量总体有竞争力（TSP、CVRP、MVC间隙最低，OP、MIS间隙高于LLMCoSolver）。",
+            "CVRP上的消融显示双通道优势与FTA对可行性均有贡献，结构重叠权重优于均匀权重；一步更新诊断显示双通道提高可行性一致更新率、FTA提高修复目标似然。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型与训练设置：Qwen2.5-7B、每问题单独SFT+RL、LoRA微调、组大小 $G=8$、$\\lambda_{\\mathrm{O}}=1.5$、$\\lambda_{\\mathrm{C}}=1$、KL系数0.05。",
+            "评测协议：贪心解码温度0；Best-of-8为 $N=8$、top-$p$ 0.7，在可行候选中选最优，无可行候选计为不可行。",
+            "问题范围：TSP、OP、CVRP、MIS、MVC五个问题，测试集由LLMCoSolver提供；泛化结果限于五个TSPLIB实例和八个CVRPLib实例。",
+            "FTA依赖问题特定的修复与改进算子，且只对可解析的不可行输出生效；修复预算为最多 $B=10$ 次修复编辑、$H=200$ 次改进移动。",
+            "消融结论只在CVRP、贪心解码下得到直接验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "其他四个问题上的逐组件消融：材料未提供（missing_material）。",
+            "修复算子内部设计（Repair与Improve的分别贡献、预算B/H的取值）的消融：论文未报告（not_reported）。",
+            "表1结果只有三个种子的平均值，材料未报告方差或显著性检验。",
+            "表2领域特定基线与表4启发式发现方法的结果标注为沿用LLMCoSolver，不是本文重新运行。",
+            "FAPO与FALCON等推理时修复路线的直接组合或对比：材料未报告。",
+            "与同方向其他工作的比较：需与其他篇的证据对照后再比较，本篇材料不足以给出统一排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "当强化学习奖励把“可行性”和“目标质量”混成一个标量时，先检查优势符号是否与可行性对齐；FAPO的答案是让可行性决定符号、让质量决定幅度，并用经评估器验证的修复目标补上全不可行组的正样本缺口——代价是训练期需要问题特定的修复算子，且不保证每个采样解都可行。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.1 表1",
+      "quote": "LLMCoSolver (Greedy) | 92% | 2.22%±1.9 | 95.67% | 4.43%±2.8 | 79.67% | 8.99%±6.4 | 88% | 2.03%±4.4 | 97.67% | 2.48%±3.2 | 8.7s",
+      "supports": "贪心解码下LLMCoSolver的可行性与间隙基线数字"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.1 表1",
+      "quote": "FAPO (Greedy) | 94% | 2.14%±1.8 | 98.67% | 5.13%±3.2 | 85.33% | 8.52%±6.1 | 92.67% | 2.96%±5.6 | 98.67% | 2.34%±3.4 | 8.6s",
+      "supports": "贪心解码下FAPO在五个问题上的可行性与间隙数字"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.1 表1",
+      "quote": "FAPO (Best-of- $8$ ) | 100% | 1.18%±1.0 | 100% | 2.93%±2.2 | 100% | 4.32%±3.1 | 100% | 2.83%±5.6 | 100% | 1.38%±2.3 | $19\\,\\mathrm{s}$",
+      "supports": "Best-of-8下FAPO在五个问题上均达100%可行性"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.1 表1",
+      "quote": "LLMCoSolver (Best-of- $8$ ) | 100% | 1.34%±1.0 | 100% | 2.37%±1.9 | 99% | 4.52%±3.1 | 93% | 1.6%±3.7 | 100% | 1.51%±2.1 | $19.2\\,\\mathrm{s}$",
+      "supports": "Best-of-8下LLMCoSolver在CVRP和MIS上仍有失败实例"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.1 正文",
+      "quote": "including improvements of 5.66 percentage points on CVRP and 4.67 percentage points on MIS",
+      "supports": "FAPO相对LLMCoSolver在CVRP和MIS上的贪心可行性提升幅度"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.1 正文",
+      "quote": "On OP and MIS, its higher feasibility is accompanied by larger optimality gaps than LLMCoSolver, reflecting a trade-off between feasible generation and objective refinement.",
+      "supports": "FAPO在OP和MIS上可行性与目标质量之间的权衡"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.2 表3",
+      "quote": "LLMCoSolver 79.67% 8.99% FAPO w/o dual-channel advantages 80.33% 8.71% FAPO w/o FTA 83.00% 9.08% FAPO w/ uniform FTA weights 81.33% 8.63% FAPO 85.33% 8.52%",
+      "supports": "CVRP上三个消融变体与完整FAPO、LLMCoSolver的可行性与间隙对比"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.2 正文",
+      "quote": "Removing dual-channel advantages or FTA reduces feasibility by 5.00 and 2.33 percentage points, respectively, supporting their complementary roles.",
+      "supports": "双通道优势与FTA对可行性的互补贡献"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.2 正文",
+      "quote": "Using uniform FTA weights reduces feasibility, suggesting that structural overlap is a useful signal for weighting repaired targets.",
+      "supports": "结构重叠权重优于均匀权重"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.2 正文",
+      "quote": "FAPO w/o FTA and FAPO raise the feasibility-consistent update rate from LLMCoSolver’s 28.3% to 52.8% and 54.3% (paired gains: 24.5 and 26.0 points)",
+      "supports": "双通道优势提高可行性一致更新率的一步更新诊断"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.2 正文",
+      "quote": "adding FTA raises mean target $\\Delta\\log\\pi$ by $1.03\\times 10^{-3}$ /token without dual-channel advantages and $1.06\\times 10^{-3}$ /token with them.",
+      "supports": "FTA提高修复目标似然的一步更新诊断"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.3 表4",
+      "quote": "Average Gap | 9.43% | 10.08% | 12.28% | 2.11% | 1.78%",
+      "supports": "五个TSPLIB实例上FAPO平均间隙低于LLMCoSolver及三个启发式发现方法"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.4 正文",
+      "quote": "Neither metric changes monotonically with either coefficient, indicating that increasing within-channel contrast does not consistently improve performance.",
+      "supports": "通道对比系数敏感性分析：性能不随系数单调变化"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.4 正文",
+      "quote": "The setting $\\lambda_{\\mathrm{O}}=1.5$ and $\\lambda_{\\mathrm{C}}=1$ ties for the highest feasibility rate while maintaining a competitive optimality gap, providing a favorable trade-off between the two metrics.",
+      "supports": "全部实验采用的共享系数设置及其选择依据"
+    },
+    {
+      "id": "S15",
+      "locator": "§6 结论",
+      "quote": "A remaining limitation is that FAPO does not guarantee the feasibility of every solution sampled from the learned policy.",
+      "supports": "论文自述局限：不保证每个采样解可行"
+    },
+    {
+      "id": "S16",
+      "locator": "§1 引言",
+      "quote": "a feasible solution with relatively weak objective quality may receive a negative advantage, while an infeasible solution with an above-average composite reward may receive a positive one.",
+      "supports": "GRPO标量化奖励下优势符号错位的具体表现"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.2 正文",
+      "quote": "With $\\lambda_{\\mathrm{O}},\\lambda_{\\mathrm{C}}\\geq 0$ , the shifted scores satisfy $u_{i}^{+},u_{i}^{-}\\geq 1$ ; hence every feasible solution has a positive advantage and every infeasible solution has a negative advantage.",
+      "supports": "双通道优势的符号保证"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.3 正文",
+      "quote": "A candidate target is retained only when the evaluator verifies $\\bar{y}_{k}\\in\\mathcal{X}_{\\mathrm{fea}}(x)$ .",
+      "supports": "FTA只保留经评估器验证可行的修复目标"
+    },
+    {
+      "id": "S19",
+      "locator": "§4.3 正文",
+      "quote": "Repair is used only to construct training targets and is not required at inference.",
+      "supports": "修复只在训练时使用，推理时不需要"
+    },
+    {
+      "id": "S20",
+      "locator": "§5 实验设置",
+      "quote": "For both LLMCoSolver and FAPO, we run the reinforcement learning stage with three different random seeds, and the corresponding results in Table 1 are averaged over the three runs.",
+      "supports": "表1结果为三个随机种子的平均"
+    },
+    {
+      "id": "S21",
+      "locator": "§5 实验设置",
+      "quote": "Best-of- $N$ inference uses $N=8$ and top- $p$ sampling with $p=0.7$ ; it selects the best objective among feasible candidates, and an instance with no feasible candidate is counted as infeasible.",
+      "supports": "Best-of-8推理协议与不可行实例的计数方式"
+    },
+    {
+      "id": "S22",
+      "locator": "§3.1 预备知识",
+      "quote": "The average optimality gap is $\\operatorname{Gap}(\\mathcal{D})=\\frac{1}{|\\mathcal{D}_{\\mathrm{fea}}|}\\sum_{x\\in\\mathcal{D}_{\\mathrm{fea}}}\\frac{f_{x}(\\hat{y}_{x})-f_{x}(y_{x}^{\\star})}{|f_{x}(y_{x}^{\\star})|}.$",
+      "supports": "最优性间隙只在可行解集合上平均的定义"
+    },
+    {
+      "id": "S23",
+      "locator": "§5.1 正文",
+      "quote": "FAPO achieves the lowest gaps among all compared methods on TSP, CVRP, and MVC.",
+      "supports": "FAPO在TSP、CVRP、MVC上间隙最低"
+    },
+    {
+      "id": "S24",
+      "locator": "§5.1 正文",
+      "quote": "FAPO outperforms simple domain-specific algorithms, and the performance improvement is most significant on small and medium instances, where it achieves the lowest Gap in all 10 settings and the best or tied-best Gap@ $K$ in 29 of 30 comparisons.",
+      "supports": "表2中FAPO相对领域特定方法的表现及改进最显著的规模档"
+    },
+    {
+      "id": "S25",
+      "locator": "附录F 表6",
+      "quote": "the average gap decreasing from 8.8237% for LLMCoSolver to 6.9418% for FAPO.",
+      "supports": "八个CVRPLib实例上FAPO平均间隙低于LLMCoSolver"
+    },
+    {
+      "id": "S26",
+      "locator": "附录D 正文",
+      "quote": "Across problems, repair applies at most $B=10$ accepted task-specific edits, and improvement accepts at most $H=200$ feasibility-preserving objective-improving moves.",
+      "supports": "FTA修复与改进算子的编辑预算"
+    },
+    {
+      "id": "S27",
+      "locator": "附录C 正文",
+      "quote": "Each problem contains 500,000 SFT examples; the RL training sets contain 3,200 instances for TSP, OP, MIS, and MVC and 2,000 instances for CVRP.",
+      "supports": "训练数据规模"
+    },
+    {
+      "id": "S28",
+      "locator": "§5.1 表1 表注",
+      "quote": "#: Results are adopted from LLMCoSolver (Jiang et al. 2025).",
+      "supports": "表1中部分基线结果沿用LLMCoSolver而非本文重新运行"
+    },
+    {
+      "id": "S29",
+      "locator": "§5.3 表4 表注",
+      "quote": "#: Results are adopted from LLMCoSolver (Jiang et al. 2025).",
+      "supports": "表4中AEL/ReEvo/MCTS-AHD结果沿用LLMCoSolver"
+    },
+    {
+      "id": "S30",
+      "locator": "§4.2 正文",
+      "quote": "When $\\mathcal{F}=\\varnothing$ , all sampled solutions receive negative advantages: the update tells the policy what to avoid, but not what a feasible target should look like.",
+      "supports": "全不可行组只有负反馈、缺少正样本的问题动机"
+    }
+  ],
+  "limits": [
+    "论文结论部分明确自述：FAPO不保证从学习到的策略中采样的每个解都可行。",
+    "论文提出未来工作可探索更细粒度的约束反馈，以进一步增强策略内在生成可行解的能力。",
+    "材料未明确列出其他自述局限（例如对问题特定修复算子的依赖、跨问题迁移、计算成本等）。"
+  ],
+  "suggestedValidation": [
+    "在TSP、OP、MIS、MVC上复现表3式的逐组件消融，验证双通道优势与FTA的贡献是否只在CVRP上成立。",
+    "对FTA的Repair与Improve分别消融，并扫描编辑预算B与改进预算H，确认修复算子内部设计的独立贡献。",
+    "报告表1结果在三个随机种子上的方差或置信区间，并做显著性检验。",
+    "在相同训练与评测协议下重新运行表2的领域特定基线与表4的启发式发现方法，而非沿用LLMCoSolver的结果。",
+    "测试FAPO与推理时修复路线（如FALCON）组合后的可行性与间隙，检验两条路线是否真正正交。",
+    "在更多问题规模、更多模型（不同参数量或家族）以及更多随机种子上检验结论的稳健性。",
+    "与同方向其他工作比较时，需先对齐训练数据、模型规模、解码协议与测试集，再对照证据。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.43545.txt",
+    "materialChars": 67356,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 20859,
+      "completion_tokens": 10823,
+      "total_tokens": 31682
+    },
+    "generatedAt": "2026-12-29T06:04:41.483Z"
+  }
+}

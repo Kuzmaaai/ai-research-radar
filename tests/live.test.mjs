@@ -10,7 +10,8 @@ import { runDaily } from '../src/pipeline/daily.mjs';
 import { collectSources } from '../src/pipeline/adapters.mjs';
 import { loadConfig } from '../src/lib/config.mjs';
 import { parseArxivFeed, arxivEntryToPaper, classifyArxivPaper, firstSentence } from '../src/pipeline/sources/arxiv.mjs';
-import { parseFeed, cleanFeedText, canonicalFeedUrl, resolveFeedSettings } from '../src/pipeline/sources/feeds.mjs';
+import { parseFeed, cleanFeedText, canonicalFeedUrl, resolveFeedSettings, mergeIntelItems } from '../src/pipeline/sources/feeds.mjs';
+import { collectOpenReviewSource, parseOpenReviewSearch, resolveOpenReviewSettings } from '../src/pipeline/sources/openreview.mjs';
 import { htmlToText } from '../src/pipeline/sources/html-text.mjs';
 import { pdfToText, PdfError } from '../src/pipeline/sources/pdf-text.mjs';
 
@@ -582,6 +583,11 @@ async function makeTempRoot({ feedSources = null, feedOnly = false } = {}) {
     cfg.sources = cfg.sources.filter((s) => !isLive(s) || (s.adapter === 'arxiv' && s.classification));
     for (const s of cfg.sources) if (s.adapter === 'arxiv' && isLive(s)) s.modes = ['demo'];
   } else cfg.sources = cfg.sources.filter((s) => !(isLive(s) && s.adapter === 'feeds'));
+  // OpenReview 是真实网络来源：测试默认停用（保留在清单中作为 unconfigured），
+  // 避免访问外网；专门的用例会注入本地假服务并启用它。
+  for (const s of cfg.sources) {
+    if (isLive(s) && s.adapter === 'openreview') s.enabled = false;
+  }
   if (Array.isArray(feedSources)) cfg.sources.push(...feedSources);
   // 生产配置把 site.figures.baseUrl 指向 GitHub Pages 绝对地址；测试默认用站内相对路径，
   // 避免断言依赖线上域名（图床绝对路径模式在图表本地化用例的复跑阶段单独覆盖）。
@@ -1866,4 +1872,348 @@ test('live 模式论文图表本地化：下载 LaTeXML HTML 图表、保留出�
     await fake.close();
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
+});
+
+/* ------------------------- OpenReview 适配器 ------------------------- */
+
+function openReviewNote({ id, forum = id, title, abstract = '', venue = 'ICLR 2027 Poster', keywords = [], mdate }) {
+  return {
+    id,
+    forum,
+    content: {
+      title: { value: title },
+      abstract: { value: abstract },
+      venue: { value: venue },
+      venueid: { value: 'ICLR.cc/2027/Conference' },
+      keywords: { value: keywords },
+    },
+    mdate,
+    cdate: mdate - 86400000,
+    ...(title === undefined ? { content: { abstract: { value: abstract } } } : {}),
+  };
+}
+
+async function createFakeOpenReview({ challengeTerms = [], failAll = false, missingNotes = false } = {}) {
+  const state = { requests: [], terms: [] };
+  const DAY = (iso) => Date.parse(iso);
+  const fixtures = {
+    'ICLR.cc/2027/Conference': [
+      openReviewNote({
+        id: 'note-vlm',
+        forum: 'forum-vlm',
+        title: 'ChartGround: A Vision-Language Model for Chart Grounding',
+        abstract: 'We present a vision-language model for chart grounding on synthetic documents.',
+        keywords: ['vision-language model', 'chart grounding'],
+        mdate: DAY('2026-12-28T00:30:00Z'),
+      }),
+      openReviewNote({
+        id: 'note-vla-old',
+        forum: 'forum-vla',
+        title: 'Robust Robot Manipulation Policy with Imitation Learning',
+        abstract: 'A robot manipulation policy trained with imitation learning on household tasks.',
+        keywords: ['robot manipulation', 'imitation learning'],
+        mdate: DAY('2026-12-20T01:00:00Z'),
+      }),
+      openReviewNote({
+        id: 'note-old',
+        forum: 'forum-old',
+        title: 'Agentic Tool Use with LLM Agents in the Wild',
+        abstract: 'An LLM agent harness for tool use.',
+        keywords: ['llm agent', 'tool use'],
+        mdate: DAY('2026-12-01T08:00:00Z'),
+      }),
+      openReviewNote({
+        id: 'note-unmatched',
+        forum: 'forum-poetry',
+        title: 'A Study of Medieval Poetry and Manuscript Culture',
+        abstract: 'We analyze medieval poetry manuscripts.',
+        keywords: ['poetry'],
+        mdate: DAY('2026-12-27T03:00:00Z'),
+      }),
+      { id: 'note-no-title', forum: 'forum-no-title', content: { abstract: { value: 'No title here.' } }, mdate: DAY('2026-12-27T03:00:00Z') },
+    ],
+    'NeurIPS.cc/2026/Conference': [
+      openReviewNote({
+        id: 'note-vla-new',
+        forum: 'forum-vla',
+        title: 'Robust Robot Manipulation Policy with Imitation Learning',
+        abstract: 'A robot manipulation policy trained with imitation learning on household tasks, updated version.',
+        keywords: ['robot manipulation'],
+        mdate: DAY('2026-12-27T10:00:00Z'),
+      }),
+      openReviewNote({
+        id: 'note-agent',
+        forum: 'forum-agent',
+        title: 'AgentBench-Live: Evaluating LLM Agents with Tool Calling',
+        abstract: 'We evaluate LLM agents that perform tool calling and multi-agent planning.',
+        keywords: ['llm agent', 'tool calling'],
+        mdate: DAY('2026-12-28T01:00:00Z'),
+      }),
+      openReviewNote({
+        id: 'note-llm-window',
+        forum: 'forum-llm',
+        title: 'Scaling Law Analysis for Long Context Transformers',
+        abstract: 'We study scaling laws for long context transformers and attention mechanisms.',
+        keywords: ['transformer', 'long context'],
+        mdate: DAY('2026-12-24T02:00:00Z'),
+      }),
+    ],
+  };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    state.requests.push(`${url.pathname}?${url.searchParams.toString()}`);
+    if (url.pathname !== '/notes/search') {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('not found');
+      return;
+    }
+    const term = url.searchParams.get('term') || '';
+    state.terms.push({ term, limit: url.searchParams.get('limit') });
+    if (failAll || challengeTerms.includes(term)) {
+      res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><body>Challenge verification required</body></html>');
+      return;
+    }
+    if (missingNotes) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ count: 0 }));
+      return;
+    }
+    const notes = fixtures[term] || [];
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ notes, count: 10000 }));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return {
+    base: `http://127.0.0.1:${server.address().port}`,
+    state,
+    close: () =>
+      new Promise((done) => {
+        server.closeAllConnections?.();
+        server.close(() => done());
+      }),
+  };
+}
+
+test('OpenReview 响应解析、设置覆盖与情报映射：{value} 包装、缺标题跳过、时间窗口与关键词归类', () => {
+  const parsed = parseOpenReviewSearch(
+    {
+      count: 123,
+      notes: [
+        {
+          id: 'n1',
+          forum: 'f1',
+          content: { title: { value: 'A Vision-Language Model' }, abstract: { value: '  vision language model   abstract ' }, keywords: { value: ['vlm', 'chart'] }, venue: { value: 'ICLR 2027' } },
+          mdate: Date.parse('2026-12-27T08:00:00Z'),
+        },
+        { id: 'n2', forum: 'f2', content: { abstract: { value: 'missing title' } }, mdate: 1 },
+        { forum: 'f3', content: { title: 'plain title fallback' }, cdate: Date.parse('2026-12-20T08:00:00Z') },
+      ],
+    },
+    { term: 'ICLR.cc/2027/Conference' },
+  );
+  assert.equal(parsed.totalCount, 123);
+  assert.equal(parsed.notes.length, 2, '缺标题的记录被跳过');
+  assert.equal(parsed.notes[0].title, 'A Vision-Language Model');
+  assert.equal(parsed.notes[0].abstract, 'vision language model abstract');
+  assert.deepEqual(parsed.notes[0].keywords, ['vlm', 'chart']);
+  assert.equal(parsed.notes[0].forumUrl, 'https://openreview.net/forum?id=f1');
+  assert.equal(parsed.notes[1].title, 'plain title fallback');
+  assert.equal(parsed.notes[1].id, 'f3');
+
+  const settings = resolveOpenReviewSettings(
+    { id: 'or', venueTerms: ['A'], maxItems: 99, searchLimit: 5000, intelKind: 'bogus' },
+    { OPENREVIEW_API_URL: 'http://127.0.0.1:9999/prefix/', OPENREVIEW_VENUE_TERMS: 'X.cc/2027/Conference, Y.cc/2026/Conference' },
+  );
+  assert.equal(settings.baseUrl, 'http://127.0.0.1:9999/prefix');
+  assert.deepEqual(settings.venueTerms, ['X.cc/2027/Conference', 'Y.cc/2026/Conference']);
+  assert.equal(settings.maxItems, 50);
+  assert.equal(settings.searchLimit, 1000);
+  assert.equal(settings.intelKind, 'progress');
+});
+
+test('live 情报来源：OpenReview 适配器按情报窗口过滤、按 forum 去重、归类与失败留痕', async () => {
+  const fake = await createFakeOpenReview();
+  const tempRoot = await makeTempRoot();
+  try {
+    const config = await loadConfig(tempRoot);
+    config.sources = [
+      {
+        id: 'fake-review',
+        name: 'Fake OpenReview',
+        kind: 'conference',
+        adapter: 'openreview',
+        modes: ['live'],
+        enabled: true,
+        apiUrl: fake.base,
+        venueTerms: ['ICLR.cc/2027/Conference', 'NeurIPS.cc/2026/Conference'],
+        searchLimit: 100,
+        intelKind: 'progress',
+        defaultDirection: 'ai-dynamics',
+        maxItems: 3,
+        requireDirectionMatch: true,
+        request: { maxRetries: 0, retryBaseDelayMs: 0, timeoutMs: 5000 },
+      },
+      ...config.sources
+        .filter((s) => s.id === 'arxiv')
+        .map((s) => ({ ...s, modes: ['demo'] })),
+    ];
+    await withEnv({ OPENREVIEW_RETRY_BASE_DELAY_MS: '0' }, async () => {
+      // 论文窗口 3 天、情报窗口 5 天：OpenReview 必须使用情报窗口（2026-12-23 至 2026-12-28）
+      const collection = await collectSources(config, {
+        root: tempRoot,
+        issueDate: DATE,
+        dataMode: 'live',
+        timezone: 'Asia/Shanghai',
+        windowDays: 3,
+        intelWindowDays: 5,
+        excludePaperIds: [],
+      });
+      const run = collection.sourceRuns.find((entry) => entry.sourceId === 'fake-review');
+      assert.equal(run.status, 'success');
+      assert.equal(run.adapter, 'openreview');
+      assert.equal(run.paperCount, 0);
+      assert.equal(run.fetched, 7, '两个 term 共解析 7 条含标题的记录（缺标题的 1 条被跳过）');
+      assert.equal(run.uniqueNotes, 6, '按 forum 去重后剩 6 条');
+      assert.equal(run.inWindow, 4, '窗口内 4 条（12-24 的条目只有在使用 5 天情报窗口时才在窗口内）');
+      assert.equal(run.selected, 3);
+      assert.equal(run.intelCount, 3);
+      assert.equal(run.cappedOut.length, 1);
+      assert.deepEqual(run.window, { from: '2026-12-23', to: '2026-12-28', days: 5 });
+      assert.equal(run.skippedCounts['未命中方向关键词'], 1);
+      assert.equal(run.outsideWindow, 1);
+      assert.equal(run.failedTerms.length, 0);
+      assert.equal(run.openReview.terms.length, 2);
+      assert.ok(run.note.includes('按 forum 去重后 6 条'));
+      assert.ok(run.note.includes('不代表录用或同行评审结论'));
+      assert.ok(fake.state.terms.every((entry) => entry.term.startsWith('ICLR.cc') || entry.term.startsWith('NeurIPS.cc')));
+      assert.ok(fake.state.terms.every((entry) => entry.limit === '100'));
+
+      assert.equal(collection.intel.length, 3);
+      const byTitle = new Map(collection.intel.map((item) => [item.title, item]));
+      const agent = byTitle.get('AgentBench-Live: Evaluating LLM Agents with Tool Calling');
+      assert.ok(agent);
+      assert.match(agent.id, /^intel-fake-review-[0-9a-f]{10}$/);
+      assert.equal(agent.kind, 'progress');
+      assert.equal(agent.verification, 'single_source');
+      assert.equal(agent.primaryDirection, 'agentic-ai');
+      assert.equal(agent.publishedAt, '2026-12-28');
+      assert.equal(agent.sources[0].sourceId, 'fake-review');
+      assert.equal(agent.sources[0].url, 'https://openreview.net/forum?id=forum-agent');
+      assert.ok(agent.whatHappened.includes('OpenReview 会议记录更新'));
+      assert.ok(agent.whatHappened.includes('We evaluate LLM agents'));
+      assert.ok(agent.whyItMatters.includes('Agentic AI'));
+      assert.ok(agent.whyItMatters.includes('不代表录用或同行评审结论'));
+      assert.ok(agent.evidenceNote.includes('single_source'));
+      assert.ok(agent.evidenceNote.includes('OpenReview'));
+      assert.ok(agent.evidenceNote.includes('2026-12-28T01:00:00.000Z'));
+      assert.equal(agent.feed, undefined, 'OpenReview 条目不应伪装成 RSS/Atom feed');
+      assert.equal(agent.openReview.forum, 'forum-agent');
+      assert.equal(agent.openReview.venue, 'ICLR 2027 Poster');
+      assert.equal(agent.classification.method, 'keyword-rules');
+      assert.ok(agent.classification.matchedKeywords.includes('tool calling'));
+
+      // 同一 forum 在两个 term 出现：合并为 1 条，采用更新时间较新的版本（12-27 → 12-27）
+      const vla = byTitle.get('Robust Robot Manipulation Policy with Imitation Learning');
+      assert.ok(vla);
+      assert.equal(vla.publishedAt, '2026-12-27');
+      assert.ok(vla.whatHappened.includes('updated version'), '应保留更新时间最新的记录内容');
+      assert.equal(vla.primaryDirection, 'vla');
+
+      const vlm = byTitle.get('ChartGround: A Vision-Language Model for Chart Grounding');
+      assert.ok(vlm);
+      assert.equal(vlm.publishedAt, '2026-12-28');
+      assert.equal(vlm.primaryDirection, 'vlm');
+      assert.ok(vlm.classification.matchedKeywords.includes('vision-language model'));
+
+      // 12-24 的条目在窗口内（被 maxItems 上限挤出），窗口外的旧条目与未命中条目不会出现
+      assert.equal(run.cappedOut[0].title, 'Scaling Law Analysis for Long Context Transformers');
+      assert.equal(collection.intel.find((item) => item.title.includes('Medieval Poetry')), undefined);
+      assert.equal(collection.intel.find((item) => item.title.includes('in the Wild')), undefined);
+
+      // 合并跨源情报时保留 OpenReview 的证据说明，不被改写成 RSS/Atom feed 说明
+      const merged = mergeIntelItems(collection.intel.map((item) => ({ ...item })));
+      assert.ok(merged.every((item) => item.evidenceNote.includes('OpenReview') && !item.evidenceNote.includes('RSS/Atom')));
+    });
+  } finally {
+    await fake.close();
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('OpenReview 适配器失败留痕：部分 term 被挑战验证拦截时保留成功 term；全部失败抛出明确错误', async () => {
+  const tempRoot = await makeTempRoot();
+  const config = await loadConfig(tempRoot);
+  const makeSource = (base) => ({
+    id: 'fake-review',
+    name: 'Fake OpenReview',
+    kind: 'conference',
+    adapter: 'openreview',
+    modes: ['live'],
+    enabled: true,
+    apiUrl: base,
+    venueTerms: ['ICLR.cc/2027/Conference', 'NeurIPS.cc/2026/Conference'],
+    maxItems: 3,
+    request: { maxRetries: 0, retryBaseDelayMs: 0, timeoutMs: 5000 },
+  });
+
+  const partial = await createFakeOpenReview({ challengeTerms: ['NeurIPS.cc/2026/Conference'] });
+  try {
+    await withEnv({ OPENREVIEW_RETRY_BASE_DELAY_MS: '0' }, async () => {
+      const result = await collectOpenReviewSource({
+        source: makeSource(partial.base),
+        config,
+        issueDate: DATE,
+        windowDays: 5,
+        timezone: 'Asia/Shanghai',
+        env: { OPENREVIEW_RETRY_BASE_DELAY_MS: '0' },
+      });
+      assert.equal(result.status, 'success');
+      assert.equal(result.intel.length, 1, '只剩 ICLR term 的 1 条窗口内命中记录');
+      assert.equal(result.intel[0].openReview.term, 'ICLR.cc/2027/Conference');
+      assert.equal(result.details.failedTerms.length, 1);
+      assert.match(result.details.failedTerms[0].error, /HTTP 403/);
+      assert.ok(result.details.note.includes('1 个 term 请求失败'));
+    });
+  } finally {
+    await partial.close();
+  }
+
+  const down = await createFakeOpenReview({ failAll: true });
+  try {
+    await assert.rejects(
+      collectOpenReviewSource({
+        source: makeSource(down.base),
+        config,
+        issueDate: DATE,
+        windowDays: 5,
+        timezone: 'Asia/Shanghai',
+        env: { OPENREVIEW_RETRY_BASE_DELAY_MS: '0' },
+      }),
+      (error) => /OpenReview 全部会议 term 请求失败/.test(error.message) && /HTTP 403/.test(error.message),
+    );
+  } finally {
+    await down.close();
+  }
+
+  const badShape = await createFakeOpenReview({ missingNotes: true });
+  try {
+    await assert.rejects(
+      collectOpenReviewSource({
+        source: makeSource(badShape.base),
+        config,
+        issueDate: DATE,
+        windowDays: 5,
+        timezone: 'Asia/Shanghai',
+        env: { OPENREVIEW_RETRY_BASE_DELAY_MS: '0' },
+      }),
+      (error) => /OpenReview 响应缺少 notes 数组/.test(error.message),
+    );
+  } finally {
+    await badShape.close();
+  }
+  await fs.rm(tempRoot, { recursive: true, force: true });
 });

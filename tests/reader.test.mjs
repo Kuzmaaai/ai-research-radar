@@ -12,6 +12,13 @@ import {
   ReaderConfigError,
   ReaderOutputError,
 } from '../src/pipeline/reader.mjs';
+import {
+  groundingErrors,
+  nearestMaterialSnippet,
+  normalizeForGrounding,
+} from '../src/pipeline/readers/protocol.mjs';
+import { buildRepairMessage, buildSystemPrompt } from '../src/pipeline/readers/prompts.mjs';
+import { resolveLlmConfig } from '../src/pipeline/readers/chat-client.mjs';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATE = '2026-12-28';
@@ -934,4 +941,65 @@ test('LLM 串讲综合：基于各篇阅读稿生成比较材料、固定证据�
     await rankingLover.close();
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
+});
+
+test('引文归一化：忽略 LaTeX 数学/表格排版符号，改写引文仍被拦下并回填最接近的原文片段', async () => {
+  // 1) 排版差异：LaTeX 公式/表格符号与纯文本写法等价
+  assert.equal(normalizeForGrounding('$\\mathbf{C}_{t}$'), normalizeForGrounding('C_t'));
+  assert.equal(normalizeForGrounding('$+37$'), normalizeForGrounding('+37'));
+  assert.equal(normalizeForGrounding('92.30 $\\pm$ 0.87'), normalizeForGrounding('92.30 ± 0.87'));
+  assert.notEqual(normalizeForGrounding('raises inclusive coverage by 5.7 points'), normalizeForGrounding('raises inclusive coverage by 6.1 points'));
+
+  const material = [
+    'Temporary exceptions remain in $\\mathbf{C}_{t}$ , while lasting corrections revise the corresponding records in $\\mathbf{M}_{t}$ .',
+    'All pairs, feedback | 290/253 | $+37$ | 92.30 $\\pm$ 0.87',
+    'The fourth report still raises inclusive coverage by 5.7 percentage points across benchmark years.',
+  ].join('\n');
+  assert.deepEqual(
+    groundingErrors(
+      {
+        evidence: [
+          { id: 'S1', quote: 'Temporary exceptions remain in C_t, while lasting corrections revise the corresponding records in M_t.' },
+          { id: 'S2', quote: 'All pairs, feedback | 290/253 | +37 | 92.30 ± 0.87' },
+          { id: 'S3', quote: 'still raises inclusive coverage by 5.7 percentage points' },
+        ],
+      },
+      material,
+    ),
+    [],
+  );
+
+  // 2) 内容改写：仍然失败，并把材料中最接近的原文片段回填给修复提示
+  const errors = groundingErrors(
+    { evidence: [{ id: 'S3', quote: 'still raises inclusive coverage by 6.1 percentage points' }] },
+    material,
+  );
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /引文未在论文材料中找到原文/);
+  assert.match(errors[0], /材料中最接近的原文片段是：“(?:The fourth report )?still raises inclusive coverage by 5\.7 percentage points/);
+
+  // 3) 只差开头排版符号时，定位片段仍能对齐到原文
+  const snippet = nearestMaterialSnippet(material, normalizeForGrounding('$\\mathbf{C}_{t}$, while lasting corrections revise'));
+  assert.ok(snippet.startsWith('Temporary exceptions remain in $\\mathbf{C}_{t}$'));
+
+  // 4) 修复提示包含逐字复制与公式原样保留的要求
+  const system = buildSystemPrompt();
+  assert.match(system, /逐字复制/);
+  assert.match(system, /公式、表格与 LaTeX 符号要原样保留/);
+  const repair = buildRepairMessage(errors);
+  assert.match(repair, /材料中最接近的原文片段/);
+  assert.match(repair, /不要把 LaTeX 改写成纯文本/);
+  assert.ok(!repair.includes('压缩篇幅'), '普通校验失败不附加截断压缩提示');
+  const truncatedRepair = buildRepairMessage(['输出不是合法 JSON 对象（输出可能因长度上限被截断，finish_reason=length）']);
+  assert.match(truncatedRepair, /压缩篇幅/);
+  assert.match(truncatedRepair, /确保 JSON 完整闭合/);
+});
+
+test('阅读器默认参数：修复轮次 3 轮、材料截断上限 150000 字符（代码默认与配置一致）', async () => {
+  const resolved = resolveLlmConfig({ config: null, env: { LLM_API_KEY: 'k', LLM_MODEL: 'm' } });
+  assert.equal(resolved.maxRepairAttempts, 3);
+  assert.equal(resolved.maxMaterialChars, 150000);
+  const cfg = JSON.parse(await fs.readFile(path.join(PROJECT_ROOT, 'config', 'config.json'), 'utf8'));
+  assert.equal(cfg.runtime.readerOptions.maxRepairAttempts, 3);
+  assert.equal(cfg.runtime.readerOptions.maxMaterialChars, 150000);
 });

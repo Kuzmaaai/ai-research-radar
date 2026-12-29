@@ -30,7 +30,10 @@ const COMMON_RULES = `你是「研究方向雷达」的中文论文解读作者�
    如果材料里列出的消融项不足 4 条，用 missing_material / not_reported / not_applicable 如实补齐你判断需要交代的项，并说明判断依据。
 4) evidence 数组是证据定位清单，id 依次为 "S1"、"S2"、"S3"…。每条必须有：
    - locator：在材料中的位置（章节/小节/表/图/段落，如 "§4.2 表 2" 或 "材料【主结果】第 2 段"）；
-   - quote：必须是从材料中逐字摘录的连续原文片段（不得改写、概括、拼接，长度 6–120 字）；
+   - quote：必须是从材料中逐字复制（复制粘贴，不是默写）的连续原文片段，长度 6–120 字；不得改写、概括、拼接、省略或用省略号跳过；
+     材料里的公式、表格与 LaTeX 符号要原样保留（例如 "$\mathbf{C}_{t}$"、"$+37$"、"$\pm$"、"|" 与换行前后的数字），
+     不得把 LaTeX 改写成纯文本（如把 "$\mathbf{C}_{t}$" 写成 "C_t" 或把 "$+37$" 写成 "+37"）；
+     宁可选一句完整的短句/短句片段，也不要跨段拼接或补写原文没有的字；
    - supports：这条证据支持正文中的哪个结论。
    正文中的 evidence 块只能引用 evidence 数组里出现过的 id。
 5) 单篇精读融合原创教学表达：给具体输入输出、操作步骤、公式白话、贯穿例子、关键论证与带条件的实验判断。不设字数配额，但每节都要能让没读过原文的读者独立读懂；不写空话套话。
@@ -110,13 +113,18 @@ ${shape}`;
 
 export function buildRepairMessage(errors) {
   const list = (Array.isArray(errors) ? errors : [errors]).filter(Boolean).slice(0, 20);
+  const truncated = list.some((error) => /finish_reason=length|长度上限被截断/.test(String(error)));
+  const conciseRule = truncated
+    ? '\n- 上次输出因长度上限被截断（finish_reason=length）：请显著压缩篇幅（每节只保留最关键的内容块，列表/步骤/表格减少条目、缩短句子），但必须保留全部必填章节与块类型，并确保 JSON 完整闭合，不要输出任何 JSON 之外的解释；'
+    : '';
   return `上一次输出未通过阅读协议校验，请修正以下问题，然后重新输出完整 JSON（不要只给差异，不要省略任何章节，不要加代码块围栏）：
 ${list.map((error, index) => `${index + 1}. ${error}`).join('\n')}
 
 提醒：
 - 章节骨架（id、顺序、标题、floor）由系统固定，你只需为每个章节 id 提供内容块数组；
-- evidence[].quote 必须是从材料中逐字摘录的连续原文片段，不得改写；
+- evidence[].quote 必须是从材料中逐字复制的连续原文片段，不得改写、概括、拼接或用省略号跳过；
+- 如果校验提示给出了“材料中最接近的原文片段”，请直接回到材料对应位置，按提示片段逐字复制（公式、表格与 LaTeX 符号如 $\mathbf{C}_{t}$、$+37$、$\pm$ 原样保留，不要把 LaTeX 改写成纯文本）；
 - 正文中 evidence 块的 refs 只能引用 evidence 数组里定义过的 id；
 - 消融四态只能是 reported / missing_material / not_reported / not_applicable，不能写成“无效”；
-- 总结节必须有 3 个非空 list 和 1 个 callout；方法节必须有至少 3 步的 steps；single 模式方法节必须有 example 块。`;
+- 总结节必须有 3 个非空 list 和 1 个 callout；方法节必须有至少 3 步的 steps；single 模式方法节必须有 example 块。${conciseRule}`;
 }

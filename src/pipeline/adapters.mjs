@@ -2,6 +2,7 @@ import path from 'node:path';
 import { readJson, addDays, deepClone } from '../lib/util.mjs';
 import { collectArxivSource } from './sources/arxiv.mjs';
 import { collectFeedsSource, mergeIntelItems } from './sources/feeds.mjs';
+import { collectOpenReviewSource } from './sources/openreview.mjs';
 
 function resolveDates(items, issueDate) {
   return (items || []).map((item) => {
@@ -30,7 +31,11 @@ function resolveDates(items, issueDate) {
 export const LIVE_ADAPTERS = {
   arxiv: collectArxivSource,
   feeds: collectFeedsSource,
+  openreview: collectOpenReviewSource,
 };
+
+/** 只产情报的来源适配器：使用情报窗口（runtime.intelWindowDays）而不是论文窗口 */
+const INTEL_ONLY_ADAPTERS = new Set(['feeds', 'openreview']);
 
 function sourceAppliesToMode(source, dataMode) {
   const modes = Array.isArray(source.modes) && source.modes.length > 0 ? source.modes : ['demo', 'live'];
@@ -165,7 +170,7 @@ async function collectLiveSources(config, { root, issueDate, dataMode, timezone,
     try {
       // 论文来源使用论文窗口（runtime.paperWindowDays），情报来源使用情报窗口（runtime.intelWindowDays）；
       // 往期已收录论文 id 只传给论文来源，在候选挑选前剔除。
-      const runnerWindowDays = source.adapter === 'feeds' ? intelWindowDays : windowDays;
+      const runnerWindowDays = INTEL_ONLY_ADAPTERS.has(source.adapter) ? intelWindowDays : windowDays;
       const result = await runner({
         source,
         config,

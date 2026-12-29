@@ -1,0 +1,497 @@
+{
+  "paperId": "arxiv-2612.43551",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T05:35:58.204Z",
+  "deck": "这项工作改了什么：CEMM用LLM演化合并算法、双角色种群演化源模型，为多任务VRP合成通用神经求解器。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "车辆路径问题（VRP）是物流、交通、制造等场景的核心组合优化问题。传统精确求解器和启发式算法受NP-hard性制约，难以同时兼顾计算效率与解质量；神经组合优化（NCO）用训练好的神经求解器通过学到的构造式启发式快速生成高质量解，成为有前景的替代路线。"
+        },
+        {
+          "type": "p",
+          "text": "现实路由系统很少只面对单一问题设定，而要同时处理CVRP、开放路径（OVRP）、带回程（VRPB）、带时长限制（VRPL）、带时间窗（VRPTW）等多种变体，每种变体施加不同约束并诱导性质不同的策略。这暴露出NCO的核心两难：专精与泛化如何平衡。单任务专家性能高但训练与部署成本高、零跨任务灵活性；多任务学习（MTL）追求统一通用模型，却常因负迁移导致性能受损。"
+        },
+        {
+          "type": "p",
+          "text": "论文的问题签名正是“多任务VRP的NCO难以平衡专精与泛化”。作者提出一个关键问题：能否通过有效整合预训练专家的能力来合成稳健的通用模型，从而绕开从零训练的固有限制？模型合并提供了无需联合重训练的替代方案，但现有合并方法依赖固定合并规则，对扰动敏感的NCO模型不适配，且单角色种群可能丢失任务特定能力。这篇论文值得读，因为它把“如何合并”和“合并什么”同时作为可演化对象，并用LLM生成可执行合并程序。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把模型合并的有效性归结为两个关键组件：合并算法（how to merge）和源模型（what to merge）。现有方法在这两方面都有系统性局限。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "静态合并方法（Task Arithmetic、Dare Ties、PCB、Wudi）：按预定义算术规则一次性合并多个微调模型参数，隐含假设参数空间线性兼容，而NCO模型并不总满足；源模型是固定的任务对齐专家，无法改进。",
+            "动态合并方法（Model Swarm、Genome）：引入迭代优化和预定义算子（粒子群、遗传交叉变异），但依赖手工设计的演化算子，且通常演化单一通用模型种群、以平均适应度选择，选择压力驱使种群同质化，侵蚀处理不同VRP变体所需的独特能力。",
+            "多任务学习（RF-TE、POMO-MTL）：统一训练通用模型，但负迁移使冲突的优化信号损害整体性能。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有模型合并方法既缺少能适应不断演化的NCO源模型的自适应合并规则，又缺少能保留任务特定能力的源模型种群结构。"
+        },
+        {
+          "type": "p",
+          "text": "CEMM的改动逻辑是“协同演化”：在算法空间，用LLM把合并算法表示为可执行程序，用任务级NCO目标直接评估候选，并通过互补性驱动选择保留能补足当前种群任务弱点的算法；在模型空间，用任务级NCO目标信号维护双角色种群——任务对齐专家池加全局通用模型，把专家能力保留与通用模型优化解耦。两者形成自增强闭环：更好的合并算法更有效地整合源模型，产出精英模型又成为未来算法发现的更高质量原料。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这两个环节",
+          "text": "合并效果同时取决于“怎么合”和“合什么”。只改算法而源模型固定，算法会过拟合早期参数；只改源模型而算法固定，种群会卡在刚性算子造成的性能平台。CEMM让两者互为条件，使合并策略随源模型演化而适配，同时用双角色结构防止种群同质化。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "CEMM面向多任务VRP的NCO模型合并，需要预训练通用模型、各任务微调专家以及验证样本用于演化迭代；LLM生成算法带来额外离线计算开销。论文在五个VRP变体和两个NCO骨干上验证，未报告对其他组合优化问题或更大规模任务集合的适用性。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "CEMM（LLM-Empowered Co-Evolutionary Model Merging）是一个协同演化合并算法与源模型的框架。算法演化方面，LLM作为演化算子生成合并程序，候选算法在当前源模型种群上执行得到合并模型，再按任务级最优性间隙评估；模型演化方面，双角色种群包含任务对齐专家池和全局通用模型，合并模型若在某任务上优于当前专家就替换该专家，若平均性能更优就替换通用模型。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "预训练NCO模型θ0（初始全局通用模型）；在各VRP变体上微调得到的任务专家θ1…θM；任务集合T={T1…TM}；验证样本；LLM（实验用GPT-4o）"
+            ],
+            [
+              "输出",
+              "演化后的双角色模型种群（专家池+通用模型）；LLM生成的合并算法种群；推理时可用通用模型或top-k集成"
+            ],
+            [
+              "评估信号",
+              "各任务上相对传统求解器的最优性间隙（gap），算法适应度为跨任务平均gap"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "初始化",
+              "text": "以预训练NCO模型为初始全局通用模型，在各VRP变体上微调得到任务对齐专家，组成双角色模型种群；用任务指令提示LLM生成N个初始合并算法个体，每个个体是（自然语言描述d，可执行程序c）对。"
+            },
+            {
+              "title": "LLM生成新算法",
+              "text": "每轮通过LLM-based交叉与变异生成t个新个体，父代按排名轮盘赌采样，动作包括两种交叉（E1、E2）和两种变异（M1、M2）。"
+            },
+            {
+              "title": "执行与评估",
+              "text": "每个候选算法h在当前源模型种群E上执行，合成合并模型θ_merged=h(E)，再在每个任务Tm上评估最优性间隙，算法适应度为跨任务平均gap。"
+            },
+            {
+              "title": "互补性驱动选择",
+              "text": "算法种群选择不只看平均适应度，而是顺序挑选对已选集合S有最大边际贡献的候选；当没有候选带来正改进时回退到按适应度升序补齐，直到达到存活规模。"
+            },
+            {
+              "title": "双角色模型更新",
+              "text": "合并模型若在某任务Tm上优于当前专家θm，则替换专家池中的θm；若跨任务平均性能更优，则替换全局通用模型。"
+            },
+            {
+              "title": "推理",
+              "text": "通用推理用全局通用模型解所有任务；集成推理按互补性准则（式1）选出top-k模型生成候选解并取最优，实验取k=3。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\Delta(h\\mid\\mathcal{S})=\\frac{1}{M}\\sum_{m=1}^{M}\\max\\left(\\frac{\\min_{s\\in\\mathcal{S}}\\mathrm{gap}_{s}^{m}-\\mathrm{gap}_{h}^{m}}{\\min_{s\\in\\mathcal{S}}\\mathrm{gap}_{s}^{m}+\\epsilon},0\\right)$",
+          "plain": "白话解释：候选算法h相对已选集合S的边际贡献。对每个任务m，看已选算法中最好的gap（min_{s∈S} gap_s^m）比h的gap好多少，除以该最好gap做归一化，负值截为0，再对M个任务取平均。只有h在某任务上比已选集合的最好结果更好时才贡献正值，因此选择会优先补足当前集合的任务短板。ε=10^-6用于数值稳定。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：五个VRP变体上的合并演化",
+          "text": "假设有CVRP、OVRP、VRPB、VRPL、VRPTW五个任务，每个任务有一个微调专家，预训练模型作为初始通用模型。第一轮LLM生成20个合并程序，其中某个程序对参数更新取逐坐标中位数（附录D的算法1）。它在当前五个模型上执行得到合并模型，在五个任务上评估gap，平均gap作为适应度。若该合并模型在OVRP上优于当前OVRP专家，就替换专家池中的OVRP专家；若平均gap优于当前通用模型，就替换通用模型。下一轮LLM基于排名靠前的父代程序做交叉或变异，生成新程序；选择时若某程序在VRPB上特别好但平均gap一般，互补性准则仍可能保留它，因为它补足了已选集合在VRPB上的短板。如此迭代最多30轮、每轮20个新算法，最多600次合并步骤。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：五个VRP变体（CVRP、OVRP、VRPB、VRPL、VRPTW），两个NCO骨干（RF-TE和POMO-MTL），问题规模n=50和n=100，测试集各1000个随机生成实例；另有CVRPLib基准（A、E、P、X四个测试集共94个实例，图规模32到247）。基线包括传统求解器PyVRP、多任务学习RF-TE/POMO-MTL、静态合并（Task Arithmetic、Dare Ties、PCB、Wudi）、动态合并（Model Swarm、Genome、Genome+）。所有神经方法采用RF-TE骨干，推理用×8实例增强的贪心rollout，CEMM+用k=3集成推理。CEMM用GPT-4o生成合并算法，种群规模N=5，每轮生成t=20个新算法，最多30轮。"
+        },
+        {
+          "type": "table",
+          "caption": "RF-TE骨干下五个VRP变体的平均最优性间隙（n=50，来自表2与表4）",
+          "headers": [
+            "方法",
+            "平均gap（n=50）",
+            "说明"
+          ],
+          "rows": [
+            [
+              "Expert model",
+              "约2.5%量级（各任务见原文表2）",
+              "任务特定专家"
+            ],
+            [
+              "RF-TE",
+              "多任务学习基线",
+              "混合数据微调"
+            ],
+            [
+              "Genome",
+              "2.096%（表5）",
+              "SOTA动态合并"
+            ],
+            [
+              "CEMM",
+              "2.034%（表4）",
+              "单模型通用"
+            ],
+            [
+              "Genome+",
+              "1.977%（表6三次运行均值）",
+              "集成推理"
+            ],
+            [
+              "CEMM+",
+              "1.710%（表6三次运行均值）",
+              "集成推理"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在RF-TE骨干上，CEMM在n=50和n=100两个规模都取得最低平均gap；它甚至在n=50的OVRP和VRPB、n=100的CVRP上超过对应任务专家。相比之下，SOTA合并方法Genome在n=100的平均gap高于RF-TE，且未能超过任何对应专家，支持作者“现有合并方法不能简单迁移到NCO”的动机。集成推理下CEMM+持续优于Genome+。在POMO-MTL骨干上（图2），CEMM同样取得最佳平均性能。CVRPLib基准上（表3），CEMM平均gap为4.08%，优于RF-TE的4.25%和Genome的4.52%，CEMM+进一步降到3.53%。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持CEMM在RF-TE骨干上取得最低平均gap并超过部分专家；S2支持CVRPLib基准上CEMM平均性能最佳；S3支持三次独立运行的统计稳定性结论。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表2中CEMM与Genome的差距很小（如n=50平均gap 2.034%对2.096%），且动态合并方法和CEMM都需要验证样本做演化迭代，静态合并方法则不需要。CEMM+的集成推理用k=3模型、每个×8增强，rollout预算约为单专家的三倍；附录E.4在匹配预算下（专家×24增强）CEMM+仍以1.701%对1.826%优于专家，说明增益不完全来自更多rollout。此外，CEMM的演化依赖LLM，带来额外离线计算开销；表2的Time列显示CEMM单模型推理时间与专家同为1s（n=50）和6–7s（n=100），CEMM+为3–5s和19–22s。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "w/o Co-Evo（去掉协同演化，用Genome手工交叉变异算子替代LLM生成程序，保留双角色模型演化）",
+              "setup": "RF-TE骨干，n=50，其余CEMM组件不变",
+              "result": "平均gap从2.034%升至2.100%",
+              "conclusion": "自适应算法演化有贡献；手工算子不如LLM生成的合并程序",
+              "status": "reported"
+            },
+            {
+              "name": "w/o Dual-Role（去掉双角色，改为按平均性能选择的单角色模型种群）",
+              "setup": "RF-TE骨干，n=50，其余CEMM组件不变",
+              "result": "平均gap升至2.081%",
+              "conclusion": "演化中保留任务特定专长很重要",
+              "status": "reported"
+            },
+            {
+              "name": "w/o CDS（去掉互补性驱动选择，改为按平均gap的适应度选择）",
+              "setup": "RF-TE骨干，n=50，其余CEMM组件不变",
+              "result": "平均gap升至2.089%，五个任务中四个劣于CEMM，仅VRPL略好（1.381%对1.414%）",
+              "conclusion": "仅按平均适应度选择可能偏向集中在特定任务的增益，互补性选择保留任务级不同优势的算法，整体更好",
+              "status": "reported"
+            },
+            {
+              "name": "不同LLM的鲁棒性（Gemini-3.1-flash-lite-preview、GPT-4o、DeepSeek-V3.2）",
+              "setup": "RF-TE骨干，n=50，比较三种LLM生成的CEMM",
+              "result": "平均gap分别为2.042%、2.034%、2.031%，均低于Genome的2.096%",
+              "conclusion": "生成算法质量随LLM能力变化，但CEMM核心有效性跨LLM稳定",
+              "status": "reported"
+            },
+            {
+              "name": "跨骨干迁移（在RF-TE上发现的合并算法1直接用于POMO-MTL）",
+              "setup": "不进一步搜索算法，直接应用附录D算法1到POMO-MTL源模型",
+              "result": "平均gap 2.219%，优于所有比较的静态合并方法",
+              "conclusion": "发现的合并策略有跨NCO架构迁移的潜力",
+              "status": "reported"
+            },
+            {
+              "name": "跨规模OOD泛化（n=100训练的模型在n=200实例上测试）",
+              "setup": "RF-TE骨干，五个VRP变体，n=200实例",
+              "result": "单模型平均gap从Genome的7.558%降到CEMM的7.228%；集成从6.833%降到6.335%",
+              "conclusion": "CEMM模型具有更强的跨规模泛化潜力",
+              "status": "reported"
+            },
+            {
+              "name": "匹配推理预算（专家×24增强对比CEMM+的k=3×8增强）",
+              "setup": "RF-TE骨干，n=50，专家用旋转不变性从×8增至×24增强",
+              "result": "CEMM+平均gap 1.701%，优于专家的1.826%和Genome+的1.949%，五个任务全部优于专家",
+              "conclusion": "CEMM+的增益不完全来自更大的rollout预算",
+              "status": "reported"
+            },
+            {
+              "name": "路由结构探针分析（最终编码器嵌入预测两客户是否同属最优路径）",
+              "setup": "n=50，20000个标注正负节点对，五个VRP变体，报告AUC",
+              "result": "CEMM平均AUC 0.907，与任务专家持平（0.907），明显优于Genome（0.752）；各变体与专家差距至多0.003",
+              "conclusion": "CEMM合并后保留了VRP特定的路由结构知识",
+              "status": "reported"
+            },
+            {
+              "name": "LLM生成算法本身的消融（如固定使用某一生成算法、去掉LLM只保留随机搜索等）",
+              "setup": "材料未提供此类实验",
+              "result": "材料未报告",
+              "conclusion": "无法判断LLM生成与演化搜索各自的独立贡献",
+              "status": "not_reported"
+            },
+            {
+              "name": "种群规模N、每轮生成数t、迭代轮数等超参数的敏感性分析",
+              "setup": "材料未提供",
+              "result": "材料未报告",
+              "conclusion": "无法判断这些超参数对结果的影响",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：三个消融（w/o Co-Evo、w/o Dual-Role、w/o CDS）都使平均gap上升，说明自适应算法演化、双角色模型演化和互补性选择三者各有贡献。值得注意的是w/o CDS在VRPL上略好于CEMM（1.381%对1.414%），作者解释为仅按平均适应度选择可能偏向集中在特定任务的增益，而互补性选择保留任务级不同优势的算法，整体更好。跨骨干迁移、跨规模OOD和匹配预算分析进一步支持CEMM的增益不是单一因素造成。探针分析显示CEMM保留了与专家相当的路由结构知识，而Genome明显丢失。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "演化过程依赖LLM生成算法，带来额外离线计算开销（结论部分明确自述）。",
+            "LLM驱动的演化过程可能增加财务成本并因碳排放引发可持续性担忧（附录F更广泛影响部分自述）。",
+            "未来工作将研究更高效的演化方法以缓解上述开销。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "CEMM在五个VRP变体、两个NCO骨干上优于多任务学习和SOTA模型合并方法，并在若干设定下超过任务特定专家。",
+            "CEMM+集成推理进一步提升性能，在匹配rollout预算下仍优于专家。",
+            "LLM生成的合并算法、双角色种群和互补性选择三个组件各自对平均gap有贡献。",
+            "CEMM合并后的模型保留了与任务专家相当的路由结构知识（探针AUC 0.907对0.907）。",
+            "在RF-TE上发现的合并算法可直接迁移到POMO-MTL并优于静态合并方法；在n=200实例上保持优势。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "任务集合是论文考察的五个VRP变体（CVRP、OVRP、VRPB、VRPL、VRPTW），骨干是RF-TE和POMO-MTL。",
+            "动态合并方法和CEMM需要验证样本做演化迭代；静态合并方法不需要。",
+            "CEMM+的集成推理使用k=3模型、每个×8增强，rollout预算约为单专家的三倍；匹配预算分析支持增益不全是预算效应。",
+            "CEMM的演化依赖LLM（实验用GPT-4o），带来额外离线计算开销。",
+            "结果基于1000个随机生成测试实例和CVRPLib的94个基准实例，统计稳定性来自三次独立运行。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "LLM生成算法与演化搜索各自的独立贡献未做消融（材料未报告）。",
+            "种群规模、每轮生成数、迭代轮数等超参数的敏感性未报告。",
+            "对其他组合优化问题、更大任务集合或更大规模实例的适用性未报告。",
+            "LLM离线开销的具体数值未在材料中给出，只定性说明有额外开销。",
+            "跨骨干迁移只报告了算法1一个例子，迁移的普遍性未充分验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "CEMM把“怎么合并”交给LLM演化、把“合并什么”交给双角色种群演化，在五个VRP变体和两个骨干上以小幅但一致的平均gap优势超过SOTA合并方法，代价是依赖LLM的离线演化开销。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§Main Results (To Q1) 第1段",
+      "quote": "Among single-model generalists, CEMM achieves the lowest average gap at both problem scales.",
+      "supports": "CEMM在RF-TE骨干、n=50和n=100两个规模上取得最低平均gap。"
+    },
+    {
+      "id": "S2",
+      "locator": "§Benchmark Generalization (To Q2) 第1段",
+      "quote": "CEMM achieves the best average performance, which is further amplified under the CEMM+ setting.",
+      "supports": "CVRPLib基准上CEMM平均性能最佳，CEMM+进一步提升。"
+    },
+    {
+      "id": "S3",
+      "locator": "附录B.2 Statistical Stability 第1段",
+      "quote": "Overall, CEMM+ achieves the lowest mean gap on all five tasks, reducing the five-task average gap from 1.977% for Genome+ to 1.710%.",
+      "supports": "三次独立运行下CEMM+在五个任务上平均gap最低，统计稳定性支持主结果。"
+    },
+    {
+      "id": "S4",
+      "locator": "§Ablation Study (To Q4) 第2段",
+      "quote": "Without the co-evolution mechanism (w/o Co-Evo), the average gap increases from 2.034% to 2.100%, demonstrating the benefit of adaptive algorithm evolution.",
+      "supports": "去掉协同演化（用Genome手工算子替代LLM生成程序）使平均gap上升，支持自适应算法演化的贡献。"
+    },
+    {
+      "id": "S5",
+      "locator": "§Ablation Study (To Q4) 第2段",
+      "quote": "The w/o Dual-Role variant increases the gap to 2.081%, supporting the importance of preserving task-specific expertise during evolution.",
+      "supports": "去掉双角色种群使平均gap上升，支持保留任务特定专长的重要性。"
+    },
+    {
+      "id": "S6",
+      "locator": "§Ablation Study (To Q4) 第2段",
+      "quote": "Fitness-only selection (w/o CDS) also increases the average gap to 2.089% and performs worse than CEMM on four of the five tasks, despite a slight improvement on VRPL.",
+      "supports": "去掉互补性驱动选择使平均gap上升，且五个任务中四个劣于CEMM，仅VRPL略好。"
+    },
+    {
+      "id": "S7",
+      "locator": "附录E.1 Probing Analysis 第2段",
+      "quote": "As shown in Table 7, CEMM matches the task-specific experts in average AUC ( $0.907$ ) and clearly outperforms Genome ( $0.752$ ).",
+      "supports": "探针分析显示CEMM保留路由结构知识，平均AUC与专家持平并明显优于Genome。"
+    },
+    {
+      "id": "S8",
+      "locator": "附录E.4 Matched Inference Budget 第1段",
+      "quote": "As shown in Table 9, CEMM+ outperforms the experts on all five tasks at $n=50$ , reducing the average gap from $1.826\\%$ to $1.701\\%$ .",
+      "supports": "匹配rollout预算下CEMM+仍优于专家，说明增益不完全来自更多rollout。"
+    },
+    {
+      "id": "S9",
+      "locator": "§Conclusions 第1段",
+      "quote": "A current limitation is that the evolutionary process relies on LLMs for algorithm generation, which incurs additional offline computational overhead.",
+      "supports": "论文自述局限：演化依赖LLM生成算法，带来额外离线计算开销。"
+    },
+    {
+      "id": "S10",
+      "locator": "附录B.1 Robustness to Different LLMs 第1段",
+      "quote": "however, all three CEMM variants achieve a lower average optimality gap than the SOTA baseline, Genome.",
+      "supports": "三种LLM生成的CEMM平均gap均低于Genome，支持跨LLM的鲁棒性。"
+    },
+    {
+      "id": "S11",
+      "locator": "附录E.2 Cross-Backbone Transfer 第1段",
+      "quote": "As shown in Figure 6, it achieves an average gap of 2.219%, outperforming all compared static merging methods.",
+      "supports": "在RF-TE上发现的合并算法1直接迁移到POMO-MTL，平均gap 2.219%优于所有比较的静态合并方法。"
+    },
+    {
+      "id": "S12",
+      "locator": "附录E.3 Cross-Scale Out-of-Distribution Generalization 第1段",
+      "quote": "The average gaps decrease from 7.558% to 7.228% for single-model inference and from 6.833% to 6.335% for ensemble inference.",
+      "supports": "n=200跨规模OOD测试中CEMM和CEMM+平均gap均低于Genome和Genome+。"
+    }
+  ],
+  "limits": [
+    "演化过程依赖LLM生成算法，带来额外离线计算开销（结论部分自述）。",
+    "LLM驱动的演化可能增加财务成本并因碳排放引发可持续性担忧（附录F自述）。",
+    "未来工作将研究更高效的演化方法以缓解上述开销（结论部分自述）。"
+  ],
+  "suggestedValidation": [
+    "在更多VRP变体、更大任务集合和更大规模实例上验证CEMM的泛化性。",
+    "对LLM生成算法与演化搜索各自的独立贡献做消融，例如固定单一生成算法或去掉LLM只保留随机搜索。",
+    "报告种群规模N、每轮生成数t、迭代轮数等超参数的敏感性分析。",
+    "量化LLM离线演化的具体计算开销（时间、成本、碳排放），并与动态合并基线在相同预算下比较。",
+    "在更多NCO骨干和更多组合优化问题上验证跨骨干迁移的普遍性。",
+    "在真实物流或交通数据集上验证CEMM合并模型的部署效果。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.43551.txt",
+    "materialChars": 71046,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 20605,
+      "completion_tokens": 6489,
+      "total_tokens": 27094
+    },
+    "generatedAt": "2026-12-29T05:35:58.204Z",
+    "cached": true,
+    "cachedAt": "2026-12-29T06:02:03.162Z",
+    "cacheKey": "af321de90d025925a2a7175b47de04abccdd4c81a026399f8b2ed48aca4f57df",
+    "cacheSavedPath": "content/llm-cache/arxiv-2612.43551__radar.json",
+    "cacheAttempts": [
+      {
+        "kind": "cache",
+        "url": "content/llm-cache/arxiv-2612.43551__radar.json",
+        "status": "success",
+        "message": "复用已保存的 LLM 阅读稿（原始来源：模型 deepseek-v4.1-flash-1214 / paper-reader-protocol-v1，生成于 2026-12-29T05:35:58.204Z）"
+      }
+    ],
+    "materialOrigin": {
+      "source": "arxiv-html",
+      "url": "https://arxiv.org/html/2612.43551v1",
+      "fetchedAt": "2026-12-29T05:32:54.148Z",
+      "path": "content/fulltext/arxiv-2612.43551.txt"
+    }
+  }
+}

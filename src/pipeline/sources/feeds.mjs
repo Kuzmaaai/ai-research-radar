@@ -65,7 +65,7 @@ function htmlFragmentToText(raw) {
   return stripBlocks(decodeXmlEntities(s));
 }
 
-function truncateText(text, maxLen = 500) {
+export function truncateText(text, maxLen = 500) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
   if (!clean) return '';
   const limit = Math.max(80, Math.floor(maxLen));
@@ -237,7 +237,7 @@ export function resolveFeedSettings(source = {}, env = process.env) {
   };
 }
 
-function resolveClassification(source, config) {
+export function resolveClassification(source, config) {
   if (source.classification && Array.isArray(source.classification.rules)) return source.classification;
   const shared = (config?.sources || []).find((entry) => entry && entry.classification && Array.isArray(entry.classification.rules));
   return shared?.classification || source.classification || {};
@@ -264,9 +264,15 @@ function sourcePublishedAtText(item) {
   return raw || 'feed 未标注发布时间';
 }
 
-function buildEvidenceNote({ sources, publishedAt, rawPublishedAt, timezone }) {
+function buildEvidenceNote({ sources, publishedAt, rawPublishedAt, timezone, channel = 'feed' }) {
   const uniqueSourceIds = [...new Set(sources.map((s) => s.sourceId).filter(Boolean))];
   const names = [...new Set(sources.map((s) => s.name).filter(Boolean))].join('、') || '未知来源';
+  if (channel === 'openreview') {
+    if (uniqueSourceIds.length >= 2) {
+      return `由 ${uniqueSourceIds.length} 个独立来源出现相同链接/标题（${names}），仅说明多个来源发布了同一内容，不代表经过独立核实；本条目由 OpenReview 会议记录（标题、摘要、更新时间等元数据）自动整理，未做人工编辑或论文精读，也不代表录用或同行评审结论。时间以 OpenReview 记录更新时间为准（${rawPublishedAt || publishedAt}），按 ${timezone} 归入 ${publishedAt}。`;
+    }
+    return `仅来自 ${names} 的 OpenReview 公共检索记录单来源（single_source），尚未经其他来源交叉核实；本条目由 OpenReview 返回的标题、摘要与更新时间等元数据自动整理，未做人工编辑或论文精读，也不代表录用或同行评审结论（PDF/全文需挑战验证，本站未抓取全文）。时间以 OpenReview 记录更新时间为准（${rawPublishedAt || publishedAt}），按 ${timezone} 归入 ${publishedAt}。`;
+  }
   if (uniqueSourceIds.length >= 2) {
     return `由 ${uniqueSourceIds.length} 个独立来源的 feed 先后出现相同链接/标题（${names}），仅说明多个来源发布了同一内容，不代表经过独立核实；本条目由 feed 标题与摘要自动整理，未做人工编辑或论文精读。时间以 feed 标注为准（${rawPublishedAt || publishedAt}），按 ${timezone} 归入 ${publishedAt}。`;
   }
@@ -375,11 +381,18 @@ export function mergeIntelItems(items) {
       if (group.item.classification) group.item.classification.matchedKeywords = keywords.slice(0, 8);
       if (String(item.publishedAt || '') < String(group.item.publishedAt || '')) {
         group.item.publishedAt = item.publishedAt;
-        group.item.feed = {
-          ...(group.item.feed || {}),
-          rawPublishedAt: item.feed?.rawPublishedAt || item.publishedAt,
-          ...(item.feed?.timezone ? { timezone: item.feed.timezone } : {}),
-        };
+        if (group.item.openReview) {
+          group.item.openReview = {
+            ...group.item.openReview,
+            updatedAt: item.openReview?.updatedAt || item.publishedAt,
+          };
+        } else {
+          group.item.feed = {
+            ...(group.item.feed || {}),
+            rawPublishedAt: item.feed?.rawPublishedAt || item.publishedAt,
+            ...(item.feed?.timezone ? { timezone: item.feed.timezone } : {}),
+          };
+        }
       }
     }
     for (const k of candidates) {
@@ -395,12 +408,14 @@ export function mergeIntelItems(items) {
       (a, b) => String(a.publishedAt || '').localeCompare(String(b.publishedAt || '')) || String(a.sourceId || '').localeCompare(String(b.sourceId || '')),
     );
     item.verification = corroborated ? 'corroborated' : 'single_source';
-    const timezone = item.feed?.timezone || 'Asia/Shanghai';
+    const timezone = item.feed?.timezone || item.openReview?.timezone || 'Asia/Shanghai';
+    const channel = item.openReview || item.feed?.format === 'openreview' ? 'openreview' : 'feed';
     item.evidenceNote = buildEvidenceNote({
       sources: item.sources,
       publishedAt: item.publishedAt,
-      rawPublishedAt: item.feed?.rawPublishedAt || item.publishedAt,
+      rawPublishedAt: item.openReview?.updatedAt || item.feed?.rawPublishedAt || item.publishedAt,
       timezone,
+      channel,
     });
     return item;
   });
