@@ -1,0 +1,596 @@
+{
+  "paperId": "arxiv-2612.42510",
+  "mode": "single",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T03:44:49.264Z",
+  "deck": "核心主张：Narua-0：在具身harness内后训练紧凑VLM，4.3k仿真回合实现连续导航并零样本迁移真机。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "具身导航要求智能体在连续环境中跟随自然语言指令走完长路线并避开障碍。论文指出，当前两条主流路线各有硬伤：端到端VLA模型把视觉和指令直接映射到低层动作，基准分数高，但需要数百万训练样本和数千GPU小时，且绑定特定机器人形态；基于VLM的智能体导航系统借助世界知识做长程规划，但强结果主要来自闭源前沿模型或把外部推理器架在大型VLA策略之上，云端延迟阻碍了机载部署，而通用VLM在连续基准上仍不能可靠导航。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它同时挑战了“数据规模”和“部署形态”两个约束：它不训练端到端动作策略，也不调用云端模型，而是把一个紧凑的开源VLM放进一个具身harness里做后训练，让模型在闭环中学会规划、观察和从错误中恢复。论文报告的结果是：从4.3k仿真回合和18 H100 GPU小时出发，把基座模型在R2R-CE/RxR-CE上的成功率从9.3%/10.4%提升到71.5%/73.3%，并在仅仿真训练的条件下零样本迁移到真机和长程重建场景。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文属于VLA/VLM交叉的具身导航线，具体任务是连续环境下的视觉语言导航（VLN-CE）：智能体在Habitat仿真中接收自然语言指令和机载RGB-D视图，通过连续运动到达目标位置。它同时报告了零样本目标导航（ObjectNav）和重建场景长程路线的迁移结果，但核心训练与评测设定是R2R-CE和RxR-CE的val_unseen划分。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "自然语言指令；四路机载RGB视图；深度投影用于像素目标；相对里程计；无全局坐标、无外部路径规划器"
+            ],
+            [
+              "输出",
+              "每回合一个结构化工具调用（如delegate、observe、observe_map、tag_node、retrace、update_plan、stop），其中delegate携带相机视图和归一化2D地面像素点"
+            ],
+            [
+              "执行",
+              "冻结的点目标控制器把像素点投影为局部3D目标并执行K步低层控制，返回状态、位移和更新视图"
+            ],
+            [
+              "成功标准",
+              "R2R-CE报告NE、OSR、SR、SPL；RxR-CE报告NE、SR、SPL、nDTW；成功指到达目标停止区域并正确调用stop"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "需要区分的是：VLM不直接输出电机指令，也不做稠密动作预测；它只输出“看哪张图、指哪个地面像素点”这样的视觉目标，局部运动由独立控制器完成。这一分工是论文方法设计的核心前提，也是它能在不重训VLM的情况下更换控制器的原因。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在三个相互纠缠的环节上。第一，端到端VLA把长程推理和低层控制压进一个网络，代价是海量样本和形态绑定；第二，智能体导航系统虽然把推理和控制分开，但推理端依赖闭源前沿模型或外部规划器，无法机载运行；第三，即便想用开源VLM做智能体导航，长程后训练也面临数据难题：离线专家轨迹没有错误，模型学不会从错误中恢复；而对无引导rollout做拒绝采样，在长路线上会因为早期错误直接阻断目标完成而失效。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "端到端VLA（NaVid、Uni-NaVid、NaVILA、StreamVLN、NavFoM、DualVLN等）：基准分数强，但训练数据从24万到1310万不等，且绑定特定机器人形态。",
+            "闭源API智能体系统（HAM-VLN、HarnessVLN、TERN、NavGPT-3等）：零样本或少量数据即可工作，但依赖云端前沿模型，远程延迟阻碍机载部署；部分系统在评测时使用仿真器NavMesh寻路。",
+            "开源迭代/RL导航（CorrectNav、Nav-R1等）：引入自纠正或推理，但Nav-R1等仍依赖较大数据量或专用动作头。",
+            "通用VLM直接做智能体导航：论文指出通用VLM在连续基准上仍不能可靠导航，具体表现为停不准、过门难、走错后难恢复。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有系统要么用海量数据换端到端能力，要么用云端大模型换推理能力；缺的是一个能在机载紧凑VLM上、用少量闭环数据学会“规划—观察—恢复”的智能体原生导航模型。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改的环节是“后训练的数据与执行环境”，而不是模型规模或动作表示。理由链条是：端到端VLA的瓶颈在数据和形态绑定，继续堆数据不解决机载部署；闭源智能体系统的瓶颈在推理端不在本地，换更小的模型又缺乏闭环纠错能力。因此，作者把VLM放进一个具身harness里，让模型通过工具调用与连续环境交互，再用两种后训练把“会调用工具”变成“会完成任务”：先用ARGR收集带真实错误和恢复步骤的闭环轨迹做监督微调（RUFT），再用在线GRPO在harness内优化任务成功率。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "关键不是让VLM直接输出动作，而是把“长程推理”和“局部运动”解耦：VLM只负责在图像空间指一个地面像素点，冻结的点目标控制器负责避障和连续运动。这样VLM不需要学低层控制，控制器也不需要读语言；两者通过harness的工具接口连接，同一套VLM权重可以在仿真和真机之间迁移。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：复用开源VLM（Qwen3.5-9B）的视觉定位和工具调用格式，复用已有的点目标控制器，复用拓扑图记忆做可靠回溯。代价：每回合需要一次VLM推理，论文自述当前每回合保持思考开启导致决策延迟仍在秒级；训练上下文有上限。适用边界：方法针对的是有深度和相对里程计的室内连续导航；论文只在有限HM3D训练上验证，超长程任务和更复杂任务泛化尚未充分验证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Narua-0由三部分组成：一个智能体原生VLM（从Qwen3.5-9B初始化，保留视觉编码器、分词器和原生工具调用格式）、一个冻结的点目标控制器、以及一个以拓扑图记忆为核心的具身harness。运行时，VLM在harness内做指令 grounding、空间记忆和错误恢复，控制器负责局部运动与避障。训练分三阶段：ARGR数据收集、RUFT监督微调（并行训练控制器）、在线GRPO。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "VLM每回合",
+              "活跃上下文C(h_t)：指令、工具描述、历史文本日志、有界视觉历史",
+              "简短思考z_t + 结构化工具调用u_t"
+            ],
+            [
+              "harness执行",
+              "环境与记忆状态s_t、工具调用u_t",
+              "新状态s_{t+1}、紧凑反馈o_{t+1}"
+            ],
+            [
+              "点目标控制器",
+              "相机视图v、归一化2D地面像素p、深度图D_v、机载传感器x_τ、相对里程计Δq_τ",
+              "K步低层动作a_τ，运动结束后返回状态、位移和更新视图"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "初始化上下文",
+              "text": "回合开始时，harness用指令、工具描述和初始相机视图初始化上下文h_1；第一回合附带全部四路视图。"
+            },
+            {
+              "title": "VLM决策",
+              "text": "VLM根据活跃上下文C(h_t)输出思考z_t和工具调用u_t，例如delegate(视图, 地面像素点)、observe_map、tag_node或retrace。"
+            },
+            {
+              "title": "harness执行与反馈",
+              "text": "harness执行u_t：delegate把像素点经深度投影为局部3D目标w，交给冻结控制器执行K步；其他工具读写拓扑图或回放里程计。返回紧凑反馈o_{t+1}。"
+            },
+            {
+              "title": "上下文更新",
+              "text": "h_{t+1}=Update(h_t, y_t, o_{t+1})，只追加不修改历史，使运行时能复用KV缓存前缀；视觉历史有界，文本日志保留。"
+            },
+            {
+              "title": "终止",
+              "text": "VLM调用stop结束回合，可标记完成或带简短视觉理由中止。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "y_t=(z_t,u_t)~π_θ(·|C(h_t)), (s_{t+1},o_{t+1})←H(s_t,u_t), h_{t+1}=Update(h_t,y_t,o_{t+1})",
+          "plain": "白话：VLM在给定上下文下采样一个“思考+工具调用”；harness拿这个调用去改变环境状态并返回反馈；上下文把本轮输出和反馈追加进去，供下一轮使用。"
+        },
+        {
+          "type": "formula",
+          "expression": "w=P(v,p,D_v)∈R^3, a_τ=φ_ctrl(x_τ,Δq_τ,w), τ=1,…,K",
+          "plain": "白话：VLM在视图v上指一个归一化地面像素p，深度图D_v把它投影成局部3D目标w；冻结控制器结合机载传感器和相对里程计，朝w执行K步动作。控制器不读语言。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一次走错后的恢复",
+          "text": "假设指令是“上楼后进入健身房，找到跑步机”。VLM先调用delegate指向楼梯方向的地面像素，控制器执行多步后返回新视图和高度变化。到达楼上平台后，VLM调用tag_node给当前节点打标签“楼上平台”，再delegate进入健身房。发现走过头时，VLM调用observe_map查看当前楼层俯视图，找到之前标记的节点，调用retrace回放到该节点，然后重新delegate到跑步机并调用stop。整个过程中，VLM只输出视图+像素点和工具调用，没有输出任何电机指令。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在Habitat仿真中进行，评测R2R-CE和RxR-CE的完整val_unseen划分。测试时VLM只接收四路机载RGB视图、深度投影和相对里程计，不使用全局坐标或外部路径规划器。训练数据为4.3k ARGR仿真回合，完整后训练（RUFT、控制器训练、在线GRPO）共18 H100 GPU小时。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果（R2R-CE / RxR-CE val_unseen，数字来自材料表2）",
+          "headers": [
+            "方法",
+            "数据",
+            "模型",
+            "NavMesh",
+            "R2R-CE SR",
+            "R2R-CE SPL",
+            "RxR-CE SR",
+            "RxR-CE SPL"
+          ],
+          "rows": [
+            [
+              "NaVid",
+              "510K",
+              "7B",
+              "✗",
+              "41.9",
+              "36.5",
+              "45.7",
+              "38.2"
+            ],
+            [
+              "Uni-NaVid",
+              "3.6M",
+              "7B",
+              "✗",
+              "51.8",
+              "47.7",
+              "56.1",
+              "44.5"
+            ],
+            [
+              "StreamVLN",
+              "990K",
+              "7B",
+              "✗",
+              "56.4",
+              "50.2",
+              "54.4",
+              "45.4"
+            ],
+            [
+              "NavFoM",
+              "8M",
+              "7B",
+              "✗",
+              "61.7",
+              "55.3",
+              "64.4",
+              "56.2"
+            ],
+            [
+              "DualVLN/InternVLA-N1",
+              "240K+",
+              "7B",
+              "✗",
+              "64.3",
+              "58.5",
+              "61.4",
+              "51.8"
+            ],
+            [
+              "Qwen-RobotNav-8B",
+              "15.6M",
+              "8B",
+              "✗",
+              "72.1",
+              "66.6",
+              "76.5",
+              "65.7"
+            ],
+            [
+              "MELIOR-N",
+              "6.3M",
+              "4B",
+              "✓",
+              "75.5",
+              "73.4",
+              "74.4",
+              "68.6"
+            ],
+            [
+              "Robostral Navigate",
+              "2.4M",
+              "8B",
+              "✓",
+              "77.4",
+              "74.2",
+              "75.1",
+              "68.7"
+            ],
+            [
+              "NavGPT-3（闭源API）",
+              "19.3M",
+              "GPT-6-Astra+8B",
+              "✗",
+              "81.5",
+              "70.4",
+              "90.4",
+              "74.3"
+            ],
+            [
+              "Narua-0 9B RUFT",
+              "4.3K",
+              "9B",
+              "✗",
+              "66.7",
+              "50.0",
+              "69.4",
+              "45.1"
+            ],
+            [
+              "Narua-0 9B（+RL）",
+              "4.3K+RL",
+              "9B",
+              "✗",
+              "71.5",
+              "54.1",
+              "73.3",
+              "48.2"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "读数字：仅用RUFT在4.3k ARGR回合上训练，Narua-0就达到66.7%/69.4% SR，已超过零样本闭源系统（HAM-VLN 61.0/52.7、HarnessVLN 60.8/53.9）和六个开源端到端VLA。在线GRPO再提升到71.5%/73.3% SR（+4.8/+3.9个百分点），NE降到3.67 m/3.19 m。与数据量百万级的方法相比，Narua-0用4.3k回合和18 H100 GPU小时，在R2R-CE SR上接近Qwen-RobotNav-8B（72.1%）和Nav-R1（72.5%），在RxR-CE SR上接近MELIOR-N（74.4%）。但SPL（54.1/48.2）明显低于Qwen-RobotNav-8B（66.6/65.7）和Nav-R1（68.8/66.3），说明路径效率仍有差距。在不使用NavMesh寻路的方法中，Narua-0的R2R-CE OSR（82.1%）和RxR-CE NE（3.19 m）排第二，仅次于NavGPT-3（87.0%、1.56 m）。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表2中基线在训练数据规模、是否开源、是否使用仿真器NavMesh寻路、是否闭源API上差异很大。MELIOR-N和Robostral Navigate在评测时使用NavMesh寻路，TERN也使用NavMesh；NavGPT-3是闭源API系统且训练数据19.3M。Narua-0不使用NavMesh、不调用云端模型，训练数据4.3k。跨行比较SR时，必须把这些条件差异放在前面。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "S1支持“4.3k回合、18 H100 GPU小时、71.5%/73.3% SR、基座9.3%/10.4%”这一组核心数字；S2支持“RUFT单独已达66.7%/69.4%，GRPO再提升”的分解结论。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "完整harness vs 最小动作接口（2×2消融）",
+              "setup": "冻结Narua-0 9B，在全部5,508个val_unseen回合上比较完整harness与仅delegate+stop的最小接口",
+              "result": "完整harness 71.5%/73.3% SR，Dual mean 72.4%；最小接口62.5%/64.9% SR，Dual mean 63.7%；Dual mean差+8.7 pp，超出加性效应+3.5 pp；Oracle SR几乎不变（82.8% vs 82.9%），SPL从41.9升到51.2",
+              "conclusion": "空间记忆和恢复工具把“差一点成功”转化为完成路线，且工具间存在超线性协同",
+              "status": "reported"
+            },
+            {
+              "name": "移除空间记忆（w/o spatial mem.）",
+              "setup": "冻结Narua-0 9B，移除observe_map等空间记忆工具",
+              "result": "R2R-CE SR 66.5%，RxR-CE SR 69.0%，Dual mean 67.8%，Δ-4.6 pp",
+              "conclusion": "空间记忆对两个基准都有贡献，RxR-CE更长路线受影响更明显",
+              "status": "reported"
+            },
+            {
+              "name": "移除节点标签（w/o node tagging）",
+              "setup": "冻结Narua-0 9B，移除tag_node",
+              "result": "R2R-CE SR 66.0%，RxR-CE SR 67.0%，Dual mean 66.5%，Δ-5.9 pp",
+              "conclusion": "节点标签帮助跟踪进度和引导恢复，对长路线影响更大",
+              "status": "reported"
+            },
+            {
+              "name": "移除计划跟踪（w/o plan tracking）",
+              "setup": "冻结Narua-0 9B，移除update_plan",
+              "result": "R2R-CE SR 57.5%，RxR-CE SR 61.0%，Dual mean 59.3%，Δ-13.1 pp，低于最小接口的63.7%",
+              "conclusion": "计划跟踪是降幅最大的单项；没有进度锚点时，地图检查和回溯反而导致重复检查和额外折返，暴露工具间强耦合",
+              "status": "reported"
+            },
+            {
+              "name": "最小接口（Minimal）",
+              "setup": "仅保留delegate和stop",
+              "result": "R2R-CE SR 62.5%，RxR-CE SR 64.9%，Dual mean 63.7%，Δ-8.7 pp",
+              "conclusion": "即使最小接口也远高于基座零样本（14.2%/15.8%），说明后训练本身贡献巨大；但完整harness在此基础上再提升8.7 pp",
+              "status": "reported"
+            },
+            {
+              "name": "RUFT与在线GRPO的分阶段贡献",
+              "setup": "从零样本工具使用14.2%/15.8% SR出发，先RUFT再在线GRPO",
+              "result": "RUFT到66.7%/69.4% SR；GRPO再+4.8/+3.9 pp到71.5%/73.3%",
+              "conclusion": "RUFT贡献最大跃升，GRPO在真实执行动态下校准任务完成",
+              "status": "reported"
+            },
+            {
+              "name": "KV缓存前缀复用",
+              "setup": "单GPU流式推理，比较前缀缓存开启与关闭",
+              "result": "命中率87.9%，平均TTFT从0.91 s降到0.22 s（4.13×）；超过11回合后TTFT加速3.95×（1.45 s到0.37 s）；每回合总延迟从1.49 s降到0.80 s（1.85×）",
+              "conclusion": "只追加不修改的上下文设计使前缀缓存有效，显著降低推理延迟",
+              "status": "reported"
+            },
+            {
+              "name": "控制器替换（跨控制器迁移）",
+              "setup": "冻结训练好的VLM，把RGB-D控制器换成CPU上运行的轻量深度策略SRU",
+              "result": "论文报告新控制器仅凭前向深度即可处理平坦布局和楼梯，无需重训VLM",
+              "conclusion": "VLM输出2D视觉目标点而非形态相关电机指令，导航推理可跨控制器迁移",
+              "status": "reported"
+            },
+            {
+              "name": "ARGR数据消融（有无恢复步骤/有无引导）",
+              "setup": "材料未提供单独比较ARGR与离线专家轨迹或无引导rollout的训练实验",
+              "result": "材料未报告",
+              "conclusion": "无法从现有材料判断ARGR相对替代数据方案的定量增益",
+              "status": "missing_material"
+            },
+            {
+              "name": "GRPO超参数消融（clip bounds、组大小G等）",
+              "setup": "材料提到η_-、η_+见表8，但表8内容未在材料中给出",
+              "result": "材料未提供",
+              "conclusion": "无法判断超参数敏感性",
+              "status": "missing_material"
+            },
+            {
+              "name": "视觉历史长度/上下文压缩消融",
+              "setup": "材料提到有界视觉历史见附录F，但附录F未在材料中给出",
+              "result": "材料未提供",
+              "conclusion": "无法判断视觉历史长度对性能的影响",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的核心信息是工具之间存在强耦合。单独移除update_plan的降幅（-13.1 pp）大于移除空间记忆（-4.6 pp）或节点标签（-5.9 pp），甚至低于最小接口（63.7%），说明没有进度锚点时，地图检查和回溯这些“恢复工具”反而会诱发重复检查和额外折返。2×2消融进一步显示，完整harness相对最小接口的增益（+8.7 pp）超过各部分加性效应（+3.5 pp），而Oracle SR几乎不变（82.8% vs 82.9%），SPL从41.9升到51.2——这意味着工具的作用不是让模型“找到”目标，而是把已经接近目标的回合转化为成功完成。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "当前模型每回合保持思考开启，VLM决策延迟仍在秒级；计划用自适应或异步思考降低真机延迟。",
+            "目前只在HM3D上做了有限训练，计划在更复杂任务上训练以进一步改善泛化。",
+            "遵循纯LLM范式，训练上下文有上限；未来将探索动态、自主的上下文压缩与管理以处理超长程任务。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "一个紧凑的开源VLM（Qwen3.5-9B）可以在具身harness内通过后训练成为智能体原生导航模型，无需云端模型或稠密动作预测。",
+            "ARGR把失败rollout转化为含真实错误和恢复步骤的闭环轨迹，使RUFT在4.3k仿真回合上把SR从9.3%/10.4%提升到66.7%/69.4%。",
+            "在线GRPO在harness内进一步把SR提升到71.5%/73.3%，完整后训练共18 H100 GPU小时。",
+            "仅仿真训练的冻结模型零样本迁移到另一本地控制器、真机四足平台和长程重建场景（6条路线全部完成，NE低于1 m）。",
+            "harness工具间存在超线性协同：完整harness相对最小接口Dual mean SR +8.7 pp，Oracle SR几乎不变而SPL从41.9升到51.2。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "评测在Habitat仿真中进行，使用机载RGB-D和相对里程计，不使用全局坐标或外部路径规划器；与使用NavMesh寻路的基线比较时需注意条件差异。",
+            "训练数据仅4.3k ARGR仿真回合，训练仅限HM3D的有限训练；结论的泛化范围受此限制。",
+            "VLM输出2D视觉目标点而非电机指令，迁移依赖harness工具接口和点目标控制器在仿真与真机间保持一致。",
+            "主结果中的SR提升伴随SPL低于部分大规模基线（54.1/48.2 vs Qwen-RobotNav-8B 66.6/65.7），路径效率不是论文主张的强项。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "ARGR相对离线专家轨迹或无引导rollout的定量消融未在材料中报告，无法判断数据生成方法本身的独立贡献。",
+            "GRPO超参数（clip bounds、组大小G）和视觉历史长度的敏感性未在材料中给出。",
+            "真机部署的定量指标（成功率、延迟、碰撞率）材料只给了定性描述，未报告具体数字。",
+            "ObjectNav零样本迁移中Oracle SR与SR的差距（HM3D 81.9% vs 60.8%）被归因于停止几何，但材料未提供针对停止行为的专门消融。",
+            "超长程任务和更复杂任务上的泛化尚未验证，论文自述训练上下文有上限。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "Narua-0的启示是：与其用海量数据训练端到端动作策略，不如把紧凑VLM放进一个带拓扑记忆和恢复工具的harness里做闭环后训练——工具间的协同比单个工具更重要，而“只追加不修改”的上下文设计让机载推理变得可行。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第1段",
+      "quote": "Narua-0 reaches 71.5% success on R2R-CE and 73.3% on RxR-CE from only 4.3k simulation episodes and 18 H100 GPU-hours, lifting the base model from 9.3% and 10.4%.",
+      "supports": "主结果核心数字：4.3k回合、18 H100 GPU小时、71.5%/73.3% SR、基座9.3%/10.4%。"
+    },
+    {
+      "id": "S2",
+      "locator": "§6.1 第2段",
+      "quote": "With RUFT alone on 4.3k ARGR episodes, Narua-0 reaches 66.7% SR on R2R-CE and 69.4% SR on RxR-CE.",
+      "supports": "RUFT单独已达66.7%/69.4%，GRPO再提升到71.5%/73.3%的分阶段结论。"
+    },
+    {
+      "id": "S3",
+      "locator": "§6.2 表3",
+      "quote": "Removing update_plan triggers the steepest degradation, dropping Dual mean SR by 13.1 pp to 59.3%, below even the minimal action interface at 63.7%.",
+      "supports": "消融中计划跟踪降幅最大且低于最小接口，说明工具间强耦合。"
+    },
+    {
+      "id": "S4",
+      "locator": "§6.2 第1段",
+      "quote": "Oracle SR stays nearly unchanged between the minimal interface and full harness at 82.8% versus 82.9%, while Dual SR rises by 8.7 pp and SPL climbs from 41.9 to 51.2",
+      "supports": "工具的作用是把接近目标的回合转化为完成路线，而非提升目标发现能力。"
+    },
+    {
+      "id": "S5",
+      "locator": "§6.2 KV-cache prefix reuse",
+      "quote": "As shown in Figure 7, prefix caching achieves an 87.9% hit rate and cuts mean TTFT by 4.13 $\\times$, from 0.91 s to 0.22 s.",
+      "supports": "只追加不修改的上下文设计使前缀缓存有效，降低推理延迟。"
+    },
+    {
+      "id": "S6",
+      "locator": "§7 Limitations and Future Work",
+      "quote": "because the current model keeps thinking enabled at every turn, VLM decision latency remains relatively high even at the second scale",
+      "supports": "论文自述局限：每回合思考开启导致决策延迟仍在秒级。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.1 ARGR",
+      "quote": "Before export, ARGR removes all short-term guidance images and text, producing clean closed-loop trajectories with realistic errors and recovery steps",
+      "supports": "ARGR方法的核心机制：收集时给短期引导，导出前移除引导，保留真实错误和恢复步骤。"
+    },
+    {
+      "id": "S8",
+      "locator": "§6.3 Cross-controller transfer",
+      "quote": "Because the VLM outputs 2D visual target points rather than embodiment-specific motor commands, controller replacement requires no VLM retraining.",
+      "supports": "跨控制器迁移的机制解释：VLM输出视觉目标点而非形态相关电机指令。"
+    }
+  ],
+  "limits": [
+    "当前模型每回合保持思考开启，VLM决策延迟仍在秒级；计划用自适应或异步思考降低真机延迟。",
+    "目前只在HM3D上做了有限训练，计划在更复杂任务上训练以进一步改善泛化。",
+    "遵循纯LLM范式，训练上下文有上限；未来将探索动态、自主的上下文压缩与管理以处理超长程任务。"
+  ],
+  "suggestedValidation": [
+    "补充ARGR与离线专家轨迹、无引导rollout拒绝采样在相同训练预算下的对照实验，量化ARGR数据生成方法的独立贡献。",
+    "报告GRPO超参数（clip bounds、组大小G）和视觉历史长度的敏感性分析，验证训练稳定性。",
+    "在真机部署中报告定量指标（成功率、每回合延迟、碰撞率、人工干预次数），而不仅给定性描述。",
+    "针对ObjectNav中Oracle SR与SR的差距，设计停止行为的专门消融或后处理验证，确认停止几何是主要瓶颈。",
+    "在更多场景和更长路线（超出当前92.6 m和43次工具调用）上测试上下文上限和泛化边界。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 2,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.42510.txt",
+    "materialChars": 70182,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 45976,
+      "completion_tokens": 14411,
+      "total_tokens": 60387
+    },
+    "generatedAt": "2026-12-29T03:44:49.264Z"
+  }
+}

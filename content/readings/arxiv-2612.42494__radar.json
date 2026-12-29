@@ -1,0 +1,526 @@
+{
+  "paperId": "arxiv-2612.42494",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T03:59:32.107Z",
+  "deck": "这项工作改了什么：CAFE用Fisher曲率打分选LoRA参数、按信道容量动态定预算，在无线边缘联邦微调中省通信又提精度。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "具身智能体（机器人、无人机、智能车）要在无线边缘实时完成“感知—推理—动作”闭环，需要大基础模型的能力，但原始任务数据不能离开设备，于是联邦学习（FL）成为自然选择：各边缘客户端本地训练、只上传梯度或更新，服务器聚合。问题在于，即便用LoRA这类参数高效微调（PEFT），每轮上行量仍超出带宽受限链路的容量，导致时延违反具身应用的截止期。"
+        },
+        {
+          "type": "p",
+          "text": "论文把瓶颈概括为“双重瓶颈”：一是压缩侧，传统基于幅值的压缩忽略损失曲率，会错误丢弃“动作关键但梯度幅值小”的参数，造成具身任务失败；二是传输侧，时变衰落信道使静态压缩预算要么浪费带宽、要么违反时延截止期。方向任务上，这属于 Agentic AI 与基础模型在无线边缘的部署问题，论文的问题签名正是“参数高效微调的上行量超出带宽受限无线链路容量”。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把两个通常分开处理的问题——选哪些参数传、每轮能传多少——放进同一个框架：用Fisher信息给参数打“曲率加权信息密度”分，再用3GPP信道模型把瞬时上行容量翻译成每轮预算K(t)。它给出了40客户端、OpenVLA-7B、三种无线场景下的实测数字，也给出了逐组件的消融，便于判断每个机制各自贡献多少。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文先盘点前作：一类方法解决客户端异构但不解决压缩；一类做梯度压缩但忽略损失曲率和信道动态；一类面向异构聚合但假设上行容量充足。因此缺口是：没有工作同时处理具身场景下联邦基础模型微调的“曲率感知压缩”和“信道自适应预算”。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（据材料 §I）",
+          "items": [
+            "FedProx、SCAFFOLD、FedNova：缓解客户端异构，但不处理压缩。",
+            "梯度压缩方法（如 Deep Gradient Compression、FedPAQ）：忽略损失景观曲率与信道动态。",
+            "FedVLA、HetLoRA：面向异构聚合，但假设上行容量充足。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有工作没有把“按损失曲率选参数”和“按瞬时信道容量定预算”联合起来，用于具身场景的联邦基础模型微调。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是CAFE：压缩侧用对角经验Fisher作为Hessian代理，给每个LoRA更新参数打分 s_j = ½·F̂_jj·(g_j)²，取Top-K(t)上传；传输侧用3GPP TR 38.901 UMi信道模型算瞬时SNR与香农容量，在硬时延截止期τ下得到每轮参数预算 K_i(t)，系统取 K(t)=min_i K_i(t)。此外用主成分子空间正交化（PSO）处理语义多样任务带来的梯度冲突，且规定“先稀疏聚合再投影”。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的论证是：任务间干扰的二阶项 ½∇F_mᵀH_k∇F_m 恒非负，且在基础模型输出层的高曲率区域占主导；幅值剪枝对此“失明”，会过度传输编码器参数、丢弃输出预测参数。把选择准则从 |g_j| 换成 F̂_jj·g_j²，等于把“传多少信息”换成“漏传会损失多少”，与信道给出的速率约束正好构成一个率失真问题。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "材料中的验证限于：LIBERO基准、40客户端、4个任务组、OpenVLA-7B + LoRA(r=32)、三种3GPP信道配置、T=500轮、τ=60s。Fisher用对角近似，PSO需要5轮全梯度预热（720 MB）。论文未报告其他模型规模、其他基准或真实硬件在环实验，因此结论应限定在这一设定内。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "CAFE是一个端到端稀疏上行框架，分两阶段运行。Phase I（预热，5轮）：所有客户端上传完整梯度（共720 MB，分摊到T轮），服务器对每个任务组的梯度协方差做特征分解，得到正交基 Φ^(m)。Phase II（稀疏微调，T轮）：每轮客户端本地算梯度、估计对角Fisher、打分、查询信道得到自己的预算K_i(t)、只上传Top-K_i(t)的稀疏梯度；服务器按组聚合、投影、更新全局模型并广播。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（据§III-B Algorithm 1）",
+          "headers": [
+            "项",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "LoRA参数化模型 θ₀；信道参数 {d_i, σ_SF, W_i}；时延预算 τ；轮数 T；任务组 {G_m}"
+            ],
+            [
+              "每轮客户端中间量",
+              "本地梯度 g^(i)；对角Fisher F̂_jj^(i)；分数 s_j；瞬时SNR γ_i(t)；预算 K_i(t)"
+            ],
+            [
+              "上传内容",
+              "稀疏梯度 g̃^(i) = g^(i) ⊙ m^(i)，其中 m^(i) 选分数最高的 K_i(t) 个参数"
+            ],
+            [
+              "输出",
+              "微调后的参数 θ*"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "每轮操作步骤（Algorithm 1）",
+          "items": [
+            {
+              "title": "预热建基（仅Phase I）",
+              "text": "服务器跑5轮全梯度，对每组梯度协方差做特征分解，取前r个特征向量并投影到前序组核的零空间，得到正交基 Φ^(m)，保证组间内积为0。"
+            },
+            {
+              "title": "本地梯度与Fisher估计",
+              "text": "客户端i在本地数据 D_i 上算梯度 g^(i)，并估计对角经验Fisher F̂_jj^(i) = E[(∇L_i)_j²]，复杂度 O(d_LoRA)，无需矩阵求逆。"
+            },
+            {
+              "title": "曲率加权打分",
+              "text": "对每个参数算 s_j = ½·F̂_jj^(i)·(g_j^(i))²，衡量“若漏传该参数，期望损失增加多少”。"
+            },
+            {
+              "title": "查询信道得预算",
+              "text": "用式(1)算瞬时SNR γ_i(t)，用式(3)算 K_i(t) = ⌊B_i(t)·τ / b⌋，其中 B_i(t)=W_i log₂(1+γ_i(t))，b=32 bits；系统取 K(t)=min_i K_i(t) 保证所有客户端在τ内传完。"
+            },
+            {
+              "title": "稀疏上传",
+              "text": "客户端保留分数最高的 K_i(t) 个参数，g̃^(i) = g^(i) ⊙ m^(i)，上传给服务器。"
+            },
+            {
+              "title": "组内聚合与正交投影",
+              "text": "服务器对每组做加权聚合 ḡ^(m)=Σ_{i∈G_m} p_i g̃^(i)，再投影 g_final^(m)=P_{Φ^(m)}(ḡ^(m))；顺序必须是先稀疏聚合再投影，否则掩码会重新激活被抵消的冲突分量。"
+            },
+            {
+              "title": "全局更新与广播",
+              "text": "θ_t ← θ_{t-1} − η Σ_m g_final^(m)，广播给所有客户端，进入下一轮。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "s_j = ½ · F̂_jj^(i) · (g_j^(i))²，F̂_jj^(i) = E[(∇L_i)_j²]",
+          "plain": "白话解释：F̂_jj 是对角经验Fisher，充当Hessian（损失曲率）的廉价代理；g_j 是参数j的梯度。分数s_j把“曲率大”和“更新大”相乘，表示漏传这个参数会让损失增加多少。分数越高越该传。"
+        },
+        {
+          "type": "formula",
+          "expression": "B_i(t) = W_i log₂(1+γ_i(t))，K_i(t) = ⌊B_i(t)·τ / b⌋，K(t) = min_i K_i(t)",
+          "plain": "白话解释：B_i(t)是客户端i在瞬时SNR γ_i(t)下的香农容量（bps）；乘以时延预算τ得到本轮能传的比特数；除以每参数32比特b，向下取整得到能传的参数个数K_i(t)。系统取所有客户端的最小值，确保最差链路也能在τ内传完。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个客户端在Cell-Edge场景的一轮",
+          "text": "假设客户端i在Cell-Edge场景（平均约5 Mbps），本轮瞬时SNR对应的容量 B_i(t)≈5 Mbps，τ=60s，b=32 bits，则 K_i(t)=⌊5×10⁶×60/32⌋，对应约8.5 MB/轮、约5%稀疏度。客户端算出LoRA梯度g^(i)和对角Fisher F̂_jj^(i)，对每个参数打分 s_j=½·F̂_jj·g_j²。假设某个输出层参数梯度幅值很小但F̂_jj很大，它的s_j可能高于一个编码器参数（梯度大但F̂_jj小）；Top-K选择会保留前者、丢弃后者。上传后服务器按组聚合、投影到Φ^(m)，更新全局模型。若信道变好到WiFi-6（约20 Mbps），K_i(t)扩大到约24%稀疏度（34 MB/轮），更多参数被保留。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：N=40个边缘客户端，LIBERO基准，分成M=4个任务组、每组10个客户端执行语义不同的操作任务；模型为OpenVLA-7B（LLaMA-2-7B骨干），LoRA r=32，AdamW（lr=5×10⁻⁴，batch 16），T=500轮，时延预算τ=60s。三种信道场景按表I配置：Cell-Edge（距离200–300m、Rayleigh、σ_SF=7.82dB、平均约5Mbps）、WiFi-6 Edge（10–50m、Rician κ_R=10dB、σ_SF=4.0dB、约20Mbps）、Mobile Edge（时变Rayleigh+30km/h多普勒、σ_SF=6.0dB、5–40Mbps）。Mobile Edge为主实验，另两种用于跨场景验证。"
+        },
+        {
+          "type": "table",
+          "caption": "表II（Mobile Edge主实验）关键数字，均摘自材料",
+          "headers": [
+            "方法",
+            "Avg SR (%)",
+            "MB/Rnd",
+            "Wall-Clock/Rnd (s)",
+            "Rnd→50%",
+            "SR/MB"
+          ],
+          "rows": [
+            [
+              "CJT（集中式上限）",
+              "63.0",
+              "–",
+              "–",
+              "–",
+              "–"
+            ],
+            [
+              "IFT（独立训练）",
+              "46.8",
+              "–",
+              "–",
+              "–",
+              "–"
+            ],
+            [
+              "FedAvg (Full)",
+              "44.3",
+              "144.0",
+              "265†",
+              "N/A",
+              "0.31"
+            ],
+            [
+              "SCAFFOLD (Full)",
+              "48.5",
+              "144.0",
+              "270†",
+              "N/A",
+              "0.34"
+            ],
+            [
+              "HetLoRA (Full)",
+              "44.6",
+              "72.0",
+              "135†",
+              "N/A",
+              "0.62"
+            ],
+            [
+              "FedPAQ (4-bit)",
+              "40.1",
+              "36.0",
+              "63",
+              "N/A",
+              "1.11"
+            ],
+            [
+              "FedAvg+TopK (5%)",
+              "30.9",
+              "8.5",
+              "44",
+              "N/A",
+              "3.64"
+            ],
+            [
+              "FedAvg+Fisher (5%)",
+              "36.4",
+              "8.5",
+              "47",
+              "N/A",
+              "4.28"
+            ],
+            [
+              "CAFE (5%, fixed)",
+              "57.4",
+              "8.5",
+              "52",
+              "90",
+              "6.75"
+            ],
+            [
+              "CAFE (dyn. K(t), Ours)",
+              "59.2",
+              "17.3‡",
+              "54",
+              "78",
+              "3.42"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在Mobile Edge下，全通信FedAvg（144 MB/轮）只有44.3%，低于不协作的IFT（46.8%），说明任务异构本身就会造成破坏性梯度干扰；SCAFFOLD与HetLoRA分别到48.5%和44.6%，仍受欧氏空间聚合限制。固定5%预算（8.5 MB/轮）时，幅值法FedAvg+TopK跌到30.9%，而CAFE（5%, fixed）达到57.4%，为集中式CJT上限63.0%的91.1%，比IFT高10.6个百分点。动态K(t)版本用平均17.3 MB/轮达到59.2%，并在78轮达到50%成功率，比固定预算版（90轮）快13%；固定预算版每比特效率最高（6.75 SR/MB）。跨场景方面，WiFi-6 Edge下CAFE（dyn. K(t)）为61.0%、34.0 MB/轮、68轮达50%；Cell-Edge下CAFE（5%, fixed）为57.4%、8.5 MB/轮、90轮。"
+        },
+        {
+          "type": "p",
+          "text": "稀疏度扫描（Fig. 3）：预算从90%稀疏（14.4 MB）收紧到99%（1.44 MB）。FedAvg+TopK在95%稀疏时从30.9%降到18.2%；CAFE在95%稀疏保持56.9%，98%稀疏保持55.4%，到99%深衰落极端才降到48.6%。论文据此称其稳健稀疏窗口为95%–98%。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持“固定5%预算下CAFE 57.4% vs TopK 30.9%、达CJT 91.1%”；S2支持“动态K(t) 59.2%、17.3 MB/轮”；S3支持“95%–98%稀疏窗口的稳健性”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表II数字来自Mobile Edge主实验（时变Rayleigh+多普勒），τ=60s、T=500轮、OpenVLA-7B+LoRA r=32、LIBERO 40客户端。†标注的144 MB在5 Mbps下约230s，违反τ=60s，因此全通信基线的墙钟时间不可直接与CAFE比较。‡为均值，范围8.5–68.0 MB/轮（5%–47%稀疏）。WiFi-6的61.0%是57.4%与63.0%之间的插值（材料脚注§），不是独立训练结果。SR/MB是论文自定义效率指标，跨方法比较时需注意预算不同。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "Fisher打分（C1）单独贡献",
+              "setup": "固定5%预算（8.5 MB/轮）、Cell-Edge场景，对比FedAvg+TopK与FedAvg+Fisher",
+              "result": "30.9% → 36.4%，+5.5个百分点",
+              "conclusion": "曲率加权打分在幅值基线之上有正贡献，但单独使用提升有限",
+              "status": "reported"
+            },
+            {
+              "name": "PSO正交聚合（C2）单独贡献",
+              "setup": "固定5%预算、Cell-Edge，对比FedAvg+TopK与PSO+TopK（无Fisher）",
+              "result": "30.9% → 48.1%，+17.2个百分点",
+              "conclusion": "在任务异构下，聚合几何的贡献大于选择准则本身",
+              "status": "reported"
+            },
+            {
+              "name": "Fisher+PSO联合",
+              "setup": "固定5%预算、Cell-Edge，CAFE完整版",
+              "result": "57.4%，相对TopK基线+26.5个百分点，与表II的CAFE (5%, fixed)一致",
+              "conclusion": "两组件组合呈协同增益，且跨场景一致",
+              "status": "reported"
+            },
+            {
+              "name": "动态K(t) vs 固定5%预算",
+              "setup": "Mobile Edge主实验，CAFE (dyn. K(t)) 对比 CAFE (5%, fixed)",
+              "result": "59.2% vs 57.4%；平均17.3 MB/轮 vs 8.5 MB/轮；78轮 vs 90轮达50%",
+              "conclusion": "动态预算用更多平均带宽换取更高精度和更快收敛，固定预算每比特效率更高",
+              "status": "reported"
+            },
+            {
+              "name": "稀疏度扫描（90%–99%）",
+              "setup": "预算从14.4 MB到1.44 MB，对比FedAvg+TopK与CAFE",
+              "result": "TopK在95%稀疏降到18.2%；CAFE在95%为56.9%、98%为55.4%、99%为48.6%",
+              "conclusion": "Fisher选择把稳健稀疏窗口扩展到95%–98%",
+              "status": "reported"
+            },
+            {
+              "name": "5轮全梯度预热开销的消融",
+              "setup": "材料未给出去掉预热或减少预热轮数的对比实验",
+              "result": "材料未报告",
+              "conclusion": "预热成本（720 MB）对总通信与精度的影响未被量化",
+              "status": "not_reported"
+            },
+            {
+              "name": "对角Fisher vs 完整Hessian/其他曲率代理",
+              "setup": "材料只使用对角经验Fisher，未做替代曲率估计的对比",
+              "result": "材料未报告",
+              "conclusion": "对角近似的精度损失未被单独评估",
+              "status": "not_reported"
+            },
+            {
+              "name": "PSO投影顺序（先投影后稀疏）的消融",
+              "setup": "论文在§III-C论证 P(g⊙m)≠P(g)⊙m 并规定先稀疏后投影，但未给出反序实验",
+              "result": "材料未报告",
+              "conclusion": "顺序规定的必要性只有论证，没有实测对比",
+              "status": "not_reported"
+            },
+            {
+              "name": "信道模型参数敏感性（距离、阴影、多普勒）",
+              "setup": "三种场景配置固定，未做参数扫描",
+              "result": "材料未报告",
+              "conclusion": "结论对信道参数扰动的敏感性未知",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：表III在Cell-Edge、固定5%预算下把K(t)钉在8.5 MB/轮，从而把Fisher选择（C1）与PSO聚合（C2）从动态预算机制中解耦。结果显示PSO单独贡献+17.2个百分点，远大于Fisher单独的+5.5个百分点，说明在语义多样任务下聚合几何是主要矛盾；两者联合+26.5个百分点，高于简单相加（22.7），论文称之为协同增益。需要注意，这一消融只在固定预算、Cell-Edge下做，动态K(t)与Fisher/PSO的交互没有单独消融；另外“Fisher单独”的对比基线是FedAvg+TopK，而“PSO单独”的对比基线也是FedAvg+TopK，因此两个单独贡献不是在同一完整框架上逐项移除得到的。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（据§V结论）",
+          "items": [
+            "未来工作将探索在线Fisher估计，以减少预热开销（暗示当前5轮全梯度预热是已知成本）。",
+            "未来工作将把CAFE扩展到客户端间异构LoRA秩配置（暗示当前假设统一r=32）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在40客户端、OpenVLA-7B、LIBERO、Mobile Edge场景下，CAFE（5%, fixed）以8.5 MB/轮达到57.4%成功率，比幅值法FedAvg+TopK（30.9%）高26.5个百分点，达集中式CJT（63.0%）的91.1%。",
+            "动态K(t)版本以平均17.3 MB/轮达到59.2%，78轮达50%成功率，比固定预算版（90轮）快13%。",
+            "Fisher选择把稳健稀疏窗口扩展到95%–98%（56.9%/55.4%），而TopK在95%稀疏降到18.2%。",
+            "在Cell-Edge固定5%预算消融中，PSO单独+17.2个百分点、Fisher单独+5.5个百分点、联合+26.5个百分点。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型与任务：OpenVLA-7B + LoRA r=32，LIBERO基准，4个语义不同任务组、每组10客户端。",
+            "信道：3GPP TR 38.901 UMi配置的三种场景，τ=60s硬截止期，T=500轮。",
+            "机制前提：对角经验Fisher可计算；PSO需要5轮全梯度预热（720 MB）；先稀疏聚合再投影。",
+            "比较口径：全通信基线在5 Mbps下违反τ，墙钟时间不可直接对比；WiFi-6的61.0%为插值。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "预热开销（5轮、720 MB）对总通信与精度的净影响未量化。",
+            "对角Fisher相对完整Hessian或其他曲率代理的精度损失未评估。",
+            "PSO投影顺序（先稀疏后投影）只有论证、无实测对比。",
+            "动态K(t)与Fisher/PSO的交互未单独消融；消融仅在Cell-Edge固定预算下进行。",
+            "未报告其他模型规模、其他基准、真实硬件在环或异构LoRA秩下的结果。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在带宽受限的具身联邦微调里，先问“漏传这个参数会损失多少”（Fisher曲率打分），再问“这轮信道允许传多少”（K(t)），比按梯度幅值剪枝更能保住动作关键参数——但这一结论目前只在OpenVLA-7B、LIBERO、三种3GPP信道配置下被实测。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§IV-B 表II (a) Mobile Edge 行 CAFE (5%, fixed) 与 FedAvg+TopK",
+      "quote": "Under the fixed 5% budget (8.5 MB/round), magnitude-based FedAvg+TopK collapses to 30.9%, whereas CAFE (5%, fixed) achieves 57.4%, attaining 91.1% of the centralized joint training (CJT) ceiling",
+      "supports": "固定5%预算下CAFE相对幅值基线的精度优势及达集中式上限91.1%"
+    },
+    {
+      "id": "S2",
+      "locator": "§IV-B 表II (a) CAFE (dyn. K(t)) 行及正文",
+      "quote": "CAFE (dyn. $K(t)$ ) leverages instantaneous uplink capacity to reach 59.2% success rate with an average overhead of 17.3 MB/round",
+      "supports": "动态K(t)版本的精度与平均通信开销"
+    },
+    {
+      "id": "S3",
+      "locator": "§IV-B Fig. 3 段落",
+      "quote": "CAFE maintains a robust success rate of 56.9% at 95% sparsity (corresponding to the Cell-Edge regime) and 55.4% at 98% sparsity",
+      "supports": "Fisher选择在95%–98%稀疏窗口的稳健性"
+    },
+    {
+      "id": "S4",
+      "locator": "§III-A2 式(8)及正文",
+      "quote": "measuring the expected loss penalty if parameter $j$ is omitted from the uplink.",
+      "supports": "分数s_j的含义：漏传参数j的期望损失惩罚"
+    },
+    {
+      "id": "S5",
+      "locator": "§II-B 式(3)及正文",
+      "quote": "where $W_{i}=W_{total}/N_{active}$ is the OFDMA-allocated bandwidth and $b=32$ bits is the parameter precision.",
+      "supports": "预算公式中带宽与每参数比特数的定义"
+    },
+    {
+      "id": "S6",
+      "locator": "§IV-A 实验设置",
+      "quote": "We construct a federated network of $N=40$ edge clients on the LIBERO benchmark [19], partitioned into $M=4$ task groups of 10 clients each",
+      "supports": "实验规模与任务分组设置"
+    },
+    {
+      "id": "S7",
+      "locator": "§IV-B 表III 消融段落",
+      "quote": "Fisher alone contributes $+5.5$ pp over the magnitude baseline; PSO alone contributes $+17.2$ pp, reflecting that aggregation geometry dominates under task heterogeneity; combining both yields a synergistic $+26.5$ pp gain (57.4%)",
+      "supports": "Fisher与PSO各自及联合的消融贡献"
+    },
+    {
+      "id": "S8",
+      "locator": "§IV-B Fig. 2 段落",
+      "quote": "Under the dynamic $K(t)$ setting, CAFE reaches the 50% success rate milestone in 78 rounds, which is 13% faster than its fixed-budget counterpart (90 rounds)",
+      "supports": "动态预算的收敛速度优势"
+    },
+    {
+      "id": "S9",
+      "locator": "§V 结论",
+      "quote": "Future work will explore online Fisher estimation to reduce warm-up overhead and extend CAFE to heterogeneous LoRA rank configurations across clients.",
+      "supports": "论文自述局限与未来工作"
+    },
+    {
+      "id": "S10",
+      "locator": "§III-C 式(12)及正文",
+      "quote": "Since $\\mathcal{P}(\\mathbf{g}{\\odot}\\mathbf{m})\\neq\\mathcal{P}(\\mathbf{g}){\\odot}\\mathbf{m}$, projection must follow sparse aggregation (sparse-first-then-project)",
+      "supports": "先稀疏聚合再投影的顺序规定"
+    }
+  ],
+  "limits": [
+    "论文自述：未来工作将探索在线Fisher估计以减少预热开销（当前需5轮全梯度预热，720 MB）。",
+    "论文自述：未来工作将把CAFE扩展到客户端间异构LoRA秩配置（当前统一r=32）。"
+  ],
+  "suggestedValidation": [
+    "在更多基础模型规模与基准（非LIBERO、非OpenVLA）上复现CAFE，检验Fisher打分优势是否依赖特定模型与任务。",
+    "量化5轮全梯度预热（720 MB）对总通信量与最终精度的净影响，并测试减少预热轮数或在线Fisher估计的替代方案。",
+    "对比对角Fisher与完整Hessian或其他曲率代理（如K-FAC、块对角近似）的选择质量与计算开销。",
+    "实测“先投影后稀疏”与“先稀疏后投影”的顺序差异，验证§III-C的论证。",
+    "在真实无线链路或硬件在环环境中验证K(t)动态预算的时延截止期满足情况，而非仅依赖3GPP仿真。",
+    "对信道参数（距离、阴影、多普勒）做敏感性扫描，检验结论对信道配置扰动的稳健性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 3,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.42494.txt",
+    "materialChars": 32943,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 44337,
+      "completion_tokens": 19022,
+      "total_tokens": 63359
+    },
+    "generatedAt": "2026-12-29T03:59:32.107Z"
+  }
+}

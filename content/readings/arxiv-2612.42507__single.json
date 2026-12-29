@@ -1,0 +1,606 @@
+{
+  "paperId": "arxiv-2612.42507",
+  "mode": "single",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T03:47:02.966Z",
+  "deck": "核心主张：Rank-JEPA用预测差与命令差相对策略提案打分，修复世界模型预测更准却选错动作的排序反转。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文从一个很具体的机器人抓取场景出发：机器人合拢手指、抬手，手离示范位置只有 16 mm，但方块还留在桌上；另一次抓取把手抬得更远，却把方块送到了目标。问题在于，当世界模型对两个结果的预测都变得更准时，它反而可能把偏好从成功抓取切换到失败抓取。论文把这种现象称为“预测更准、排序反转”，并追问：在模型、动作和结果都固定时，换一种打分规则能否从同一批动作里找回成功抓取。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：JEPA 类世界模型通常用预测误差衡量预测与动作结果的一致性，再用到目标的距离做规划。论文用受控实验说明，这两件事并不等价——预测误差下降不等于动作排序正确。它把“预测质量”和“打分规则”拆开，在 9,600 条执行分支上隔离打分的影响，再让控制器闭环重规划，给出了一套可核对的诊断与修复路径。"
+        },
+        {
+          "type": "p",
+          "text": "材料中的核心观察是：在 63 对“手更近但失败”的冲突抓取上，各模型用目标距离打分的错误率从对齐对的 4.2–9.5% 升到 65.1–93.7%；H-JEPA 在 750 对预测都变好的比较中，有 147 对从正确翻成错误（19.6%），仅 19 对反向（2.5%）。这说明排序反转不是个别噪声，而是目标距离规则与预测误差耦合后的系统性现象。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于 VLA / 机器人世界模型与规划这条线，具体落在“用 JEPA 潜在预测做动作选择”的子问题上。任务设定是：给定当前状态 z_t、目标（语言指令或编码目标）和一个策略提案 A_0，系统需要从提案及若干扰动候选中选出要执行的动作块，并在闭环中反复重规划。"
+        },
+        {
+          "type": "table",
+          "caption": "任务输入、输出与成功标准（据材料 §4–§5）",
+          "headers": [
+            "要素",
+            "材料中的设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "状态 z_t、目标（LIBERO 为指令 ℓ；Cube/导航为编码目标）、策略提案 A_0 及候选动作块 A_i"
+            ],
+            [
+              "输出",
+              "选中的动作块 i*（默认 A_0，仅当替代动作得分高于 0 才切换）"
+            ],
+            [
+              "成功标准",
+              "Cube：方块最终距目标 4 cm 内；LIBERO：任务完成；TwoRoom/FourRoom：到达目标区域"
+            ],
+            [
+              "评测指标",
+              "Pair（成功–失败对排序准确率）、Top-1（选一次后由 Direct 继续的成功率）、闭环成功率"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "成功标准有两个层次：一是排序指标（Pair、Top-1），衡量打分规则在固定候选集上是否把成功动作排在前面；二是闭环成功率，衡量排序改变是否真的改变了执行动作并改善了最终结果。论文反复强调这两者可以背离，例如 LeWM 在 Cube 上 rank 3 的成功率（85.1%）高于 rank 1（76.2%）。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法的卡点在于：JEPA 的预测损失比较每个预测与“该动作自己的结果”，而规划器把所有预测与“同一个目标”比较。论文用公式说明，目标代价差 C_f − C_s = (T_f − T_s) + (b_f − b_s)，其中 b_i = C_i − T_i 是预测与观测目标代价的偏差，且 |b_i| ≤ E_i（预测误差）。只有当真实代价差 T_f − T_s 大于 E_f + E_s 时，排序才必然正确；余量较小时，即使两个误差都下降，偏差项 b_f − b_s 仍可能把排序翻过来。Figure 1 中误差分别下降 7.5% 和 8.1%，代价差却从 +0.00112 变成 −0.00133。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限（据 §2–§3）",
+          "items": [
+            "目标距离规划（goal distance）：把预测与同一目标比较，依赖代价差；当手和物体位置冲突时，错误率升到 65.1–93.7%。",
+            "预测误差作为质量信号：预测更准不等于排序更对；H-JEPA 在 750 对预测都改善的比较中 19.6% 从对翻错。",
+            "替换为真实端点：对 H-JEPA 修正了 59 个错误中的 53 个，但对 Base JEPA（123 个中 108 个）和 INTACT（49 个中 33 个）多数错误仍在，说明问题不只在预测精度。",
+            "INTACT / CriticJEPA / V-GPS 等提案评分路线：分别执行或精炼提案、用世界模型评估提案、用离线价值函数；论文指出它们没有把“相对提案的预测差”作为打分输入。",
+            "D-JEPA 的关系损失：论文采用其关系损失用于 Cube 的集合训练，但预测器保持冻结，只让打分头学习提案相对分数。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "预测误差衡量“预测像不像自己的结果”，目标距离衡量“预测离目标多近”，但控制器需要的是“换一个动作会不会更可能成功”——现有打分规则没有直接学这个相对比较。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“打分环节”而不是改预测器或搜索过程。理由有三：第一，受控实验显示，即使把预测换成真实端点，Base JEPA 和 INTACT 的多数冲突错误仍在，说明目标距离规则本身在冲突场景下会偏向失败动作；第二，预测器、策略和编码器冻结后，可以在完全相同的动作和结果上比较不同打分规则，把“预测质量”和“打分规则”解耦；第三，策略提案 A_0 提供了一个天然参照点，替代动作只需要回答“相对提案，改变命令和预测状态是否更可能完成任务”。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "不直接回归每个动作的绝对成功率，而是学习“候选相对提案”的分数差：输入是预测差 Δp_i = p_i − p_0 与命令差 A_i − A_0，输出是相对分数 r_i = h(c, d_i) − h(c, 0)。这样提案分数恒为 0，共享误差在成对损失中抵消，打分头只需判断“换动作是否值得”。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：冻结的策略提案和预测器提供同一状态下的可比预测；匹配后续命令（matched continuations）让不同动作在相同后续下比较，避免“只换抬升就改变结果”的混淆（材料中 350 个 approach 有 26 个因换抬升改变结果）。代价：需要从恢复状态额外执行 rollout 来获得训练标签，且打分头依赖预测与命令的对应关系（打乱对应后 Top-1 从 90.7% 降到 67.2%）。边界：所有实验在仿真中；Cube 上打分器偏好快速成功的抓取，给 Direct 多 20 步后它常能补救；LIBERO 上只有 42 个留出集合能区分动作成败，小差异需谨慎。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分三段：先训练并冻结策略、预测器和编码器；再在匹配后续命令下执行候选动作，得到每个动作的完成率标签 y_i；最后训练一个相对打分头，用预测差和命令差预测候选相对提案的分数差，推理时用五个 bootstrap 头的均值减标准差做保守选择。"
+        },
+        {
+          "type": "table",
+          "caption": "Rank-JEPA 的输入与输出（据 §4.1–§4.4）",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "预测",
+              "状态 z_t、候选动作块 A_i",
+              "预测端点 p_i = F(z_t, A_i)"
+            ],
+            [
+              "打分头",
+              "上下文 c（p_0、指令 ℓ、剩余时间比例 b_t）与差异 d_i（Δp_i、A_i − A_0）",
+              "相对分数 r_i = h(c, d_i) − h(c, 0)"
+            ],
+            [
+              "推理选择",
+              "八个候选（提案 + 七个扰动）在五个头上的分数",
+              "q_i = 均值 − 标准差，i* = argmax q_i，默认 A_0"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "冻结策略与预测器",
+              "text": "在示范上训练策略和动作条件预测器，然后冻结编码器、策略和预测器。LIBERO 用 DINOv2-Small 编码外部与腕部视图，策略输出五个命令块；Cube 用 H-JEPA 视觉骨干。"
+            },
+            {
+              "title": "构造匹配后续的候选",
+              "text": "从同一状态出发，对提案的运动通道按 0.25、0.55、0.90 训练标准差扰动，保持夹爪序列固定；回放前缀须把状态恢复到 10^-5 内。每个候选在相同后续命令 C_m 下执行，得到完成率 y_i = M^-1 Σ S(s, A_i, C_m)。"
+            },
+            {
+              "title": "训练相对打分头",
+              "text": "把 Δp_i = p_i − p_0 与 A_i − A_0 拼接为 d_i，按训练 RMS 归一化；上下文 c 编码 p_0、指令和剩余时间。打分头输出 h_i，相对分数 r_i = h_i − h_0。用成对损失拟合所有 K(K−1)/2 对候选的 y_i − y_j；Cube 上另用集合训练（每个抬升的关系损失 + 逻辑项比较前二）。"
+            },
+            {
+              "title": "闭环推理与保守切换",
+              "text": "五个 bootstrap 头对八个候选打分，q_i = 均值 − 标准差；q_0 = 0，仅当替代动作 q_i > 0 才切换，平局偏向 A_0。每个动作块后重规划，不重置仿真器。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "r_i = h(c, d_i) − h(c, 0),  L_pair = 2/[K(K−1)] Σ_{i>j} [(r_i − r_j) − (y_i − y_j)]^2",
+          "plain": "白话：r_i 是候选 i 相对提案的分数，提案自身为 0；损失要求任意两个候选的分数差去逼近它们真实完成率之差。共享的上下文误差在差值中抵消，所以模型只需学“换动作带来的相对变化”。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：Figure 1 的两个抓取",
+          "text": "同一初始图像、目标和接近命令下，A 让方块距目标 25.1 mm（成功），B 让手距目标 15.6 mm 但方块距目标 82.9 mm（失败）。目标距离规则偏好 B，因为手更近。Rank-JEPA 不比较绝对距离，而是比较每个候选相对提案的预测差与命令差：它学到“预测状态变化 + 命令变化”与任务完成的关系，在三次拟合中有两次把 A 排在 B 前；目标距离三次都选 B。在 63 对冲突上，Rank-JEPA 在 189 次比较中排对 118 次（62.4%），目标距离 92 次（48.7%）。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：Cube Hard 用 50 个起点、十步动作块，在 30 和 50 步评测；TwoRoom 用两个 25 步块、300 次抽样；FourRoom 要求两次越过干扰物（目标偏移 75、预算 210）。固定候选集实验执行 1,200 组 × 8 个动作共 9,600 条分支，所有打分器用同一批结果。LIBERO 用 40 个任务、每任务 50 个起点、三次拟合。"
+        },
+        {
+          "type": "table",
+          "caption": "闭环成功率（%，Cube 30 步；据 Table 2）",
+          "headers": [
+            "控制器",
+            "Cube Hard",
+            "TwoRoom",
+            "FourRoom"
+          ],
+          "rows": [
+            [
+              "LeWM",
+              "32.0 ± 6.1†",
+              "82.7 ± 0.9",
+              "40.7 ± 6.8†"
+            ],
+            [
+              "H-JEPA (level 2)",
+              "47.3 ± 2.7†",
+              "86.8 ± 0.8",
+              "81.3 ± 6.7†"
+            ],
+            [
+              "WARP-JEPA (MM)",
+              "80.7 ± 2.9†",
+              "94.4 ± 2.3",
+              "92.0 ± 1.2†"
+            ],
+            [
+              "INTACT Guarded",
+              "62.0 ± 14.0",
+              "97.8 ± 1.8",
+              "93.3 ± 1.2"
+            ],
+            [
+              "Direct",
+              "84.0 ± 17.1",
+              "96.2 ± 0.2",
+              "97.3 ± 4.6"
+            ],
+            [
+              "Goal L1",
+              "64.7 ± 13.0",
+              "97.3 ± 0.9",
+              "96.7 ± 4.2"
+            ],
+            [
+              "Rank-JEPA",
+              "90.0 ± 7.2",
+              "98.1 ± 0.2",
+              "96.7 ± 4.2"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "LIBERO 语言条件控制（%，三次拟合均值 ± SD；据 Table 5）",
+          "headers": [
+            "方法",
+            "Spatial",
+            "Object",
+            "Goal",
+            "Long",
+            "Mean"
+          ],
+          "rows": [
+            [
+              "Direct",
+              "96.53 ± 0.90",
+              "91.13 ± 3.25",
+              "93.80 ± 1.04",
+              "85.27 ± 1.14",
+              "91.68 ± 1.53"
+            ],
+            [
+              "Rank-JEPA",
+              "95.87 ± 0.50",
+              "95.07 ± 2.70",
+              "94.13 ± 1.62",
+              "85.20 ± 2.31",
+              "92.57 ± 1.67"
+            ],
+            [
+              "Δ vs. Direct",
+              "−0.67",
+              "+3.93",
+              "+0.33",
+              "−0.07",
+              "+0.88"
+            ],
+            [
+              "95% 区间",
+              "[−1.87, 0.27]",
+              "[1.47, 6.53]",
+              "[−1.53, 1.87]",
+              "[−2.87, 3.13]",
+              "[−0.20, 2.00]"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：Cube 30 步上 Rank-JEPA 90.0% 高于 Direct 84.0% 和目标距离 64.7%，但到 50 步 Direct 以 95.3% 反超 Rank-JEPA 的 90.7%，目标距离 74.7%。论文解释为打分器偏好快速成功的抓取，Direct 多 20 步常能补救。LIBERO 上总体 +0.88 点，但 95% 区间跨 0；增益集中在 Object（+3.93，区间 [1.47, 6.53]），Spatial 和 Long 略负。固定候选集上，Rank-JEPA 在 Cube 的 Pair 83.2%、Top-1 90.7%，高于 LeWM 的 75.6%/76.2% 和目标距离的 57.5%/66.7%。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持主结果：Cube 30 步领先、50 步被 Direct 反超、LIBERO 总体增益及 Object 集中增益。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字来自仿真、特定步数预算和固定候选集；Cube 的 ±SD 很大（Direct 84.0 ± 17.1），三次拟合间增益为 −1、+1、+9；LIBERO 只有 42 个留出集合能区分动作成败，且这些集合共享轨迹；Table 2 中带 † 的基线来自原论文不同训练预算（WARP-JEPA 只训了 3,311 次更新而非 30,000）。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "监督目标：Absolute / Proposal only / All pairs / Set + pair",
+              "setup": "Table 4，Cube Hard 与 LIBERO，比较四种训练目标",
+              "result": "Cube 上 Set + pair 的 Pair 83.2%、Top-1 90.7%、闭环 90.0 ± 7.2；All pairs 74.9%/87.3%/88.0 ± 6.9；Absolute 71.8%/87.3%/87.3 ± 7.0；Proposal only 72.3%/86.7%/86.7 ± 7.0。LIBERO 上 All pairs 的 Pair 47.6、Mixed 66.7、Top-1 90.2，优于 Set + pair 的 47.6/57.1/89.4。",
+              "conclusion": "集合训练在 Cube 上更好，全对回归在 LIBERO 上更好；论文据此在 Cube 用 set + pair、其他任务用 all pairs。",
+              "status": "reported"
+            },
+            {
+              "name": "去掉预测差 Δp_i",
+              "setup": "Table 4，保留提案预测和命令差，移除 Δp_i",
+              "result": "Cube set 训练下冲突准确率降 21.2 点 [9.5, 33.9]，翻转集降 51.7 点 [43.2, 59.4]；all pairs 下翻转集从 74.4% 降到 42.9%。LIBERO all-pairs 成功选择从 28 降到 25。",
+              "conclusion": "预测差是主要贡献项，尤其在排序反转集上。",
+              "status": "reported"
+            },
+            {
+              "name": "去掉全部预测（w/o forecasts）",
+              "setup": "Table 4，仅用命令差",
+              "result": "Cube set 训练下冲突 38.1%、翻转 29.0%、Top-1 89.3%、闭环 87.3 ± 11.0；LIBERO 成功选择 26（介于 25 和 28 之间），但切换更频繁（27/42 组），救回 7 个失败也新增 7 个失败。",
+              "conclusion": "命令差本身有强信号，但预测差帮助保留更多好提案。",
+              "status": "reported"
+            },
+            {
+              "name": "去掉成对项或集合项",
+              "setup": "Table 4，set + pair 训练分别移除逻辑成对项或集合项",
+              "result": "去掉成对项：冲突 53.4%、翻转 70.1%、Pair 83.0%、Top-1 91.3%、闭环 90.0 ± 7.2；去掉集合项：冲突 59.3%、翻转 78.7%、Pair 83.0%、Top-1 90.7%、闭环 90.0 ± 7.2。两者闭环均为 135 次成功。",
+              "conclusion": "成对项主要改善冲突排序（损失 17 个正确比较，9.0 点 [3.5, 15.3]），但闭环成功数不变；集合项影响翻转集。",
+              "status": "reported"
+            },
+            {
+              "name": "打乱动作与预测的对应",
+              "setup": "固定打分器，给每个替代动作换另一个动作的预测，平均 1,854 种排列",
+              "result": "Top-1 从 90.7% 降到 67.2%；不用预测重训可恢复到 89.3%。",
+              "conclusion": "打分器依赖命令与预测的对应关系，但命令差单独也支持较强性能。",
+              "status": "reported"
+            },
+            {
+              "name": "打乱抬升身份（lift identity）",
+              "setup": "以 1/2 概率交换每个动作的两个抬升结果，保持 y_i 不变",
+              "result": "29,400 组中仅 1,195 组在全局交换后改变；原始标签多 10 个冲突正确比较、20 个翻转正确比较、1 次完成。",
+              "conclusion": "对抬升身份不敏感，符合 Eq. (4) 中抬升身份抵消的设计。",
+              "status": "reported"
+            },
+            {
+              "name": "反馈续接 vs 回放续接（LIBERO）",
+              "setup": "Table 6，用单个 Direct 续接替代两个回放后缀",
+              "result": "All pairs feedback：W/L 290/253，净 +37，成功率 92.30 ± 0.87；replay：292/239，净 +53，92.57 ± 1.67。",
+              "conclusion": "回放续接多 16 次完成，但该比较同时改变了每个动作的 rollout 数，不能单独归因于反馈。",
+              "status": "reported"
+            },
+            {
+              "name": "LIBERO 上预测差的作用",
+              "setup": "§5.5，all-pairs 模型移除 Δp_i 或全部预测",
+              "result": "移除 Δp_i 成功选择 28→25；移除全部预测为 26，但切换 27/42 组，救 7 失 7；有预测时切换 19 组，救 5 失 3。",
+              "conclusion": "LIBERO 上预测差的净收益来自保留更多好提案，而非更多切换。",
+              "status": "reported"
+            },
+            {
+              "name": "不同预测器/编码器下的打分规则泛化",
+              "setup": "材料未提供跨模型替换打分头的系统消融",
+              "result": "材料未报告",
+              "conclusion": "现有材料不足以判断 Rank-JEPA 打分头能否直接迁移到其他预测器。",
+              "status": "missing_material"
+            },
+            {
+              "name": "推理时头数/候选数/分歧惩罚的消融",
+              "setup": "材料只说明使用八个候选、五个头、单位分歧惩罚，未给变化实验",
+              "result": "材料未报告",
+              "conclusion": "这些超参的敏感性在现有材料中未覆盖。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的主线是“预测差有用，但用法依赖任务”。Cube 上集合训练 + 成对项把冲突和翻转集的排序拉高，闭环从 87.3 提到 90.0；但去掉成对项或集合项后闭环仍是 135 次成功，说明排序指标的改善不一定转化为执行结果。LIBERO 上全对回归更好，且预测差的价值体现在“少切换、保住好提案”，而不是“多救失败”。论文还指出，在 16 个提案失败且至少一个替代成功的集合中，Rank-JEPA 只在 5 个里执行了成功替代，即使每次都接受最高排名替代也只能多救 1 个——剩余错误来自替代动作本身排错，而非切换阈值。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（§6）",
+          "items": [
+            "分支只在特定续接和截止步数下衡量成功；Cube 上打分器偏好快速成功，Direct 多 20 步常能补救。",
+            "LIBERO 的总体增益由 Object 贡献，且只有 42 个留出集合能区分动作成败，这些集合共享轨迹，小计数差异需谨慎。",
+            "所有实验使用仿真。",
+            "打分器需要从恢复状态额外执行 rollout。",
+            "设计比较使用了公开的 Cube 起点。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "预测误差下降可以伴随动作排序反转：H-JEPA 在 750 对预测都改善的比较中 19.6% 从对翻错。",
+            "目标距离在“手近但物体远”的冲突抓取上错误率 65.1–93.7%，而 Rank-JEPA 在 63 对冲突上排对 118/189（62.4%），目标距离 92/189（48.7%）。",
+            "在 H-JEPA 发生反转的 147 对上，Rank-JEPA 排对 343/441（77.8%），目标距离 297/441（67.3%）。",
+            "Cube Hard 30 步闭环 90.0% 高于 Direct 84.0% 和目标距离 64.7%；50 步被 Direct 95.3% 反超。",
+            "LIBERO 40 任务总体 +0.88 点，Object +3.93 点（区间 [1.47, 6.53]），总体区间跨 0。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "策略提案和预测器冻结，候选动作从同一状态、相同后续命令下比较。",
+            "打分头在训练中见过仿真执行结果（LIBERO 也观察仿真结果）。",
+            "评测在固定步数预算和固定候选集下进行；Cube 的增益集中在 30 步，50 步优势消失。",
+            "LIBERO 的显著增益集中在 Object 套件，其他套件接近或略负。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "真实机器人上的表现未验证（全部实验为仿真）。",
+            "打分头跨预测器/编码器的迁移性未报告。",
+            "推理超参（候选数、头数、分歧惩罚）的敏感性未报告。",
+            "LIBERO 上只有 42 个留出集合能区分动作成败，统计功效有限。",
+            "反馈续接与回放续接的比较同时改变了 rollout 数，反馈的独立效应未隔离。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "世界模型预测得更准，不等于控制器选得更对；把打分从“离目标多远”改成“相对提案的预测差与命令差”，才能在排序反转处把成功动作找回来——但这份收益依赖预算、任务和仿真条件。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 3–5 句",
+      "quote": "On Cube Hard, Rank-JEPA completed 90.0% of trials by step 30, ahead of the proposal policy (84.0%) and goal distance (64.7%).",
+      "supports": "Cube Hard 30 步闭环成功率领先。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第 5 句",
+      "quote": "By step 50 the proposal policy led at 95.3%, followed by Rank-JEPA at 90.7% and goal distance at 74.7%.",
+      "supports": "50 步时 Direct 反超，说明增益依赖截止步数。"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要第 6 句",
+      "quote": "Across 40 LIBERO tasks, reranking gained 0.88 percentage points over the proposal policy, including 3.93 on LIBERO-Object.",
+      "supports": "LIBERO 总体增益小且集中在 Object。"
+    },
+    {
+      "id": "S4",
+      "locator": "§2 “How a ranking reverses” 段",
+      "quote": "In Figure 1, the errors fell by 7.5% and 8.1%, while the cost gap changed from $+0.00112$ to $-0.00133$.",
+      "supports": "预测误差下降同时排序反转的具体数值证据。"
+    },
+    {
+      "id": "S5",
+      "locator": "§2 “How often does this happen?” 段",
+      "quote": "Of these, 147 flipped from correct to incorrect (19.6%) and 19 went the other way (2.5%).",
+      "supports": "H-JEPA 在预测都改善时排序反转的频率。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.1 第 2 段",
+      "quote": "Rank-JEPA ranked 343 of 441 comparisons correctly, versus 297 for distance (77.8% vs. 67.3%).",
+      "supports": "在 H-JEPA 反转对上 Rank-JEPA 的排序准确率。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.3 公式 (3) 后段",
+      "quote": "Differencing inputs before the nonlinear layers lets the head compare the effect of a change in commands with the policy’s expected outcome.",
+      "supports": "相对打分头的设计动机：先做差再非线性。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.4 公式 (5) 后段",
+      "quote": "We break ties in favor of $A_{0}$ and switch only if an alternative scores above zero.",
+      "supports": "推理时默认保留提案、仅当替代得分为正才切换。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.4 “Prediction differences” 段",
+      "quote": "With set training, accuracy fell by 21.2 points $[9.5,33.9]$ on conflicts and 51.7 $[43.2,59.4]$ on flips.",
+      "supports": "去掉预测差 Δp_i 后冲突与翻转集准确率大幅下降。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.4 “Matching commands to forecasts” 段",
+      "quote": "Averaging over all 1,854 such permutations reduced Top-1 from 90.7% to 67.2%.",
+      "supports": "打分器依赖命令与预测的对应关系。"
+    },
+    {
+      "id": "S11",
+      "locator": "§6 “Scope of the evidence” 段",
+      "quote": "All experiments use simulation. Our scorer requires additional rollouts from restored states, and we compared designs on the public Cube starts.",
+      "supports": "论文自述局限：仿真、额外 rollout、公开起点比较。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.5 “Which actions should the scorer compare?” 段",
+      "quote": "Only the remaining 42 sets, drawn from 19 tasks, can separate scoring rules by task completion.",
+      "supports": "LIBERO 上能区分打分规则的留出集合很少。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.3 “Comparison with JEPA planners” 段",
+      "quote": "We trained WARP-JEPA for 3,311 updates (635,649 windows) versus 30,000 in the paper.",
+      "supports": "基线训练预算不同，读表需注意条件。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.2 “Where the gains come from” 段",
+      "quote": "Goal distance found 100 and Rank-JEPA found 136, a 24.0-point gain (95% interval $[16.0,32.7]$).",
+      "supports": "固定候选集上 Rank-JEPA 找到成功动作的比例更高。"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.2 第 1 段",
+      "quote": "Changing only the lift changed the outcome of 26 of the 350 approaches in Section 2.",
+      "supports": "匹配后续命令的必要性：只换抬升就能改变结果。"
+    }
+  ],
+  "limits": [
+    "分支只在特定续接和截止步数下衡量成功；Cube 上打分器偏好快速成功，Direct 多 20 步常能补救。",
+    "LIBERO 总体增益由 Object 贡献，且只有 42 个留出集合能区分动作成败，这些集合共享轨迹，小计数差异需谨慎。",
+    "所有实验使用仿真。",
+    "打分器需要从恢复状态额外执行 rollout。",
+    "设计比较使用了公开的 Cube 起点。"
+  ],
+  "suggestedValidation": [
+    "在真实机器人上复现 Cube 抓取冲突场景，验证排序修复是否转化为执行成功。",
+    "固定 rollout 数量，单独比较反馈续接与回放续接对打分头的影响。",
+    "在更多预测器/编码器（如 Base JEPA、INTACT）上替换打分头，检验相对打分规则的迁移性。",
+    "扩大 LIBERO 中能区分动作成败的留出集合数量，并报告按任务分层的置信区间。",
+    "对候选数、bootstrap 头数和分歧惩罚做敏感性分析，确认默认超参不是偶然最优。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.42507.txt",
+    "materialChars": 43137,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 14487,
+      "completion_tokens": 7961,
+      "total_tokens": 22448
+    },
+    "generatedAt": "2026-12-29T03:47:02.966Z"
+  }
+}

@@ -1,0 +1,711 @@
+{
+  "paperId": "arxiv-2612.42497",
+  "mode": "single",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T03:55:37.808Z",
+  "deck": "核心主张：用可执行推导证书把答案正确与推导忠实解耦，并以过程监督和双轨GRPO提升忠实轨迹比例。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "城市空间推理（如路线规划、道路封闭影响评估）通常需要模型调用外部GIS工具获取地理事实，再经过多步空间推导才能给出最终决策。论文指出一个被忽视的现实问题：答案正确不等于推导忠实。模型可能错误绑定实体、错误传递工具参数、或在空间计算中出错，却因为答案空间较小（例如候选路线排序未变）仍然选对最终选项。"
+        },
+        {
+          "type": "p",
+          "text": "论文在四个VLM和八个空间基准上观察到，答案准确率与忠实准确率之间平均存在35.4个百分点的差距（Figure 1a）。对“答案正确但推导不忠实”（CBUF）轨迹的逐层分析进一步显示，参数传递（L3）和空间推导（L4）是高频出错阶段（Figure 1b）。这意味着仅看最终答案的评估与训练无法区分忠实轨迹与“碰巧答对”的不忠实轨迹，也无法反映模型真实的空间推理能力。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的原因在于：它没有停留在“答案对不对”的层面，而是把城市空间推理拆成一条可执行、可验证的五层数据流（实体绑定→工具依赖→参数溯源→空间推导→答案蕴含），并据此设计训练信号。对于任何依赖外部工具的多步推理任务，这种“把过程变成可执行证书”的思路都具有迁移价值。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "该论文属于VLM（视觉语言模型）与智能体工具使用交叉的研究线，具体聚焦“城市空间推理中的推导忠实性”。它要回答的核心问题是：在模型自主调用GIS工具的多步交互中，能否在保持答案准确率的同时，提高“答案正确且推导忠实”的轨迹比例。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "城市地图图像 ξ、自然语言指令 q、预定义GIS工具集 T"
+            ],
+            [
+              "交互过程",
+              "模型逐步生成工具调用 a_t=(g_t,p_t) 或终止提交 Fin(r,y)，环境返回观测 o_t"
+            ],
+            [
+              "输出",
+              "显式推导 r 与最终答案 y（离散选项）"
+            ],
+            [
+              "成功标准",
+              "轨迹有效 V_x(τ)=1，且答案正确 C_x(τ)=1 与推导忠实 H_x(τ)=1 同时成立，即 τ∈F_x"
+            ],
+            [
+              "评估指标",
+              "OA（答案准确率）、FA（忠实准确率）、FC（正确轨迹中忠实比例）、CBUFR（正确但不忠实比例）、WR、IR 及 L1–L5 分层失败率"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文在四个多跳空间任务上评估：多段路线距离比较、路线约束评估、道路封闭影响分析、目标搜索方向判定。数据来自纽约、悉尼、新加坡、柏林、东京五个城市的OpenStreetMap任务池，约6,000条。每个实例包含城市地图图像、约束指令和GIS工具返回的空间观测，模型需据此从离散选项中选择答案。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法主要沿三条路线改进城市空间推理的可靠性：工作流约束、证据一致性奖励、过程级强化学习。但它们共同卡在一个地方：没有显式检查完整的空间数据流——视觉实体如何映射为查询参数、工具输出如何跨步传递、几何与拓扑推导如何支撑最终决策。合规的工具调用或语义上合理的步骤，并不保证空间结论确实从实际工具观测中忠实推导出来。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "工作流约束类（Spatial-Agent、GeoFlow）：通过结构化流程或空间概念引导规范GIS工具调用，减少工具误用；但有效的工具执行不保证返回结果被正确使用，论文Table 1显示CodeV在Controlled下98.2%的CBUF轨迹仍失败于L4空间推导。",
+            "证据一致性类（CodeV、DeFacto）：用工具相关奖励或反事实训练引导模型基于实际观测作答；但未显式验证空间数据是否在依赖的GIS调用之间正确传播并忠实进入下游计算。",
+            "过程级强化学习类（C-GRPO、Tree-GRPO）：用引用感知的证据链奖励或树结构相对优势为中间决策提供反馈；但同样缺乏对完整空间数据流的显式检查，且答案正确但不忠实的轨迹仍可能获得正向强化。",
+            "仅看最终答案的评估与训练：无法区分忠实轨迹与CBUF轨迹，在答案空间较小时尤其容易把“碰巧答对”误判为推理正确。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法能约束“工具怎么调”，却无法验证“空间证据怎么流”——缺少对实体绑定→参数溯源→空间推导→答案蕴含这条完整数据流的可执行检查，导致答案正确但不忠实的轨迹既难以识别，也难以在训练中被抑制。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“验证与反馈”这个环节，而不是改工具接口或模型结构。理由在于：工具调用合规性已有工作流方法覆盖，模型容量也不是瓶颈；真正的瓶颈是训练信号无法区分忠实与不忠实的正确轨迹。如果验证器不能把推导过程拆成可检查的依赖关系，那么无论用SFT还是RL，奖励都只能落在最终答案上，CBUF轨迹会继续被正向强化。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“答案对不对”这一个信号，拆成“答案正确性”与“五层推导忠实性”两个可分别计算的信号。五层证书（L1实体绑定、L2工具依赖、L3参数溯源、L4空间推导、L5答案蕴含）把空间数据流变成可执行检查；证书不仅用于评估，还定位失败层，指导针对性的过程监督，并在在线RL中提供与结果分支分离的过程优势。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：GIS工具返回结构化观测，使得L3参数溯源和L4空间推导可以被确定性重算与比对；任务答案空间离散，使得L5答案蕴含可检查。代价：需要为每类任务定义检查规则与容差（附录B），且验证器依赖可重放的GIS环境；对开放式任务或真实街景中遮挡、密集建筑、视觉相似结构，证书的落地会面临额外 grounding 挑战（论文结论自述）。适用边界：当前验证与训练围绕四类GIS任务和OSM渲染地图，论文未报告在开放域地理工作流上的结果。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "UrbanSDF由两部分组成：一是五层可执行推导证书，用于把一条工具交互轨迹拆成可验证的依赖链并给出忠实性判定；二是三阶段渐进训练（Tool-SFT → 证书引导的Process-SFT → Conditional-Dual GRPO），用证书反馈分别解决“忠实正样本稀缺”和“结果奖励模糊”两个优化难题。下面按输入到输出讲清流程。"
+        },
+        {
+          "type": "table",
+          "caption": "方法输入与输出",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "证书验证",
+              "轨迹 τ=(A_{1:K},O_{1:K},r,y)、任务规格 Ω_x",
+              "证书 Γ_x(τ)：五层判定 c_ℓ、局部得分 s_{ℓ,k}、输出片段 M_{ℓ,k}；忠实性 H_x(τ)=∏c_ℓ"
+            ],
+            [
+              "Tool-SFT",
+              "示范轨迹 τ* 与工具调用掩码",
+              "策略 π_tool"
+            ],
+            [
+              "Process-SFT",
+              "π_tool 生成的轨迹 + 证书定位的失败段 + 忠实示范对应段",
+              "策略 π_process"
+            ],
+            [
+              "Conditional-Dual GRPO",
+              "π_process 在线采样的 N 条轨迹、结果正确性 C_x、局部过程得分 s_{ℓ,k}",
+              "最终策略 π_θ"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤1：构建五层可执行证书",
+              "text": "对每条有效轨迹，按L1–L5逐层检查：L1检查视觉实体绑定是否与任务指定参考实体一致；L2构建工具调用依赖图并检查是否满足任务约束；L3检查每个工具参数的来源是否在允许集合内且供给值与引用值一致；L4由验证器从实际工具输出重算推导结果与决策，与模型报告值比较是否在容差内；L5检查提交答案是否与模型自身结论所蕴含的答案一致（注意：这是内部蕴含检查，不是与参考答案比对）。每层判定为通过/失败/未决，整体忠实性为五层判定的合取。"
+            },
+            {
+              "title": "步骤2：Tool-SFT 建立基本工具交互",
+              "text": "在示范轨迹上对工具调用与参数做监督微调，损失为带掩码的token级交叉熵，得到 π_tool。这一步让模型学会合规调用GIS工具，但不保证后续推导忠实。"
+            },
+            {
+              "title": "步骤3：证书引导的 Process-SFT",
+              "text": "用 π_tool 采样轨迹，证书定位失败检查项，从忠实示范 τ*∈F_x 中选取对应正确片段，仅在这些token位置施加监督（掩码 m_n=1[n∈P_x(τ,τ*)]），继续优化SFT损失得到 π_process。目的是在有限采样下提高忠实轨迹的生成概率。"
+            },
+            {
+              "title": "步骤4：Conditional-Dual GRPO 在线优化",
+              "text": "从 π_process 出发，对每个输入采样N条轨迹。在有效轨迹中，Outcome分支比较答案正确性 C_x，Process分支按实体角色、参数用途、目标对齐检查项后比较局部得分 s_{ℓ,k}。每个分支仅在至少两个可比样本且组标准差超过阈值 η 时更新；优势分别归一化并掩码到最终答案token和证书位置token；合并两分支损失并加入对冻结 π_process 的KL正则，得到最终策略。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "H_x(τ) = ∏_{ℓ=1}^{5} c_ℓ(τ),  c_ℓ(τ) = ∏_{k∈K_ℓ} c_{ℓ,k}(τ)",
+          "plain": "白话解释：一条轨迹是否忠实，取决于五层检查是否全部通过；每一层又由该层所有适用检查项的合取决定。c_{ℓ,k}∈{0,1,⊥} 分别表示失败、通过、未决；不适用检查被排除，空集合记为1。"
+        },
+        {
+          "type": "formula",
+          "expression": "A_i^o = (C_x(τ_i) − μ_C)/σ_C,  A_{i,ℓ,k}^p = (s_{ℓ,k}(τ_i) − μ_{ℓ,k})/σ_{ℓ,k}",
+          "plain": "白话解释：Outcome分支把答案正确性在组内标准化成优势，Process分支把每个检查项的局部得分在组内标准化成优势。两个分支分开计算，避免把结果信号和过程信号混成一个全局奖励而模糊局部信用。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：悉尼目标搜索方向任务",
+          "text": "任务要求模型从START西侧约1–3个路口的咖啡馆出发，判断向哪个方向搜索能到达更多隐藏餐厅。流程：L1需正确绑定SOURCE咖啡馆；L2需按依赖顺序调用路网解析、最短路径、方向统计等工具；L3需确保路径查询参数引用的是前一步返回的节点ID而非模型臆造值；L4需从工具返回的餐厅计数与路径距离重算各方向统计；L5需检查最终选项与模型自己报告的统计结论一致。论文案例显示，Tool-SFT+Outcome-GRPO虽正确绑定SOURCE并完成有效调用，却在聚合证据时声称西侧只有1家、南侧2家，而工具证据支持西侧3家、南侧0家——最终答案碰巧正确，但L4失败，属于典型CBUF轨迹。UrbanSDF通过证书定位L4失败并用忠实示范对应片段做过程监督，使模型正确使用工具证据完成方向统计与决策。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：主实验使用Qwen3.5-9B，在四个多跳空间任务（多段路线距离比较、路线约束评估、道路封闭影响分析、目标搜索方向判定）上评估，数据来自五个城市的约6,000条OSM任务，按约8:1:1划分训练/开发/测试，训练子集按约5:2:2分配给Tool-SFT、Process-SFT、GRPO。所有方法在同一测试集上用统一确定性评估器打分。Controlled设置提供正确实体绑定以聚焦下游空间推导；Full设置要求自主视觉绑定与推导。"
+        },
+        {
+          "type": "table",
+          "caption": "Table 1 主结果（Qwen3.5-9B，%，节选关键列）",
+          "headers": [
+            "方法",
+            "设置",
+            "OA↑",
+            "FA↑",
+            "FC↑",
+            "CBUFR↓",
+            "IR↓"
+          ],
+          "rows": [
+            [
+              "Spatial-Agent",
+              "Controlled",
+              "61.0",
+              "40.3",
+              "66.1",
+              "33.9",
+              "3.6"
+            ],
+            [
+              "Spatial-Agent",
+              "Full",
+              "48.7",
+              "16.6",
+              "34.0",
+              "66.0",
+              "0.6"
+            ],
+            [
+              "GeoFlow",
+              "Controlled",
+              "60.6",
+              "40.8",
+              "67.4",
+              "32.6",
+              "3.3"
+            ],
+            [
+              "GeoFlow",
+              "Full",
+              "32.1",
+              "4.1",
+              "12.9",
+              "87.1",
+              "5.5"
+            ],
+            [
+              "CodeV",
+              "Controlled",
+              "70.5",
+              "55.4",
+              "78.7",
+              "21.3",
+              "0.4"
+            ],
+            [
+              "CodeV",
+              "Full",
+              "46.2",
+              "13.1",
+              "28.4",
+              "71.6",
+              "0.7"
+            ],
+            [
+              "DeFacto",
+              "Controlled",
+              "66.8",
+              "51.6",
+              "77.3",
+              "22.7",
+              "1.1"
+            ],
+            [
+              "DeFacto",
+              "Full",
+              "47.0",
+              "12.3",
+              "26.1",
+              "73.9",
+              "1.0"
+            ],
+            [
+              "C-GRPO",
+              "Controlled",
+              "61.4",
+              "34.6",
+              "56.4",
+              "43.6",
+              "0.8"
+            ],
+            [
+              "C-GRPO",
+              "Full",
+              "51.6",
+              "16.8",
+              "32.6",
+              "67.4",
+              "0.6"
+            ],
+            [
+              "Tree-GRPO",
+              "Controlled",
+              "61.2",
+              "42.5",
+              "69.4",
+              "30.6",
+              "1.8"
+            ],
+            [
+              "Tree-GRPO",
+              "Full",
+              "51.2",
+              "16.3",
+              "31.8",
+              "68.2",
+              "0.7"
+            ],
+            [
+              "UrbanSDF",
+              "Controlled",
+              "93.1",
+              "83.6",
+              "89.8",
+              "10.2",
+              "0.0"
+            ],
+            [
+              "UrbanSDF",
+              "Full",
+              "66.3",
+              "33.4",
+              "50.3",
+              "49.7",
+              "0.0"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：UrbanSDF在Controlled和Full两种设置下均取得最高OA与FA。Controlled下FA为83.6%，比最强基线CodeV的55.4%高28.2个百分点；Full下FA为33.4%，比最强基线C-GRPO的16.8%高16.6个百分点。FC（正确轨迹中忠实比例）相对最强基线平均提升31.0%，且IR=0.0%。分层结果揭示合规工具调用与忠实推导之间的鸿沟：Controlled下CodeV的CBUF轨迹仍有98.2%失败于L4空间推导；UrbanSDF通过验证从实体绑定到最终答案的完整执行链，使训练能定位并纠正隐藏的推导错误。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，Controlled设置直接提供正确实体绑定，因此L1不适用，FA反映的是下游推导忠实性；Full设置要求自主视觉绑定，FA明显更低（UrbanSDF 33.4% vs Controlled 83.6%），两者不可混比。第二，L1–L5失败率的分母是CBUF轨迹（答案正确但不忠实的轨迹），不是全部轨迹，因此某层失败率高只说明剩余错误集中在该层，不代表该层在全体轨迹上的绝对失败率。第三，所有数字来自Qwen3.5-9B单一主骨干和统一确定性评估器，跨骨干结果见Table 4，验证器与盲审一致性见Table 10（88.2%–93.8%）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "S1支持“答案准确率与忠实准确率存在35.4个百分点差距”的背景判断；S2支持“UrbanSDF在两种设置下均取得最高OA与FA，FA分别提升28.2和16.6个百分点，FC相对提升31.0%，IR=0.0%”的主结果判断。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "渐进训练阶段消融（Table 2a）",
+              "setup": "Base、Tool-SFT、Tool-SFT+Outcome-GRPO、Tool-SFT+Dual-GRPO、Tool-SFT+Process-SFT、Process-SFT+Outcome-GRPO、完整UrbanSDF，在Controlled与Full下比较OA/FA/FC",
+              "result": "Base Full FA 0.6%；Tool-SFT 11.3%；Tool-SFT+Outcome-GRPO 23.4%；Tool-SFT+Dual-GRPO 29.4%；Tool-SFT+Process-SFT 28.6%；Process-SFT+Outcome-GRPO 28.4%；UrbanSDF 33.4%。Controlled下对应FA从0.0%逐步升至83.6%",
+              "conclusion": "Tool-SFT建立基本工具交互；Process-SFT从忠实示范直接学习空间数据依赖，在忠实样本稀缺时比直接Dual-GRPO更有效（Controlled FA 81.8% vs 67.9%）；在Process-SFT后加Outcome-GRPO反而略降FA，说明仅结果奖励无法区分忠实与CBUF轨迹；Conditional-Dual GRPO在Process-SFT基础上进一步提升",
+              "status": "reported"
+            },
+            {
+              "name": "证书粒度与过程监督方式消融（Table 2b）",
+              "setup": "Full设置下比较Generic验证器+Full-Traj+Weighted、Full Cert.+Full-Traj+Weighted、Full Cert.+Targeted+Weighted、UrbanSDF",
+              "result": "FA依次为21.7%、25.8%、28.5%、33.4%；OA依次为58.8%、60.3%、63.9%、66.3%",
+              "conclusion": "用五层证书替代通用单步验证器使FA提升4.1个百分点（捕获跨调用证据错误）；针对性Process-SFT再提升2.7个百分点；完整方法进一步提升",
+              "status": "reported"
+            },
+            {
+              "name": "Stage-3奖励与门控消融（Table 2c）",
+              "setup": "从同一Process-SFT检查点出发，比较Process-SFT、+Outcome-only GRPO、+Weighted-Reward GRPO、+Dual-GRPO w/o Gating、UrbanSDF",
+              "result": "FA依次为28.6%、28.4%、28.5%、31.4%、33.4%；OA依次为62.6%、63.0%、63.9%、65.2%、66.3%",
+              "conclusion": "把结果与过程分数合并成Weighted-Reward GRPO无法提升FA（全局信号模糊局部信用）；双分支分离使FA升至31.4%；条件门控抑制低信息更新后达到33.4%",
+              "status": "reported"
+            },
+            {
+              "name": "忠实正样本覆盖与分层失败诊断（Table 3、Figure 4）",
+              "setup": "Full设置下每任务采样8条轨迹，统计Stage FA、CBUF轨迹数U、L1–L5失败率、Coverage@8；另以全部适用轨迹为分母重算各层失败率",
+              "result": "Coverage@8从Tool-SFT的24.8%升至Process-SFT的44.0%、UrbanSDF的45.1%；U从1776变为1801但占正确输出比例下降0.9个百分点；Dual-GRPO在T4任务上使五层失败率均下降，L4降幅最大为7.23个百分点",
+              "conclusion": "Process-SFT在有限采样下提高忠实正样本覆盖；Dual-GRPO不仅改变剩余错误分布，还降低各层实际验证失败率",
+              "status": "reported"
+            },
+            {
+              "name": "跨骨干适用性（Table 4）",
+              "setup": "Qwen、InternVL、Llama、LLaVA四个骨干，比较Tool-SFT+Outcome-GRPO基线与UrbanSDF",
+              "result": "Controlled下OA平均提升16.1个百分点、FA平均提升31.8个百分点；Full下Llama与LLaVA基线FA为0.0%，UrbanSDF将其平均FA提升至5.1%",
+              "conclusion": "UrbanSDF在不同骨干上一致提升OA与FA，包括基线较弱的模型",
+              "status": "reported"
+            },
+            {
+              "name": "跨城市泛化（Figure 5）",
+              "setup": "在四个城市训练，迁移到未见过的悉尼；比较Controlled与Full下的OA/FA变化",
+              "result": "Controlled下OA从95.1%变为91.5%、FA从79.4%升至87.0%；Full下OA从68.3%变为64.8%、FA从39.1%变为28.8%；相对结果基线，悉尼上FA分别提升16.2和8.3个百分点",
+              "conclusion": "学到的工具依赖与空间推导模式不绑定于特定城市实体或路线，可跨城市迁移；Full下FA下降反映跨城市视觉绑定更难",
+              "status": "reported"
+            },
+            {
+              "name": "推理轨迹变换鲁棒性（Table 6）",
+              "setup": "对100条任务施加工具调用重排、等价计算、参数引用替换三种变换，共300条轨迹，检查证书接受率",
+              "result": "工具调用重排与等价计算接受率均为100%；参数引用替换中75条有前置证据支持的轨迹被接受，25条因引用节点ID缺乏前置工具观测支持被拒绝",
+              "conclusion": "证书不依赖固定执行顺序或计算表达式，同时保留证据溯源约束",
+              "status": "reported"
+            },
+            {
+              "name": "工具协议扰动与地图/路网扰动（Table 8、Table 9）",
+              "setup": "修改工具描述、参数别名、证据表示后盲审；替换卫星影像、移除20条双向路段（约4.05 km）",
+              "result": "协议扰动下UrbanSDF FA仅降4.0个百分点，盲审平均FA 26.5%，高于Process-SFT和Tool-SFT 9.5和21.0个百分点；地图风格与路网拓扑扰动下FA平均仅降2.0个百分点",
+              "conclusion": "UrbanSDF的忠实性优势不依赖固定工具协议或地图外观，主要依赖实际GIS观测与跨步证据依赖",
+              "status": "reported"
+            },
+            {
+              "name": "验证器与独立盲审一致性（Table 10）",
+              "setup": "随机抽取100条真实模型轨迹，由人类专家与LLM评审独立盲审，与自动证书逐层比对",
+              "result": "答案正确性一致率93.9%；L1–L5一致率分别为93.8%、90.7%、88.2%、91.9%、93.3%，四层超过90.0%",
+              "conclusion": "自动证书验证在多数可评估样本上与独立盲审高度一致，为自动评估可靠性提供证据",
+              "status": "reported"
+            },
+            {
+              "name": "Tool-SFT与少样本提示对比（Table 7）",
+              "setup": "Full设置下100条测试实例，比较Base Zero-shot、Base 2-shot、Tool-SFT",
+              "result": "2-shot使OA提升17.0个百分点但FA仅1.0%；Tool-SFT在相同OA下FA提升10.0个百分点、FC提升20.4个百分点；Base Zero-shot的32条正确任务无一通过完整证书，2-shot的49条正确任务仅1条通过",
+              "conclusion": "少样本提示能引导工具使用但不能保证空间证据的跨步传播与使用；Tool-SFT在忠实性上明显优于提示",
+              "status": "reported"
+            },
+            {
+              "name": "在线反馈可用性分析（Table 5）",
+              "setup": "统计Conditional-Dual GRPO中Outcome与Process分支的激活率及优势保留率",
+              "result": "Process分支激活率在Controlled为18.5%、Full为61.3%，均高于Outcome分支的5.6%和37.3%；进入token定位的过程检查中，85.6%（Controlled）和78.7%（Full）保留正负优势",
+              "conclusion": "局部过程检查比结果分支更常提供可比信号，且多数在过滤后仍能贡献局部策略更新",
+              "status": "reported"
+            },
+            {
+              "name": "训练动态与有效更新次数（Figure 6）",
+              "setup": "相同660组（5,280条rollout）采样预算下比较Outcome-GRPO与UrbanSDF的优化器更新次数与开发集OA/FA",
+              "result": "Outcome-GRPO仅执行30次有效更新，OA与FA短暂上升后降至初始化以下；UrbanSDF的过程检查维持648步密集更新，中期回落后恢复，开发集OA与FA相对阶段初始化分别提升5.7%和6.4%",
+              "conclusion": "证书反馈在结果方差消失时仍能维持在线优化信号，支撑推导忠实性的持续改进",
+              "status": "reported"
+            },
+            {
+              "name": "开放域地理工作流与真实街景的证书验证",
+              "setup": "论文未在开放域任务或真实街景图像上运行五层证书与训练",
+              "result": "材料未报告相关实验",
+              "conclusion": "论文结论自述将开放域与真实街景列为未来工作，当前证据不覆盖该设定",
+              "status": "not_reported"
+            },
+            {
+              "name": "L1实体绑定在Controlled设置下的消融",
+              "setup": "Controlled设置直接提供正确实体绑定，L1不适用",
+              "result": "Table 1中Controlled的L1列标记为“–”",
+              "conclusion": "该设定下L1检查不存在，谈不上L1消融；L1的作用需在Full设置下观察",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融结果共同指向一个结论——提升忠实性的关键不在于“有没有过程信号”，而在于过程信号是否可定位、可分离。Table 2a显示，在忠实样本稀缺时，直接做Dual-GRPO（Controlled FA 67.9%）不如先用Process-SFT从忠实示范中学习数据依赖（81.8%）；Table 2c显示，把结果与过程分数合并成Weighted-Reward GRPO（FA 28.5%）几乎无效，而双分支分离（31.4%）加条件门控（33.4%）才有效。Table 2b进一步说明证书粒度本身贡献4.1个百分点FA，针对性监督再贡献2.7个百分点。Table 5与Figure 6从训练动态角度解释：结果分支在Controlled下仅5.6%的组激活，而过程分支18.5%，证书提供了结果方差消失后仍可用的相对比较信号。需要注意的是，Table 3的分层失败率以CBUF轨迹为分母，Figure 4以全部适用轨迹为分母，两者回答的问题不同，不能混读。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "评估集中在四类GIS任务与OSM渲染地图，辅以卫星影像和修改路网的扰动测试；将可执行验证扩展到开放式任务和真实城市场景会带来遮挡、密集建筑、视觉相似结构等额外grounding挑战（§6）。",
+            "未来工作将把证书引导训练扩展到开放域地理空间工作流和真实街景图像（§6）。",
+            "验证器依赖可重放的GIS环境与任务规格Ω_x，未决检查的处理规则见附录B；材料未报告在无结构化工具观测的任务上的适用性。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "答案正确不等于推导忠实：四个VLM在八个空间基准上答案准确率与忠实准确率平均相差35.4个百分点（Figure 1a）。",
+            "五层可执行证书能把空间数据流拆成可验证依赖，并在多数可评估样本上与独立盲审一致（Table 10一致率88.2%–93.8%）。",
+            "在Qwen3.5-9B上，UrbanSDF在Controlled与Full下均取得最高OA与FA，FA分别比最强基线高28.2和16.6个百分点，FC相对平均提升31.0%，IR=0.0%（Table 1）。",
+            "证书引导的Process-SFT在有限采样下提高忠实正样本覆盖（Coverage@8从24.8%到44.0%），Conditional-Dual GRPO进一步将FA提升至33.4%并降低各层实际失败率（Table 3、Figure 4）。",
+            "方法在四个骨干上一致提升OA与FA（Table 4），并可迁移到未见城市（Figure 5）及工具协议、地图外观、路网拓扑扰动（Table 8、Table 9）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "任务需有预定义GIS工具集和可重放的结构化观测，使L3参数溯源与L4空间推导可被确定性重算。",
+            "任务答案空间离散且可检查内部蕴含（L5），且存在忠实示范轨迹用于Process-SFT。",
+            "评估依赖统一确定性验证器；Controlled与Full设置不可混比，L1–L5失败率的分母是CBUF轨迹而非全部轨迹。",
+            "主结果基于Qwen3.5-9B与约6,000条五城市OSM任务；跨骨干与跨城市结论有各自实验条件（Table 4、Figure 5）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "开放域地理工作流与真实街景图像上的证书验证与训练未报告（论文列为未来工作）。",
+            "Full设置下跨城市FA从39.1%降至28.8%，跨城市视觉绑定仍是薄弱环节；Llama与LLaVA在Full下FA仅3.6%–6.5%，弱骨干上的绝对忠实性仍低。",
+            "验证器未决检查的处理规则与容差设定在附录B，材料未提供其在不同任务族上的敏感性分析。",
+            "材料未报告证书构建与验证的计算开销、训练总成本，以及除四类GIS任务外的任务族结果。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "当答案空间小到“碰巧答对”不可避免时，提升可靠性的杠杆不在模型容量，而在把推导过程变成可执行、可定位、可与结果信号分离的证书——先让验证器看得见错误，训练信号才能纠正错误。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§1 Introduction 第2段",
+      "quote": "Figure 1(a) shows an average gap of 35.4 percentage points between answer accuracy and faithful accuracy across four VLMs on multiple spatial benchmarks",
+      "supports": "答案准确率与忠实准确率之间存在35.4个百分点的平均差距，支撑背景中“答案正确不等于推导忠实”的判断。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.2 Overall Performance (RQ1) 第1段",
+      "quote": "UrbanSDF achieves the highest OA and FA under both Controlled and Full settings, improving FA over the strongest baseline by 28.2 and 16.6 points, respectively, while raising FC by 31.0% relatively on average with zero invalid outputs",
+      "supports": "主结果：UrbanSDF在两种设置下均取得最高OA与FA，FA分别提升28.2和16.6个百分点，FC相对提升31.0%，IR=0.0%。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.2 Overall Performance (RQ1) 第1段",
+      "quote": "under Controlled, 98.2% of CodeV’s CBUF trajectories still fail spatial derivation (L4), showing that valid tool calls alone do not ensure correct downstream computation",
+      "supports": "支撑“合规工具调用不保证下游空间推导正确”的缺口判断。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.1 Derivation Faithfulness and Executable Certificates 第1段",
+      "quote": "To characterize spatial data flow, we build a five-layer execution chain and verify each valid trajectory against",
+      "supports": "方法核心：五层执行链用于刻画空间数据流并验证轨迹。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.1 Certificate construction and faithfulness assessment 公式(6)",
+      "quote": "overall faithfulness is their conjunction",
+      "supports": "整体忠实性为五层判定的合取，支撑公式H_x(τ)=∏c_ℓ的白话解释。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.2 Conditional-Dual GRPO 第1段",
+      "quote": "the Outcome branch compares answer correctness $C_{x}(\\tau_{i})$, while the Process branch aligns checks by entity role, parameter purpose, and target to compare local scores",
+      "supports": "Conditional-Dual GRPO将结果分支与过程分支分离比较，支撑方法步骤4与优势公式解释。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.4 Component Analysis (RQ3) 第1段",
+      "quote": "From the same Tool-SFT initialization, Process-SFT raises Controlled FA from 43.3% to 81.8%, whereas directly applying Dual-GRPO reaches only 67.9%",
+      "supports": "消融分析：忠实样本稀缺时Process-SFT比直接Dual-GRPO更有效。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.4 Component Analysis (RQ3) 第2段",
+      "quote": "replacing a generic single-step verifier with the five-layer certificate captures cross-call evidence errors and raises FA by 4.1 points, while targeted Process-SFT focuses updates on failed steps for another 2.7-point gain",
+      "supports": "证书粒度贡献4.1个百分点FA，针对性监督再贡献2.7个百分点。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.4 Component Analysis (RQ3) 第2段",
+      "quote": "Merging outcome and process scores into Weighted-Reward GRPO fails to improve FA because a global signal blurs local credit",
+      "supports": "合并结果与过程分数会模糊局部信用，支撑Stage-3奖励消融结论。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.5 Faithfulness Optimization Analysis (RQ4) 第1段",
+      "quote": "After Process-SFT, FA increases to 32.3%, and Coverage@8 rises from 24.8% to 44.0%",
+      "supports": "Process-SFT在有限采样下提高忠实正样本覆盖。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.5 Faithfulness Optimization Analysis (RQ4) 第2段",
+      "quote": "Dual-GRPO reduces failure rates across all five layers (L1–L5), with the largest reduction of 7.23 percentage points in spatial derivation (L4)",
+      "supports": "以全部适用轨迹为分母时，Dual-GRPO降低各层实际失败率，L4降幅最大。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.6 Cross-Backbone Applicability (RQ5) 第1段",
+      "quote": "Under the Controlled setting, OA improves by an average of 16.1 percentage points over the baseline, while FA shows a larger average gain of 31.8 percentage points",
+      "supports": "跨骨干适用性：Controlled下OA平均提升16.1个百分点、FA平均提升31.8个百分点。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.7 Cross-City Generalization (RQ6) 第1段",
+      "quote": "Under Full, OA shifts by 3.5 points from 68.3% to 64.8% and FA moves from 39.1% to 28.8%, reflecting harder cross-city visual grounding",
+      "supports": "跨城市Full设置下FA下降，反映跨城市视觉绑定更难，支撑总结中的不确定部分。"
+    },
+    {
+      "id": "S14",
+      "locator": "§6 Conclusion and Future Work",
+      "quote": "extending executable verification to open-ended tasks and real-world urban scenes raises further grounding challenges from occlusion, dense buildings, and visually similar structures",
+      "supports": "论文自述局限：开放任务与真实城市场景带来遮挡、密集建筑、视觉相似结构等grounding挑战。"
+    },
+    {
+      "id": "S15",
+      "locator": "Appendix A Table 10 第1段",
+      "quote": "The results show 93.9% agreement on answer correctness and 88.2%–93.8% agreement across the five certificate layers, with four layers exceeding 90.0%",
+      "supports": "自动证书验证与独立盲审在多数可评估样本上高度一致，支撑验证器可靠性判断。"
+    },
+    {
+      "id": "S16",
+      "locator": "Appendix A Table 5 第1段",
+      "quote": "the Process branch activates more frequently than the Outcome branch in both settings (Controlled: 18.5% vs. 5.6%; Full: 61.3% vs. 37.3%)",
+      "supports": "过程分支比结果分支更常提供可比信号，支撑在线反馈可用性分析。"
+    },
+    {
+      "id": "S17",
+      "locator": "Appendix A Table 8 第1段",
+      "quote": "UrbanSDF’s FA decreases by only 4.0 percentage points, indicating its ability to maintain faithful spatial reasoning under protocol changes",
+      "supports": "工具协议扰动下UrbanSDF的FA仅降4.0个百分点，支撑鲁棒性结论。"
+    },
+    {
+      "id": "S18",
+      "locator": "Appendix A Table 9 第1段",
+      "quote": "UrbanSDF’s FA decreases by an average of only 2.0 percentage points across both perturbations, demonstrating good robustness",
+      "supports": "地图风格与路网拓扑扰动下FA平均仅降2.0个百分点，支撑鲁棒性结论。"
+    },
+    {
+      "id": "S19",
+      "locator": "Appendix A Case Study 第1段",
+      "quote": "they claim that there is only one restaurant to the west and two to the south, whereas the tool evidence supports three to the west and none to the south",
+      "supports": "贯穿例子：Tool-SFT+Outcome-GRPO在聚合证据时出现L4空间推导错误但最终答案碰巧正确。"
+    },
+    {
+      "id": "S20",
+      "locator": "§5.1 Experimental Settings Datasets 第1段",
+      "quote": "We build a verified pool of roughly 6,000 OpenStreetMap tasks across New York, Sydney, Singapore, Berlin, and Tokyo, covering four multi-hop spatial tasks",
+      "supports": "实验设置：约6,000条五城市OSM任务，覆盖四类多跳空间任务。"
+    }
+  ],
+  "limits": [
+    "评估集中在四类GIS任务与OSM渲染地图，辅以卫星影像和修改路网的扰动测试；将可执行验证扩展到开放式任务和真实城市场景会带来遮挡、密集建筑、视觉相似结构等额外grounding挑战（§6）。",
+    "未来工作将把证书引导训练扩展到开放域地理空间工作流和真实街景图像（§6）。",
+    "验证器依赖可重放的GIS环境与任务规格Ω_x，未决检查的处理规则见附录B；材料未报告在无结构化工具观测的任务上的适用性。"
+  ],
+  "suggestedValidation": [
+    "在开放域地理工作流（无预定义工具集或工具输出非结构化）上验证五层证书的可构造性与验证器一致性。",
+    "在真实街景图像（含遮挡、密集建筑、视觉相似结构）上复现L1实体绑定与L4空间推导的失败率及训练增益。",
+    "报告证书构建与验证的计算开销、训练总成本，以及在不同任务族上的容差敏感性分析。",
+    "在更多骨干与更大规模测试集上复核Full设置下跨城市FA下降（39.1%→28.8%）的原因，区分视觉绑定与推导错误。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.42497.txt",
+    "materialChars": 90469,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 16694,
+      "completion_tokens": 9852,
+      "total_tokens": 26546
+    },
+    "generatedAt": "2026-12-29T03:55:37.808Z"
+  }
+}
