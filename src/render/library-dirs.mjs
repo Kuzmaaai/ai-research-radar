@@ -2,12 +2,15 @@
  * 资料库 → 站点研究方向的内容归档。
  *
  * 资料库的文档原本只按主 track（VLA / WAM）挂在两个同名方向上；但很多篇目内容上
- * 同时属于站点的其他研究方向（VLM、LLM 基础、Agentic AI、具身智能动态，或相反：
+ * 同时属于站点的其他研究方向（LLM 基础、Agentic AI、具身智能动态，或相反：
  * 预测式 VLA 属于 WAM）。这里用「精确 slug 白名单」维护归档关系：
  *  · 规则只按文档 key（`<track>/<slug>`）匹配，不做全文正则，避免噪声；
  *  · 主 track 永远排在第一位（若站点存在同名方向），归档方向按 config.directions 顺序追加；
  *  · 新增/调整归档只需改下面的白名单，页面（详情页徽章、单篇精读内嵌卡片、雷达方向文件夹、
  *    资料库方向归档页、同方向串讲延伸阅读）全部自动跟随。
+ *  · VLM 不做归档：资料库只有 VLA / WAM 两条主线，没有任何以 VLM 为主线的文档；
+ *    具身推理 VLM（Gemini Robotics-ER、RynnBrain）本身挂在 VLA 主线，强行归入 VLM
+ *    会让 VLM 归档页里全是标着「VLA」徽章的篇目，口径自相矛盾，故直接从归档中排除。
  */
 
 export const LIBRARY_DIRECTION_ICONS = {
@@ -22,13 +25,6 @@ export const LIBRARY_DIRECTION_ICONS = {
 
 /** 方向 id → 归档规则：why 说明归档口径，slugs 为文档 key（track/slug）白名单 */
 export const LIBRARY_DIRECTION_ARCHIVE = {
-  vlm: {
-    why: '以 VLM 本身为研究对象的篇目：具身推理 VLM、多模态理解与时空定位（输出动作的 VLA 策略模型不归 VLM）',
-    slugs: [
-      'vla/gemini-robotics',
-      'vla/rynnbrain',
-    ],
-  },
   'llm-foundations': {
     why: '预训练方法、后训练 / 强化微调、推理加速、量化部署、动作分词与训练流水线等通用训练推理主题',
     slugs: [

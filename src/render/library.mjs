@@ -626,10 +626,12 @@ ${groupBlock((group) => `专题与速查 · ${group.name}`, track.topicGroups)}
     .join('\n');
 
   const directionCatalog = libraryDirectionCatalog(library, config);
+  const trackDirectionNames = directionCatalog.filter((entry) => entry.isTrack).map((entry) => entry.name);
+  const archiveDirectionNames = directionCatalog.filter((entry) => !entry.isTrack).map((entry) => entry.name);
   const directionSection = directionCatalog.length
     ? `<section class="content-section" id="lib-directions">
 <div class="section-heading"><h2>按研究方向浏览</h2><p>按内容归档到站点已有研究方向 · 共 ${directionCatalog.length} 个方向</p></div>
-<p class="note-line">资料库文档按主题归档到站点已有的研究方向（主主线 VLA / WAM + 按内容补充的 VLM / LLM 基础 / Agentic AI / 具身智能动态）。每篇文档页头标出归档方向，各方向页同时汇总该方向的单篇精读、各期雷达与同方向串讲入口。</p>
+<p class="note-line">资料库文档按主题归档到站点已有的研究方向（主线 ${escapeHtml(trackDirectionNames.join(' / ') || 'VLA / WAM')}${archiveDirectionNames.length ? `；按内容补充归档 ${escapeHtml(archiveDirectionNames.join(' / '))}` : ''}）。每篇文档页头标出归档方向，各方向页同时汇总该方向的单篇精读、各期雷达与同方向串讲入口。</p>
 <div class="lib-shortcuts">${directionCatalog
       .map(
         (entry) =>

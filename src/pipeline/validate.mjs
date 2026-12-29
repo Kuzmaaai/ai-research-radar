@@ -585,7 +585,7 @@ export async function validateSite(outDir, generated, options = {}) {
       for (const entry of entries) {
         if (!entry.isDirectory() || entry.name === 'assets') continue;
         const trackDir = path.join(libraryDir, entry.name);
-        // 非主线 track 的 library/<direction>/index.html 是按内容归档的研究方向页（vlm / llm-foundations / agentic-ai / embodied-dynamics ...）
+        // 非主线 track 的 library/<direction>/index.html 是按内容归档的研究方向页（llm-foundations / agentic-ai / embodied-dynamics ...）
         if (!['vla', 'wam'].includes(entry.name)) {
           const archiveRelative = `library/${entry.name}/index.html`;
           const archiveHtml = await fs.readFile(path.join(outDir, archiveRelative), 'utf8').catch(() => null);
