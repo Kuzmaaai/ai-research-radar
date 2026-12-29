@@ -17,7 +17,7 @@ import {
 } from '../src/notify/mail.mjs';
 import { evaluateWatchdog, listIssueDates } from '../src/notify/watchdog.mjs';
 import { buildTarHeader, createBackup, resolveBackupDir } from '../src/backup.mjs';
-import { stageDist, syncStagedToRepo } from '../src/deploy.mjs';
+import { stageDist, syncStagedToRepo, findEncryptedFiles } from '../src/deploy.mjs';
 import { fileUrlFor, findBrowsers } from '../src/notify/pdf.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -292,7 +292,12 @@ test('deploy 增量同步：只写变化文件、删除下线文件、不触碰 
     fs.writeFileSync(path.join(base, 'dist', 'index.html'), 'hello v1');
     fs.writeFileSync(path.join(base, 'dist', 'radar', '2026-12-29', 'index.html'), 'radar');
     fs.writeFileSync(path.join(base, 'dist', 'old', 'page.html'), 'old');
+    // .css 是会被本机透明加密改写的扩展名（node 写盘变密文、node 读回仍是明文）：
+    // 暂存后必须已被子进程重写成明文，否则 git 会把密文推上 gh-pages
+    fs.writeFileSync(path.join(base, 'dist', 'site.css'), ':root{--a:1}');
     stageDist(path.join(base, 'dist'), stage);
+    const stageEncrypted = findEncryptedFiles(stage);
+    if (stageEncrypted !== null) assert.deepEqual(stageEncrypted, [], '暂存目录不应残留密文文件');
 
     fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
     fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/gh-pages\n');
@@ -308,6 +313,9 @@ test('deploy 增量同步：只写变化文件、删除下线文件、不触碰 
     assert.equal(first.writtenFiles.includes('.nojekyll'), true);
     assert.equal(fs.existsSync(path.join(repo, 'stale.html')), false);
     assert.equal(fs.readFileSync(path.join(repo, '.git', 'HEAD'), 'utf8'), 'ref: refs/heads/gh-pages\n');
+    const repoEncrypted = findEncryptedFiles(repo);
+    if (repoEncrypted !== null) assert.deepEqual(repoEncrypted, [], '同步后的仓库工作树不应残留密文文件');
+    assert.equal(fs.existsSync(path.join(repo, 'site.css')), true);
 
     // 第二轮：完全无变化
     const second = syncStagedToRepo(stage, repo);
@@ -322,7 +330,11 @@ test('deploy 增量同步：只写变化文件、删除下线文件、不触碰 
     assert.deepEqual(third.writtenFiles, ['index.html']);
     assert.equal(fs.readFileSync(path.join(repo, 'index.html'), 'utf8'), 'hello v2');
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    try {
+      fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      // Windows 上子进程刚退出时工作目录偶尔仍被占用，清理失败不影响断言
+    }
   }
 });
 

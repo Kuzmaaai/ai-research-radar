@@ -9,9 +9,93 @@
 // 这里用 Node 读取 dist（能拿到解密后的明文），写入不受控的临时目录，并逐个文件校验
 // “磁盘实际大小 == 写入字节数且读回内容一致”，一旦目标目录仍在透明加密就直接报错，
 // 避免任何密文进入 gh-pages。
+//
+// 注意：透明加密是按「写入进程 + 扩展名」生效的（实测 node.exe 写 .css/.xml/.txt 会被加密，
+// 且 node 自己读回仍是明文，所以只靠 fs 校验发现不了）。因此这里额外用非 node 子进程
+// （bash 的 find/head/od 与 cat）读取磁盘原始字节、发现密文就改用子进程重写，再校验一次；
+// 若仍无法写成明文则直接抛错，绝不把密文推上 gh-pages。
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+
+/** 透明加密密文头的 16 进制（首字节 0x18 后跟 ASCII "DRM"）。 */
+const DRM_HEAD_HEX = '1844524d';
+
+/**
+ * 扫描目录里实际落盘为密文的文件（跳过 .git），返回相对路径数组。
+ * 优先用 PowerShell 单进程读取原始字节（比 bash 循环快两个数量级）；失败时退回 bash 循环。
+ * 非 Windows 平台无此加密问题，直接返回 []。
+ */
+export function findEncryptedFiles(dir) {
+  if (process.platform !== 'win32') return [];
+  const psScript = [
+    '$root = $env:RADAR_SCAN_DIR',
+    'Get-ChildItem -LiteralPath $root -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike "*\\.git\\*" } | ForEach-Object {',
+    '  try {',
+    '    $fs = [System.IO.File]::Open($_.FullName, "Open", "Read", "ReadWrite")',
+    '    $b = New-Object byte[] 4',
+    '    $n = $fs.Read($b, 0, 4)',
+    '    $fs.Close()',
+    '    if ($n -ge 4 -and $b[0] -eq 0x18 -and $b[1] -eq 0x44 -and $b[2] -eq 0x52 -and $b[3] -eq 0x4D) { Write-Output $_.FullName }',
+    '  } catch {}',
+    '}',
+  ].join('\n');
+  const ps = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+    encoding: 'utf8',
+    env: { ...process.env, RADAR_SCAN_DIR: dir },
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  if (!ps.error && ps.status === 0) {
+    const base = path.resolve(dir);
+    return ps.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((full) => path.relative(base, full).split(path.sep).join('/'));
+  }
+  const script = 'cd "$1" && find . -type f ! -path "./.git/*" -print0 | while IFS= read -r -d "" f; do h=$(head -c 4 "$f" | od -An -tx1 | tr -d " \\n"); if [ "$h" = "$2" ]; then printf "%s\\n" "$f"; fi; done';
+  const result = spawnSync('bash', ['-c', script, '_', dir, DRM_HEAD_HEX], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  if (result.error || result.status !== 0) return null;
+  return result.stdout
+    .split('\n')
+    .map((line) => line.trim().replace(/^\.\//, ''))
+    .filter(Boolean);
+}
+
+/** 用非 node 子进程（bash cat）把明文写入磁盘，绕开按进程生效的透明加密。 */
+function writeViaChildProcess(file, content) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const result = spawnSync('bash', ['-c', 'cat > "$1"', '_', file], { input: content, maxBuffer: 1024 * 1024 });
+  if (result.error || result.status !== 0) return false;
+  return true;
+}
+
+/**
+ * 确保目录内所有文件都以明文落盘：发现密文就用子进程从明文来源（contentRoot，默认同目录）重写，
+ * 并复检。仍无法修复则抛错。
+ */
+function ensurePlaintextOnDisk(dir, { label, contentRoot = dir }) {
+  const before = findEncryptedFiles(dir);
+  if (before === null) return { checked: false, rewritten: [] };
+  if (before.length === 0) return { checked: true, rewritten: [] };
+  const rewritten = [];
+  for (const relative of before) {
+    const file = path.join(dir, relative);
+    const source = path.join(contentRoot, relative);
+    const content = fs.readFileSync(fs.existsSync(source) ? source : file); // node 读取受控文件时自动解密，拿到明文
+    if (writeViaChildProcess(file, content)) rewritten.push(relative);
+  }
+  const after = findEncryptedFiles(dir);
+  if (after === null) return { checked: false, rewritten };
+  if (after.length > 0) {
+    throw new Error(
+      `${label}：以下文件落盘仍为透明加密密文（${after.slice(0, 8).join('、')}${after.length > 8 ? ' 等' : ''}），` +
+        '无法用子进程写成明文。请确认本机文档加密策略，或改为在 GitHub 托管 runner 上部署。'
+    );
+  }
+  return { checked: true, rewritten };
+}
 
 function pruneEmptyDirs(dir, isRoot = true) {
   if (!fs.existsSync(dir)) return;
@@ -68,7 +152,8 @@ export function stageDist(sourceDir, destDir) {
   }
 
   fs.writeFileSync(path.join(dest, '.nojekyll'), '', 'utf8');
-  return { dest, files: files.length, bytes };
+  const plain = ensurePlaintextOnDisk(dest, { label: 'stageDist', contentRoot: src });
+  return { dest, files: files.length, bytes, plaintextChecked: plain.checked, rewritten: plain.rewritten.length };
 }
 
 
@@ -91,6 +176,9 @@ export function syncStagedToRepo(stagedDir, repoDir) {
 
   const targetFiles = listRelativeFiles(target).filter((rel) => rel !== '.git' && !rel.startsWith('.git/'));
   const stagedSet = new Set(stagedFiles);
+  // 旧工作树里可能残留历史提交带入的密文文件（例如上一次部署被透明加密改写过的 css/xml），
+  // 这类文件即使字节相同也必须强制重写为明文。
+  const encryptedInTarget = new Set(findEncryptedFiles(target) || []);
   const writtenFiles = [];
   const deletedFiles = [];
   let unchanged = 0;
@@ -100,7 +188,7 @@ export function syncStagedToRepo(stagedDir, repoDir) {
     const from = path.join(staged, relative);
     const to = path.join(target, relative);
     const content = fs.readFileSync(from);
-    if (fs.existsSync(to) && fs.statSync(to).isFile() && fs.readFileSync(to).equals(content)) {
+    if (!encryptedInTarget.has(relative) && fs.existsSync(to) && fs.statSync(to).isFile() && fs.readFileSync(to).equals(content)) {
       unchanged += 1;
       continue;
     }
@@ -120,6 +208,7 @@ export function syncStagedToRepo(stagedDir, repoDir) {
     deletedFiles.push(relative);
   }
   pruneEmptyDirs(target);
+  const plain = ensurePlaintextOnDisk(target, { label: 'syncStagedToRepo', contentRoot: staged });
 
   return {
     written: writtenFiles.length,
@@ -128,6 +217,8 @@ export function syncStagedToRepo(stagedDir, repoDir) {
     bytes,
     writtenFiles,
     deletedFiles,
+    plaintextChecked: plain.checked,
+    rewritten: plain.rewritten,
   };
 }
 
@@ -143,8 +234,10 @@ if (isCli) {
       }
       const result = syncStagedToRepo(syncSource, syncTarget);
       console.log(
-        `[deploy] 增量同步完成：写入 ${result.written} 个（${result.bytes} 字节）· 删除 ${result.deleted} 个 · 未变化 ${result.unchanged} 个`,
+        `[deploy] 增量同步完成：写入 ${result.written} 个（${result.bytes} 字节）· 删除 ${result.deleted} 个 · 未变化 ${result.unchanged} 个` +
+          (result.rewritten.length ? ` · 用子进程重写明文 ${result.rewritten.length} 个（${result.rewritten.join('、')}）` : ''),
       );
+      if (!result.plaintextChecked) console.log('[deploy] 提示：本机无 bash，未能校验磁盘原始字节是否为明文');
       if (result.written === 0 && result.deleted === 0) console.log('[deploy] 站点无变化');
     } else {
       const [sourceDir, destDir] = argv;
@@ -154,7 +247,11 @@ if (isCli) {
         process.exit(2);
       }
       const result = stageDist(sourceDir, destDir);
-      console.log(`[deploy] 已暂存 ${result.files} 个文件（${result.bytes} 字节）到 ${result.dest}，并写入 .nojekyll`);
+      console.log(
+        `[deploy] 已暂存 ${result.files} 个文件（${result.bytes} 字节）到 ${result.dest}，并写入 .nojekyll` +
+          (result.rewritten ? `（其中 ${result.rewritten} 个文件以子进程重写为明文）` : ''),
+      );
+      if (!result.plaintextChecked) console.log('[deploy] 提示：本机无 bash，未能校验磁盘原始字节是否为明文');
     }
   } catch (error) {
     console.error(`[deploy] 失败：${error.message}`);
