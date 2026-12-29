@@ -257,7 +257,8 @@ export function firstSentence(text, maxLen = 140) {
 /**
  * 关键词规则分类：标题命中权重 3，摘要命中权重 1（每种关键词最多计 3/4 次）。
  * 若关键词列在 classification.genericKeywords 中（如 "foundation model"、"transformer"、"test-time"、
- * "alignment" 等跨方向泛词），则降权为标题命中权重 1（最多 1 次）、摘要命中最多 2 次，
+ * "alignment" 等跨方向泛词，以及 renderer/simulator/planner/adapter 这类通用词与易与其它含义冲突的
+ * 短缩写），则降权为标题命中权重 1（最多 1 次）、摘要命中最多 2 次，
  * 避免泛词靠标题重复压过具体方向词。
  * 若最高分方向只命中了泛词，而论文 arXiv 主分类有 categoryDefaults 默认方向，则以分类默认方向为主
  * （method: 'category-prior'），泛词方向仅在达到阈值时保留为次要方向。

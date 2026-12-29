@@ -735,6 +735,14 @@ function intelPageHtml({ item, issue, config, relatedIntel = [] }) {
           ],
         ]
       : []),
+    ...(item.watchlist?.groups?.length
+      ? [
+          [
+            '关注实体/动态词',
+            escapeHtml(item.watchlist.groups.map((group) => `${group.label || group.id}：${(group.terms || []).join('、')}`).join('；')),
+          ],
+        ]
+      : []),
     ...(item.classification
       ? [
           ['分类方法', escapeHtml(item.classification.method || '未提供')],

@@ -6,6 +6,7 @@ import {
   normalizeForMatch,
 } from './arxiv.mjs';
 import { HttpClient } from './http.mjs';
+import { matchWatchlist, mergeWatchlistGroups } from '../watchlist.mjs';
 
 /**
  * 真实情报来源适配器：通用 RSS 2.0 / RSS 1.0(RDF) / Atom feed（零依赖）。
@@ -308,6 +309,8 @@ export function feedItemToIntel({ item, source, config, timezone = 'Asia/Shangha
     source: { classification: resolveClassification(source, config) },
     config,
   });
+  // 机构/模型族/产品/事件类型独立词表：只做标注，不影响方向归类
+  const watchlistGroups = matchWatchlist({ text: `${title}\n${item.summary || ''}`, config });
   const sourceRef = {
     sourceId: source.id,
     name: source.name || source.id,
@@ -352,6 +355,7 @@ export function feedItemToIntel({ item, source, config, timezone = 'Asia/Shangha
       scores: classification.scores,
       matchedKeywords: classification.matchedKeywords,
     },
+    ...(watchlistGroups.length > 0 ? { watchlist: { groups: watchlistGroups } } : {}),
   };
   return { intel };
 }
@@ -385,6 +389,8 @@ export function mergeIntelItems(items) {
       group.item.directionIds = mergedDirections;
       const keywords = [...new Set([...(group.item.classification?.matchedKeywords || []), ...(item.classification?.matchedKeywords || [])])];
       if (group.item.classification) group.item.classification.matchedKeywords = keywords.slice(0, 8);
+      const watchlistGroups = mergeWatchlistGroups(group.item.watchlist?.groups, item.watchlist?.groups);
+      if (watchlistGroups.length > 0) group.item.watchlist = { groups: watchlistGroups };
       if (String(item.publishedAt || '') < String(group.item.publishedAt || '')) {
         group.item.publishedAt = item.publishedAt;
         if (group.item.openReview) {

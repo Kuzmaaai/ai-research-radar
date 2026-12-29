@@ -276,6 +276,23 @@ export function validateGenerated(generated) {
     if (item.intelEnrichment !== undefined && (!item.intelEnrichment || typeof item.intelEnrichment !== 'object')) {
       errors.push(`情报 ${item.id} 的 intelEnrichment 必须是对象`);
     }
+    if (item.watchlist !== undefined) {
+      const groups = item.watchlist?.groups;
+      if (!Array.isArray(groups)) {
+        errors.push(`情报 ${item.id} 的 watchlist.groups 必须是数组`);
+      } else {
+        for (const group of groups) {
+          const validGroup =
+            group &&
+            typeof group === 'object' &&
+            isNonEmptyString(group.label) &&
+            Array.isArray(group.terms) &&
+            group.terms.length > 0 &&
+            group.terms.every((term) => isNonEmptyString(term));
+          if (!validGroup) errors.push(`情报 ${item.id} 的 watchlist 分组必须含非空 label 与非空 terms 数组`);
+        }
+      }
+    }
     if (!Array.isArray(item.sources) || item.sources.length === 0) {
       errors.push(`情报 ${item.id} 没有来源`);
     } else {
@@ -529,6 +546,13 @@ export async function validateSite(outDir, generated, options = {}) {
       if (Array.isArray(item.keyPoints)) {
         for (const [index, point] of item.keyPoints.entries()) {
           if (!detailHtml.includes(inlineHtml(point))) errors.push(`intel/${item.id} 缺 keyPoints 第 ${index + 1} 条`);
+        }
+      }
+      if (Array.isArray(item.watchlist?.groups)) {
+        for (const group of item.watchlist.groups) {
+          for (const term of group.terms || []) {
+            if (!detailHtml.includes(escapeHtml(term))) errors.push(`intel/${item.id} 缺关注实体/动态词 ${term}`);
+          }
         }
       }
       for (const source of item.sources) {

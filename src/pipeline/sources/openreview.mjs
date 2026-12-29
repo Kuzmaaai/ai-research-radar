@@ -2,6 +2,7 @@ import { addDays, shortHash } from '../../lib/util.mjs';
 import { classifyArxivPaper } from './arxiv.mjs';
 import { HttpClient } from './http.mjs';
 import { resolveClassification, truncateText } from './feeds.mjs';
+import { matchWatchlist } from '../watchlist.mjs';
 
 /**
  * 真实会议情报来源适配器：OpenReview 公共检索接口（api2.openreview.net/notes/search）。
@@ -258,6 +259,10 @@ export function openReviewNoteToIntel({ note, source, config, timezone = 'Asia/S
   }
 
   const summary = truncateText(abstract, settings.maxSummaryChars);
+  const watchlistGroups = matchWatchlist({
+    text: `${note.title}\n${abstract}\n${(note.keywords || []).join(' ')}`,
+    config,
+  });
   const id = `intel-${source.id}-${shortHash(note.forumUrl, 10)}`;
   const rawUpdatedAt = new Date(note.updatedMs).toISOString();
   const venue = note.venue || note.venueId || note.term || 'OpenReview';
@@ -314,6 +319,7 @@ export function openReviewNoteToIntel({ note, source, config, timezone = 'Asia/S
         scores: classification.scores,
         matchedKeywords,
       },
+      ...(watchlistGroups.length > 0 ? { watchlist: { groups: watchlistGroups } } : {}),
     },
   };
 }

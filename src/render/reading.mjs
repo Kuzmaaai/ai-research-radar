@@ -277,7 +277,11 @@ export function renderIntelCardHtml(item, config, { detailHref = '' } = {}) {
   const detailAction = detailHref
     ? `<div class="card-actions intel-actions"><a class="intel-detail-link" href="${escapeHtml(detailHref)}">查看详情 →</a></div>`
     : '';
-  return `<article class="card intel-card" id="${escapeHtml(item.id)}" data-search-item data-directions="${escapeHtml((item.directionIds || []).join(' '))}" data-search="${escapeHtml([item.title, item.whatHappened, ...(item.keyPoints || []), item.whyItMatters, item.limitations || '', item.evidenceNote].join(' ').toLowerCase())}">
+  const watchlistTerms = (item.watchlist?.groups || [])
+    .flatMap((group) => [group.label || '', ...(group.terms || [])])
+    .filter(Boolean)
+    .join(' ');
+  return `<article class="card intel-card" id="${escapeHtml(item.id)}" data-search-item data-directions="${escapeHtml((item.directionIds || []).join(' '))}" data-search="${escapeHtml([item.title, item.whatHappened, ...(item.keyPoints || []), item.whyItMatters, item.limitations || '', item.evidenceNote, watchlistTerms].join(' ').toLowerCase())}">
 <div class="card-topline"><span class="badge badge-${escapeHtml(kind.tone)}">${escapeHtml(kind.label)}</span><span class="badge badge-${escapeHtml(verify.tone)}">${escapeHtml(verify.label)}</span>${item.directionIds.map((id) => directionBadge(config, id)).join('')}</div>
 <h3>${titleHtml}</h3>
 <p><span class="intel-label">发生了什么：</span>${inlineHtml(item.whatHappened)}</p>
