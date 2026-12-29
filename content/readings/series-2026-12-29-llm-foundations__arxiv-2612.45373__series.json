@@ -1,0 +1,578 @@
+{
+  "paperId": "arxiv-2612.45373",
+  "mode": "series",
+  "seriesId": "series-2026-12-29-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T10:40:40.590Z",
+  "deck": "本篇主线：在线级联中路由器与小模型共同演化，以教师调用换自主性并持续蒸馏。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "本地部署大模型常受算力约束，与云端部署之间存在陡峭的性能权衡；但不同用户所需能力不同，个体用户很少需要前沿模型的全部能力。一个面向个人或隐私敏感组织的本地部署，若能随查询流量自适应，把越来越多查询留在本地，就能用更小、更省资源的模型服务。论文把这一现实问题形式化为：在查询流持续到达的在线场景中，如何决定哪些查询交给云端强模型、哪些由本地小模型独立完成，并让本地模型在使用中不断变强。"
+        },
+        {
+          "type": "p",
+          "text": "论文的出发点是：每次调用云端教师模型不仅是一次开销，也是一次暴露给模型提供方的隐私风险；同时，这次调用还附带了一个高质量示范，可以用来蒸馏本地学生。于是“少调用教师”与“让学生学会更多”之间存在竞争激励：调用越少，自主性越高，但学生得到的训练信号也越少。论文要回答的核心问题是，能否在在线部署中同时更新路由器和学生，使系统在性能与自主性之间取得比静态级联更好的帕累托效率。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把两个通常分开处理的问题——级联路由和持续蒸馏——放进同一个非平稳在线系统里，并给出了一个不依赖教师 logits、适用于黑盒 API 模型的具体方案。它还用三类分布漂移数据流构造了评估套件，专门检验路由器在学生能力变化和任务分布变化下的适应行为。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于 LLM 基础方向下的在线 LLM 级联与持续学习交叉线。具体任务设定是：系统按顺序处理一个查询流 $\\mathcal{Q}=\\{q_{t}\\mid t\\geq 1\\}$，对每个查询先由本地小模型（学生）生成答案和上下文向量，再由路由器决定是否调用云端强模型（教师）。若调用教师，系统输出教师答案，并用学生与教师答案是否一致作为反馈更新路由器；同时把该查询及双方输出存入缓冲区，用于蒸馏学生。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "按时间顺序到达的查询流 $q_t$；学生模型 $f^S$ 与教师模型 $f^L$"
+            ],
+            [
+              "每步输出",
+              "最终答案 $o_t$（学生答案或教师答案）；路由决策（T-call / No-T-call）"
+            ],
+            [
+              "成功标准",
+              "在给定系统与教师一致率（近似准确率）下，教师调用率越低越好；即性能–自主性帕累托前沿越靠左上越好"
+            ],
+            [
+              "自主性度量",
+              "教师调用率（teacher call rate），反映学生独立解决查询的比例，也对应隐私暴露程度"
+            ],
+            [
+              "辅助度量",
+              "系统一致率（最终输出与教师一致的比例）、学生一致率（学生输出与教师一致的比例，无论是否路由）"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文明确不把 regret 作为主要指标，理由是 regret 把准确率和教师调用率压缩成单一奖励，而这两个量正是论文要研究的权衡对象。评估在六个任务（Banking77、CLINC150、GSM、Tablebench、Chemistry、MiniCheck）和三类数据流（S1 平衡混合、S2 突变任务交换、S3 增量任务引入）上进行，学生为 Qwen 2.5 Instruct (3B)，教师为 Gemini 3.1 Pro。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有 LLM 级联的典型做法是：部署前训练一个路由器（分类器或置信度阈值），部署后模型和路由器都保持固定。这在一开始就假定了学生能力不变、查询分布不变。但在线部署中，学生可以通过蒸馏持续变强，查询分布也会随时间漂移，静态路由器要么过度调用教师浪费自主性，要么错过需要教师的查询而损失性能。论文指出，同时更新学生和路由器的在线级联仍未被充分研究。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "静态级联（Chen et al., 2024；Jung et al., 2025）：路由器在部署前训练好，模型和路由器固定；无法适应学生能力提升和分布漂移。",
+            "在线级联但仅限单任务分类（Nie et al., 2024）：只针对小标签空间的单任务分类，上下文向量是类概率；不覆盖多任务、分布漂移的查询流。",
+            "基于置信度的在线规则（Wu et al., 2026；Jung et al., 2025）：置信度阈值在静态开发集上校准；每个评估只关注单一任务类型，模型通过上下文学习积累该任务策略。",
+            "上下文 bandit 路由但模型固定（Wei et al., 2025）：离线在静态日志上训练，假设每次路由决策都能获得奖励；而在线级联中只有调用教师时才能观察到奖励。",
+            "自蒸馏持续学习（Shenfeld et al., 2026）：在任务被清晰分阶段、学习率调度可预先定义时有效；论文要检验它能否迁移到不知道何时结束或漂移的长数据流。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有级联要么路由器与学生都固定，要么只处理单任务或假设奖励总能观测；缺少一个在多样、非平稳查询流上同时在线更新路由器和学生、且只在实际调用教师时才获得反馈的级联系统。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改的环节是“路由决策与学生学习之间的耦合”，而不是单独改进路由器或单独改进蒸馏。理由在于：如果只改路由器而学生固定，路由器能做的只是更准地预测一个不变的学生何时会错；如果只改学生而路由器固定，学生变强后路由器仍按旧能力调用教师，自主性收益被浪费。把两者放进同一个在线循环，教师调用同时承担“回答当前查询”和“提供蒸馏示范”两个角色，路由器则根据学生能力的变化调整调用频率。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "教师调用从纯开销变成“开销+训练信号”。学生每变强一点，同类查询上教师调用就更可能得到负奖励（因为双方一致），路由器据此降低调用；路由器少调用后，学生得到的示范变少，但已有能力足以覆盖更多查询。这个负反馈回路让系统自动发现学生够用的区域，并随服务过程扩大该区域。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：自蒸馏只需教师输出文本，不需要教师参数或 logits，因此适用于黑盒 API 模型；复用服务时已生成的学生 rollout，蒸馏不增加额外推理成本。代价：路由器只在调用教师时获得奖励，No-T-call 的奖励固定为 0 且无法区分对错，这限制了反馈信息量；系统是非平稳的，理论保证只能渐近成立。适用边界：论文假设查询流存在任务重复和时间局部性，学生能在流内通过蒸馏提升；若任务对学生完全不可学（如需要大量事实知识），路由器仍需持续调用教师。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Evolving Cascade 由两个在线适应组件构成：一个通过蒸馏持续更新的学生，一个随学生能力扩展而演化的路由器。所有学习都在线发生，没有单独的离线训练和部署阶段。系统对每个查询先让学生生成答案 $o_t^S$ 和上下文向量 $\\mathbf{x}_t$（学生最后一个生成 token 的隐藏状态），路由器根据 $\\mathbf{x}_t$ 决定是否调用教师；若调用，则用比较函数判断学生与教师答案是否一致，得到 $\\mathrm{Agr}_t$，用于更新路由器，同时把查询和双方输出存入大小为 $b_s$ 的缓冲区，缓冲区满时触发一次学生蒸馏更新。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键组件",
+          "headers": [
+            "组件",
+            "输入",
+            "输出/作用"
+          ],
+          "rows": [
+            [
+              "学生 $f^S$",
+              "查询 $q_t$",
+              "答案 $o_t^S$ 与上下文向量 $\\mathbf{x}_t$"
+            ],
+            [
+              "路由器",
+              "$\\mathbf{x}_t$",
+              "T-call 或 No-T-call 决策"
+            ],
+            [
+              "比较函数",
+              "$o_t^S$ 与 $o_t^L$",
+              "一致标签 $\\mathrm{Agr}_t$"
+            ],
+            [
+              "蒸馏更新",
+              "缓冲区中的 $(q_t, o_t^S, o_t^L)$",
+              "更新学生参数（LoRA）"
+            ],
+            [
+              "路由器更新",
+              "$(\\mathbf{x}_t, r_t)$",
+              "更新 $\\mathbf{A}_t, \\mathbf{b}_t$"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "单步在线流程",
+          "items": [
+            {
+              "title": "学生生成",
+              "text": "收到查询 $q_t$，学生 $f^S$ 生成答案 $o_t^S$，并取最后一个生成 token 的隐藏状态作为上下文向量 $\\mathbf{x}_t$。"
+            },
+            {
+              "title": "路由器决策",
+              "text": "用岭回归估计调用教师的期望奖励 $\\hat{r}_t=\\hat{\\bm{\\theta}}_t^\\top\\mathbf{x}_t$，加上探索奖励 $\\alpha u_t$ 得到上置信界 $\\textsc{ucb}_t$。若 $\\textsc{ucb}_t>0$ 则调用教师（T-call），否则输出学生答案（No-T-call）。"
+            },
+            {
+              "title": "教师调用与反馈",
+              "text": "若 T-call，调用教师得到 $o_t^L$，输出教师答案；用比较函数计算 $\\mathrm{Agr}_t=\\mathbf{1}[o_t^S\\equiv o_t^L]$。一致则奖励 $r_t=-1$（不必要调用），不一致则奖励 $r_t=(1-\\tau)/\\tau$（有用调用）。用 $(\\mathbf{x}_t, r_t)$ 更新 $\\mathbf{A}_t$ 和 $\\mathbf{b}_t$。"
+            },
+            {
+              "title": "缓冲与蒸馏",
+              "text": "每次 T-call 把 $(q_t, o_t^S, o_t^L)$ 存入缓冲区；缓冲区满时，用自蒸馏目标更新学生：以学生自身在查询加教师示范下的分布为自教师，最小化其与无示范学生分布的前向 KL 散度。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$r_{t}=\\begin{cases}0&\\text{if }\\textsc{No-T-call},\\\\ -1&\\text{if }\\textsc{T-call}\\text{ and }\\mathrm{Agr}_{t}=1,\\\\ (1-\\tau)/\\tau&\\text{if }\\textsc{T-call}\\text{ and }\\mathrm{Agr}_{t}=0\\end{cases}$",
+          "plain": "白话解释：不调用教师时奖励固定为 0，因为此时看不到教师答案，无法判断学生对错。调用教师且双方一致时，这次调用是多余的，给负奖励 -1。调用教师且双方不一致时，这次调用避免了系统偏离教师，给正奖励 $(1-\\tau)/\\tau$。$\\tau\\in(0,1)$ 是权衡超参数：$\\tau$ 越大，正奖励越小，路由器越不愿意调用教师，自主性越高。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\textsc{ucb}_{t}=\\hat{r}_{t}+\\alpha u_{t},\\quad \\hat{r}_{t}=\\hat{\\bm{\\theta}}_{t}^{\\top}\\mathbf{x}_{t},\\quad u_{t}=\\sqrt{\\mathbf{x}_{t}^{\\top}\\mathbf{A}_{t}^{-1}\\mathbf{x}_{t}}$",
+          "plain": "白话解释：$\\hat{r}_t$ 是用历史观测拟合的岭回归对“调用教师”期望奖励的估计；$u_t$ 是当前上下文下的不确定性，见过的相似上下文越少它越大；$\\alpha$ 控制探索强度。路由器把估计奖励加上探索奖励得到上置信界，大于 0 就调用教师。论文把 No-T-call 的探索奖励强制为 0，因为它的奖励固定，探索它不会带来新信息；这样 $\\alpha$ 单调控制有用的探索。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：S2 突变任务交换流中的一次路由",
+          "text": "假设流进入 Stage 2，查询从 GSM 数学题突然换成 Tablebench 表格理解题。学生此前只在 GSM 上蒸馏过，对 Tablebench 的上下文向量 $\\mathbf{x}_t$ 与历史观测差异大，$u_t$ 较大，$\\textsc{ucb}_t$ 容易超过 0，路由器调用教师。教师给出答案，学生答案与教师不一致，$\\mathrm{Agr}_t=0$，路由器得到正奖励 $(1-\\tau)/\\tau$，更新后对这类上下文的估计奖励上升。同时该样本进入缓冲区，学生通过自蒸馏学习 Tablebench。随着学生在 Tablebench 上变强，同类查询上双方一致的比例上升，调用教师得到 -1 的次数增多，估计奖励下降，路由器逐渐减少调用。当 Stage 3 回到 GSM 时，学生保留了 GSM 上的提升，路由器对 GSM 上下文的估计奖励已经较低，调用率回落到接近 Stage 1 末期的水平。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：学生为 Qwen 2.5 Instruct (3B)，教师为 Gemini 3.1 Pro；六个任务构成五条数据流（S1 平衡混合 16,627 条；S2 两条突变交换流各 3,900 条；S3 两条增量引入流各 7,300 条）。基线包括：w/o distill（相同自适应路由器但学生冻结）、Conf.（置信度阈值路由器，冷启动 500 条校准）、MLP（Nie et al., 2024 风格的路由器，使用相同上下文向量）。所有涉及学生学习的实验都使用实例回放。主要比较在相同系统一致率（约 95%、90%、80%）下进行教师调用率对比，每个数字为四个种子的均值。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1（主文）：相同系统一致率下的教师调用率（%，越低越好）",
+          "headers": [
+            "方法",
+            "S1 95%",
+            "S1 90%",
+            "S1 80%",
+            "S2 95%",
+            "S2 90%",
+            "S2 80%",
+            "S3 95%",
+            "S3 90%",
+            "S3 80%"
+          ],
+          "rows": [
+            [
+              "Ours",
+              "53.8±1.8",
+              "38.4±0.5",
+              "22.0±0.9",
+              "59.3±1.4",
+              "45.7±0.8",
+              "27.4±0.9",
+              "58.9±1.0",
+              "44.9±1.0",
+              "28.6±1.2"
+            ],
+            [
+              "w/o distill",
+              "61.4±0.9",
+              "50.7±1.5",
+              "36.1±0.9",
+              "66.4±0.6",
+              "56.1±1.6",
+              "41.9±0.4",
+              "67.6±0.8",
+              "57.1±1.0",
+              "41.9±1.2"
+            ],
+            [
+              "MLP",
+              "61.0±0.7",
+              "44.4±1.3",
+              "25.9±1.5",
+              "70.9±2.3",
+              "57.0±2.5",
+              "33.8±1.9",
+              "66.8±1.7",
+              "52.4±1.8",
+              "33.7±1.6"
+            ],
+            [
+              "Conf.",
+              "67.5±0.8",
+              "55.7±1.8",
+              "37.1±1.4",
+              "85.4±0.5",
+              "64.2±1.9",
+              "39.6±0.8",
+              "63.4±1.0",
+              "51.2±1.6",
+              "35.0±1.3"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：在 S1 平衡流上，95% 一致率时 Ours 用 53.8% 教师调用，MLP 用 61.0%，Conf. 用 67.5%；90% 一致率时 Ours 用 38.4%，w/o distill 用 50.7%。在分布漂移流 S2 上，95% 一致率时 Ours 用 59.3%，MLP 用 70.9%，Conf. 用 85.4%。论文报告，与始终使用教师（T. Only）相比，Ours 最多节省 46.3% 的教师调用，同时与教师准确率差距在 2.5 个百分点以内（S1 上标注点：86.4% 准确率、53.7% 教师调用；四种种子平均节省 46.2% 教师调用、准确率差距 2.2 个百分点）。仅用冻结小模型（S. Only）不调用教师但准确率大幅下降（S1 上 46.7%）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持主结果：在相同系统一致率下，Ours 的教师调用率低于所有基线；与教师相比最多节省 46.3% 调用且准确率差距在 2.5 个百分点内。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些比较是在“相同系统一致率”下做的，而系统一致率与准确率高度相关但不完全等同；基线运行的一致率等于或略低于 Ours，因此节省的调用不是以准确率为代价。教师调用率是四个种子的均值，标准差见表中。S2 和 S3 的分布漂移流被设计为压力测试，部分流的时间跨度较短或分布偏向难任务，这会限制学生在实验窗口内的提升幅度。此外，比较器使用各任务数据集自带的答案抽取与比较程序，而非让教师判断一致性，论文称该优化不影响评估结果。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "学生蒸馏（w/o distill 对比）",
+              "setup": "相同自适应路由器，学生冻结不做蒸馏，与完整系统在相同系统一致率下比较教师调用率",
+              "result": "S1 90% 一致率：Ours 38.4% vs w/o distill 50.7%；S2 90%：45.7% vs 56.1%；S3 90%：44.9% vs 57.1%（表 1）",
+              "conclusion": "学生持续蒸馏是节省教师调用的主要来源；学生变强后路由器识别到提升并减少调用",
+              "status": "reported"
+            },
+            {
+              "name": "路由器类型（MLP、Conf. 对比）",
+              "setup": "相同学生和蒸馏过程，分别使用 MLP 路由器和置信度阈值路由器",
+              "result": "S1 95%：Ours 53.8% vs MLP 61.0% vs Conf. 67.5%；S2 95%：59.3% vs 70.9% vs 85.4%；论文报告在漂移流上 Ours 比 MLP 少 5.1–11.6 pp、比 Conf. 少 4.5–26.1 pp",
+              "conclusion": "上下文 bandit 路由器在分布漂移下比 MLP 和置信度路由器更有效地分配教师调用",
+              "status": "reported"
+            },
+            {
+              "name": "No-T-call 探索奖励置零（w/ Vanilla LinUCB 对比）",
+              "setup": "保留相同奖励函数，但使用标准 LinUCB 对两个动作都加探索奖励；在 TREC 开发任务上扫描 α，并在五条评估流上比较",
+              "result": "TREC 上：置零后教师调用率随 α 单调上升并在足够大时饱和；标准 LinUCB 下曲线平坦或非单调。评估流上：置零在多数流取得略好的帕累托前沿，相同性能下教师调用率更低（表 2，Δ 在 0.7–3.0 之间）",
+              "conclusion": "把 No-T-call 的探索奖励置零使 α 单调控制有用探索，且经验上略优；差异在部分设置下较小",
+              "status": "reported"
+            },
+            {
+              "name": "学生模型规模/类型（Qwen 3 1.7B 思考模型）",
+              "setup": "将学生换成 Qwen 3 (1.7B) 思考模型，在五条流上运行较少次数但覆盖性能范围",
+              "result": "论文报告观察到与 Qwen 2.5 相同的趋势：Ours 在相同或更好准确率下需要显著更少教师调用，帕累托前沿占优（附录 C.1，图 10）",
+              "conclusion": "方法优势不限于单一学生模型；但思考模型运行次数较少，未给出与主实验同等粒度的匹配性能表",
+              "status": "reported"
+            },
+            {
+              "name": "S2 变体（Banking77 替代 GSM 作为简单任务）",
+              "setup": "两条额外 S2 流，用 Banking77 替代 GSM 作为简单任务，检验结论是否依赖简单任务选择",
+              "result": "论文报告得出相同结论：Ours 以更少教师调用达到与基线相同性能（附录 C.4，图 22）",
+              "conclusion": "结论对简单任务选择具有一定稳健性；但 Hard–Easy–Hard (Banking77) 上路由器在 Stage 2 开始时偶尔出现教师调用骤降（10 次重复中 3 次），论文归因于上下文向量对表面格式敏感",
+              "status": "reported"
+            },
+            {
+              "name": "上下文向量设计（隐藏状态 vs 其他表示）",
+              "setup": "论文使用学生最后一个生成 token 的隐藏状态作为上下文向量；未系统比较其他上下文表示",
+              "result": "材料未报告不同上下文向量设计的消融实验；仅在附录 C.4 中分析了一次调用骤降与上下文表示局限的关系",
+              "conclusion": "上下文向量是方法的关键设计，但材料不足以判断其他表示是否更好",
+              "status": "not_reported"
+            },
+            {
+              "name": "蒸馏目标/rollout 数量的消融",
+              "setup": "论文采用单次学生 rollout 的自蒸馏前向 KL 目标；未比较多次 rollout 或其他蒸馏目标",
+              "result": "材料未报告该消融；论文仅说明多次 rollout 会带来高推理成本",
+              "conclusion": "单 rollout 是成本驱动的设计选择，其相对收益未在材料中量化",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析结论：消融表明，学生蒸馏和自适应路由器各自贡献了教师调用节省，且两者结合时效果最好。路由器行为分析显示，Ours 在分布漂移下能及时平滑地调整调用率：在 S2 的 Stage 1 中，Ours 从约 70% 调用率在几百条内降到 25–45%，而 MLP 先过度调用再急剧减少，导致漏掉需要教师的查询；在 Stage 2 难任务到来时两者都提高调用，但 Ours 随学生提升而回落，MLP 保持在接近 100%；Stage 3 简单任务回归时，MLP 未能识别已学任务，调用率波动浪费调用。在相同系统一致率下，Ours 的教师调用率和假阳性率低于 MLP，同时真阳性率更高。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "τ 的渐近解释（No-T-call 时学生与教师不一致概率不超过 τ）只在路由器对查询类型不确定性低时成立，论文无法保证在测试流长度内达到该条件（附录 B.2）。",
+            "上下文向量取学生最后一个生成 token 的隐藏状态，对提示和答案的表面格式敏感；在 Banking77 的 Hard–Easy–Hard 流上导致路由器偶尔在 Stage 2 开始时骤降教师调用（10 次中 3 次），论文将其归为上下文表示的局限，留待未来工作（附录 C.4）。",
+            "部分分布漂移流的时间跨度较短或分布偏向难任务，限制了学生在实验窗口内能达到的提升幅度（附录 C）。",
+            "论文使用任务数据集自带的答案抽取与比较程序来判断一致性，而非让教师判断；论文称该优化不影响评估结果，但未给出与教师判断一致性的直接对比。",
+            "蒸馏使用单次学生 rollout，多次 rollout 会带来高推理成本，论文未探索其收益。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在在线部署中同时更新路由器和学生（通过自蒸馏）是可行的，且不需要教师 logits，适用于黑盒 API 模型。",
+            "在相同系统一致率下，Evolving Cascade 的教师调用率低于 w/o distill、MLP 和 Conf. 基线，在 S1、S2、S3 三类流上均成立。",
+            "与始终使用教师相比，最多节省 46.3% 教师调用，同时准确率差距在 2.5 个百分点以内（S1 标注点；四种子平均 46.2% 节省、2.2 pp 差距）。",
+            "把 No-T-call 的探索奖励置零使探索权重 α 单调控制有用探索，经验上略优于标准 LinUCB。",
+            "学生蒸馏的收益在分布漂移下持续存在：任务消失后重现时，学生保留提升，路由器识别并减少调用。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "查询流存在任务重复和时间局部性，学生能在流内通过蒸馏提升；若任务对学生完全不可学，路由器仍需持续调用教师。",
+            "比较是在相同系统一致率下进行的；系统一致率与准确率高度相关但不完全等同。",
+            "教师调用率作为自主性度量，不直接等同于成本或延迟；论文选择它是因为与实现细节无关且对应隐私暴露。",
+            "τ 的渐近解释需要路由器对查询类型不确定性低，论文未保证在测试流长度内达到。",
+            "上下文向量取学生最后生成 token 的隐藏状态；在表面格式相似但任务不同的查询上可能出现路由误判。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "不同上下文向量设计（如对表面格式不敏感的表示）是否更好，材料未报告消融。",
+            "多次学生 rollout 或其他蒸馏目标的收益，材料未报告。",
+            "在更长的时间跨度、更多任务类型或更强分布漂移下的表现，材料未覆盖。",
+            "与提示脱敏等隐私技术的组合效果，论文仅作为未来方向提及，未实测。",
+            "τ 的理论保证在非平稳流中的实际覆盖情况，论文只给出渐近解释，未提供有限样本保证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "把教师调用同时当作回答和训练信号，让路由器与学生互相适应，可以在不访问教师 logits 的条件下显著提升在线级联的性能–自主性帕累托效率；但这一收益依赖于学生能在流内学习，且路由器的上下文表示需要足够稳健。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§6.1 Overall Findings 第 1 段",
+      "quote": "Compared with always using the teacher (T. Only), our method saves up to 46.3% of teacher calls while staying within 2.5 percentage points (pp) of the teacher’s accuracy",
+      "supports": "主结果：与始终使用教师相比最多节省 46.3% 调用且准确率差距在 2.5 pp 内"
+    },
+    {
+      "id": "S2",
+      "locator": "§6.1 Overall Findings 第 2 段",
+      "quote": "our full system consistently saves more teacher calls (e.g., 38.4% vs. 50.7% on S1 and 45.7% vs. 56.1% on S2 in Table 1 at the 90% agreement level)",
+      "supports": "学生蒸馏消融：完整系统比 w/o distill 节省更多教师调用"
+    },
+    {
+      "id": "S3",
+      "locator": "§6.1 Overall Findings 第 2 段",
+      "quote": "At the 95% agreement level, our method uses 53.8% teacher calls, while MLP and Conf. use 61.0% and 67.5%, respectively.",
+      "supports": "路由器类型对比：Ours 在相同一致率下教师调用率低于 MLP 和 Conf."
+    },
+    {
+      "id": "S4",
+      "locator": "§3.3 Reward Formulation 公式",
+      "quote": "$r_{t}=\\begin{cases}0&\\text{if }\\textsc{No-T-call},\\\\ -1&\\text{if }\\textsc{T-call}\\text{ and }\\mathrm{Agr}_{t}=1,\\\\ (1-\\tau)/\\tau&\\text{if }\\textsc{T-call}\\text{ and }\\mathrm{Agr}_{t}=0\\end{cases}\\;\\;.$",
+      "supports": "方法：奖励函数定义，τ 编码性能–自主性权衡"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.3 Exploration Weighting 第 1 段",
+      "quote": "we use our specific reward formulation and force the exploration bonus of No-T-call to $0$",
+      "supports": "方法：No-T-call 探索奖励置零的设计"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.2 Student Training via Distillation 第 1 段",
+      "quote": "This process does not require the teacher’s parameters or logits, so it suits a black-box teacher.",
+      "supports": "方法：自蒸馏不依赖教师 logits，适用于黑盒 API 模型"
+    },
+    {
+      "id": "S7",
+      "locator": "§6.3 Analysis of Router Behavior 第 1 段",
+      "quote": "In Stage 1, our method starts at about 70% teacher calls but quickly reduces its call rate to 25–45% within the first few hundred instances as the student improves on GSM",
+      "supports": "路由器行为分析：Ours 在分布漂移下及时平滑调整调用率"
+    },
+    {
+      "id": "S8",
+      "locator": "附录 A.1 Exploration Bonus for No-T-call 第 1 段",
+      "quote": "This configuration makes LinUCB over-select No-T-call in our setting.",
+      "supports": "消融：标准 LinUCB 对 No-T-call 加探索奖励会导致过度选择 No-T-call"
+    },
+    {
+      "id": "S9",
+      "locator": "附录 B.2 Asymptotic Interpretation of τ 第 1 段",
+      "quote": "we can only say the bound above holds asymptotically, when the router’s uncertainty on a query type is low, but cannot guarantee that this condition is reached within the lengths of the data streams we tested.",
+      "supports": "局限：τ 的渐近解释在测试流长度内无法保证成立"
+    },
+    {
+      "id": "S10",
+      "locator": "附录 C.4 Occasional Drop in Teacher Calls on Hard–Easy–Hard (Banking77) 第 1 段",
+      "quote": "The drop occurs in 3 of the 10 runs.",
+      "supports": "局限：上下文向量对表面格式敏感导致路由器偶尔骤降教师调用"
+    },
+    {
+      "id": "S11",
+      "locator": "§4 Metrics 第 1 段",
+      "quote": "We focus on the teacher call rate rather than cost or latency because it is agnostic to implementation details (e.g., hardware and API pricing), and because each teacher call is a query exposed to the model provider, increasing the privacy risk.",
+      "supports": "任务设定：教师调用率作为自主性与隐私暴露的度量"
+    },
+    {
+      "id": "S12",
+      "locator": "§5 Experiment Setup 第 1 段",
+      "quote": "We use Qwen 2.5 Instruct (3B) as the student and Gemini 3.1 Pro as the teacher.",
+      "supports": "实验设置：学生与教师模型"
+    },
+    {
+      "id": "S13",
+      "locator": "§6.2 Effects of Student Learning 第 1 段",
+      "quote": "The gain over w/o distill comes from the intended mechanism: as the student improves, it matches the teacher better, achieving a higher agreement rate with the teacher.",
+      "supports": "分析：学生蒸馏收益的机制解释"
+    },
+    {
+      "id": "S14",
+      "locator": "§6.3 Making Teacher Calls Only When Needed 第 1 段",
+      "quote": "Our method has a lower teacher call rate and false positive rate than MLP on all three streams, while also attaining a higher true positive rate.",
+      "supports": "路由器分析：Ours 在相同系统性能下假阳性更低、真阳性更高"
+    },
+    {
+      "id": "S15",
+      "locator": "附录 C.1 Thinking Model Results 第 1 段",
+      "quote": "Across the five streams, we observe the same trend as with the Qwen 2.5 model.",
+      "supports": "消融：Qwen 3 1.7B 思考模型上趋势一致"
+    },
+    {
+      "id": "S16",
+      "locator": "附录 C.4 Banking77 Streams 第 1 段",
+      "quote": "They lead to the same conclusion: our method reaches the same performance as the baselines with fewer teacher calls.",
+      "supports": "消融：Banking77 变体流上结论一致"
+    }
+  ],
+  "limits": [
+    "τ 的渐近解释只在路由器对查询类型不确定性低时成立，论文无法保证在测试流长度内达到该条件（附录 B.2）。",
+    "上下文向量取学生最后一个生成 token 的隐藏状态，对提示和答案的表面格式敏感；在 Banking77 的 Hard–Easy–Hard 流上导致路由器偶尔在 Stage 2 开始时骤降教师调用（10 次中 3 次），论文将其归为上下文表示的局限，留待未来工作（附录 C.4）。",
+    "部分分布漂移流的时间跨度较短或分布偏向难任务，限制了学生在实验窗口内能达到的提升幅度（附录 C）。",
+    "论文使用任务数据集自带的答案抽取与比较程序来判断一致性，而非让教师判断；论文称该优化不影响评估结果，但未给出与教师判断一致性的直接对比。",
+    "蒸馏使用单次学生 rollout，多次 rollout 会带来高推理成本，论文未探索其收益。"
+  ],
+  "suggestedValidation": [
+    "在更长的时间跨度、更多任务类型和更强分布漂移下验证路由器与学生的长期适应行为，检验 τ 的渐近解释是否在有限流长内近似成立。",
+    "系统比较不同上下文向量设计（如对表面格式不敏感的表示）对路由准确性和调用骤降问题的影响。",
+    "比较单次与多次学生 rollout 的自蒸馏目标在教师调用节省和准确率上的差异，量化推理成本与收益的权衡。",
+    "将本方法与提示脱敏等隐私保护技术组合，实测组合后的隐私暴露与性能–自主性权衡。",
+    "在真实在线部署流量（而非构造的六任务流）上验证任务重复和时间局部性假设是否成立，以及学生可学性对方法收益的影响。",
+    "与同方向其他在线级联工作在同一评估套件上对照后再比较，当前材料不足以做跨论文排名。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45373.txt",
+    "materialChars": 96511,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 28331,
+      "completion_tokens": 8558,
+      "total_tokens": 36889
+    },
+    "generatedAt": "2026-12-29T10:40:40.590Z"
+  }
+}

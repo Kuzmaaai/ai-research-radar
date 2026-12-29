@@ -1,0 +1,637 @@
+{
+  "paperId": "arxiv-2612.45392",
+  "mode": "series",
+  "seriesId": "series-2026-12-29-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T10:35:14.853Z",
+  "deck": "本篇主线：Evo4D用可执行4D场景程序与独立评审闭环，让镜头外的世界继续演化。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "相机可控视频生成器常被当作“世界模拟器”使用：给定首帧、文本提示和相机轨迹，模型合成一段看似真实的视频。但物理世界并不因镜头转开而停止。论文指出，当前这类生成器一旦相机离开，画面外的物体或正在进行的动作就会停滞，等镜头回来或换一个视角再看时，场景状态要么冻结、要么前后矛盾。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它没有继续在视频生成器内部加记忆模块，而是把“世界状态”从观测中拆出来：用一个可执行的4D场景程序（Blender中的Python脚本）显式表示世界，让所有相机观察同一个持续演化的4D世界。这直接对应一个现实需求——多视角、长时程、镜头外事件仍需连贯的视频生成，以及由此衍生的机器人学习等数据稀缺场景。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "支持“镜头外动态停滞是当前相机可控生成器的核心失败模式”这一背景判断。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于“相机可控视频生成 / 世界模型”这条线，具体任务是：给定首帧 $I_0$、可选文本提示 $c$ 和 $K$ 条目标相机轨迹 $\\mathcal{P}^k$，生成 $K$ 段视频 $V^k$，要求镜头外事件继续演化，且当 $K>1$ 时所有视频在每一帧描绘同一个相互一致的世界。"
+        },
+        {
+          "type": "table",
+          "caption": "任务输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "首帧 $I_0$；可选文本提示 $c$（缺省为“The scene evolves naturally from the moment the photo was taken.”）；$K$ 条相机轨迹 $\\mathcal{P}^k$"
+            ],
+            [
+              "输出",
+              "$K$ 段视频 $V^k$，每段对应一条轨迹，帧数 $N$"
+            ],
+            [
+              "成功标准",
+              "镜头外事件持续演化；多视角下同一帧描绘同一世界；相机轨迹被忠实跟随；画面真实感"
+            ],
+            [
+              "评测基准",
+              "STEVO-Bench（相机可控子集85/225任务）与作者新提出的 GloMo-Bench（62单视角+40四相机场景）"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文强调这个输入三元组 $(I_0,c,\\{\\mathcal{P}^k\\})$ 是相机可控视频生成器和镜头外基准的标准接口，因此方法不依赖任务特定训练，而是用现成模型编排。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S3"
+          ],
+          "note": "支持任务接口与成功标准的描述。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把失败追溯到状态表示：现有模型被动缓存过去观测，而不是建模一个底层世界。标准视频模型只用可见帧token表示世界，存在与演化都绑定在屏幕上；外部记忆（检索过去帧、3D几何缓存）只记录已见内容，回来时恢复静态几何，却不推进镜头外动态；近期补救仍绑定隐变量或固定视角。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "无记忆自回归生成器（LingBot-World、SolarWM-H3）：只依赖可见帧token，镜头外动态停滞。",
+            "3D点云/几何缓存（GEN3C）：把过去帧提升为点云做新视角重投影，只恢复已见静态几何，不推进镜头外动态。",
+            "固定虚拟相机合成镜头外区域（LiveWorld）：依赖固定监视视角，物体离开其视野后失效。",
+            "后训练因果生成器传播KV缓存（ReMind）：把镜头外传播纠缠在生成器内部，重访时幻觉出不一致状态。",
+            "基准缺口：STEVO-Bench等主要测单相机下的原地物理变化，全局运动与多相机一致性未被测试。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法把场景状态与过去观测混为一谈，只能“回忆”已见内容，无法让镜头外的3D世界随时间与视角继续演化。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S4",
+            "S5"
+          ],
+          "note": "支持“观测绑定表示无法推进镜头外动态”的缺口判断。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“状态表示”这个环节，而不是在视频生成器里加更强的记忆或训练多视角生成器。理由很直接：只要状态仍由可见帧或隐变量承载，镜头外演化就没有载体；而一旦世界被写成可执行程序，物体身份、支撑关系、物理动态就与相机可见性解耦，任何相机都只是从这个共享世界取景。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把世界从“观测缓存”换成“可执行4D场景程序”：程序代码编码持久物体身份、结构支撑和物理动态，独立于相机可见性推进；视频模型只负责把程序渲染的代理视频翻译成照片级画面。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点与代价",
+          "text": "借力点：全部使用现成模型（编码代理、感知先验、MuJoCo物理、Blender渲染、Seedance 2.5编辑），无需任务特定训练；多视角一致性由共享4D状态自然保证。代价：离线运行，需要预先给定完整相机轨迹；每场景需一次代理合成会话，延迟与成本高于单次生成；程序化几何只能近似首帧外观。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法依赖“世界可被程序化脚本+刚体物理近似”的假设；非刚体连续现象（毛细吸水、融化、软体变形、流体）只能用程序脚本或着色器参数近似。视频编辑模型也不会逐字复现代理视频，可能引入时序漂移。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S6",
+            "S7"
+          ],
+          "note": "支持“显式4D程序状态解耦观测”的解决思路及其代价。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Evo4D把输入 $(I_0,c,\\{\\mathcal{P}^k\\})$ 映射到视频 $\\{V^k\\}$ 的过程分解为四个算子：构建 $\\mathcal{B}$、空间扩展 $\\mathcal{S}$、时间扩展 $\\mathcal{T}$、渲染 $\\mathcal{R}$。前三个由编码代理在Blender中写成Python程序，第四个先渲染代理视频再由现成视频编辑模型翻译。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与四个算子",
+          "headers": [
+            "算子",
+            "输入",
+            "输出",
+            "由谁实现"
+          ],
+          "rows": [
+            [
+              "$\\mathcal{B}$ 构建",
+              "$I_0,c$",
+              "可见3D场景 $\\mathcal{W}_0$",
+              "编码代理（可选Pi3X深度/相机/支撑面 + SAM 3掩码提升为3D框）"
+            ],
+            [
+              "$\\mathcal{S}$ 空间扩展",
+              "$\\mathcal{W}_0,c,\\{\\mathcal{P}^k\\}$",
+              "补全未见区域的 $\\mathcal{W}_0^+$",
+              "编码代理"
+            ],
+            [
+              "$\\mathcal{T}$ 时间扩展",
+              "$\\mathcal{W}_0^+,c$",
+              "随时间演化的 $\\mathcal{W}_{1:N}$",
+              "编码代理（关键帧/约束 + MuJoCo刚体物理）"
+            ],
+            [
+              "$\\mathcal{R}$ 渲染",
+              "$\\mathcal{W}_{1:N},\\{\\mathcal{P}^k\\},I_0$",
+              "视频 $\\{V^k\\}$",
+              "Blender Cycles路径追踪代理 + Seedance 2.5编辑"
+            ]
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{W}_0=\\mathcal{B}(I_0,c),\\quad \\mathcal{W}_0^+=\\mathcal{S}(\\mathcal{W}_0,c,\\{\\mathcal{P}^k\\}),\\quad \\mathcal{W}_{1:N}=\\mathcal{T}(\\mathcal{W}_0^+,c),\\quad \\{V^k\\}=\\mathcal{R}(\\mathcal{W}_{1:N},\\{\\mathcal{P}^k\\},I_0)$",
+          "plain": "白话解释：先用首帧和提示搭出第0帧的可见3D场景；再沿目标相机轨迹把首帧看不到的区域补全；然后让这个场景按提示或首帧暗示的过程随时间演化；最后沿每条相机轨迹把演化后的4D场景渲染成代理视频并翻译成最终视频。"
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "构建可见场景 $\\mathcal{B}$",
+              "text": "编码代理校准虚拟相机对齐 $I_0$，重建可见物体、表面（位置、尺寸、朝向、颜色）和光照；提示 $c$ 指出哪些可见实体需要可动部件，$c$ 与 $I_0$ 冲突时以 $I_0$ 为准。可选从单目深度、相机内外参、支撑面、实例掩码提升的3D框初始化。"
+            },
+            {
+              "title": "空间扩展 $\\mathcal{S}$",
+              "text": "沿 $\\{\\mathcal{P}^k\\}$ 补全首帧之外的环境结构、提示中提到的镜头外物体、被截断实体的遮挡部分；要求每条轨迹上的每个视角都看到完整合理环境且相机不与几何碰撞。因为动态常穿越新揭示区域，$\\mathcal{S}$ 先于 $\\mathcal{T}$。"
+            },
+            {
+              "title": "时间扩展 $\\mathcal{T}$",
+              "text": "编写运动程序让场景从 $\\mathcal{W}_0^+$ 演化到 $\\mathcal{W}_{1:N}$，同时保持 $t=0$ 锚定。有提示则实现提示事件，否则推断首帧暗示的进行中过程。主动运动用关键帧、驱动器和约束编写；被动动力学（下落、滚动、滑动、释放物体）交给物理引擎，脚本主体作为碰撞感知跟随者沿目标路径运动。"
+            },
+            {
+              "title": "独立评审闭环",
+              "text": "评审代理在隔离上下文中先根据输入写场景特定评分表（最多5条可从渲染验证的空间/时间断言），再在每个阶段用独立渲染和测量对照场景无关要求与评分表，给出PASS/FAIL和具体修改指令；FAIL触发编码代理每阶段最多一次修订。"
+            },
+            {
+              "title": "渲染与翻译 $\\mathcal{R}$",
+              "text": "沿每条轨迹路径追踪 $\\mathcal{W}_{1:N}$ 得到保留几何、相机运动和事件时序的代理视频；现成视频编辑模型以 $I_0$ 为外观参考、以相机感知的视频描述为条件翻译成最终视频。全局运动实体用单色3D包围盒代理，把解剖结构和自然步态交给视频模型。多视角时把 $K$ 个代理拼成 $2\\times2$ 网格一次编辑再拆回。"
+            }
+          ]
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：加油枪插入油箱",
+          "text": "STEVO-Bench任务 gas_pump_nozzle_trigger：首帧是读数为0.00/0.00 gal的加油机，提示要求“在泵显示屏离开视野时，一只手把油枪插入汽车油箱口并扣动扳机加油”，相机先略微后拉、向右平移90°再返回。编码代理先搭出加油站岛、停着的车、人、油枪和软管；评审发现前景软管离相机太远，代理把它移到约0.75 m处后通过。运动程序把插入（3.6–4.6 s）和扣扳机（4.9–5.3 s）严格安排在显示屏不可见的2.29–8.54 s窗口内，之后持续加油；评审用逐帧可见性投影和固定相机特写确认通过。Seedance 2.5把代理视频翻译成最终视频，结束时读数约2.23/0.68 gal（代理为2.28/0.65 gal），仅最快变化的末位数字有轻微漂移。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S8",
+            "S9",
+            "S10"
+          ],
+          "note": "支持四算子公式、评审闭环和贯穿例子的具体细节。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：在STEVO-Bench的相机可控子集（85/225任务）和GloMo-Bench（62单视角场景、40四相机场景）上评测；基线覆盖五种记忆范式（LingBot-World、SolarWM-H3、GEN3C、LiveWorld、ReMind），所有方法接收相同输入并按其原生控制格式运行；Evo4D用Claude Opus 5.5中等推理强度、Blender 5.2、MuJoCo、Seedance 2.5编辑模式，全部现成模型不微调，单样本无重试。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果（数字均来自材料表3、表4、表5）",
+          "headers": [
+            "基准/设置",
+            "指标",
+            "Evo4D",
+            "最强基线",
+            "说明"
+          ],
+          "rows": [
+            [
+              "STEVO-Bench",
+              "Success",
+              "45.9%",
+              "8.2%（LingBot-World）",
+              "Control/Physics/State evol.三者同时成立"
+            ],
+            [
+              "STEVO-Bench",
+              "State evol.",
+              "51.8%",
+              "12.9%（LiveWorld）",
+              "镜头外进展"
+            ],
+            [
+              "STEVO-Bench",
+              "Realism",
+              "71.3",
+              "79.7（Seedance 2.5单独）",
+              "首帧参考72.4"
+            ],
+            [
+              "GloMo-Bench单视角",
+              "Overall",
+              "86.5%",
+              "45.8%（LingBot-World）",
+              "Control与Memory均值"
+            ],
+            [
+              "GloMo-Bench单视角",
+              "Cam pass",
+              "91.9%",
+              "75.8%（LiveWorld）",
+              "相机轨迹跟随"
+            ],
+            [
+              "GloMo-Bench多视角",
+              "Overall",
+              "92%",
+              "41%（LiveWorld）",
+              "Oracle 95%"
+            ],
+            [
+              "GloMo-Bench多视角",
+              "Multiview",
+              "87%",
+              "49%（LiveWorld）",
+              "Oracle 99%"
+            ],
+            [
+              "GloMo-Bench多视角",
+              "MV-Reg",
+              "96%",
+              "62%（LiveWorld）",
+              "四视角联合配准"
+            ],
+            [
+              "GloMo-Bench多视角",
+              "Pairs",
+              "73%",
+              "16%（LiveWorld）",
+              "回到初始视角时跨视角一致"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：在STEVO-Bench上，没有基线State evol.超过12.9%、Success超过8.2%，Evo4D把Success提到45.9%，Realism与首帧参考基本持平（71.3 vs 72.4）。在单视角GloMo-Bench上，Evo4D在所有Control和Memory指标上领先，Overall从最高45.8%提到86.5%，Realism与最佳基线相差2.0分以内。多视角上，Evo4D达到92% Overall和87% Multiview，接近Oracle的95%和99%，剩余差距主要来自编辑漂移（Frames和Pairs）。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字是在单样本、无最终视频审计、无种子重试的协议下取得的；STEVO-Bench只用了85个相机可控任务，其中47个无提示任务使用默认提示；GloMo-Bench的VLM评判使用Gemini 3.8 Flash，多视角部分指标依赖VGGT-Ω估计的相机位姿；Evo4D依赖专有模型（Claude Opus 5.5、Seedance 2.5），端到端平均约20分钟/视频。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S11",
+            "S12",
+            "S13"
+          ],
+          "note": "支持主结果数字与实验条件。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "去掉时间扩展 $\\mathcal{T}$",
+              "setup": "25个STEVO-Bench任务+25个单视角GloMo-Bench场景子集",
+              "result": "STEVO-Bench State evol. 56%→4%，Success 52%→4%；GloMo-Bench Cam pass 88%→68%，Overall 85.5%→69.3%",
+              "conclusion": "静态场景把运动留给视频模型时，编辑模式紧贴静态代理，镜头外演化几乎消失",
+              "status": "reported"
+            },
+            {
+              "name": "去掉空间扩展 $\\mathcal{S}$",
+              "setup": "同上子集",
+              "result": "STEVO-Bench Success 52%→40%；GloMo-Bench Cam pass 88%→76%，Overall 85.5%→72.7%",
+              "conclusion": "几何在首帧边界被截断，视频模型需幻觉未见区域和目的地",
+              "status": "reported"
+            },
+            {
+              "name": "去掉独立评审",
+              "setup": "同上子集",
+              "result": "STEVO-Bench Success 52%→36%；GloMo-Bench Overall 85.5%→68.9%；运行时间约1.6倍",
+              "conclusion": "新鲜上下文审计能抓住自验证漏掉的错误",
+              "status": "reported"
+            },
+            {
+              "name": "去掉整个框架脚手架（原始代理）",
+              "setup": "仅给任务输入和简短目标提示，无技能、评审、感知先验、盒代理",
+              "result": "GloMo-Bench Overall 85.5%→51.9%；STEVO-Bench Success 52%→36%",
+              "conclusion": "仅有Blender/Python工具不够，脚手架本身贡献显著",
+              "status": "reported"
+            },
+            {
+              "name": "代理粒度（无/单盒/部件盒/完整绑定）",
+              "setup": "4个正面多视角GloMo-Bench场景，盲 pairwise VLM 评判33个特写片段",
+              "result": "单盒代理总体胜率77%，部件盒56%，完整绑定38%，无代理29%；无代理时目标实体仅在54%投票中可见",
+              "conclusion": "单盒在真实感与时空控制间取得最佳平衡；完整绑定把玩具外观和僵硬步态带入视频",
+              "status": "reported"
+            },
+            {
+              "name": "代理模型与推理强度",
+              "setup": "Opus 5.5 medium/high/xhigh 与 Sonnet 5.5 high",
+              "result": "Opus medium→high：STEVO Success 52%→56%，运行时间2.4倍；xhigh：GloMo Overall 85.5%→92.2%，运行时间5.5倍；Sonnet 5.5 high：STEVO Success 40%",
+              "conclusion": "更强代理和更高推理强度有收益但成本上升，默认选medium",
+              "status": "reported"
+            },
+            {
+              "name": "联合网格编辑 vs 逐视角编辑",
+              "setup": "GloMo-Bench plaza场景，同一组四个盒代理",
+              "result": "逐视角编辑Overall 91% vs 联合90%，但Multiview 53% vs 83%，Pairs 17% vs 61%，Frames 58% vs 87%",
+              "conclusion": "联合编辑对跨视角一致性至关重要",
+              "status": "reported"
+            },
+            {
+              "name": "最终视频审计与种子重试",
+              "setup": "所有定量评测中禁用",
+              "result": "材料未给出启用后的定量结果",
+              "conclusion": "该组件在定量评测中未启用，无法从材料判断其定量贡献",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融显示三个算子各司其职——$\\mathcal{T}$ 负责镜头外演化，$\\mathcal{S}$ 负责未见区域几何，评审负责纠错；去掉任何一个都显著掉分。代理粒度实验揭示一个关键取舍：视频编辑模型会忠实继承代理的局部运动学，因此完整绑定反而把僵硬步态带入视频，而单盒代理把全局轨迹控制与局部解剖解耦，真实感最高。联合网格编辑说明多视角一致性不仅来自共享4D状态，也来自视频模型一次调用中耦合的合成选择。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（附录G）",
+          "items": [
+            "程序化4D场景程序只能近似首帧的几何、材质和光照，照片级外观留给下游视频模型。",
+            "场景动态受限于代理能用关键帧、约束和刚体模拟编写的内容；非刚体连续现象（毛细吸水、融化、软体变形、流体）只能用程序脚本或着色器参数近似。",
+            "视频编辑模型不逐字复现代理视频：盒代理可能引入时序漂移，快速变化的细节（如加油机末位数字）可能转移不准。",
+            "评审只能触发代码级修订或请求换种子重新生成，不能直接修复合成视频。",
+            "Evo4D是离线流水线，需要预先给定提示和完整相机轨迹，不能实时响应流式用户动作；依赖专有基础模型，延迟和成本高于单次生成器。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S14",
+            "S15",
+            "S16"
+          ],
+          "note": "支持消融结果与论文自述局限。"
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "把世界表示为可执行4D场景程序、与相机观测解耦，可以让镜头外事件持续演化并保持多视角一致。",
+            "在STEVO-Bench和GloMo-Bench上，Evo4D用现成模型取得优于五种基线的结果：STEVO Success 45.9%，GloMo单视角Overall 86.5%，多视角Overall 92%。",
+            "独立评审闭环、空间/时间扩展、单盒代理和联合网格编辑各自对结果有可测量的贡献。",
+            "GloMo-Bench填补了全局运动与多相机一致性评测的空白。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "输入是首帧+提示+预先给定的完整相机轨迹，离线运行。",
+            "场景动态可被程序化脚本和刚体物理合理近似。",
+            "使用现成的强编码代理（Claude Opus 5.5）和视频编辑模型（Seedance 2.5），单样本无重试。",
+            "评测使用VLM评判和VGGT-Ω相机估计，多视角指标依赖这些工具的可靠性。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "最终视频审计与种子重试在定量评测中禁用，其定量贡献未报告。",
+            "机器人多视角数据增强只是概念验证，未评估合成视频是否改善下游策略训练。",
+            "非刚体连续物理（流体、融化、软体）的建模精度未系统评测。",
+            "与同方向其他工作的比较需与其他篇的证据对照后再比较。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "当视频生成器只缓存“看到的”，镜头外就会停滞；Evo4D把世界写成可执行程序，让相机只是取景器——代价是离线、依赖强代理与视频编辑模型，且物理表达仍限于程序化近似。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第1段",
+      "quote": "Once objects or ongoing actions leave the view, off-screen dynamics stall, breaking consistency across time and cameras.",
+      "supports": "镜头外动态停滞是当前生成器的核心失败模式"
+    },
+    {
+      "id": "S2",
+      "locator": "§1 Introduction 第1段",
+      "quote": "Yet the physical world evolves independently of the cameras observing it.",
+      "supports": "物理世界独立于相机演化，这是论文的现实动机"
+    },
+    {
+      "id": "S3",
+      "locator": "§3 Method 第1段",
+      "quote": "Events must continue evolving while out of view, and for $K{>}1$ all videos must depict one mutually consistent world at every frame $t$.",
+      "supports": "任务成功标准：镜头外演化与多视角一致"
+    },
+    {
+      "id": "S4",
+      "locator": "§1 Introduction 第2段",
+      "quote": "Prior methods fail because they conflate scene state with past observations.",
+      "supports": "缺口根源：状态与观测混淆"
+    },
+    {
+      "id": "S5",
+      "locator": "§1 Introduction 第2段",
+      "quote": "Observation-bound representations can recall past observations, yet cannot evolve an unseen 3D world across time and viewpoints.",
+      "supports": "观测绑定表示无法推进镜头外3D世界"
+    },
+    {
+      "id": "S6",
+      "locator": "§1 Introduction 第3段",
+      "quote": "Unlike pixel or point caches that record past views, program code encodes persistent object identities, structural support, and physical dynamics that advance regardless of camera visibility.",
+      "supports": "解决思路：可执行程序状态与相机可见性解耦"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.1 Implementation",
+      "quote": "All models are used off the shelf without fine-tuning.",
+      "supports": "方法依赖现成模型、无需任务特定训练"
+    },
+    {
+      "id": "S8",
+      "locator": "§3.1 公式(1)",
+      "quote": "$\\displaystyle\\mathcal{W}_{0}$ | $\\displaystyle=\\mathcal{B}(I_{0},c),$",
+      "supports": "四算子公式中的构建算子"
+    },
+    {
+      "id": "S9",
+      "locator": "§3.4 Closed loop",
+      "quote": "A FAIL verdict triggers a closed-loop correction: the coding agent revises the scene or motion program at most once per stage before proceeding.",
+      "supports": "评审闭环的修订机制"
+    },
+    {
+      "id": "S10",
+      "locator": "Appendix D Case 1",
+      "quote": "Insertion (3.6–4.6 s) and squeeze (4.9–5.3 s) stay strictly inside the out-of-view window (frames 56–206, 2.29–8.54 s).",
+      "supports": "贯穿例子中事件严格安排在镜头外窗口"
+    },
+    {
+      "id": "S11",
+      "locator": "§1 Introduction 第4段",
+      "quote": "raising STEVO-Bench task success from 8.2% to 45.9%, and GloMo-Bench Overall score from 45.8% to 86.5% (single-view) and 41% to 92% (multi-view)",
+      "supports": "主结果核心数字"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.1 Setup 第1段",
+      "quote": "we use the camera-controlled subset (85 of 225 tasks) and official judges",
+      "supports": "STEVO-Bench评测子集条件"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.1 Implementation",
+      "quote": "we disable the final-video audit and seed retries, reporting the first generated sample.",
+      "supports": "定量评测的单样本无重试协议"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.4 Table 6",
+      "quote": "removing the critic drops STEVO-Bench task success from 52% to 36% (Tab. 6)",
+      "supports": "独立评审的消融贡献"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.4 Proxy granularity",
+      "quote": "The single-box proxy wins 77% of realism comparisons (vs. 29–56% for alternatives)",
+      "supports": "代理粒度消融结论"
+    },
+    {
+      "id": "S16",
+      "locator": "Appendix G Limitations",
+      "quote": "Evo4D is an offline controllable 4D scene-synthesis pipeline rather than an online interactive world model",
+      "supports": "论文自述的离线运行局限"
+    }
+  ],
+  "limits": [
+    "程序化4D场景程序只能近似首帧的几何、材质和光照，照片级外观留给下游视频模型。",
+    "场景动态受限于代理能用关键帧、约束和刚体模拟编写的内容；非刚体连续现象（毛细吸水、融化、软体变形、流体）只能用程序脚本或着色器参数近似。",
+    "视频编辑模型不逐字复现代理视频：盒代理可能引入时序漂移，快速变化的细节可能转移不准。",
+    "评审只能触发代码级修订或请求换种子重新生成，不能直接修复合成视频。",
+    "Evo4D是离线流水线，需要预先给定提示和完整相机轨迹，不能实时响应流式用户动作；依赖专有基础模型，延迟和成本高于单次生成器。"
+  ],
+  "suggestedValidation": [
+    "在启用最终视频审计与种子重试的条件下复测STEVO-Bench和GloMo-Bench，量化该组件的贡献。",
+    "用人工评判校准VLM评判（Gemini 3.8 Flash）与VGGT-Ω相机估计的可靠性，尤其是多视角指标。",
+    "在非刚体连续物理任务（流体、融化、软体）上系统评测程序化近似的精度边界。",
+    "验证机器人多视角合成视频是否真正改善下游策略训练（如视觉运动模仿学习或VLA模型）。",
+    "在更多场景和不同编码代理/视频编辑模型组合上检验结论的泛化性，并报告成本-质量曲线。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45392.txt",
+    "materialChars": 122512,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 34147,
+      "completion_tokens": 6963,
+      "total_tokens": 41110
+    },
+    "generatedAt": "2026-12-29T10:35:14.853Z"
+  }
+}

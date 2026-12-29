@@ -1,0 +1,635 @@
+{
+  "paperId": "arxiv-2612.45387",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T10:21:26.717Z",
+  "deck": "这项工作改了什么：共享预测大脑前瞻协作未来，独立动作专家本地执行，解耦多机器人协调与控制。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "多机器人操作（multi-robot manipulation）要求机器人团队在共享工作空间中协同完成单个机器人难以独立完成的任务，例如共同搬运大面板、从不同位置支撑并控制物体，或并行执行独立操作。论文指出，这类任务不仅需要每个机器人具备可靠的单体操作能力，还要求它们在空间和时间上保持兼容：即使每个机器人单独都能可靠完成自己的操作，如果操作顺序错误或位置不兼容，团队仍可能失败。"
+        },
+        {
+          "type": "p",
+          "text": "论文的问题签名是：多机器人操作需要机器人在可靠执行各自操作的同时协调彼此的动作。现有方法面临一个权衡：去中心化策略保留每个机器人独立的控制器，但缺乏全局协调上下文；中心化策略建模团队交互，却将协调与联合动作生成紧密耦合。论文在 RoboFactory 和 RoboTwin 2.0 两个仿真基准上验证，分别取得 86.8% 和 73.5% 的平均成功率。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它提出了一种“Look Ahead Together, Act Locally”的框架：用一个共享的预测性 Brain 从所有机器人的观测中学习协作未来的共享预测，并为每个机器人导出对应的引导信号；每个机器人保留独立的 Action Expert，在冻结的 Brain 引导下本地生成动作。这种设计试图同时获得全局协调上下文和模块化控制接口，使单个专家可以在不重新训练 Brain 或其他控制器的情况下被替换。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文将现有方法分为两类。去中心化方法为每个机器人部署独立策略，仅使用本地观测预测自身动作，保留了逐机器人的观测–动作接口，便于复用预训练单机器人策略，但本地观测可能无法揭示队友进度或共享物体的变化，导致机器人难以判断何时以及如何行动。中心化方法聚合所有机器人的观测来建模跨机器人运动依赖，但将协调与个体动作生成耦合在单一模型中，难以保留可独立适配的预训练单机器人控制器。"
+        },
+        {
+          "type": "list",
+          "title": "论文讨论的前作及其局限",
+          "items": [
+            "CHORUS（Doshi et al., 2026）：用逐机器人训练样本适配共享预训练 VLA，并在每个机器人上部署独立副本，以本地观测和机器人标识提示为条件。属于去中心化路线，每个机器人仍须从本地信息协调。",
+            "CLS-DP（Park et al., 2026）：将未来团队运动学蒸馏到协调潜变量中，但每个机器人仍从自身观测和共享指令推断这些潜变量；当相关队友状态或共享物体变化落在本地视野之外时，预测可能不反映团队实际进度。",
+            "GauDP（Wang et al., 2026）：从所有机器人视角重建共享 3D 高斯上下文，再用单一策略联合预测整个团队的动作。属于中心化路线，协调与联合动作生成耦合，且重建目标将共享表示锚定在当前场景，未显式监督涉及机器人和共享物体的未来场景结果。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法要么让每个机器人从局部视野推断团队未来（去中心化），要么把协调与联合动作生成绑死在一个模型里（中心化），缺少一个既能整合全队观测做前瞻预测、又能为每个机器人提供独立可替换控制器的共享预测接口。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是“Look Ahead Together, Act Locally”：将协调与控制分离。共享预测性 Brain 接收所有机器人的当前 RGB 观测和语言指令，通过多深度未来 3D 特征对齐学习协作场景的未来预测，并为每个机器人导出机器人特定的引导信号 G_{i,t}。随后冻结 Brain，将预训练单机器人策略适配为每个机器人的 Action Expert，通过残差引导适配器将 Brain 引导注入动作生成。每个 Expert 仍以本地观测、本体状态和指令为条件，独立生成动作块。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文把“协调信息从哪来”和“动作由谁生成”拆成两个模块：协调信息由共享 Brain 从全队观测中前瞻性地产生，动作生成仍由各机器人本地 Expert 完成。这样既让每个机器人获得超出本地视野的协作未来信息，又保留了预训练单机器人策略的模块化接口，使单个 Expert 可被替换而不影响 Brain 或其他控制器。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文的全部实验在 RoboFactory 和 RoboTwin 2.0 两个仿真基准上完成，未报告真实机器人部署结果。Brain 的监督完全来自冻结 3D 基础模型的特征，论文在附录 C 中自述会继承该教师的局限（如物体被机械臂严重遮挡或重叠视角很少时几何不精确）。此外，Brain 训练需要未来多视角观测作为监督，推理时不需要未来观测和 3D 教师。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分两阶段训练。第一阶段训练共享预测性 Brain：Brain 是一个视觉-语言模型（VLM），联合处理所有机器人的当前 RGB 观测 O_t 和语言指令 l，通过可学习查询 token 为每个机器人读出多深度隐藏状态，并用冻结 3D 基础模型（默认 VGGT）从未来多视角观测中提取的特征作为对齐目标。第二阶段冻结 Brain，将预训练单机器人策略初始化为每个机器人的 Action Expert，通过残差引导适配器让 Expert 的中间动作特征查询 Brain 引导，再用模仿学习目标适配。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "模块",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "共享预测性 Brain",
+              "所有机器人的当前 RGB 观测 O_t = (o_{1,t},...,o_{N,t}) 与语言指令 l",
+              "每个机器人的预测引导 G_{i,t}（由多个 Brain 深度的查询隐藏状态拼接而成）"
+            ],
+            [
+              "Action Expert i",
+              "本地观测 o_{i,t}、本体状态 s_{i,t}、指令 l，以及 Brain 引导 G_{i,t}",
+              "机器人 i 的动作块 a_{i,t}"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤 1：Brain 形成机器人特定引导",
+              "text": "Brain 用冻结视觉编码器从每个观测视角提取 patch token，投影到语言模型隐藏空间并与指令 token 拼接；再为每个机器人追加一组 M 个可学习查询 token Q_i。所有查询 token 之间以及查询与共享视觉/语言上下文之间做双向注意力，其余 token 保留骨干原有的因果注意力。机器人顺序在观测视角、查询集和监督目标之间保持一致。"
+            },
+            {
+              "title": "步骤 2：多深度读出引导",
+              "text": "从 Brain 的 L 个不同深度层收集对应 Q_i 的隐藏状态 h_{i,t}^{(j)}，拼接成 G_{i,t}。论文默认选取第 8、13、18、23 层。G_{i,t} 是共享 Brain 向对应 Action Expert 传递机器人特定信息的接口。"
+            },
+            {
+              "title": "步骤 3：用未来 3D 特征对齐训练 Brain",
+              "text": "给定演示中时刻 t，取 H 帧后的联合观测 O_{t+H}，由冻结 3D 基础模型 VGGT 联合处理，为每个视角产生几何锚定的目标表示 F^{tgt}_{i,t+H}。共享 QFormer 风格投影器 P 将 G_{i,t} 映射到目标特征空间得到 F^{pred}_{i,t+H}，用均方误差对齐。未来观测仅用于训练监督，推理时 Brain 只从当前多机器人观测和指令产生 G_{i,t}。"
+            },
+            {
+              "title": "步骤 4：用残差适配器适配 Action Expert",
+              "text": "冻结 Brain 后，为每个 Expert 的每个骨干块附加残差引导适配器：以该块中间特征 u_{i,b,t} 为查询、G_{i,t} 为键和值做交叉注意力，经零初始化线性层投影后残差加到 u_{i,b,t} 上。零初始化使适配器初始不改变预训练 Expert。先用模仿学习目标只优化适配器（骨干冻结），再联合微调适配器和骨干。"
+            },
+            {
+              "title": "步骤 5：推理与重规划",
+              "text": "推理时 Brain 对当前多机器人观测和指令做一次前向，为每个机器人产生 G_{i,t}；机器人 i 的 Expert 以本地输入 c_{i,t} 和 G_{i,t} 为条件生成动作块 a_{i,t}。引导在生成每个动作块期间保持固定。机器人执行预测块的前段，观察更新后的场景，再用新的 Brain 引导和本地输入重复。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "G_{i,t} = Concat(h_{i,t}^{(1)}, ..., h_{i,t}^{(L)})；F^{pred}_{i,t+H} = P(G_{i,t})；L_align = (1/N) sum_{i=1}^{N} ||F^{pred}_{i,t+H} - F^{tgt}_{i,t+H}||_F^2",
+          "plain": "白话解释：G_{i,t} 是机器人 i 的引导，由 Brain 多个深度层上对应查询 token 的隐藏状态拼接而成；P 是共享投影器，把引导映射到 3D 教师特征空间；L_align 是 N 个机器人视角上预测特征与未来 3D 目标特征之间的均方误差（Frobenius 范数平方），训练 Brain 和投影器，视觉编码器和 3D 教师保持冻结。"
+        },
+        {
+          "type": "formula",
+          "expression": "A_b(u_{i,b,t}, G_{i,t}) = Linear_{zero,b}(CrossAttn_b(u_{i,b,t}, G_{i,t}, G_{i,t}))；u~_{i,b,t} = u_{i,b,t} + A_b(u_{i,b,t}, G_{i,t})",
+          "plain": "白话解释：在 Expert 的第 b 个骨干块，用该块中间特征 u_{i,b,t} 作为查询、Brain 引导 G_{i,t} 作为键和值做交叉注意力，再经零初始化线性层投影得到适配器输出 A_b；适配器输出以残差方式加到原特征上得到 u~_{i,b,t}。零初始化保证训练开始时适配器不改变预训练策略的行为。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：三机器人堆叠方块（Three Robots Stack Cube）",
+          "text": "三个机器人需要依次把蓝色、绿色、红色方块堆到目标位置：蓝块先到目标位，绿块叠在蓝块上，红块再叠在绿块上。每个机器人只看到自己的视角，看不到队友的进度。共享 Brain 接收三个机器人的当前 RGB 观测和指令，通过未来 3D 特征对齐学会预测“蓝块到位后绿块叠上去、红块再叠上去”的协作未来，并为每个机器人导出对应的引导 G_{i,t}。每个 Action Expert 在本地观测和本体状态之外，通过残差适配器查询这份引导，从而知道队友是否已完成前一步、自己何时该动。论文报告该方法在该任务上达到 85.4% 成功率，而最佳已发表基线为 20%。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在 RoboFactory 和 RoboTwin 2.0 两个仿真基准上进行。RoboFactory 评估六个涉及 2 到 4 个机器人的任务，覆盖紧密同步、角色非对称协调和严格顺序依赖；RoboTwin 2.0 评估四个双臂任务（clean 设置），将每条手臂视为一个独立机器人。除非另有说明，每个任务评估 100 个回合。表 1 的 RoboFactory 结果报告三次独立训练运行的均值，每次每任务评估 300 个回合，总体平均报告均值 ± 标准差。基线包括从零训练的 Centralized-DP 和 Decentralized-DP、2D Dense Policy、DP3（XYZ 与 XYZ+RGB）、3D Dense Policy、GauDP 和 CLS-DP；其中 GauDP 和 CLS-DP 使用已发表的 RoboFactory 结果。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1：RoboFactory 六个多机器人任务成功率（%）",
+          "headers": [
+            "方法",
+            "Lift Barrier (2)",
+            "Place Food (2)",
+            "Stack Cube (2)",
+            "Align Camera (3)",
+            "Stack Cube (3)",
+            "Take Photo (4)",
+            "Avg"
+          ],
+          "rows": [
+            [
+              "Centralized-DP (from scratch)",
+              "35%",
+              "22%",
+              "18%",
+              "5%",
+              "0%",
+              "10%",
+              "15.0%"
+            ],
+            [
+              "Decentralized-DP (from scratch)",
+              "70%",
+              "32%",
+              "20%",
+              "12%",
+              "40%",
+              "28%",
+              "33.7%"
+            ],
+            [
+              "2D Dense Policy",
+              "3%",
+              "2%",
+              "0%",
+              "0%",
+              "0%",
+              "9%",
+              "2.3%"
+            ],
+            [
+              "DP3 (XYZ)",
+              "30%",
+              "21%",
+              "1%",
+              "3%",
+              "0%",
+              "9%",
+              "10.7%"
+            ],
+            [
+              "DP3 (XYZ+RGB)",
+              "31%",
+              "25%",
+              "1%",
+              "18%",
+              "0%",
+              "11%",
+              "14.3%"
+            ],
+            [
+              "3D Dense Policy",
+              "28%",
+              "18%",
+              "0%",
+              "0%",
+              "0%",
+              "7%",
+              "8.8%"
+            ],
+            [
+              "GauDP",
+              "72%",
+              "15%",
+              "2%",
+              "26%",
+              "0%",
+              "3%",
+              "19.7%"
+            ],
+            [
+              "CLS-DP",
+              "61%",
+              "43%",
+              "39%",
+              "55%",
+              "20%",
+              "8%",
+              "37.7%"
+            ],
+            [
+              "Ours",
+              "97.0%",
+              "81.3%",
+              "80.8%",
+              "97.4%",
+              "85.4%",
+              "78.6%",
+              "86.8% ± 3.0%"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "表 2：RoboTwin 2.0 四个双臂任务成功率（%，每任务 100 回合）",
+          "headers": [
+            "方法",
+            "Handover Block",
+            "Put Object Cabinet",
+            "Place Dual Shoes",
+            "Lift Pot",
+            "Avg"
+          ],
+          "rows": [
+            [
+              "Decentralized-DP",
+              "42%",
+              "46%",
+              "38%",
+              "94%",
+              "55.0%"
+            ],
+            [
+              "GauDP",
+              "52%",
+              "40%",
+              "24%",
+              "96%",
+              "53.0%"
+            ],
+            [
+              "Ours",
+              "77%",
+              "62%",
+              "56%",
+              "99%",
+              "73.5%"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "在 RoboFactory 上，论文方法在全部六个任务上优于已发表基线，平均成功率 86.8% ± 3.0%，比最佳去中心化基线 CLS-DP 和中心化基线 GauDP 分别高 49.1 和 67.1 个百分点。增益在需要机器人基于队友前序步骤结果继续操作的任务上最明显：三机器人 Stack Cube 和 Take Photo 分别达到 85.4% 和 78.6%，而最佳已发表基线分别为 20% 和 11%。在 RoboTwin 2.0 上，论文方法平均 73.5%，优于 Decentralized-DP（55.0%，+18.5 个百分点）和 GauDP（53.0%，+20.5 个百分点），且在四个任务上均领先。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "表 1 和表 2 支持论文方法在两个基准上均优于去中心化和中心化基线的结论。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 1 中论文方法报告的是三次独立训练运行的均值 ± 标准差（每次每任务 300 回合），而 GauDP 和 CLS-DP 使用已发表的 RoboFactory 结果，Centralized-DP 和 Decentralized-DP 是从零训练；表 3 中部分行是 100 回合评估、部分行是三次运行均值 ± 标准差。表 2 的 RoboTwin 2.0 结果每任务 100 回合，且三种方法使用相同演示和评估种子。所有结果均为仿真基准，未报告真实机器人实验。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "未来 3D 特征对齐（H=0 对照）",
+              "setup": "保留 3D 特征对齐但用当前观测（H=0）作为目标，而非 H 帧后的未来观测。",
+              "result": "平均成功率 68.0%，完整模型 86.8%；两个 Stack Cube 任务下降最大（三机器人 Stack Cube 从 85.4% 降至 53%，两机器人 Stack Cube 从 80.8% 降至 10%）。",
+              "conclusion": "预测未来 3D 场景特征比对齐当前场景更有效，尤其在后续放置依赖队友前序动作结果的任务上。",
+              "status": "reported"
+            },
+            {
+              "name": "w/o alignment（冻结 VLM）",
+              "setup": "保留相同的两阶段流程和 Expert 适配，但 Brain 保持预训练 VLM 权重不做对齐训练。",
+              "result": "平均成功率从 86.8% 降至 72.8% ± 0.8%。",
+              "conclusion": "未来 3D 特征对齐训练本身对 Brain 引导质量有实质贡献。",
+              "status": "reported"
+            },
+            {
+              "name": "w/o alignment（联合训练）",
+              "setup": "Brain 和 Experts 仅用动作损失联合训练，不做对齐。",
+              "result": "平均成功率 9.8%；在 Take Photo 上，联合训练的 Brain 对机器人 1–3 产生混合引导，而完整模型为每个机器人形成独立聚类（图 5）。",
+              "conclusion": "仅靠动作损失联合训练无法让 Brain 学到可区分的机器人特定预测引导。",
+              "status": "reported"
+            },
+            {
+              "name": "w/o multi-depth",
+              "setup": "仅使用 Brain 最后一个块（第 23 层）做对齐和引导。",
+              "result": "平均成功率 81.2%。",
+              "conclusion": "多深度读出相比仅用最后一层有提升，但提升幅度小于未来对齐本身。",
+              "status": "reported"
+            },
+            {
+              "name": "w/o multi-view input",
+              "setup": "将每个机器人的视角分别送入 Brain，对齐目标不变（3D 教师仍联合处理所有未来视角）。",
+              "result": "平均成功率 80.8%，四机器人 Take Photo 任务 60%。",
+              "conclusion": "Brain 当前输入的多视角共享对协调有贡献，尤其在需要观察队友和共享物体的任务上。",
+              "status": "reported"
+            },
+            {
+              "name": "对齐教师替换为 DA3",
+              "setup": "用 Depth Anything 3 替代 VGGT 作为 3D 教师。",
+              "result": "平均成功率 76.5%，在两个 Stack Cube 任务上为 49% 和 61%，Take Photo 为 81%。",
+              "conclusion": "方法不绑定特定 3D 教师，但教师选择影响性能；DA3 版本仍优于最佳已发表基线。",
+              "status": "reported"
+            },
+            {
+              "name": "对齐教师替换为 DINOv2",
+              "setup": "用从每个视角独立提取的未来 DINOv2 特征替代 VGGT 特征。",
+              "result": "平均成功率 83.8%。",
+              "conclusion": "DINOv2 特征同时包含语义和空间结构线索，可作为有效的未来目标，性能接近 VGGT。",
+              "status": "reported"
+            },
+            {
+              "name": "预训练策略对照（Centralized-DP / Decentralized-DP w/ pretraining）",
+              "setup": "将 Centralized-DP 和 Decentralized-DP 从相同的预训练单机器人策略初始化。",
+              "result": "Centralized-DP 平均 42.9% ± 1.0%，Decentralized-DP 平均 62.0% ± 0.8%，均远低于论文方法的 86.8%，且在顺序 Stack Cube 任务上表现困难。",
+              "conclusion": "主要增益来自共享预测 Brain 引导，而非仅来自单机器人预训练。",
+              "status": "reported"
+            },
+            {
+              "name": "局部 Expert 升级（GR00T N1.7 替换）",
+              "setup": "保持共享 Brain 冻结，将选定或全部 Action Expert 替换为 GR00T N1.7（冻结其视觉-语言骨干，仅微调动作头加引导适配器），配对比较同一基础团队。",
+              "result": "Take Photo 仅替换两个相机操作 Expert 从 72% 升至 78%；两机器人 Stack Cube 全部替换从 75.7% 升至 84.7%；Place Food 全部替换从 83.3% 升至 89.0%。",
+              "conclusion": "单个冻结 Brain 可引导不同架构的动作模型，支持选择性或全队升级而不修改 Brain 或未替换控制器。",
+              "status": "reported"
+            },
+            {
+              "name": "通信与计算延迟分析",
+              "setup": "在四机器人 Take Photo 任务上，用单张 NVIDIA H200 GPU 测量每次重规划更新的计算延迟（50 次更新的中位数）。",
+              "result": "论文方法总延迟 599.15 ms（共享 Brain 72.37 ms，动作生成 526.52 ms），CLS-DP 487.84 ms，GauDP 848.26 ms；每次更新四机器人上传 900 KB 未压缩 RGB 图像，接收 224 KB FP32 引导。",
+              "conclusion": "论文方法延迟与 CLS-DP 相当、低于 GauDP，同时成功率显著更高；且各机器人本地运行 Expert，Brain 更新延迟时可复用最近引导。",
+              "status": "reported"
+            },
+            {
+              "name": "真实机器人部署验证",
+              "setup": "材料未提供真实机器人实验。",
+              "result": "论文全部实验在 RoboFactory 和 RoboTwin 2.0 仿真基准上完成。",
+              "conclusion": "真实世界性能未验证；论文在附录 D 中自述物理部署需要安全约束、碰撞监测和人工监督。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "消融分析的主线是：未来 3D 特征对齐是 Brain 引导质量的核心来源。去掉未来对齐（H=0）平均成功率从 86.8% 降到 68.0%，两个 Stack Cube 任务下降最大；完全不做对齐的联合训练版本只有 9.8%，且引导在机器人之间混合；冻结 VLM 不做对齐训练为 72.8%。多深度读出（81.2%）和多视角输入（80.8%）各自贡献较小但方向一致。教师替换实验显示 VGGT 优于 DA3（76.5%）和 DINOv2（83.8%），但后两者仍优于最佳已发表基线。预训练策略对照（Centralized-DP 42.9%、Decentralized-DP 62.0%）说明单机器人预训练本身不足以解释增益。局部 Expert 升级实验表明冻结 Brain 可引导不同架构的动作模型。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（附录 C）",
+          "items": [
+            "Brain 仅通过与冻结 3D 基础模型的特征对齐训练，因此继承该教师的局限：物体被机械臂严重遮挡或重叠视角很少时几何不精确，这些不准确会成为对齐目标，导致引导可能错误表示机器人与共享物体之间的空间关系。",
+            "每个 Action Expert 仍接收自己的观测、本体状态和指令，可能部分补偿不准确的引导。",
+            "3D 教师仅在 Brain 训练时使用，可替换为更强的 3D 基础模型而不改变架构或推理流程。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "将协调与控制分离为共享预测性 Brain 和独立 Action Expert，可在保留模块化单机器人控制器的同时实现多机器人协调。",
+            "通过多深度未来 3D 特征对齐训练 Brain，使其从全队当前观测和指令预测协作场景未来，并为每个机器人产生机器人特定引导。",
+            "在 RoboFactory 六个任务上平均成功率 86.8% ± 3.0%，在 RoboTwin 2.0 四个双臂任务上平均 73.5%，均优于去中心化和中心化基线。",
+            "冻结 Brain 后，单个 Expert 可被替换为不同架构的动作模型（GR00T N1.7）而不重新训练 Brain 或其他控制器，且成功率提升。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "结论基于 RoboFactory 和 RoboTwin 2.0 两个仿真基准，未报告真实机器人部署。",
+            "Brain 训练需要未来多视角观测作为监督（由冻结 3D 教师提取特征），推理时不需要未来观测和 3D 教师。",
+            "表 1 的论文方法结果是三次独立训练运行的均值 ± 标准差（每次每任务 300 回合），而 GauDP 和 CLS-DP 使用已发表结果；表 2 每任务 100 回合且三种方法使用相同演示和评估种子。",
+            "局部 Expert 升级实验采用配对比较协议（单一训练基础团队、相同评估种子），与表 1 的三次运行平均协议不同。",
+            "Brain 引导质量依赖 3D 教师特征质量；教师替换实验显示性能随教师变化（VGGT 86.8%、DINOv2 83.8%、DA3 76.5%）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "真实机器人上的安全性、碰撞风险和鲁棒性未验证；论文在附录 D 中自述物理部署需要安全约束、碰撞监测和人工监督。",
+            "材料未报告 Brain 在训练任务之外的新任务或新机器人配置上的泛化实验。",
+            "材料未报告不同机器人数量（超过 4 个）或异构机器人团队的扩展实验。",
+            "材料未报告 Brain 更新延迟或通信中断时的定量鲁棒性实验，仅定性说明可复用最近引导。",
+            "材料未报告与更多近期多机器人 VLA 方法（如 CHORUS、TwinVLA 等）的直接实验对比。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在仿真多机器人操作基准上，用一个通过未来 3D 特征对齐训练的共享预测 Brain 为每个机器人提供引导、同时保留独立可替换的 Action Expert，比去中心化和中心化基线都更有效，且支持局部升级；真实世界部署和跨任务泛化仍待验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 表 1",
+      "quote": "Ours | 97.0% | 81.3% | 80.8% | 97.4% | 85.4% | 78.6% | 86.8% $\\pm$ 3.0%",
+      "supports": "论文方法在 RoboFactory 六个任务上的成功率及总体平均 86.8% ± 3.0%。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 表 2",
+      "quote": "Ours | 77% | 62% | 56% | 99% | 73.5%",
+      "supports": "论文方法在 RoboTwin 2.0 四个双臂任务上的成功率及平均 73.5%。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 第 1 段",
+      "quote": "It outperforms the best-performing decentralized baseline, CLS-DP, and centralized baseline, GauDP, by 49.1 and 67.1 percentage points in average success rate, respectively.",
+      "supports": "论文方法相对最佳去中心化和中心化基线的平均成功率提升幅度。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.4 表 3",
+      "quote": "w/o future-alignment (H=0) | 96 | 83 | 10 | 99 | 53 | 67 | 68.0",
+      "supports": "未来对齐（H=0 对照）消融结果：平均成功率 68.0%，低于完整模型 86.8%。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.4 表 3",
+      "quote": "w/o alignment (joint training) | 59 | 0 | 0 | 0 | 0 | 0 | 9.8",
+      "supports": "不做对齐的联合训练版本平均成功率仅 9.8%。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 表 3",
+      "quote": "w/o alignment (frozen VLM) | 98.6 | 81.1 | 6.8 | 98.4 | 68.4 | 83.6 | 72.8 $\\pm$ 0.8",
+      "supports": "冻结 VLM 不做对齐训练的平均成功率为 72.8% ± 0.8%。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.4 表 3",
+      "quote": "w/o multi-view input | 97 | 82 | 73 | 95 | 78 | 60 | 80.8",
+      "supports": "去掉多视角输入的消融平均成功率为 80.8%。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.4 表 3",
+      "quote": "w/o multi-depth | 95 | 76 | 74 | 92 | 80 | 70 | 81.2",
+      "supports": "去掉多深度读出的消融平均成功率为 81.2%。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.4 表 3",
+      "quote": "Alignment w/ DA3 (Lin et al., 2025) | 96 | 78 | 49 | 94 | 61 | 81 | 76.5",
+      "supports": "用 DA3 替代 VGGT 作为对齐教师的平均成功率为 76.5%。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.4 表 3",
+      "quote": "Alignment w/ DINOv2 (Oquab et al., 2023) | 98 | 82 | 79 | 98 | 67 | 79 | 83.8",
+      "supports": "用 DINOv2 特征作为对齐目标的平均成功率为 83.8%。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.4 表 3",
+      "quote": "Decentralized-DP w/ pretraining | 78.4 | 82.2 | 7.3 | 86.2 | 43.9 | 73.8 | 62.0 $\\pm$ 0.8",
+      "supports": "预训练 Decentralized-DP 对照的平均成功率为 62.0% ± 0.8%，低于论文方法 86.8%。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.4 表 3",
+      "quote": "Centralized-DP w/ pretraining | 56.4 | 60.2 | 5.1 | 90.3 | 11.7 | 33.9 | 42.9 $\\pm$ 1.0",
+      "supports": "预训练 Centralized-DP 对照的平均成功率为 42.9% ± 1.0%。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.5 第 1 段",
+      "quote": "replacing only the two camera-handling Experts on Take Photo raises the success rate from 72% to 78%",
+      "supports": "局部 Expert 升级实验：仅替换两个相机操作 Expert 使 Take Photo 成功率从 72% 升至 78%。"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.5 第 1 段",
+      "quote": "improves success from 75.7% to 84.7% and from 83.3% to 89.0%, respectively.",
+      "supports": "全部 Expert 替换为 GR00T N1.7 后，两机器人 Stack Cube 从 75.7% 升至 84.7%，Place Food 从 83.3% 升至 89.0%。"
+    },
+    {
+      "id": "S15",
+      "locator": "附录 A.3 表 6",
+      "quote": "Ours | 72.37 | — | 526.52 | 599.15 | 86.8%",
+      "supports": "论文方法在四机器人 Take Photo 任务上的计算延迟：共享 Brain 72.37 ms，动作生成 526.52 ms，总计 599.15 ms。"
+    },
+    {
+      "id": "S16",
+      "locator": "附录 C Limitations",
+      "quote": "Because the Shared Predictive Brain is trained solely through alignment with features from a frozen 3D foundation model, our method inherits the limitations of this teacher.",
+      "supports": "论文自述局限：Brain 继承冻结 3D 基础模型的局限。"
+    },
+    {
+      "id": "S17",
+      "locator": "附录 D Broader Impacts",
+      "quote": "real-world use would require safety constraints, collision monitoring, and human oversight beyond the simulated evaluation in this paper.",
+      "supports": "论文自述真实世界部署需要安全约束、碰撞监测和人工监督，超出本文仿真评估范围。"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.1 第 1 段",
+      "quote": "For our RoboFactory results in Table 1, we report means over three independent training runs, each evaluated on 300 episodes per task, and mean $\\pm$ SD for the overall average.",
+      "supports": "表 1 论文方法结果的评估协议：三次独立训练运行，每次每任务 300 回合，总体平均报告均值 ± 标准差。"
+    },
+    {
+      "id": "S19",
+      "locator": "§4.2 第 2 段",
+      "quote": "As shown in Table 2, our method reaches 73.5% average success, outperforming both Decentralized-DP (55.0%, +18.5 points) and GauDP (53.0%, +20.5 points) across all four tasks.",
+      "supports": "RoboTwin 2.0 上论文方法平均 73.5%，优于 Decentralized-DP 和 GauDP。"
+    },
+    {
+      "id": "S20",
+      "locator": "§4.4 第 1 段",
+      "quote": "The w/o multi-depth variant uses only the final Brain block (block 23) for both alignment and guidance and achieves 81.2% average success.",
+      "supports": "w/o multi-depth 变体仅用第 23 块做对齐和引导，平均成功率 81.2%。"
+    }
+  ],
+  "limits": [
+    "Brain 仅通过与冻结 3D 基础模型的特征对齐训练，继承该教师的局限：物体被机械臂严重遮挡或重叠视角很少时几何不精确，这些不准确会成为对齐目标，导致引导可能错误表示机器人与共享物体之间的空间关系。",
+    "每个 Action Expert 仍接收自己的观测、本体状态和指令，可能部分补偿不准确的引导。",
+    "3D 教师仅在 Brain 训练时使用，可替换为更强的 3D 基础模型而不改变架构或推理流程。",
+    "真实世界部署需要安全约束、碰撞监测和人工监督，超出本文仿真评估范围。"
+  ],
+  "suggestedValidation": [
+    "在真实机器人平台上验证多机器人协调操作的成功率、安全性和鲁棒性，包括碰撞监测和人工监督下的部署。",
+    "在训练任务之外的新任务、新机器人配置和超过 4 个机器人的团队上测试 Brain 引导的泛化能力。",
+    "定量评估 Brain 更新延迟或通信中断时复用最近引导对任务成功率的影响。",
+    "与更多近期多机器人 VLA 方法（如 CHORUS、TwinVLA 等）在相同基准和评估协议下进行直接对比。",
+    "系统测试不同 3D 教师（VGGT、DA3、DINOv2 等）在遮挡严重或视角重叠少场景下的引导质量差异。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45387.txt",
+    "materialChars": 58779,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 15978,
+      "completion_tokens": 8810,
+      "total_tokens": 24788
+    },
+    "generatedAt": "2026-12-29T10:21:26.717Z"
+  }
+}

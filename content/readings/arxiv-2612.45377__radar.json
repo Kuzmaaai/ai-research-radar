@@ -1,0 +1,568 @@
+{
+  "paperId": "arxiv-2612.45377",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T10:26:16.118Z",
+  "deck": "这项工作改了什么：PodeRUA用代码统一机器人智能体的动作、训练数据与推理加速，2B VLM无需外部检测器或前沿模型。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "机器人长时程操作需要把高层视觉-语言推理与低层控制结合起来。论文指出，当前三条技术路线各有代价：端到端策略（VLA/WAM）把3D几何与运动学纠缠在权重里，在空间扰动下性能退化；前沿模型智能体依赖Claude Opus、GPT-6等API，成本与延迟高；紧凑VLM智能体要么依赖外部SAM 3检测器与辅助VLA，要么把动作离散成粗粒度步进token而牺牲控制精度。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它试图用“代码”这一个机制同时解决三个维度的问题：智能体如何表达决策（写Python cell而非连续动作或步进token）、训练数据如何规模化（代码引擎从仿真rollout生成多轮训练数据，不调用前沿模型）、推理如何加速（小词表、8-bit量化、基于代码模板的投机解码）。最终一个2B VLM在LIBERO、LIBERO-PRO、RoboDojo和真实Franka机械臂上给出结果，且测试时不依赖外部检测器、辅助VLA或前沿模型。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "问题签名",
+          "text": "Enabling robots to perform long-horizon manipulation requires combining high-level visual-language reasoning with low-level control. 论文的切入点是：不让小模型在权重里隐式记忆3D几何与逆运动学，而是让它输出2D位置和3D偏移，由确定性harness解析计算几何并执行控制。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把前作按三条路线梳理，并用表1的六个属性（代码输出、任务无关、无前沿模型、失败恢复、推理无前沿调用、无额外模块）做对比，指出没有一种前作同时具备全部六项。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "端到端策略（OpenVLA、π0.5、Fast-WAM、ResWAM等）：不输出代码、不能从失败中恢复；论文称其把3D相机几何与IK纠缠在权重中，在LIBERO-PRO空间扰动下退化。",
+            "前沿模型智能体（CaP-X、ASPIRE、RAX、ETM等）：依赖前沿模型调用或rollout，API成本高；部分依赖外部SAM 3检测器或基准的3D物体网格；离线程序合成往往为每个任务写单独程序。",
+            "紧凑VLM智能体（Guava、PyRUA-Lean、Show-Harness）：Guava与PyRUA-Lean测试时仍依赖外部SAM 3检测器，分别搭配抓取规划器或辅助π0.5 VLA；Show-Harness避免外部检测器但输出方向步进token，放弃解析3D几何与程序分支。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法无法同时做到：小模型本地运行、无外部检测器/辅助VLA/前沿模型、输出可执行代码以解析计算3D几何、并从失败中恢复——PodeRUA声称用代码统一这三个环节来填补这一缺口。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是“代码贯穿始终”：智能体每轮写一个Python cell，里面给出相机图像上的2D位置和3D偏移，调用harness的9个原语；harness用确定性数学把2D位置反投影成3D表面点，加上模型预测的3D偏移得到接触点，再通过IK移动机械臂。训练数据由每个任务簇一个代码引擎从离线仿真rollout生成，不调用前沿模型；推理时利用代码的可预测性做模板投机解码。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的核心判断是：小VLM不擅长在权重里隐式记住3D几何与IK，但擅长在图像上“指”2D位置并写出结构化代码。把几何计算交给harness的确定性数学（反投影、深度查询、IK），模型只需预测2D位置和3D偏移，这既降低了模型负担，也让运动随场景和指令变化而非依赖记忆的动作序列。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "该方法依赖harness能获得深度图与相机内外参（仿真中由渲染提供，真实机器人用双目立体匹配计算深度，腕部相机无深度仅作额外视角）；依赖任务能被分解为“指2D位置+3D偏移+调用原语”的交互类型；真实实验在固定工作空间盒内、限速8 cm/s、有人监督下进行，论文明确说更广泛的真实使用需要碰撞检查等额外安全验证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "PodeRUA的核心设计原则是通过多轮代码生成与执行，把视觉推理与3D几何、低层控制解耦。harness有三个模块：状态管理器、3D视觉求解器、运动控制器，共9个原语（约230行Python），所有82个任务共用同一套原语。给定任务指令T，PodeRUA在轮次t=0,1,2,...上闭环运行：每轮状态管理器处理观测与状态反馈并提示PodeRUA-2B，模型预测2D位置与3D偏移并生成Python cell，harness执行cell（调用3D视觉求解器反投影、运动控制器移动机械臂与夹爪），返回更新后的状态反馈进入下一轮。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（表3，评估时）",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "当前多视角RGB帧I_t、深度D_t、状态反馈历史s_{1:t}、代码历史c_{0:t-1}、任务指令T"
+            ],
+            [
+              "模型输出",
+              "Python cell c̃_t，包含2D位置(ũ,ṽ)和3D偏移δ̃=[δ̃_x,δ̃_y,δ̃_z]^T"
+            ],
+            [
+              "harness执行",
+              "depth_at(ũ,ṽ)读深度d̃；deproject(ũ,ṽ,d̃)得表面点p̃_s；接触点p̃_c=p̃_s+δ̃；robo.move_ee(p̃_c)经IK移动"
+            ],
+            [
+              "状态反馈",
+              "s_t=(p_tcp, w_grip, b_hold, b_done)，其中b_hold=I[w_grip>w_min]表示是否夹住物体"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤1：观测与提示",
+              "text": "状态管理器采集全局与腕部相机的RGB帧I_t和深度图D_t，读取TCP位置p_tcp、夹爪宽度w_grip、持有标志b_hold、终止标志b_done，连同代码历史c_{0:t-1}和任务指令T一起提示PodeRUA-2B。"
+            },
+            {
+              "title": "步骤2：模型写Python cell",
+              "text": "PodeRUA-2B生成一个Python cell c̃_t，在其中写出目标物体的2D位置(ũ,ṽ)和3D偏移δ̃，并调用harness原语（如robo.deproject、robo.move_ee、robo.set_gripper）。需要朝向时，模型指物体上两个2D点，cell用atan2计算偏航角并传给robo.move_ee(..., yaw=...)。"
+            },
+            {
+              "title": "步骤3：harness解析计算3D",
+              "text": "执行cell时，robo.depth_at在(ũ,ṽ)周围9×9窗口查深度（窗口跨物体边界时取20百分位前景深度，否则取中位数）；robo.deproject用针孔反投影公式把(ũ,ṽ,d̃)映射为世界坐标表面点p̃_s；接触点p̃_c=p̃_s+δ̃。"
+            },
+            {
+              "title": "步骤4：运动控制与状态检查",
+              "text": "robo.move_ee通过IK求解关节角q*使FK(q)逼近p̃_c；robo.set_gripper开合夹爪；cell可写条件控制流检查b_hold，若抓取失败则在下一轮重新定位物体并重抓。robo.done()结束回合。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "p_s = (T_{world←cam}(q_t) · K̃^{-1} · [u·d, v·d, d, 1]^T)_{1:3}",
+          "plain": "白话解释：把图像上的2D像素(u,v)和该处深度d，先用相机内参逆矩阵K̃^{-1}还原到相机坐标系，再用由当前关节角q_t经正运动学算出的相机到世界变换T_{world←cam}转到世界坐标，取前三维得到表面点p_s。模型只给(u,v)和偏移δ，几何计算全在harness里完成。"
+        },
+        {
+          "type": "formula",
+          "expression": "q* = argmin_{q∈[q_min, q_max]} ||FK(q) − p̃_c||_2^2",
+          "plain": "白话解释：在关节限位内找一组关节角q，使正运动学算出的TCP位置FK(q)与目标接触点p̃_c的欧氏距离最小。这是robo.move_ee内部求解的IK问题，模型不直接输出关节角。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：杯子抓取与传送带玩具",
+          "text": "论文图2给出两个3D偏移的例子。图2(a)：杯子可见顶面上的表面点p̃_s，接触点p̃_c在其下方3.5 cm的杯内，模型预测δ̃=(0.0,0.0,-3.5) cm，harness把p̃_s加上δ̃得到杯内接触点。图2(b)：传送带上的玩具，腕部相机当前看到的表面点p̃_s与夹爪到达时的接触点p̃_c相差4.4 cm沿传送带方向、0.8 cm更低，模型预测δ̃=(+4.4,0.0,-0.8) cm。图2(c)：方块朝向由顶面两个2D点(195,190)和(251,214)算出偏航角-19.3°，而方块实际转角为-19.1°。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：PodeRUA-2B基于RynnBrain1.1-2B作为VLM骨干。LIBERO有四个套件（Spatial、Object、Goal、Long，各10个任务），RoboDojo有42个双臂任务。每个基准训练一个LoRA模型（r=64，α=128，dropout 0.05，BF16），20个epoch，全局batch size 32，学习率3×10^-4，余弦调度含5% warmup。评估遵循各基准官方协议，在PodeRUA harness中运行，不使用外部检测器、VLA或前沿模型，贪心解码。对比方法分三组：端到端策略（OpenVLA、π0、π0.5、X-VLA、ResWAM、VPP2）、前沿模型智能体（CaP-X、Pigey-Agent、CaAP、RoboDuo、RoboProbe、uni-robot-agent）、紧凑VLM智能体（Guava、RoMA、PEAR）。"
+        },
+        {
+          "type": "table",
+          "caption": "LIBERO与LIBERO-PRO成功率（表5，数字来自材料）",
+          "headers": [
+            "方法",
+            "模型",
+            "LIBERO Orig.",
+            "LIBERO-PRO Avg. w/o Long",
+            "LIBERO-PRO Avg. All"
+          ],
+          "rows": [
+            [
+              "OpenVLA",
+              "7B VLA",
+              "76.5",
+              "0.0",
+              "0.0"
+            ],
+            [
+              "π0",
+              "3.3B VLA",
+              "94.2",
+              "0.0",
+              "0.0"
+            ],
+            [
+              "π0.5",
+              "3.4B VLA",
+              "96.9",
+              "12.8",
+              "10.8"
+            ],
+            [
+              "X-VLA",
+              "0.9B VLA",
+              "98.1",
+              "3.3",
+              "3.8"
+            ],
+            [
+              "π0.5 (RLinf)",
+              "3.4B VLA",
+              "95.3",
+              "56.2",
+              "50.0"
+            ],
+            [
+              "VPP2",
+              "14B WAM",
+              "98.8",
+              "51.5",
+              "45.0"
+            ],
+            [
+              "CaP-X",
+              "Gemini 3 Pro",
+              "–",
+              "18.2",
+              "14.6"
+            ],
+            [
+              "Pigey-Agent",
+              "Opus 4.7",
+              "–",
+              "53.3",
+              "–"
+            ],
+            [
+              "CaAP",
+              "DeepSeek-V4.1-Flash",
+              "–",
+              "53.9",
+              "–"
+            ],
+            [
+              "RoboDuo",
+              "GPT-6 Astra",
+              "–",
+              "49.7",
+              "43.0"
+            ],
+            [
+              "Guava",
+              "4B VLM",
+              "–",
+              "41.3",
+              "–"
+            ],
+            [
+              "RoMA",
+              "27B VLM",
+              "–",
+              "56.1",
+              "–"
+            ],
+            [
+              "PEAR",
+              "27B VLM",
+              "74.4",
+              "65.9",
+              "–"
+            ],
+            [
+              "PodeRUA-2B",
+              "2B VLM",
+              "90.2",
+              "68.4",
+              "58.7"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "RoboDojo与真实Franka结果（表6、表7，数字来自材料）",
+          "headers": [
+            "基准/任务",
+            "PodeRUA-2B",
+            "最强对比方法"
+          ],
+          "rows": [
+            [
+              "RoboDojo Avg. SR",
+              "30.08%",
+              "uni-robot-agent 24.03%"
+            ],
+            [
+              "RoboDojo Avg. Score",
+              "35.81",
+              "uni-robot-agent 30.22"
+            ],
+            [
+              "RoboDojo Memory SR",
+              "52.67%",
+              "uni-robot-agent 41.67%"
+            ],
+            [
+              "真实Franka Open",
+              "93.3%",
+              "π0.5 80.0%"
+            ],
+            [
+              "真实Franka Put",
+              "96.7%",
+              "LaWAM 90.0%"
+            ],
+            [
+              "真实Franka Stack",
+              "63.3%",
+              "π0.5 43.3%"
+            ],
+            [
+              "真实Franka Avg.",
+              "84.4%",
+              "π0.5 70.0%"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在LIBERO上PodeRUA-2B达到90.2%，低于X-VLA的98.1%和VPP2的98.8%，但论文强调的是分布偏移下的保持能力——LIBERO-PRO上它保持68.4%（不含Long）和58.7%（含Long），高于端到端策略（至多56.2%和50.0%）以及前沿模型和紧凑VLM智能体。论文解释：端到端策略依赖从训练场景记忆的动作序列，物体位置或指令变化时仍执行旧序列；PodeRUA-2B每轮在当前图像中按指令找目标，代码从目标计算运动。在RoboDojo上30.08% SR超过所有对比的前沿模型智能体（至多24.03%），Memory维度52.67%是其最强项，论文归因于代码历史把见过的信息保存在Python变量中。真实Franka三任务平均84.4%，比π0.5高14.4个点，Stack任务差距最大（63.3% vs 43.3%），论文解释为每轮重新定位当前塔的高度。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持LIBERO-PRO保持率高于端到端策略的结论；S2支持RoboDojo上超过前沿模型智能体的结论；S3支持真实机械臂平均成功率的结论。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字是在PodeRUA自己的harness中、贪心解码、无外部检测器/辅助VLA/前沿模型下测得的；LIBERO-PRO的Avg. w/o Long与All是不同口径（前者不含Long套件），对比时不能混用；RoboDojo的SR与Score是两个指标；真实实验每任务30次试验、在固定工作空间盒内限速8 cm/s、有人监督。论文未报告多次随机种子的方差或置信区间。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "w/o 3D offset",
+              "setup": "每个训练cell中把δ*设为0（式4），TCP直接移动到表面点",
+              "result": "RoboDojo SR从30.08%降到11.58%",
+              "conclusion": "3D偏移是贡献最大的组件：反投影只给出物体表面点而非内部接触点，去掉后抓取与放置落在错误高度或位置",
+              "status": "reported"
+            },
+            {
+              "name": "w/o recovery",
+              "setup": "用正常轨迹替换失败恢复轨迹，保持轨迹数量不变",
+              "result": "RoboDojo SR降到23.83%",
+              "conclusion": "失败恢复轨迹对性能有实质贡献，但幅度小于3D偏移",
+              "status": "reported"
+            },
+            {
+              "name": "w/o code history",
+              "setup": "训练与测试时从模型上下文中移除本回合之前的cell，但保留每轮状态反馈",
+              "result": "RoboDojo SR从30.08%降到16.83%，Memory维度从52.67%降到23.33%",
+              "conclusion": "代码历史及其定义的变量是模型跨轮记忆（如方块颜色、槽位位置）的机制",
+              "status": "reported"
+            },
+            {
+              "name": "推理加速各组件（小词表、8-bit、模板投机解码）",
+              "setup": "在单个RTX A6000、batch size 1上逐项叠加，测每轮时间与LIBERO-PRO成功率",
+              "result": "16-bit 1.17 s / 58.5%；+小词表 0.96 s / 58.6%；+8-bit 0.66 s / 58.4%；+模板投机解码 0.22 s / 58.3%",
+              "conclusion": "三项加速叠加到5.4×，LIBERO-PRO成功率保持在58.3%–58.6%之间，论文称几乎不牺牲成功率",
+              "status": "reported"
+            },
+            {
+              "name": "LIBERO上的组件消融",
+              "setup": "材料未提供LIBERO上的3D偏移/恢复/代码历史消融结果",
+              "result": "材料未报告",
+              "conclusion": "无法判断这些组件在LIBERO上的单独贡献",
+              "status": "missing_material"
+            },
+            {
+              "name": "真实机器人上的组件消融",
+              "setup": "材料未提供真实Franka上的消融实验",
+              "result": "材料未报告",
+              "conclusion": "无法判断各组件在真实场景中的贡献",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：论文的消融集中在RoboDojo（五个维度的平均），三个组件都有效且3D偏移影响最大（30.08%→11.58%），代码历史次之（→16.83%），失败恢复再次（→23.83%）。这与论文的机制解释一致：反投影只给表面点，没有偏移就抓不到物体内部或未来位置；没有代码历史就丢失跨轮变量记忆；没有恢复轨迹则抓空后继续放置。推理加速的消融显示三项技术叠加到5.4×而LIBERO-PRO成功率在58.3%–58.6%之间波动，论文称“几乎不牺牲成功率”，但材料未给出该波动的统计显著性检验。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "真实实验在固定工作空间盒内、限速8 cm/s、有人监督下进行；论文在Impact Statement中明确说更广泛的真实使用需要碰撞检查等额外安全验证。",
+            "结论部分提出未来工作可把PodeRUA扩展到更多真实任务以及可变形物体和移动操作，暗示当前未覆盖这些场景。",
+            "论文未明确列出其他自述局限（如消融仅在RoboDojo上做、未报告方差等），材料中没有相应陈述。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "一个2B VLM（PodeRUA-2B）在无外部检测器、无辅助VLA、无前沿模型调用的harness中，通过每轮写Python cell（2D位置+3D偏移）控制机器人。",
+            "代码引擎从离线仿真rollout生成多轮训练数据，不调用前沿模型；3D-to-2D接触定位与失败恢复合成是数据生成的两个关键机制。",
+            "小词表、8-bit权重、基于代码模板的投机解码把每轮时间从1.17 s降到0.22 s（5.4×），LIBERO-PRO成功率保持在58.3%–58.6%。",
+            "在82个任务上：LIBERO 90.2%，LIBERO-PRO 58.7%（含Long）/68.4%（不含Long），RoboDojo 30.08%，真实Franka三任务平均84.4%。",
+            "RoboDojo消融显示3D偏移、失败恢复轨迹、代码历史三者都有效，3D偏移影响最大。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "harness能获得深度图与相机内外参（仿真由渲染提供；真实机器人用双目立体匹配，腕部相机无深度）。",
+            "任务可分解为“指2D位置+3D偏移+调用9个原语”的交互类型，且每个基准训练一个LoRA模型（任务无关控制指一个模型控制该基准所有任务）。",
+            "评估在PodeRUA自己的harness中、贪心解码下进行；真实实验在固定工作空间盒内限速并有人监督。",
+            "对比数字来自论文表5–7，不同口径（LIBERO-PRO含/不含Long、SR与Score）不能混用。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告多次随机种子的方差或置信区间，成功率差异的统计显著性未知。",
+            "消融只在RoboDojo上报告，LIBERO与真实机器人上的组件消融材料未提供。",
+            "真实机器人仅三个任务、每任务30次试验，且腕部相机无深度；更复杂场景（可变形物体、移动操作）论文列为未来工作。",
+            "推理加速消融中LIBERO-PRO成功率58.3%–58.6%的波动是否显著，材料未做检验。",
+            "代码引擎按任务簇手工编写模板，扩展到新交互类型需要多少人工工作，材料未量化。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "PodeRUA的启示是：与其让小VLM在权重里记住3D几何和IK，不如让它写代码“指”2D位置并预测3D偏移，把几何与控制交给确定性harness——在论文报告的82个任务和真实Franka上，这个2B模型在分布偏移下比端到端策略更稳，且推理每轮0.22 s。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§6.2 表5下方第1段",
+      "quote": "Under the LIBERO-PRO perturbations, it keeps $68.4\\%$ without Long and $58.7\\%$ with it, above the end-to-end policies (at most $56.2\\%$ and $50.0\\%$ ) and the frontier-model and compact VLM agents.",
+      "supports": "PodeRUA-2B在LIBERO-PRO扰动下保持率高于端到端策略、前沿模型智能体和紧凑VLM智能体。"
+    },
+    {
+      "id": "S2",
+      "locator": "§6.2 表6下方第1段",
+      "quote": "With 2B parameters, PodeRUA-2B also exceeds the frontier-model agents built on GPT-6 Astra, DeepSeek-V4.1-Flash, and GPT-5.5: Its SR and Score are above all of them (at most $24.03\\%$ and $30.22$ ).",
+      "supports": "PodeRUA-2B在RoboDojo上的SR和Score超过所有对比的前沿模型智能体。"
+    },
+    {
+      "id": "S3",
+      "locator": "§6.2 表7上方第1段",
+      "quote": "Averaged over the three tasks, PodeRUA-2B succeeds in $84.4\\%$ of trials, $14.4$ points above $\\pi_{0.5}$ , the strongest end-to-end policy, and it is the best on every task.",
+      "supports": "真实Franka机械臂三任务平均成功率84.4%，比最强端到端策略π0.5高14.4个点。"
+    },
+    {
+      "id": "S4",
+      "locator": "§6.3 消融第1段",
+      "quote": "Without the 3D offset, RoboDojo SR falls from $30.08\\%$ to $11.58\\%$ , because deprojection gives a point on the object’s surface rather than the contact point inside it, so grasps and placements end at the wrong height or position.",
+      "supports": "3D偏移是贡献最大的组件，去掉后RoboDojo SR从30.08%降到11.58%。"
+    },
+    {
+      "id": "S5",
+      "locator": "§6.3 消融第2段",
+      "quote": "Without the code history, RoboDojo SR drops from $30.08\\%$ to $16.83\\%$ , most on Memory ( $52.67\\%\\to 23.33\\%$ ): The earlier cells and the variables they define are how PodeRUA-2B remembers what it has seen, such as block colors and slot positions.",
+      "supports": "代码历史对跨轮记忆有实质贡献，去掉后RoboDojo SR降到16.83%，Memory维度从52.67%降到23.33%。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5 表4",
+      "quote": "16-bit weights 1.17 $1.0\\times$ 58.5 + Smaller vocabulary 0.96 $1.2\\times$ 58.6 + 8-bit weights 0.66 $1.8\\times$ 58.4 + Speculative decoding through code templates 0.22 $\\mathbf{5.4\\times}$ 58.3",
+      "supports": "三项推理加速叠加到5.4×（每轮1.17 s→0.22 s），LIBERO-PRO成功率保持在58.3%–58.6%。"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.1 3D vision solver段",
+      "quote": "Given a 2D position $(u,v)$ and depth $d$ , robo.deproject maps $(u,v,d)$ to the surface point $\\mathbf{p}_{s}=[x_{s},\\,y_{s},\\,z_{s}]^{\\top}\\in\\mathbb{R}^{3}$ in the world frame by pinhole deprojection, with the camera pose given by forward kinematics (FK) at the current joint angles (Eq. (1)):",
+      "supports": "harness用针孔反投影和正运动学把2D位置与深度映射为世界坐标表面点，几何计算在harness中完成。"
+    },
+    {
+      "id": "S8",
+      "locator": "§3.2 3D offset prediction段",
+      "quote": "PodeRUA-2B predicts the 3D offset $\\tilde{\\bm{\\delta}}=[\\tilde{\\delta}_{x},\\tilde{\\delta}_{y},\\tilde{\\delta}_{z}]^{\\top}$ inside $\\tilde{c}_{t}$ and adds it to $\\tilde{\\mathbf{p}}_{s}$ to get the contact point $\\tilde{\\mathbf{p}}_{c}=[x,y,z]^{\\top}=\\tilde{\\mathbf{p}}_{s}+\\tilde{\\bm{\\delta}}$ , which it passes to robo.move_ee.",
+      "supports": "模型预测3D偏移并加到反投影表面点上得到接触点，再交给运动控制器。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.3 Missed-grasp injection段",
+      "quote": "The shift has length $\\|\\bm{\\epsilon}\\|_{2}\\sim\\mathcal{U}(3.5,5.5)\\,\\mathrm{cm}$ and points across the gripper’s closing axis ( $\\pm 30^{\\circ}$ ), so the fingers close beside the object ( $b_{\\mathrm{hold}}=\\mathrm{False}$ ).",
+      "supports": "失败恢复合成通过在抓取时注入3.5–5.5 cm水平偏移使夹爪抓空，从而生成恢复轨迹。"
+    },
+    {
+      "id": "S10",
+      "locator": "§6.1 Experimental setup段",
+      "quote": "We train one LoRA model per benchmark ( $r=64$ , $\\alpha=128$ , dropout $0.05$ , BF16) for $20$ epochs with global batch size $32$ ( $\\mathrm{lr}=3\\times 10^{-4}$ , cosine schedule with $5\\%$ warmup).",
+      "supports": "每个基准训练一个LoRA模型，训练配置为r=64、α=128、20 epoch、batch 32、lr 3×10^-4。"
+    },
+    {
+      "id": "S11",
+      "locator": "Impact Statement",
+      "quote": "our real-world experiments ran inside a fixed workspace box with a speed limit and under human supervision, and broader real-world use would require further safety checks such as collision checking.",
+      "supports": "论文自述真实实验在固定工作空间盒内限速并有人监督，更广泛使用需要碰撞检查等安全验证。"
+    },
+    {
+      "id": "S12",
+      "locator": "§7 Conclusion",
+      "quote": "Future work can extend PodeRUA to more real-world tasks and to deformable and mobile manipulation.",
+      "supports": "论文自述未来工作包括扩展到更多真实任务以及可变形物体和移动操作。"
+    }
+  ],
+  "limits": [
+    "真实实验在固定工作空间盒内、限速8 cm/s、有人监督下进行；论文在Impact Statement中明确说更广泛的真实使用需要碰撞检查等额外安全验证。",
+    "结论部分提出未来工作可把PodeRUA扩展到更多真实任务以及可变形物体和移动操作，暗示当前未覆盖这些场景。",
+    "材料未明确列出其他论文自述局限（如消融仅在RoboDojo上做、未报告方差等），材料中没有相应陈述。"
+  ],
+  "suggestedValidation": [
+    "在LIBERO和真实Franka上补充3D偏移、失败恢复、代码历史三项组件的消融，验证RoboDojo上的结论是否跨基准成立。",
+    "报告多次随机种子的成功率方差或置信区间，检验LIBERO-PRO上58.3%–58.6%的加速波动以及各方法间差异的统计显著性。",
+    "在真实机器人上增加任务数量与试验次数，并测试腕部相机无深度、双目立体匹配误差对3D偏移预测的影响。",
+    "验证代码引擎扩展到新交互类型（如可变形物体、移动操作）所需的人工模板编写成本，以及模板覆盖不足时的失败模式。",
+    "在真实部署中加入碰撞检查与安全约束后，复测成功率与延迟，验证论文提出的安全前提。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45377.txt",
+    "materialChars": 93365,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 30419,
+      "completion_tokens": 7627,
+      "total_tokens": 38046
+    },
+    "generatedAt": "2026-12-29T10:26:16.118Z"
+  }
+}

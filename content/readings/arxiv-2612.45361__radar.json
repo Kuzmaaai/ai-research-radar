@@ -1,0 +1,473 @@
+{
+  "paperId": "arxiv-2612.45361",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T10:34:35.863Z",
+  "deck": "这项工作改了什么：用静态力标签与时间自洽训练通用哈密顿流映射，25fs大步长跨化学空间加速分子动力学。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "分子动力学（MD）通过积分牛顿/哈密顿方程追踪原子运动，但存在一个根本性的时间尺度错配：为解析最快的分子振动，常规积分必须使用飞秒级步长；而构象转变、配体结合、蛋白质折叠等过程发生在微秒到秒，两者相差可达十五个数量级。机器学习力场（MLFF）已把单步力评估的成本从量子化学的陡峭多项式标度降到近似线性标度，但“更快地算力”并不消除“需要海量顺序积分步”这一独立瓶颈。"
+        },
+        {
+          "type": "p",
+          "text": "论文的问题签名正是：MLFF 大幅降低了预测量子力学力的成本，但分子动力学仍受限于顺序飞秒积分步。一个互补方向是学习“传播器”（propagator），用一次前向更新预测许多常规积分步的累积效果。确定性传播器近似底层哈密顿动力学，因而保留与标准恒温器组合的灵活性，区别于直接建模远超混沌视界的分子跃迁或采样平衡分布的概率方法。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它试图把 MLFF 已经实现的“跨化学空间可迁移性”延伸到“时间维度”，并且不生成任何参考轨迹，直接复用训练通用 MLFF 的静态量子化学数据集。如果成立，这意味着现有大规模量子力学数据集可以从“预测瞬时相互作用”升级为“学习有限时间动力学”的基础。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有机器学习传播器通常从时间配对的分子状态学习有限时间演化。这虽然有效，却把“小步长积分”的计算负担从推理阶段转移到了训练数据生成阶段，从根本上限制了化学覆盖范围。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "TrajCast、FlashMD 等传播器用逐对回归损失拟合模拟出的未来状态，需要时间配对数据；FlashMD 用预训练 MLFF 生成参考轨迹，材料提到仅 10,000 个起始结构就需约 20,000 GPU 小时，且存在教师偏差。",
+            "现有方法常局限于单个体系；材料提到近期一项工作仅覆盖 80 个化合物。",
+            "把任一方案扩展到支撑 MLFF 跨化学空间泛化的数百万结构数据集，成本高到不可行。",
+            "依赖参考轨迹使学习传播器无法像 MLFF 那样走向化学可迁移性。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有传播器把“小步长瓶颈”从推理搬到了训练数据生成，因而无法利用百万级静态量子化学数据集获得跨化学空间的可迁移性。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是：直接从瞬时运动方程学习有限时间演化。具体地，在哈密顿流映射（HFM）的表述上，引入一个无轨迹目标函数，把“瞬时力匹配”与“跨时间步的自蒸馏”结合起来。力匹配把无穷小演化锚定到哈密顿方程；自蒸馏利用底层动力学的“时间复合性”——一次大步长传播应到达与两次连续小步长相同的分子状态——让模型为自己的有限时间传播提供监督。这样就能把包含数百万量子力学标注几何构型的大规模 MLFF 数据集重新用于学习有限时间动力学，而无需生成参考轨迹。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "关键改动不在网络结构，而在监督信号的来源：把“需要参考轨迹的未来状态”替换为“模型自身两次短步与一次长步的一致性”。这借力于生成模型中一致性学习的思路，但目标不是复现目标分布，而是捕捉物理时间中的系统演化。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "该方法依赖哈密顿动力学的确定性与时间复合性；材料中训练与主要实验针对孤立体系或经恒温器处理的体系，模型本身不显式建模长程相互作用，且时间可逆性只是通过损失项鼓励而非结构保证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "UHFM 的目标是：给定原子位置 x_t、动量 p_t 和任意时间步 Δt∈(0, Δt_max]，一次前向传播预测 (x_{t+Δt}, p_{t+Δt})。它把时间步作为连续输入，因此同一个模型可以在任意步长上使用，既可固定步长做高通量采样，也可沿轨迹变化步长。训练时只使用静态构型 x 和瞬时力标签 f，动量 p 从麦克斯韦-玻尔兹曼分布采样，时间步 Δt 和 Δs 独立于任何参考轨迹抽取。"
+        },
+        {
+          "type": "table",
+          "caption": "UHFM 的输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "原子位置 x_t、动量 p_t、时间步 Δt（连续输入，归一化为 Δt/Δt_max 后经傅里叶特征嵌入）"
+            ],
+            [
+              "输出",
+              "一步后的位置与动量 (x_{t+Δt}, p_{t+Δt})，由网络预测时间平均相空间速度 φ_θ 后按 x+Δt·φ 得到"
+            ],
+            [
+              "训练数据",
+              "SO3LR 数据集的 3,856,645 个量子力学分子片段（PBE0+MBD），仅用静态构型与力标签"
+            ],
+            [
+              "网络骨干",
+              "Point Edge Transformer（PET），径向截断 4.5 Å，3 个消息传递层，节点/边维度 1024/256，约 74.8M 参数"
+            ],
+            [
+              "训练成本",
+              "8 张 NVIDIA H200 GPU 约 36 小时，400 个 epoch，约 1.57×10^6 梯度步"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "训练与推理流程",
+          "items": [
+            {
+              "title": "采样动量与时间步",
+              "text": "对每个静态构型采样麦克斯韦-玻尔兹曼动量 p（温度 T~N(500K,(150K)^2) 截断于 T≥0），并独立采样 Δt=τ·Δt_max 与子步比例 η~U(0.3,0.7)，得到 Δs=ηΔt。"
+            },
+            {
+              "title": "切线匹配（Δt=0）",
+              "text": "在 Δt=0 处要求网络预测的相空间速度等于 (p/m, f)，把瞬时动力学锚定到哈密顿方程；这一项使力分量可直接充当 MLFF。"
+            },
+            {
+              "title": "自蒸馏（Δt>0）",
+              "text": "用当前网络走两步短步（Δs 与 Δt−Δs），把两步终点作为停止梯度的目标，要求一次长步 Δt 到达同一状态，从而把短步精度自举到长步。"
+            },
+            {
+              "title": "时间反演一致性",
+              "text": "在两步短步的终点反转动量，要求网络用一次 Δt 步回到初始位置与反向动量，惩罚自洽性单独无法发现的振幅增长或阻尼。"
+            },
+            {
+              "title": "推理与恒温器组合",
+              "text": "推理时迭代应用 Φ_θ 做 NVE 模拟；与朗之万恒温器组合时采用 OBABO 分裂，即两个 Δt/2 的 Ornstein–Uhlenbeck 动量更新夹一次 UHFM 更新，并可加随机旋转与漂移去除滤波器。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "Φ_θ(x_t, p_t, Δt) = (x_t, p_t)^T + Δt · φ_θ(x_t, p_t, Δt)",
+          "plain": "白话解释：网络不直接输出新状态，而是输出在 Δt 区间内平均的相空间速度 φ_θ（包含平均速度与平均力两部分），再乘以时间步加到当前状态上。因为 Δt 是连续输入，同一个网络可以在任意步长上查询。"
+        },
+        {
+          "type": "formula",
+          "expression": "L = λ_TM·L_TM + λ_SD·(L_SD + L_TRC)，其中 λ_TM=0.75，λ_SD=0.25",
+          "plain": "白话解释：总损失由三部分组成。L_TM 在 Δt=0 处把预测速度/力与真实动量/力标签对齐；L_SD 要求一次长步与两次短步的终点一致（短步终点作为停止梯度目标）；L_TRC 要求反转动量后一步回到起点。λ 是两项的权重。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：丙二醛中的质子转移",
+          "text": "在丙二醛中，质子可在两个氧原子之间转移：它在一个氧上停留数百飞秒，而转移本身只需几十飞秒。UHFM 用两个 O–H 距离之差 δ 作为判据：当质子束缚在任一氧上时取 10 fs 大步；当两个 O–H 距离接近（|δ| 小于阈值）时切换到 0.5 fs 细步，至少 15 fs 后再切回。这样，同一模型既能在亚稳态势阱中快进，又能在转移瞬间以常规分辨率解析路径。材料报告在五条 2 ns、300 K 轨迹中，仅 6.7% 的模拟时间需要细分辨率，模型评估次数比固定 0.5 fs 积分减少 8.8 倍；在 1,533 次观察到的质子转移中，有 1,390 次的所有 δ=0 穿越都发生在细分辨率下。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：主要参照是在相同数据、相同 PET 架构上训练的力场 PET FF，另与原始 SO3LR MLFF 比较以衡量力场间差异。化学可迁移性测试使用 40 个中性闭壳层有机分子，覆盖七个化学类别，其中 28 个经精确分子图匹配确认不在训练集中。每个分子和每种方法运行五条 2 ns 的 OBABO 朗之万动力学副本，温度 500 K，恒温器阻尼 100 fs；两个力场用 0.5 fs 速度 Verlet 积分，UHFM 步长在 1 到 25 fs 之间变化。所有 40 个分子在每个测试步长下都通过数值稳定性和重原子键检查。"
+        },
+        {
+          "type": "table",
+          "caption": "主要定量结果（数字均来自材料）",
+          "headers": [
+            "指标",
+            "UHFM (25 fs)",
+            "PET FF 重复模拟",
+            "PET FF vs SO3LR"
+          ],
+          "rows": [
+            [
+              "构象分布 JSD（40 分子均值，bits）",
+              "0.0188",
+              "0.0136",
+              "0.0333"
+            ],
+            [
+              "构象分布 JSD（28 个留出分子，bits）",
+              "0.0171",
+              "—",
+              "—"
+            ],
+            [
+              "盆地切换概率平均绝对差（35 分子，百分点）",
+              "2.48",
+              "1.52",
+              "3.41"
+            ],
+            [
+              "相对 DFT 的单步位置误差（25 fs，mÅ）",
+              "7.95",
+              "2.37（PET FF）",
+              "9.56（SO3LR）"
+            ],
+            [
+              "192,000 原子水盒吞吐量",
+              "2.72 ns/day（约 27× SO3LR）",
+              "—",
+              "SO3LR 0.5 fs 为基准"
+            ],
+            [
+              "192,000 原子水盒单步成本",
+              "约 1.9× SO3LR 单步",
+              "—",
+              "—"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：即使一次 UHFM 步替代 50 次力场步，投影自由能面仍与 PET FF 接近；在 25 fs 时，UHFM 与 PET FF 的 JSD 为 0.0188 bits，更接近 PET FF 重复模拟之间的 0.0136 bits，而非 PET FF 与 SO3LR 之间的 0.0333 bits；仅看 28 个留出分子时仍为 0.0171 bits。盆地切换概率在 25 fs 时相差 2.48 个百分点，小于两个常规力场之间的 3.41 个百分点。短时单步预测中，UHFM 相对 DFT 的位置误差为 7.95 mÅ，高于 PET FF 的 2.37 mÅ，但低于 SO3LR 的 9.56 mÅ。在 192,000 原子水盒上，UHFM 单步成本约为 SO3LR 的 1.9 倍，但步长放大 50 倍，吞吐量达到 2.72 ns/day，约为 SO3LR 的 27 倍；经典力场 AMBER14SB/TIP3P 仍快得多，达到 252 ns/day。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "这三条证据分别支持：25 fs 下构象分布与 PET FF 的接近程度、盆地切换统计的接近程度、以及大体系吞吐量的 27 倍提升。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "上述 JSD 和盆地切换数字是在 500 K、五条 2 ns 副本、40 个（或 35 个多盆地）有机分子上得到的均值，且比较对象是同一数据训练的 PET FF；27 倍吞吐量是在单张 NVIDIA H200、192,000 原子水盒、UHFM 25 fs 对 SO3LR 0.5 fs 的条件下测得，单步成本本身约为 SO3LR 的 1.9 倍。短时位置误差的 DFT 参考仅来自每个分子三条 25 fs 微正则轨迹。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "时间反演一致性（TRC）损失",
+              "setup": "在谐振子（周期 9 fs，代表 O–H 伸缩）上比较仅用渐进自蒸馏（PSD）与 PSD+TRC；另在正文说明 TRC 用于约束自洽性单独无法发现的振幅增长或阻尼。",
+              "result": "仅用 PSD 的模型在连续 7.5 fs 步上偏离精确轨道，加入 TRC 后显著减少振幅漂移；材料指出 PSD 单独无法看到均匀指数振幅增长。",
+              "conclusion": "TRC 对抑制系统性传播误差（如振动模式振幅放大）有效，是自洽性损失的必要补充。",
+              "status": "reported"
+            },
+            {
+              "name": "自洽性损失形式的选择（PSD vs ESD/LSD）",
+              "setup": "附录 S1.1 比较三种一致性条件对应的损失：欧拉型（ESD，需雅可比-向量积）、拉格朗日型（LSD，需对 Δt 的混合二阶导）、半群型（PSD，仅需两次前向评估）。",
+              "result": "材料说明 PSD 不需要对输入的导数，兼容融合注意力核，训练更稳定；ESD 需要前向模式微分，LSD 需要混合二阶导。",
+              "conclusion": "选择 PSD 是出于训练效率与稳定性的工程权衡，而非材料中给出的精度对比结论。",
+              "status": "reported"
+            },
+            {
+              "name": "不同时间步长下的性能变化",
+              "setup": "在 40 个有机分子上，UHFM 步长从 1 到 25 fs 变化，比较与 PET FF 的 JSD 和盆地切换概率差。",
+              "result": "平均 JSD 随步长变化很小；盆地切换概率差在最大的两个步长（尤其短滞后）有所增加，但在所有测试步长下仍小于两个常规力场之间的差异。",
+              "conclusion": "大步长下统计量仍可接受，但短滞后动力学误差随步长增大而上升。",
+              "status": "reported"
+            },
+            {
+              "name": "长程相互作用的影响（SO3LR vs 纯局部模型）",
+              "setup": "在 Ac-Ala15-NMe 折叠模拟中比较 SO3LR、MACE-OFF24(M)、PET FF 与 UHFM 的二级结构演化。",
+              "result": "四种方法都观察到经“波浪”中间态折叠为螺旋并在 α 与 3_10 螺旋间振荡，但精确折叠时间和振荡次数不同；SO3LR 观察到更多振荡，作者归因于显式长程相互作用。",
+              "conclusion": "UHFM 能捕捉集体折叠运动，但长程相互作用的缺失可能影响折叠细节；将长程相互作用整合进 UHFM 是未来方向。",
+              "status": "reported"
+            },
+            {
+              "name": "训练数据规模与化学覆盖的消融",
+              "setup": "材料未报告逐步减少训练数据量或按化学类别留出的消融实验。",
+              "result": "材料未提供。",
+              "conclusion": "无法从现有材料判断数据规模对 UHFM 性能的边际影响。",
+              "status": "not_reported"
+            },
+            {
+              "name": "能量守恒与辛性约束的消融",
+              "setup": "材料在讨论中提出可补充显式能量守恒与辛性保证，但未报告相应消融实验。",
+              "result": "材料未提供。",
+              "conclusion": "该组件在当前方法中不存在，谈不上消融；其潜在收益仅为作者推测。",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：材料中最明确的消融证据是 TRC 损失。附录 S1.2 用谐振子构造了一个反例：模型相位正确但每步把振幅乘以 1.30，一次长步与两次半步仍到达同一点，因此 PSD 误差为零，但往返后振幅变为 1.69；TRC 惩罚这一差异，数值实验中加入 TRC 后连续 7.5 fs 步的振幅漂移显著减小。这说明“自洽”本身不足以确定正确动力学，需要时间可逆性作为额外约束。另一方面，材料没有报告训练数据规模、损失权重 λ_TM/λ_SD、网络规模或时间步采样分布的消融，因此无法判断这些设计选择各自的贡献。关于长程相互作用，Ac-Ala15 的结果只是四种方法的定性比较，且每种方法仅一条轨迹，不能作为严格的消融结论。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "训练目标鼓励自洽与时间可逆，但未提供能量守恒与辛性的显式保证；作者提出补充这些约束可能进一步改善长期稳定性。",
+            "模型未显式建模长程相互作用；作者指出将其整合进 UHFM 是有趣的未来方向。",
+            "在 FKBP12–DMSO 模拟中，最初使用 25 fs 步长时观察到水氧接近 DMSO 硫原子、疑似形成额外 S–O 键，因此将步长降至 15 fs；作者提出未来可探索在溶剂化复合物构型上微调以改善大步长稳定性。",
+            "材料指出，自适应步长下大步长内的穿越只能事后检测；扩大细步区域可解析更多转移，但会增加模型评估次数。",
+            "材料指出，采样间隔为 25 fs 时最高可分辨波数受限，快速振动（如 C–H 伸缩）在两种谱中都可能出现在较低频率，因此采样谱的一致性不能证明 UHFM 在真实频率上复现了快速振动。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "仅用静态构型和量子力学力标签、不生成参考轨迹，可以训练出跨分子体系、构象和连续时间步（亚飞秒到 25 fs）可迁移的通用哈密顿流映射。",
+            "在 40 个有机分子（28 个留出）上，25 fs 步长的 UHFM 与 PET FF 的构象分布 JSD 为 0.0188 bits，盆地切换概率差为 2.48 个百分点，均小于 PET FF 与 SO3LR 之间的差异。",
+            "在 192,000 原子水盒上，UHFM 以 25 fs 步长达到 2.72 ns/day，约为 SO3LR 在 0.5 fs 下吞吐量的 27 倍。",
+            "连续时间步条件允许自适应分辨率：丙二醛质子转移中仅 6.7% 时间需细步，模型评估减少 8.8 倍；对乙酰氨基酚中减少 3.2 倍。",
+            "同一预训练 UHFM 无需体系微调即可模拟 Ac-Ala15 折叠、FKBP12–DMSO 解离和 β-环糊精中的水传输。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "训练数据为 SO3LR 数据集的 3,856,645 个 PBE0+MBD 结构，覆盖蛋白片段、小有机分子和非共价复合物；测试分子限定在 SO3LR 良好覆盖的化学类别。",
+            "主要统计比较在 500 K、五条 2 ns 副本、OBABO 朗之万恒温器（阻尼 100 fs）下进行，参照为同数据同架构的 PET FF。",
+            "吞吐量数字在单张 NVIDIA H200、周期性水盒、UHFM 25 fs 对 SO3LR 0.5 fs 的条件下测得。",
+            "自适应步长实验依赖预先定义的判据（如 δ 阈值或扭转角盆地半径），且大步长内的穿越只能事后检测。",
+            "FKBP12–DMSO 模拟使用 15 fs 而非 25 fs 步长，因为 25 fs 下观察到疑似异常成键。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告训练数据规模、损失权重、网络规模或时间步采样分布的消融，无法判断各设计选择的独立贡献。",
+            "未提供能量守恒与辛性的显式保证，长期稳定性在更长时间尺度上的表现未在材料中系统评估。",
+            "模型不显式建模长程相互作用，对更复杂环境或反应性体系的适用性未验证。",
+            "Ac-Ala15 折叠比较中每种方法仅一条轨迹，折叠时间和振荡次数的差异不能作为统计结论。",
+            "材料指出，25 fs 采样谱不能证明快速振动在真实频率上被复现；单步 C–H 预测也未检验连续大步长下的相干性。",
+            "自适应步长下大步长内穿越的事后检测意味着部分转移可能未被解析；扩大细步区域的代价未量化。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "UHFM 的核心贡献是把“时间复合性”变成无需参考轨迹的自监督信号，从而让静态量子化学数据集直接训练出跨化学空间、跨时间步的有限时间传播器；其统计精度在 25 fs 下接近同源力场，但长程相互作用、能量守恒保证和更复杂环境下的稳定性仍是待验证的边界。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§II.1 第 5 段（Conformational dynamics 前）",
+      "quote": "At $25\\,\\mathrm{fs}$ , the mean JSD between our UHFM and PET FF is 0.0188 bits, closer to the discrepancy between repeated PET FF simulations (0.0136 bits) than to that between PET FF and SO3LR (0.0333 bits).",
+      "supports": "25 fs 步长下 UHFM 与 PET FF 的构象分布差异小于两个常规力场之间的差异。"
+    },
+    {
+      "id": "S2",
+      "locator": "§II.1 第 6 段（Conformational dynamics）",
+      "quote": "At $25\\,\\mathrm{fs}$ , our UHFM differs from PET FF by 2.48 percentage points, compared with 1.52 between repeated PET FF simulations and 3.41 between PET FF and SO3LR.",
+      "supports": "25 fs 下盆地切换概率差为 2.48 个百分点，小于 PET FF 与 SO3LR 之间的 3.41 个百分点。"
+    },
+    {
+      "id": "S3",
+      "locator": "§II.5 第 2 段（Computational scaling）",
+      "quote": "Nevertheless, by advancing the system 50 times as far per step, our UHFM reaches $2.72\\,\\mathrm{ns}$ per day, about 27 times the throughput of SO3LR at $0.5\\,\\mathrm{fs}$ .",
+      "supports": "192,000 原子水盒上 UHFM 吞吐量约为 SO3LR 的 27 倍。"
+    },
+    {
+      "id": "S4",
+      "locator": "§II.1 第 7 段（Short-time dynamics）",
+      "quote": "At $25\\,\\mathrm{fs}$ , the error for the UHFM is $7.95\\,\\text{m\\AA}$ , more than three times that of PET FF ( $2.37\\,\\text{m\\AA}$ ) but below that of SO3LR ( $9.56\\,\\text{m\\AA}$ ).",
+      "supports": "单步短时位置误差：UHFM 高于 PET FF 但低于 SO3LR。"
+    },
+    {
+      "id": "S5",
+      "locator": "§II.2 第 3 段（Resolving proton transfers）",
+      "quote": "Across five $2\\,\\mathrm{ns}$ trajectories at $300\\,\\mathrm{K}$ , only $6.7\\%$ of the simulated time requires fine temporal resolution. This reduces the number of model evaluations by a factor of $8.8$ relative to fixed-timestep integration at $0.5\\,\\mathrm{fs}$ .",
+      "supports": "自适应步长在丙二醛质子转移中仅 6.7% 时间需细步，模型评估减少 8.8 倍。"
+    },
+    {
+      "id": "S6",
+      "locator": "§IV.5 第 1 段（Time-Reversal Consistency）",
+      "quote": "One long step and two shorter steps can agree even when both overestimate the amplitude of a molecular vibration. To penalize such errors, we use an additional loss term based on a second property of Hamiltonian dynamics: time reversibility.",
+      "supports": "TRC 损失用于惩罚自洽性单独无法发现的振幅高估。"
+    },
+    {
+      "id": "S7",
+      "locator": "附录 S1.2 第 3 段（Amplitude growth in a harmonic oscillator）",
+      "quote": "In the corresponding numerical experiment, adding TRC substantially reduces the amplitude drift observed over successive $7.5\\,\\mathrm{fs}$ steps (Figure S2b).",
+      "supports": "谐振子数值实验中加入 TRC 显著减少连续 7.5 fs 步的振幅漂移。"
+    },
+    {
+      "id": "S8",
+      "locator": "§II.4 第 1 段（Helix Formation in Capped Ala15）",
+      "quote": "Nevertheless, we find that the exact folding times and number of oscillations differ between all four methods.",
+      "supports": "Ac-Ala15 折叠中四种方法的精确折叠时间和振荡次数不同，不能作为严格消融结论。"
+    },
+    {
+      "id": "S9",
+      "locator": "附录 S3.4 第 3 段（Choice of timestep）",
+      "quote": "We therefore reduced the timestep to $15\\,\\mathrm{fs}$ , at which we observed no such modification in either trajectory.",
+      "supports": "FKBP12–DMSO 模拟因 25 fs 下疑似异常成键而降至 15 fs，构成论文自述局限。"
+    },
+    {
+      "id": "S10",
+      "locator": "§III Discussion 第 4 段",
+      "quote": "Complementing these objectives with explicit guarantees of energy conservation and symplecticity [25] could further improve long-time stability, while explicit long-range interactions [42, 14] and increasingly diverse training data could extend the applicability of UHFMs to more complex environments.",
+      "supports": "论文自述局限：未提供能量守恒与辛性保证，未显式建模长程相互作用。"
+    },
+    {
+      "id": "S11",
+      "locator": "§II.1 第 8 段（Molecular vibrations）",
+      "quote": "Agreement between the sampled spectra therefore does not establish whether our UHFM reproduces the fast vibrations at their true frequencies.",
+      "supports": "25 fs 采样谱的一致性不能证明快速振动在真实频率上被复现。"
+    },
+    {
+      "id": "S12",
+      "locator": "§II.2 第 3 段（Resolving proton transfers）",
+      "quote": "Although crossings within large steps can only be detected retrospectively, in $1{,}390$ of the $1{,}533$ observed proton transfers, every crossing of $\\delta=0$ occurs at a fine resolution.",
+      "supports": "自适应步长下大步长内穿越只能事后检测，部分转移可能未被解析。"
+    }
+  ],
+  "limits": [
+    "训练目标鼓励自洽与时间可逆，但未提供能量守恒与辛性的显式保证；作者提出补充这些约束可能进一步改善长期稳定性。",
+    "模型未显式建模长程相互作用；作者指出将其整合进 UHFM 是有趣的未来方向。",
+    "在 FKBP12–DMSO 模拟中，最初使用 25 fs 步长时观察到水氧接近 DMSO 硫原子、疑似形成额外 S–O 键，因此将步长降至 15 fs；作者提出未来可探索在溶剂化复合物构型上微调以改善大步长稳定性。",
+    "自适应步长下大步长内的穿越只能事后检测；扩大细步区域可解析更多转移，但会增加模型评估次数。",
+    "采样间隔为 25 fs 时最高可分辨波数受限，快速振动在两种谱中都可能出现在较低频率，因此采样谱的一致性不能证明 UHFM 在真实频率上复现了快速振动。"
+  ],
+  "suggestedValidation": [
+    "在更多化学类别（如材料明确排除的环状糖、核苷、类药芳香族和卤代脂肪族）上测试 UHFM 的跨化学空间迁移性，并报告按类别留出的消融。",
+    "系统评估训练数据规模、损失权重 λ_TM/λ_SD、时间步采样分布和网络规模对性能的边际影响。",
+    "在更长时间尺度（微秒级以上）和不同温度下检验能量漂移、长期稳定性以及恒温器组合下的采样偏差。",
+    "将显式长程相互作用或能量守恒/辛性约束整合进 UHFM，并在 Ac-Ala15 折叠等集体运动上做多条轨迹的统计比较。",
+    "在溶剂化复合物构型上微调 UHFM，验证能否在 25 fs 或更大步长下避免 FKBP12–DMSO 中观察到的疑似异常成键。",
+    "对自适应步长策略做系统消融：改变细步触发阈值和区域大小，量化被解析转移比例与模型评估次数之间的权衡。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45361.txt",
+    "materialChars": 145150,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 39851,
+      "completion_tokens": 7429,
+      "total_tokens": 47280
+    },
+    "generatedAt": "2026-12-29T10:34:35.863Z"
+  }
+}

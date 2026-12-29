@@ -1,0 +1,692 @@
+{
+  "paperId": "arxiv-2612.45391",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T10:20:29.834Z",
+  "deck": "这项工作改了什么：Reelvolve让代码-视频智能体通过受控实验递归进化生产程序，平衡时空控制与视频质量。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "视频基础模型已能从文本或参考图生成视觉上吸引人的视频，但仅靠这些输入实现精确的时空控制仍然困难，尤其是多主体交互、复杂相机运动和事件序列等创意任务。代码-视频智能体（code-video agents）通过编写并执行3D场景程序，显式指定场景布局、主体运动和相机轨迹，再渲染成代理视频（proxy video）为视频基础模型提供细粒度时空引导。这一范式把程序化建模的精确控制与视频基础模型的生成先验结合起来，是可控视频生成的一条有前景的路线。"
+        },
+        {
+          "type": "p",
+          "text": "问题签名指出：代码-视频智能体用3D程序搭建场景并渲染代理视频来引导视频基础模型。但代码与视频模型的协作面临双重挑战——欠跟随（under-following）与过跟随（over-following）。生成视频可能偏离代码指定的交互时序，同时又忠实复现代理视频粗糙的外观。代理视频往往描绘了远超创作者意图约束的内容：为了传达特定时空关系，智能体还必须对物体几何、表面材质和运动细节做出具体选择；一旦渲染，意图约束与附带建模近似对视频模型来说难以区分。因此很难手工设计通用策略来决定代码应显式控制什么、控制到什么程度、以及如何把这些约束传达给视频模型。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它把代码的角色从“为单个场景表达创意意图”扩展为“支持对视频生成的受控实验，并编码可跨任务共享、可进化的生产策略”，让代码与视频模型之间的控制分工随经验演化。作者还提出了CVRSI-Bench来系统评估代码-视频智能体的递归自我改进。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作在代码-视频智能体方向已有若干探索，但各自存在局限。VideoCoCo用Blender模拟生成时空草稿引导视频合成；Code World Model通过代码维护持久世界状态并渲染其演化；Code Video Model把代理条件限制在扩散采样早期以保留场景结构、减轻简化外观的迁移；CodeV结合分层智能体编排与跨粒度代理训练。在控制分工方面，Coda-DaVinci从系统实验中推导实体特定的建模与生成策略；ProxyGenBench和PrevisWorld表明可控性取决于代理保真度、条件输入间的兼容性以及各视频模型的生成特性。在递归自我改进（RSI）方面，GEPA、ADAS、Darwin Gödel Machine、Meta-Harness等通用框架利用执行轨迹和评估反馈诊断问题；CineEvolve和CineForge主要聚焦叙事规划、镜头设计和长视频生产工作流；Video-Coder、VideoRSI、AuraWorld则分别改进代码智能体、场景编程或专用渲染器等单个组件。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "VideoCoCo / Code World Model / Code Video Model / CodeV：用固定或手工设计的生产程序搭建场景并渲染代理视频，控制分工是预设的，不随经验演化。",
+            "Coda-DaVinci：从系统实验中推导实体特定策略，但仍是手工或预设的划分，且推理时需任务内精修（多次生成视频）。",
+            "ProxyGenBench / PrevisWorld：揭示代理保真度与兼容性的权衡，但未提供让智能体自主进化控制分工的机制。",
+            "通用RSI框架（GEPA、ADAS、Darwin Gödel Machine、Meta-Harness）：依赖执行轨迹与评估反馈，但在代码-视频生成中重跑整个工作流会纠缠场景代码、代理外观、文本条件和生成随机性的影响，难以隔离单一改动。",
+            "CineEvolve / CineForge：主要进化文本指令或叙事/镜头策略，文本指令难以覆盖代理视频中嵌入的视觉线索。",
+            "VideoRSI / AuraWorld / Video-Coder：优化单个阶段或组件，但场景构建与视频条件化紧密耦合，孤立优化可能因阶段间不兼容而降低整体性能。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有代码-视频智能体缺少一种机制，让智能体通过受控实验自主发现“代码该控制什么、控制到什么程度、如何传达给视频模型”，并把跨任务的生产策略作为可进化程序持续积累——而不是依赖手工预设的固定分工或孤立优化单个阶段。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：Reelvolve把代码赋予三重角色——为单个场景表达创意意图、支持对视频生成的受控实验、编码跨任务共享且持续进化的生产策略。具体而言，为发现单个生产决策如何影响最终视频，改进器（improver）检查过往生产轨迹和视频反馈，通过轨迹回放复用中间状态或选择性修改单个条件输入，把单一改动的影响从其他因素中隔离出来。为协调代码与视频模型的控制分工，Reelvolve构建分层程序进化空间，智能体根据识别出的问题性质自主选择修订粒度：细化行为指令、开发可复用工具与代码库，或重构整个生产工作流及阶段间协调。为积累可跨任务复用的生产能力，Reelvolve引入程序与知识的双重继承：跨任务评估中表现更优的程序成为后续进化的起点，而探索中积累的假设、实验证据和分析工具在所有轮次中保留，即使某轮探索未产生更优程序，获得的洞见仍可指导后续探索。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的核心判断是：控制分工不应由人手工预设，而应让智能体通过受控实验自己发现并编码为可进化程序。改动逻辑在于把“生产程序F”本身变成优化对象——用轨迹回放隔离单一改动的影响（解决Discover），用分层进化空间联合修订场景构建与视频条件化（解决Coordinate），用程序与知识双重继承保留失败探索的洞见（解决Accumulate）。借力点是生产程序的可执行性与中间结果的可复用性，以及视频基础模型参数固定下的跨任务评估。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "Reelvolve的进化在给定渲染环境（Three.js）和固定视频基础模型参数下进行；两个生产阶段的顺序、外部接口和资源预算在进化中保持固定。论文自述：为单一骨干学到的具体生产策略可能随底层LLM和视频生成器进步而改变，更持久可迁移的是外层自我改进框架的设计。此外，进化依赖多模态评判器J的反馈，评判器的覆盖面和准确性是隐含的优化目标。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Reelvolve让代码-视频智能体通过自主实验逐步细化代码与视频模型之间的控制分工。在一个统一循环中体现代码的三重角色：每场景程序s表达创意意图，可执行轨迹支持对视频生成的受控实验，共享生产程序F编码跨任务策略并由改进器M基于实验证据递归修订。视频创作任务表示为x=(p, I, T, ρ)，其中p是文本提示，I是参考图序列，T是视频时长，ρ是宽高比。生产程序F=(F_code, F_video)依次执行场景构建与视频条件化。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "任务x",
+              "文本提示p、参考图序列I、时长T、宽高比ρ",
+              "—"
+            ],
+            [
+              "场景构建F_code",
+              "任务x、渲染器R",
+              "3D场景程序s、场景笔记h；可调用渲染器预览关键帧并修订"
+            ],
+            [
+              "渲染",
+              "场景程序s",
+              "代理视频v=R(s)"
+            ],
+            [
+              "视频条件化F_video",
+              "任务x、s、v、h",
+              "生成请求r=(u, I', ṽ, T, ρ)，其中u是生成指令，I'是选定排序的参考图，ṽ∈{v,∅}表示是否包含代理视频"
+            ],
+            [
+              "视频生成G",
+              "生成请求r",
+              "最终视频y~G(·|r)"
+            ],
+            [
+              "改进器M（离线进化）",
+              "累积知识K_t、评判器J对生成视频的反馈",
+              "修订后的生产程序F；候选C_t经跨任务选择决定是否替换现任F_t"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤1：执行现任程序并记录轨迹",
+              "text": "每轮t以现任程序F_t为父程序P_t（或选择在某评估维度上表现优异的保留程序），从开发集S_dev采样任务并执行，记录生产轨迹τ=(x,s,h,v,r,y)、工具调用和评判器J的反馈。改进器M比较代理视频与生成视频的时间对齐帧，检查场景代码和生成请求以形成假设。"
+            },
+            {
+              "title": "步骤2：通过轨迹回放做受控实验",
+              "text": "M根据假设决定从哪个阶段恢复执行、复用哪些中间结果：例如只执行F_code并检查渲染帧而不调用G；或复用(s,h,v)只重跑F_video和G。为隔离单个输入的影响，M可直接编辑保存的生成请求：对选定字段子集Ω施加变换φ，其余字段保持不变，得到r'并生成y'~G(·|r')。为应对视频生成的随机性，M可重复实验或在其他开发任务上检验同一假设。"
+            },
+            {
+              "title": "步骤3：在分层进化空间中选择修订粒度",
+              "text": "M根据实验证据自主选择修订粒度：行为指令层（修订指导智能体建模场景、表达动态关系、组织条件输入的原则）、工具与代码库层（开发或细化可复用程序组件，扩展场景构建、几何计算、渲染和自动验证能力）、工作流层（重组任务分解与执行方式，包括职责划分、执行顺序、工具分配、信息流，以及引入检查和反馈驱动的精修机制）。M可在单次修订中组合多层修改。"
+            },
+            {
+              "title": "步骤4：跨阶段协同进化与端到端配对比较",
+              "text": "当F_code改变代理视频或场景笔记中表达某约束的线索时，F_video相应调整生成指令和参考图使用方式，M把相互依赖的修订纳入同一程序评估联合效果。随后从原始任务输入重跑整个生产工作流，M在相同开发任务上对修订程序F'与父程序P_t做配对比较，考察各评估维度和总分的变化，自主决定继续实验、继续修订还是提交候选C_t。"
+            },
+            {
+              "title": "步骤5：多维评判与跨任务选择",
+              "text": "冻结候选C_t并在与S_dev不相交的固定评估集S_eval上运行。评判器J从四个维度打分：任务与控制合规（TC）、运动保真度（MF）、外观实现（AR）、视觉质量（VQ），并提供逐任务要求的反馈。选择时比较C_t与现任F_t：总分D(C_t)>D(F_t)，且各维度（含TC的合规分量TC_items）下降不超过ε_d，且三类严重失败任务数不增加。M只收到选择决定和相对表现摘要，无法访问评估任务、生成视频或逐任务分数。"
+            },
+            {
+              "title": "步骤6：双重继承",
+              "text": "程序继承：若候选满足选择标准则F_{t+1}=C_t，否则F_{t+1}=F_t。知识继承：每轮以新会话开始，可访问累积知识K_t=(E_t,H_t,A_t)——实验记录（区分局部干预、端到端程序比较、跨任务选择所得证据）、假设集（记录状态、支持证据和样本量）、分析工具（可复用脚本和指令）。即使现任程序不变，新证据、修订假设和验证过的工具也纳入K_{t+1}。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "(s,h)=F_code(x;R), v=R(s), r=F_video(x,s,v,h), y~G(·|r)",
+          "plain": "白话解释：给定任务x，场景构建模块F_code借助渲染器R写出3D场景程序s和场景笔记h；渲染器把s渲染成代理视频v；视频条件化模块F_video把任务x、场景s、代理视频v和笔记h组合成生成请求r；视频基础模型G根据r采样生成最终视频y。"
+        },
+        {
+          "type": "formula",
+          "expression": "max_{F∈F} E_{x~P}[w^T q_x(F)]",
+          "plain": "白话解释：在基础模型参数固定时，目标是找到一个生产程序F（属于满足接口和资源约束的程序空间F），使它在任务分布P上的期望加权总分最大。q_x(F)是F在任务x上各评估维度的期望分数向量，w是预定义的维度权重。"
+        },
+        {
+          "type": "formula",
+          "expression": "r'_Ω=φ(r_Ω), r'_{Ω̄}=r_{Ω̄}, y'~G(·|r')",
+          "plain": "白话解释：受控干预公式。对生成请求r中选定的字段子集Ω施加变换φ（例如把代理视频去饱和），其余字段Ω̄保持不变，得到修改后的请求r'，再让视频模型生成y'。这样就能把单一条件输入的影响从其他因素中隔离出来。"
+        },
+        {
+          "type": "formula",
+          "expression": "D(F)=Σ_{d∈D} w_d Q_d(F), w_d≥0, Σ w_d=1；接受条件：D(C_t)>D(F_t), V(C_t,F_t)=1, Q_d(C_t)-Q_d(F_t)≥-ε_d ∀d∈D^+",
+          "plain": "白话解释：总分D(F)是四个评估维度（TC、MF、AR、VQ）在评估集上平均分的加权和，权重非负且和为1。候选C_t被接受当且仅当：总分高于现任F_t；三类严重失败任务数约束全部满足（V=1）；且每个维度（含TC的合规分量TC_items，即D^+=D∪{TC_items}）的下降不超过ε_d。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：接力赛交接棒",
+          "text": "论文用接力赛交接棒说明控制分工的张力。只指定跑者轨迹可以确定他们何时相遇，但交接的确切时刻可能模糊；而用来澄清交接时刻的手部动作，又可能把简化动画的僵硬感带入最终视频。智能体可以通过执行代码验证交接时序，但要判断视频模型是否在不复现僵硬感的前提下保留该时序，必须实际生成视频。在Reelvolve的实验中，M观察到接收跑者的马尾保留了简化代理的块状外观，于是假设“彩色代理鼓励视频模型过跟随其外观”，通过只降低代理视频饱和度、保持其他条件输入不变来检验。但去饱和也可能移除区分两名跑者的颜色线索：如果生成指令仍按球衣颜色识别跑者，视频模型可能难以把每名跑者与正确参考图关联。于是M跨阶段协同修订：给F_code配备选择性降低占位材质饱和度的渲染工具，并在场景笔记h中记录每名跑者的起始位置、运动方向和对应参考图；F_video则改为按位置和运动方向区分跑者并关联外观参考。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：考虑两个视频骨干MiniMax H3和Seedance 2.5，各自独立进行七轮程序进化。两种设定下的生产智能体分别由GPT-6.2 Sol和GPT-6 Astra驱动，改进器M默认使用Claude Opus 5.5。生产智能体用Three.js构建3D场景并渲染代理视频，最终视频以720p分辨率生成。初始生产程序F_0采用最小初始化，只提供必要工具和简短通用指令，智能体自主决定建模细节、动态关系表达和条件输入使用方式。每轮从开发集采样8个任务，允许M在自主实验中最多调用视频模型24次。程序选择时每个评估维度和TC_items的最大允许下降为3分。所有基础模型参数在进化中保持固定。评判器J为Gemini 4 Argon。总分权重：TC占50%（其中逐项要求合规70%、物理合理性30%），MF和AR各20%，VQ占10%。CVRSI-Bench包含122个视频创作任务，共1,653条控制要求，平均每任务13.5条；划分为开发集92个任务和评估集30个任务。"
+        },
+        {
+          "type": "table",
+          "caption": "表1：CVRSI-Bench上不同视频骨干下的方法比较（数字来自材料表1）",
+          "headers": [
+            "类别",
+            "方法",
+            "Agent LLM",
+            "TC↑",
+            "MF↑",
+            "AR↑",
+            "VQ↑",
+            "Overall↑",
+            "LLM Cost($)",
+            "#Video Gens"
+          ],
+          "rows": [
+            [
+              "MiniMax H3 视频骨干",
+              "Proxy-free: MiniMax H3",
+              "–",
+              "70.6",
+              "61.8",
+              "65.0",
+              "64.7",
+              "67.1",
+              "0.0",
+              "1.0"
+            ],
+            [
+              "",
+              "VideoCoCo",
+              "GPT-6.2 Sol",
+              "84.4",
+              "61.1",
+              "58.6",
+              "65.3",
+              "72.7",
+              "0.6",
+              "1.0"
+            ],
+            [
+              "",
+              "Code Video Model",
+              "GPT-6 Astra",
+              "84.7",
+              "56.7",
+              "42.1",
+              "65.6",
+              "68.6",
+              "4.9",
+              "1.0"
+            ],
+            [
+              "Code-Video Agent",
+              "Coda-DaVinci",
+              "GPT-6.2 Sol",
+              "87.3",
+              "63.9",
+              "65.0",
+              "67.8",
+              "76.2",
+              "34.7",
+              "6.0"
+            ],
+            [
+              "",
+              "Reelvolve-F_0 (Ours)",
+              "GPT-6.2 Sol",
+              "87.5",
+              "60.1",
+              "46.4",
+              "65.7",
+              "71.7",
+              "0.7",
+              "1.0"
+            ],
+            [
+              "Code-Video Agent RSI",
+              "Reelvolve-F* (Ours)",
+              "GPT-6.2 Sol",
+              "88.1",
+              "62.9",
+              "66.4",
+              "68.6",
+              "76.8",
+              "1.4",
+              "1.0"
+            ],
+            [
+              "Seedance 2.5 视频骨干",
+              "Proxy-free: Seedance 2.5",
+              "–",
+              "76.3",
+              "64.2",
+              "69.8",
+              "68.1",
+              "71.7",
+              "0.0",
+              "1.0"
+            ],
+            [
+              "",
+              "VideoCoCo",
+              "GPT-6 Astra",
+              "86.4",
+              "60.8",
+              "65.3",
+              "66.7",
+              "75.1",
+              "2.8",
+              "1.0"
+            ],
+            [
+              "",
+              "Code Video Model",
+              "GPT-6 Astra",
+              "86.6",
+              "60.3",
+              "50.6",
+              "66.7",
+              "72.2",
+              "4.9",
+              "1.0"
+            ],
+            [
+              "Code-Video Agent",
+              "Coda-DaVinci",
+              "GPT-6 Astra",
+              "88.8",
+              "66.1",
+              "71.9",
+              "69.2",
+              "78.9",
+              "52.6",
+              "3.8"
+            ],
+            [
+              "",
+              "Reelvolve-F_0 (Ours)",
+              "GPT-6 Astra",
+              "89.0",
+              "63.1",
+              "62.9",
+              "68.9",
+              "76.6",
+              "2.1",
+              "1.0"
+            ],
+            [
+              "Code-Video Agent RSI",
+              "Reelvolve-F* (Ours)",
+              "GPT-6 Astra",
+              "93.3",
+              "66.4",
+              "70.8",
+              "70.8",
+              "81.2",
+              "5.9",
+              "1.0"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：Reelvolve在两个视频骨干下都取得最高总分，并在TC和VQ上超过所有基线。摘要报告其总分比初始智能体高7.1%（MiniMax H3）和6.0%（Seedance 2.5）。与直接生成（Proxy-free）相比，初始智能体F_0提高了对创意要求的遵循，但MF和AR大幅下降——例如MiniMax H3下F_0把TC从70.6提高到87.5，而AR从65.0降到46.4，这与引言讨论的过跟随一致。经过递归程序进化后，F*把TC进一步提高到88.1并把AR恢复到66.4，超过直接生成基线；在两个骨干下F*在全部四个指标上都优于F_0和直接生成。性能-成本权衡方面：最强基线Coda-DaVinci在推理时做任务内精修，MiniMax H3和Seedance 2.5下平均每任务分别生成6.0和3.8个视频，而F*在两种设定下每任务只需一次视频生成；与Coda-DaVinci相比，F*把每任务平均LLM调用成本分别降低96.0%和88.8%。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "S1支持“Reelvolve在两个骨干下取得最高总分并超过初始智能体”的结论；S2支持“F_0提高TC但AR大幅下降，体现过跟随”的观察。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表1中的LLM Cost和#Video Gens只统计推理时每任务的平均LLM调用成本和平均视频生成次数，明确排除了离线进化的开销和外部评估开销。F*的进化需要七轮、每轮8个开发任务、最多24次视频模型调用，这些成本未计入表中。此外，所有基础模型参数在进化中固定；评判器J是Gemini 4 Argon，总分权重是人为设定的（TC 50%、MF 20%、AR 20%、VQ 10%）。不同骨干、不同生产智能体LLM下的数字不能直接横向比较。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "进化动态（七轮程序修订与知识积累）",
+              "setup": "MiniMax H3下跟踪七轮进化的程序修订、性能变化和知识积累（Figure 5、Table 2）",
+              "result": "Reelvolve更新现任程序五次，总分从71.7升到76.8；R3未提交候选、R5候选被拒绝，但两轮都贡献了被后续轮次继承的新假设和实验证据",
+              "conclusion": "即使现任程序不变，Reelvolve仍能持续积累知识；被拒绝的修订也有价值",
+              "status": "reported"
+            },
+            {
+              "name": "跨阶段协同进化（F_code与F_video的四种组合）",
+              "setup": "MiniMax H3下评估F_0与F*的F_code、F_video全部四种组合（Table 3）",
+              "result": "只替换场景构建模块使AR提高19.2分但TC降低0.6分；初始F_code下换用进化后的F_video使总分降低1.5分；进化后的F_code下同样替换使总分提高1.4分并取得四个维度最高分",
+              "conclusion": "进化策略的有效性取决于与其他阶段的兼容性，支持联合进化场景构建与视频条件化",
+              "status": "reported"
+            },
+            {
+              "name": "跨LLM迁移性",
+              "setup": "MiniMax H3固定，把生产智能体LLM从GPT-6.2 Sol换成Claude Opus 5.5或DeepSeek V4.1 Flash (1214)，不再进化（Table 4）",
+              "result": "F*总分始终高于F_0：Opus提高3.1分，DeepSeek提高7.0分；AR分别提高19.4和20.1分，与GPT-6.2 Sol的20.0分接近；但Opus下TC下降3.2分",
+              "conclusion": "进化出的生产策略以可执行程序形式编码，可迁移到不同LLM；但时空控制的变化因LLM而异",
+              "status": "reported"
+            },
+            {
+              "name": "首轮进化案例研究（雪地救援任务）",
+              "setup": "检查首轮进化中M如何通过自主实验协调跨阶段修订（Figure 6）",
+              "result": "M回放8个开发任务的生成请求，只把代理视频改为灰度：AR在5个任务上提高、2个不变、1个需要2D平涂动画的任务下降；据此M联合修订两个阶段，引入风格相关渲染策略、灰度黏土渲染工具、自动饱和度检查和条件颜色校正",
+              "conclusion": "代理中颜色线索的价值取决于目标视觉风格；单轮进化即可把实验发现转化为可复用生产策略",
+              "status": "reported"
+            },
+            {
+              "name": "改进器模型选择对探索偏好的影响",
+              "setup": "论文在探索中观察到不同改进器模型有不同先验偏好（§6设计原则3）",
+              "result": "当生成视频保留代理粗糙纹理时，GPT-6.2 Sol倾向丰富3D细节和材质真实感，Claude Opus 5.5倾向剥离颜色和表面线索",
+              "conclusion": "论文据此建议设计探索机制促使智能体提出对立假设并主动寻找反证；但材料未报告针对改进器模型选择的定量消融",
+              "status": "missing_material"
+            },
+            {
+              "name": "评判器J的消融或替换实验",
+              "setup": "论文使用Gemini 4 Argon作为评判器J，并在§6讨论评判器作为隐含优化目标的重要性",
+              "result": "材料未报告替换评判器或移除某评估维度的消融实验",
+              "conclusion": "评判器设计的影响只有定性讨论，缺少定量消融",
+              "status": "not_reported"
+            },
+            {
+              "name": "轨迹回放/受控实验机制本身的消融",
+              "setup": "论文把轨迹回放和受控实验作为核心机制（§3.2）",
+              "result": "材料未报告移除轨迹回放或禁用受控实验的对照实验",
+              "conclusion": "该机制的必要性缺少直接消融证据",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：已报告的消融与分析支持三个结论。第一，进化确实在起作用：七轮中五次更新现任程序，总分从71.7升到76.8，且R3、R5两轮虽未更新程序却贡献了被继承的知识，说明知识继承不是摆设。第二，跨阶段协同进化是关键设计：Table 3显示单独替换F_video在初始F_code下反而降低总分1.5分，而在进化后的F_code下提高1.4分，这种反转说明阶段间兼容性决定策略有效性，孤立优化单个阶段可能适得其反。第三，进化出的策略可迁移到不同LLM：Opus和DeepSeek下总分分别提高3.1和7.0分，AR提升幅度与GPT-6.2 Sol接近；但Opus下TC下降3.2分，提示时空控制方面的收益并非在所有LLM上都成立。需要指出，材料没有报告针对轨迹回放机制、评判器设计或改进器模型选择的定量消融，这些设计的作用目前只有定性论证或案例观察。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "论文在§6指出：为单一骨干学到的具体生产策略可能随底层LLM和视频生成器进步而改变，更持久可迁移的是外层自我改进框架的设计。",
+            "论文在§6指出：在自动化指标层面实现真正全面的覆盖极其困难甚至不可能，持续开发更准确、覆盖更广、更符合人类偏好的评判器仍是长期研究方向。",
+            "论文在§6指出：视频合成方差常与单轮改进幅度相当，过严或过松的接受规则都可能扭曲进化轨迹。",
+            "论文在§6指出：不同改进器模型有不同先验偏好，若让智能体跟随自身默认倾向，可能过早收敛到单一轨迹。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "Reelvolve把跨任务共享的生产策略表示为可进化程序，让代码与视频模型之间的控制分工随经验演化。",
+            "在CVRSI-Bench上，Reelvolve在两个视频骨干下取得最高总分，并在TC和VQ上超过所有基线；总分比初始智能体高7.1%（MiniMax H3）和6.0%（Seedance 2.5）。",
+            "递归进化后F*在两个骨干下全部四个指标都优于F_0和直接生成，说明能在保留精确时空控制的同时改善视频质量。",
+            "跨阶段协同进化是必要的：单独替换F_video在初始F_code下降低总分1.5分，在进化后的F_code下提高1.4分。",
+            "进化出的策略可迁移到不同生产智能体LLM：Opus下总分提高3.1分，DeepSeek下提高7.0分。",
+            "F*每任务只需一次视频生成，相比Coda-DaVinci把每任务平均LLM调用成本降低96.0%（MiniMax H3）和88.8%（Seedance 2.5）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "基础模型参数在进化中固定；两个生产阶段的顺序、外部接口和资源预算保持固定。",
+            "进化在给定渲染环境（Three.js）和给定视频骨干（MiniMax H3或Seedance 2.5）下进行，每轮采样8个开发任务、最多24次视频模型调用。",
+            "评估使用Gemini 4 Argon作为评判器，总分权重为TC 50%、MF 20%、AR 20%、VQ 10%，程序选择时各维度最大允许下降3分。",
+            "表1的成本与生成次数只统计推理时开销，不含离线进化成本。",
+            "跨LLM迁移结果是在不再进一步进化的条件下测得的。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告轨迹回放/受控实验机制本身的消融，无法定量判断该机制对最终收益的贡献。",
+            "材料未报告评判器J的替换或评估维度移除实验，评判器设计的影响只有定性讨论。",
+            "材料未报告改进器模型选择的定量消融；不同改进器偏好对进化轨迹的影响只有案例观察。",
+            "离线进化的总成本（七轮、每轮8个开发任务、最多24次视频模型调用）未在表1中量化，与推理成本的权衡不完整。",
+            "跨LLM迁移中Opus下TC下降3.2分，时空控制收益在不同LLM上不一致的原因材料未进一步分析。",
+            "论文自述具体生产策略可能随底层模型进步而改变，当前进化结果对更新视频骨干的长期有效性未验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "Reelvolve的启示是：在代码-视频智能体中，与其手工规定代码该控制什么，不如把生产程序本身变成可实验、可进化的对象——但这一结论成立的前提是基础模型固定、评判器可靠，且离线进化成本被单独核算。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要",
+      "quote": "Its overall score exceeds that of the initial agent by 7.1% with MiniMax H3 and 6.0% with Seedance 2.5.",
+      "supports": "Reelvolve进化后的总分超过初始智能体，两个骨干下分别提高7.1%和6.0%"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.2 Main Results 第2段",
+      "quote": "With MiniMax H3, for example, $F_{0}$ increases TC from 70.6 to 87.5, while AR drops from 65.0 to 46.4.",
+      "supports": "初始智能体F_0提高TC但AR大幅下降，体现过跟随"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.2 Main Results 第3段",
+      "quote": "Compared with Coda-DaVinci, $F^{\\star}$ reduces the average cost of LLM calls per task by 96.0% and 88.8%, respectively.",
+      "supports": "F*相比Coda-DaVinci大幅降低每任务平均LLM调用成本"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.3 Ablation Study 第1段",
+      "quote": "Reelvolve updated its incumbent program five times, raising its overall score from 71.7 to 76.8.",
+      "supports": "七轮进化中现任程序更新五次，总分从71.7升到76.8"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.3 Ablation Study 第3段",
+      "quote": "With the initial $F_{\\mathrm{code}}$ , switching to the evolved $F_{\\mathrm{video}}$ lowers the overall score by 1.5 points.",
+      "supports": "跨阶段协同进化：单独替换F_video在初始F_code下反而降低总分"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.3 Ablation Study 第3段",
+      "quote": "With the evolved $F_{\\mathrm{code}}$ , the same change raises the overall score by 1.4 points and yields the highest scores across all four dimensions.",
+      "supports": "在进化后的F_code下替换F_video提高总分1.4分并取得四维度最高分"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.3 Ablation Study 第4段",
+      "quote": "$F^{\\star}$ consistently outperforms $F_{0}$ in overall score, with gains of 3.1 points for Opus and 7.0 points for DeepSeek.",
+      "supports": "进化出的策略可迁移到不同生产智能体LLM"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.1 Experimental Setup 第1段",
+      "quote": "We consider two video backbones, MiniMax H3 (MiniMax, 2026) and Seedance 2.5 (ByteDance Seed Team, 2026), and independently conduct seven rounds of program evolution for each.",
+      "supports": "实验设置：两个视频骨干，各自独立进行七轮程序进化"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.1 Experimental Setup 第1段",
+      "quote": "For program selection, we set the maximum allowable drop to 3 points for each evaluation dimension and $\\mathrm{TC}_{\\mathrm{items}}$ .",
+      "supports": "程序选择时每个评估维度和TC_items的最大允许下降为3分"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.1 Experimental Setup 第3段",
+      "quote": "Both metrics exclude the overhead of offline evolution and external evaluation.",
+      "supports": "表1的LLM Cost和#Video Gens不含离线进化与外部评估开销"
+    },
+    {
+      "id": "S11",
+      "locator": "§4 CVRSI-Bench 第1段",
+      "quote": "CVRSI-Bench comprises 122 video creation tasks, each consisting of a detailed textual description, reference images, and video specifications.",
+      "supports": "CVRSI-Bench包含122个视频创作任务"
+    },
+    {
+      "id": "S12",
+      "locator": "§4 CVRSI-Bench 第1段",
+      "quote": "The benchmark contains 1,653 control requirements in total, with an average of 13.5 per task.",
+      "supports": "基准共1,653条控制要求，平均每任务13.5条"
+    },
+    {
+      "id": "S13",
+      "locator": "§4 CVRSI-Bench 第2段",
+      "quote": "we partition CVRSI-Bench into two disjoint sets, a development set $\\mathcal{S}_{\\mathrm{dev}}$ and an evaluation set $\\mathcal{S}_{\\mathrm{eval}}$ , containing 92 and 30 tasks, respectively.",
+      "supports": "开发集92个任务、评估集30个任务，二者不相交"
+    },
+    {
+      "id": "S14",
+      "locator": "§3.2 Autonomous Experimentation via Trace Replay 第4段",
+      "quote": "To test this hypothesis, $M$ can reduce the saturation of the proxy video while keeping all other conditioning inputs fixed.",
+      "supports": "受控实验示例：只降低代理视频饱和度、保持其他条件输入不变"
+    },
+    {
+      "id": "S15",
+      "locator": "§3.5 Dual Inheritance of Programs and Knowledge 第2段",
+      "quote": "New evidence, revised hypotheses, and validated tools are incorporated into $K_{t+1}$ even when the incumbent program remains unchanged, i.e., $F_{t+1}=F_{t}$ .",
+      "supports": "即使现任程序不变，新证据、修订假设和验证过的工具也纳入知识继承"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.3 Ablation Study 第1段",
+      "quote": "Notably, although no candidate was submitted in R3 and the candidate in R5 was rejected, both rounds contributed new hypotheses and experimental evidence that were inherited by subsequent rounds.",
+      "supports": "R3未提交候选、R5候选被拒绝，但两轮都贡献了被后续轮次继承的知识"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.3 Ablation Study 第5段",
+      "quote": "AR improved on five tasks, remained unchanged on two, and declined on a task requiring 2D animation with flat colors.",
+      "supports": "首轮案例：灰度代理在8个开发任务中AR五升二平一降，颜色线索价值取决于视觉风格"
+    },
+    {
+      "id": "S18",
+      "locator": "§6 Design Principles 第3条",
+      "quote": "some models (such as GPT-6.2 Sol) tended to enrich 3D detail and material realism, whereas others (such as Claude Opus 5.5) favored stripping away color and surface cues.",
+      "supports": "不同改进器模型有不同先验偏好"
+    },
+    {
+      "id": "S19",
+      "locator": "§6 Design Principles 第4条",
+      "quote": "Although truly comprehensive coverage at the level of automated metrics is extremely difficult, if not impossible, to achieve, continually developing judges that are more accurate, broader in coverage, and better aligned with human preferences remains an essential long-term research direction for self-evolving code-video agents.",
+      "supports": "论文自述局限：自动化指标全面覆盖极难，评判器需持续改进"
+    },
+    {
+      "id": "S20",
+      "locator": "§6 Design Principles 第1条",
+      "quote": "concrete production strategies learned for a single backbone are likely to shift accordingly.",
+      "supports": "论文自述局限：为单一骨干学到的具体策略可能随底层模型进步而改变"
+    },
+    {
+      "id": "S21",
+      "locator": "§3.3 Hierarchical Program Revision 第2段",
+      "quote": "Throughout evolution, the order of the two production stages, their external interfaces, and their resource budgets remain fixed.",
+      "supports": "适用边界：两个生产阶段的顺序、外部接口和资源预算在进化中保持固定"
+    },
+    {
+      "id": "S22",
+      "locator": "§5.3 Ablation Study 第4段",
+      "quote": "Although the changes in spatiotemporal control vary across LLMs, both models exhibit consistent improvements across all three video quality metrics.",
+      "supports": "跨LLM迁移中时空控制变化不一致，但三个视频质量指标一致改善"
+    },
+    {
+      "id": "S23",
+      "locator": "§5.2 Main Results 第2段",
+      "quote": "Across both video backbones, $F^{\\star}$ outperforms both $F_{0}$ and direct generation on all four metrics",
+      "supports": "F*在两个骨干下全部四个指标都优于F_0和直接生成"
+    },
+    {
+      "id": "S24",
+      "locator": "§5.1 Experimental Setup 第1段",
+      "quote": "In each round, we sample eight tasks from the development set and allow the improver $M$ to make up to 24 calls to the video model during autonomous experimentation.",
+      "supports": "每轮采样8个开发任务，最多24次视频模型调用"
+    }
+  ],
+  "limits": [
+    "论文在§6指出：为单一骨干学到的具体生产策略可能随底层LLM和视频生成器进步而改变，更持久可迁移的是外层自我改进框架的设计。",
+    "论文在§6指出：在自动化指标层面实现真正全面的覆盖极其困难甚至不可能，持续开发更准确、覆盖更广、更符合人类偏好的评判器仍是长期研究方向。",
+    "论文在§6指出：视频合成方差常与单轮改进幅度相当，过严或过松的接受规则都可能扭曲进化轨迹。",
+    "论文在§6指出：不同改进器模型有不同先验偏好，若让智能体跟随自身默认倾向，可能过早收敛到单一轨迹。"
+  ],
+  "suggestedValidation": [
+    "在更新版本的视频骨干上重新运行进化，检验为旧骨干学到的生产策略是否仍有效，或需要重新进化。",
+    "报告离线进化的总成本（七轮、每轮8个开发任务、最多24次视频模型调用），并与推理成本一起做完整的成本-收益核算。",
+    "对轨迹回放/受控实验机制做消融（例如禁用单字段干预或禁用中间结果复用），定量评估该机制对最终收益的贡献。",
+    "替换评判器J或移除某个评估维度，检验进化结果对评判器设计的敏感性。",
+    "对改进器模型选择做定量消融，检验不同先验偏好对进化轨迹和最终性能的影响。",
+    "在更多生产智能体LLM上验证跨LLM迁移性，并分析Opus下TC下降3.2分的原因。",
+    "在更大规模或不同分布的任务集上验证CVRSI-Bench结论的泛化性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45391.txt",
+    "materialChars": 69047,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 17533,
+      "completion_tokens": 9927,
+      "total_tokens": 27460
+    },
+    "generatedAt": "2026-12-29T10:20:29.834Z"
+  }
+}

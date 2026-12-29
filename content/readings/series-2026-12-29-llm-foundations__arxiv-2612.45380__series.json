@@ -1,0 +1,682 @@
+{
+  "paperId": "arxiv-2612.45380",
+  "mode": "series",
+  "seriesId": "series-2026-12-29-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T10:40:11.158Z",
+  "deck": "本篇主线：SFT后基准分上涨可能主要来自格式接受度而非答案正确性，需配对审计。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文处理一个很实际的问题：微调（SFT）之后，基准分数涨了，是否意味着模型答对的题变多了？论文开篇给出一个反直觉的观察：在 GSM8K 上对 Gemma 2 2B 做 SFT，联合成功（评估器既接受又判为正确的比例）上升 9.11 个百分点，但同一批回答的抽取答案准确率却下降 10.89 个百分点。模型、题目、生成的回答都没变，变的只是“什么算成功”的度量口径。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：自动评测常把两件事混在一起——回答是否满足评估器的输出要求（比如有没有 Final Answer: 标记、答案能否被解析），以及答案内容是否正确。一个正确答案可能因为格式不对拿不到分，一个错误答案也可能完全满足格式要求。SFT 同时训练答案内容和呈现方式，所以分数上涨可能来自“错答案变合规”“对答案变合规”或“真的答对了”，单看总分无法区分。论文要做的就是把这两件事拆开，并追踪同一道题在 SFT 前后的状态迁移。"
+        },
+        {
+          "type": "p",
+          "text": "论文的定位是审计框架而非新训练方法：它不提出更好的微调算法，而是提出一套配对评估流程（PACA），在 15 个 270M–8B 的检查点、三个英文基准上，把 SFT 前后的回答逐题配对，分别记录接受度与正确性，并检查这些结论在更长生成长度、打乱标签、新题目等控制条件下是否成立。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于 LLM 基础方向下的“评测与微调后行为审计”这条线：不是改进模型，而是改进我们如何解读微调带来的分数变化。具体任务设定是：给定一个检查点、一个基准和一种推理配置，在 SFT 前后用相同提示、相同示例、相同推理设置和相同生成长度生成回答，逐题配对，然后对每条回答分别判定接受度 A 和正确性 C。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "检查点（15 个，270M–8B）、基准（GSM8K/LogiQA/StrategyQA，另 MBPP 仅作接口诊断）、推理配置（9 种：Zero、CoT、FS0/1/3/5、SC1/3/5）、SFT 前后各一条回答"
+            ],
+            [
+              "输出",
+              "每条回答的 (A, C) 二元状态、四状态迁移矩阵、联合成功 J=AC、接受但错误 V=A(1−C)、正确但未被接受 U=(1−A)C"
+            ],
+            [
+              "成功标准",
+              "不是单一分数，而是同时报告接受度、抽取答案正确性、联合成功以及配对迁移；并检验结论在控制条件下是否稳定"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文明确列出三个研究问题：RQ1 哪些接受–正确性迁移解释了 SFT 后联合成功的变化；RQ2 联合成功与抽取答案准确率何时对模型或对 SFT 给出不同判断；RQ3 这些模式在无更新重跑、改变监督内容、更长生成长度和新题目下是否持续。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在“只报一个总分”上。严格评测通常只报联合成功 J=AC，但 J 的变化无法说明是接受度改善了、正确性改善了，还是两者都改善了；更糟的是，新出现的错误可能被净增益掩盖。已有工作分别研究过格式遵循与任务表现的区分、提示与抽取对分数的影响、以及模型更新中的“负翻转”（原本答对变答错），但缺少把接受度与正确性放在同一批题目上、跨 SFT 前后逐题配对追踪的工作。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "IFEval、FoFo 等格式遵循评测：评估是否满足显式输出要求，但不追踪同一批题目在 SFT 前后如何从“正确但未被接受”变成“被接受但错误”。",
+            "提示/格式/抽取敏感性研究（如 Sclar 等、Ravikumar 等、Molfese 等、Hua 等）：说明分数受评测流程影响，但多为横截面比较，不提供 SFT 前后的配对迁移账本。",
+            "格式导向的适配研究（Bunn 等、Erkan 等）：比较格式遵循与排序，但没有把“新被接受的错误”单独量化。",
+            "负翻转研究（Xie 等、Echterhoff 等）：追踪正确→错误的回归，但只跟踪单一正确性结果，不区分该翻转在联合成功口径下是否可见。",
+            "可执行评测（Austin 等、Liu 等）：对代码增加可调用接口要求，但本文指出 MBPP 提示缺少函数签名，导致通过率不能读作功能正确性。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有评测只报一个总分，无法回答“SFT 后分数上涨里有多少是格式合规、多少是答案变对、又有多少是新被接受的错误”，也看不到净增益掩盖的原本答对变答错的题目。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“评估环节”而不是改“训练环节”：不提出新的微调算法，而是把评估拆成两个独立判定——评估器是否接受（A）和抽取答案是否正确（C）——并在同一道题上配对 SFT 前后的回答。这样做的理由是：SFT 同时监督答案内容和输出格式，任何单一总分都无法区分这两种学习；只有把 A 和 C 分开、并追踪同一题的状态迁移，才能看清分数变化的来源。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "关键恒等式是 A = J + V，即接受度 = 联合成功 + 接受但错误。因此 ΔV = ΔA − ΔJ：只要接受度涨得比联合成功多，接受但错误就必然上涨。这把“分数上涨”翻译成一个可检验的账本问题，而不是靠猜测。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：不需要新基准、不改变评测任务，只复用现有评估器和抽取器，把同一批回答重新记账。代价：C 是“抽取答案与参考答案一致”的工具标签，不证明推理正确，也继承抽取器和参考答案的错误；结论依赖所实现的评估流程，而非底层能力变化。适用边界：当回答必须同时满足“内容对”和“格式对”两个独立要求时有用；若格式约束本身就是任务（如 IFEval 式评测），A 与 J 重合，PACA 退化为接受率。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "PACA 的流程可以概括为：在匹配条件下生成 SFT 前后回答 → 对每条回答判定接受度 A 和正确性 C → 把每条回答归入四种 (A,C) 状态 → 统计配对迁移矩阵 → 用恒等式和条件正确率解释变化。下面按步骤展开。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键定义",
+          "headers": [
+            "符号/概念",
+            "定义"
+          ],
+          "rows": [
+            [
+              "评估单元 c=(m,d,k)",
+              "模型 m、基准 d、推理配置 k 的组合"
+            ],
+            [
+              "配对回答 r_{i,0}, r_{i,1}",
+              "同一题 i 在 SFT 前（t=0）和后（t=1）的回答，提示、示例、推理设置、生成长度相同"
+            ],
+            [
+              "接受度 A_{i,t}",
+              "回答满足评估器输出要求（三个答案基准要求有 Final Answer: 区域且能解析出预期类型答案）"
+            ],
+            [
+              "正确性 C_{i,t}",
+              "抽取答案与基准参考答案一致；未接受时对完整回答做回退搜索；无法抽取记 C=0 且留在分母"
+            ],
+            [
+              "联合成功 J_{i,t}=A_{i,t}C_{i,t}",
+              "既被接受又正确"
+            ],
+            [
+              "接受但错误 V_{i,t}=A_{i,t}(1−C_{i,t})",
+              "被接受但答案错误"
+            ],
+            [
+              "正确但未被接受 U_{i,t}=(1−A_{i,t})C_{i,t}",
+              "答案对但格式不合规"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤 1：匹配生成",
+              "text": "对每个检查点、基准和推理配置，在 SFT 前后用相同提示、示例、推理设置和生成长度生成回答，按题目 ID 配对。SC 配置在前后使用相同采样种子。"
+            },
+            {
+              "title": "步骤 2：分别判定 A 和 C",
+              "text": "先判接受度：回答中是否有可解析的 Final Answer: 区域。再判正确性：若被接受，从该区域抽取答案；若未被接受，对完整回答应用同一抽取规则做回退搜索；无法抽取记 C=0 并保留在分母。参考答案只用于比较，不用于选择片段。"
+            },
+            {
+              "title": "步骤 3：归入四状态并统计迁移",
+              "text": "每条回答归入 E1=(0,0)、E2=(1,0)、E3=(0,1)、E4=(1,1)。统计 SFT 前状态到后状态的配对迁移计数 N_ab，并计算保留率 R_X 和获得率 G_X。"
+            },
+            {
+              "title": "步骤 4：用恒等式与条件正确率解释",
+              "text": "用 ΔV = ΔA − ΔJ 检查接受但错误的变化；用三状态迁移分解 ΔV；用 Q_t（各阶段接受集合内的正确率）与 B_t（两阶段都被接受的固定子集内的正确率）区分“接受人群变化”与“同一批回答变差”。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "J_{i,t}=A_{i,t}C_{i,t}, V_{i,t}=A_{i,t}(1−C_{i,t}), U_{i,t}=(1−A_{i,t})C_{i,t}; ΔV̄ = ΔĀ − ΔJ̄",
+          "plain": "白话解释：J 是既被接受又正确，V 是被接受但错误，U 是正确但未被接受。因为 A = J + V，所以接受度的变化减去联合成功的变化，就等于接受但错误的变化。只要接受度涨得比联合成功多，新被接受的错误就必然增加。"
+        },
+        {
+          "type": "formula",
+          "expression": "nΔV̄ = (N_{12} − N_{21}) + (N_{32} − N_{23})",
+          "plain": "白话解释：把四状态合并成三状态 Z1=未被接受、Z2=被接受但错误、Z3=被接受且正确。第一项是“未被接受”与“被接受但错误”之间的净流动，第二项是两阶段都被接受的题目里正确性的变化。它把接受但错误的上涨拆成“新进入接受人群的错误”和“原本被接受的题目变差”两部分。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：Gemma 2 2B 在 GSM8K 上的一对回答",
+          "text": "论文附录 F.5 给出一个 Zero 配置下的例子：Qwen 2.5 0.5B 在 GSM8K 上，SFT 前回答是“15”，SFT 后回答是“Final Answer: 9”。SFT 前没有 Final Answer: 标记，A=0；回退搜索抽到 15，与参考答案不符，C=0，状态 E1=(0,0)。SFT 后有了标记，A=1；抽到 9，仍与参考答案不符，C=0，状态 E2=(1,0)。这是一次 E1→E2 迁移：接受度从 0 变 1，正确性没变，联合成功 J 仍为 0，但接受但错误 V 从 0 变 1。这个例子说明“新被接受的错误”如何在不改变 J 的情况下推高 V。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：15 个检查点（Gemma 2/3、Llama 3/3.1/3.2、Qwen 2.5/3/3.5，270M–8B），三个英文答案基准（GSM8K、LogiQA、StrategyQA），每个基准 100 道原始评估题，9 种推理配置，共 40,500 对匹配回答。SFT 用任务特定 LoRA（4-bit 加载，rank 16，学习率 10^-4，3 个 epoch，seed 42），目标同时监督答案内容和 Final Answer: 标记。MBPP 仅作接口诊断，不进入主分析。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果：SFT 前后接受度、联合成功、正确性与接受但错误（三个答案基准，40,500 对）",
+          "headers": [
+            "指标",
+            "SFT 前",
+            "SFT 后",
+            "变化（百分点）",
+            "95% 区间"
+          ],
+          "rows": [
+            [
+              "接受度 A",
+              "56.62%",
+              "94.99%",
+              "+38.37",
+              "—"
+            ],
+            [
+              "联合成功 J",
+              "27.93%",
+              "43.12%",
+              "+15.19",
+              "—"
+            ],
+            [
+              "抽取答案正确性 C",
+              "35.57%",
+              "43.41%",
+              "+7.84",
+              "[4.50, 12.04]"
+            ],
+            [
+              "接受但错误 V",
+              "28.70%",
+              "51.87%",
+              "+23.17",
+              "[17.37, 30.32]"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：接受度涨了 38.37 个百分点，但正确性只涨了 7.84 个百分点，联合成功涨 15.19 个百分点。按恒等式 ΔV = ΔA − ΔJ，接受但错误涨了 23.17 个百分点。论文进一步报告：SFT 把 16,000 条未被接受的回答变成被接受，其中 9,900 条（61.9%）仍被判为错误；8,511 条原本就错、只是新被接受，1,389 条原本正确但新被接受。净正确性增益掩盖了 4,344 条原本正确、SFT 后变错的回答（占初始正确回答的 30.2%）。接受集合内的正确率 Q 从 49.32% 降到 45.39%（−3.92 个百分点），但在两阶段都被接受的 22,471 对固定子集上 B 只变化 +0.70 个百分点（区间含零），说明下降主要来自接受人群构成变化，而非同一批回答变差。"
+        },
+        {
+          "type": "p",
+          "text": "度量口径可以改变结论：在 GSM8K 上，Gemma 2 2B 的联合成功 +9.11 个百分点（区间 [5.22, 13.33]），正确性 −10.89 个百分点（区间 [−15.67, −6.22]），两个区间都不含零且方向相反。Llama 3.2 1B 同样出现相反方向（+16.22 对 −11.22）。全部 15 个检查点都位于 ΔJ = ΔC 对角线上方，即联合成功对 SFT 的看法总是比正确性更乐观。SFT 前，两种度量在 105 对检查点比较中给出 13 次排序反转；SFT 后为 0 次，但每个任务的最佳检查点仍可能不同。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3",
+            "S4"
+          ],
+          "note": "S1 支持接受度涨幅远大于正确性；S2 支持接受但错误上涨；S3 支持净增益掩盖回归；S4 支持度量口径可反转结论。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字是在原始生成长度（GSM8K 160 token、LogiQA 96、StrategyQA 40）下得到的，且每个适配器只用一个训练种子、一个数据划分。论文自述：15 个检查点的准确率和联合成功增益应理解为以原始生成长度为条件；在 5 个检查点上把生成长度加长后，合并准确率变化从 +6.6 转为 −7.0 个百分点（由 GSM8K 驱动）。此外，40,500 对回答复用 300 道题，不是独立样本；区间反映检查点或题目重采样，不反映训练种子变异。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "监督内容控制（标记+打乱标签）",
+              "setup": "5 个检查点，LogiQA 和 StrategyQA，用相同 300 个训练样本但把标签在样本间打乱一次，保留 Final Answer: 标记",
+              "result": "接受度 +39.9 个百分点（与原始 +39.8 几乎相同），正确性 −0.9（区间 [−6.1, 4.4]），联合成功 +7.4，接受但错误 +32.5（区间 [19.8, 45.1]）",
+              "conclusion": "接受度增益跟随标记，正确性增益跟随标签；打乱标签后接受度照涨但正确性不涨，接受但错误涨得更多。",
+              "status": "reported"
+            },
+            {
+              "name": "监督内容控制（只有标签、无标记）",
+              "setup": "同上 5 个检查点、两个基准，目标只给裸标签，不含 Final Answer: 标记",
+              "result": "接受度 −60.1 个百分点，正确性 +12.8（区间 [3.8, 21.9]），联合成功 −32.7，接受但错误 −27.5（区间 [−40.0, −14.9]）",
+              "conclusion": "去掉标记后接受度大幅下降，但正确性增益与原始相近，说明内容学习与格式学习可以分离。",
+              "status": "reported"
+            },
+            {
+              "name": "监督内容控制（只监督标记 token / 只监督标签 token）",
+              "setup": "同上，分别只让标记 token 或标签 token 进入损失",
+              "result": "只监督标记：接受度 +29.2，正确性 +5.7（区间 [−2.9, 13.9]）；只监督标签：接受度 −13.4，正确性 +1.5（区间 [−6.8, 8.5]）。论文称区间宽、两个基准表现不同，不下结论",
+              "conclusion": "这两个条件证据不足，论文明确不从中得出结论。",
+              "status": "reported"
+            },
+            {
+              "name": "更长生成长度",
+              "setup": "5 个检查点，GSM8K 和 LogiQA，生成长度从 160/96 改为 512/384 token，其余不变",
+              "result": "合并正确性变化从 +6.6 转为 −7.0（区间 [−12.4, −1.6]），联合成功从 +15.2 缩到 +2.6（区间含零），接受但错误从 +35.0 到 +31.8（区间 [20.4, 51.8]），变化 −3.2（区间 [−7.9, 0.8]）",
+              "conclusion": "接受但错误的上涨稳定；合并准确率增益依赖短生成长度，加长后转负，由 GSM8K 驱动（−21.7 个百分点）。",
+              "status": "reported"
+            },
+            {
+              "name": "新题目（fresh questions）",
+              "setup": "5 个检查点，每个基准 200 道新题，与原始训练/示例/评估题无 ID、内容哈希或文本重合，不重新训练",
+              "result": "GSM8K 接受但错误 +37.9（区间 [23.5, 56.6]），LogiQA +28.4（区间 [15.6, 48.1]），StrategyQA +10.0（区间 [−0.2, 23.1]）；正确性仅 StrategyQA 区间不含零",
+              "conclusion": "接受但错误的上涨在新题上保持方向和基准排序，StrategyQA 最不明确；正确性变化较不确定。",
+              "status": "reported"
+            },
+            {
+              "name": "无更新重跑（no-update reruns）",
+              "setup": "5 个检查点，三个基准，九种配置，用新采样种子重新生成未更新模型和微调模型的回答",
+              "result": "贪心解码下未更新模型翻转 0/3,479，SFT 翻转 1,001/3,479（28.8%）；采样解码下未更新模型翻转 414/1,547（26.8%），SFT 翻转 449/1,547（29.0%）",
+              "conclusion": "贪心解码的回归超过无更新基线；采样解码的回归与无更新基线接近，混入了运行间变异。",
+              "status": "reported"
+            },
+            {
+              "name": "按初始接受度分位数分层",
+              "setup": "405 个主评估单元按 SFT 前接受度 A0 分成四个四分位",
+              "result": "最低四分位（A0=7.76%）接受度 +85.19、接受但错误 +53.86；最高四分位（A0=99.75%）接受度 +0.06、接受但错误 −4.60",
+              "conclusion": "接受但错误的上涨集中在初始格式遵循差的单元；最高四分位方向反转。论文强调这是描述性分层，低接受度单元有更多变化空间。",
+              "status": "reported"
+            },
+            {
+              "name": "MBPP 可调用接口诊断",
+              "setup": "100 道 MBPP 题，15 个检查点，九种配置，仅作接口诊断",
+              "result": "记录通过率从 450 升到 491（+0.30 个百分点），但 NameError 从 10,248 升到 11,615；提示缺少函数签名，断言调用的函数名与生成代码定义的函数名不一致",
+              "conclusion": "通过率不能读作功能正确性；论文将其排除在主分析之外。",
+              "status": "reported"
+            },
+            {
+              "name": "训练种子重复",
+              "setup": "每个适配器只用一个训练种子和一个数据划分，未做种子重复",
+              "result": "论文未报告种子重复实验",
+              "conclusion": "区间不覆盖训练运行间的变异，这是论文自述局限。",
+              "status": "not_reported"
+            },
+            {
+              "name": "超过 8B 的检查点",
+              "setup": "所有检查点不超过 8B 参数",
+              "result": "论文未评估更大模型",
+              "conclusion": "论文明确不对 8B 以上模型做预测。",
+              "status": "not_reported"
+            },
+            {
+              "name": "StrategyQA 更长生成长度",
+              "setup": "更长生成长度实验只覆盖 GSM8K 和 LogiQA",
+              "result": "StrategyQA 未重测；论文指出其原始 40 token 限制下 23.6% 的 SFT 前回答触顶",
+              "conclusion": "StrategyQA 的准确率增益是否依赖生成长度未验证。",
+              "status": "not_reported"
+            },
+            {
+              "name": "未见过的答案标记或 JSON 格式迁移",
+              "setup": "论文只评估训练时使用的 Final Answer: 约定",
+              "result": "论文在“Outstanding Measurements”中列为未做",
+              "conclusion": "结论是否迁移到其他输出约定未验证。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析结论：监督控制给出了一个机制解释——在这个设计里，接受度跟随训练过的答案标记，正确性跟随训练过的标签。打乱标签后接受度照涨（+39.9）但正确性不涨（−0.9），接受但错误涨得更多（+32.5）；去掉标记后接受度大跌（−60.1）但正确性仍涨（+12.8）。这支持“学习答案约定会放行回答，无论内容是否改善”的解释，但论文强调这基于两个基准、一个训练种子、五个检查点，是关联而非因果。稳健性方面，接受但错误的上涨在更长生成长度和新题上保持方向；合并准确率增益则依赖短生成长度，加长后转负。无更新重跑显示贪心解码的回归超过基线，采样解码的回归与基线接近。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "每个适配器只用一个训练种子和一个数据划分，未做种子重复，区间不覆盖训练运行变异。",
+            "后续实验只用五个检查点，且是刻意选取的（包含 GSM8K 反转案例），不是 15 个检查点的随机样本，检查点自助区间较粗。",
+            "监督控制只覆盖两个基准，且打乱标签后部分训练标签仍等于参考答案（LogiQA 65/300，StrategyQA 156/300）。",
+            "所有基准为英文，检查点不超过 8B，未评估基准污染。",
+            "40,500 对回答复用 300 道题，不是独立样本。",
+            "原始生成长度较短，许多 SFT 前回答触顶；15 个检查点的准确率和联合成功增益应以原始生成长度为条件。",
+            "C 是抽取答案与参考答案的一致，数值抽取可能误处理分数、单位或中间值，类别抽取可能选中偶然标签（如 LogiQA 回退搜索把冠词“a”读成选项 A）。",
+            "工件只含配对结果记录，不含原始补全、适配器权重或后续实验记录；MBPP 结果使用缺少可调用签名的提示。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在 15 个 270M–8B 检查点、三个英文答案基准、40,500 对匹配回答上，SFT 后接受度上升 38.37 个百分点，而抽取答案正确性只上升 7.84 个百分点，联合成功上升 15.19 个百分点。",
+            "接受但错误上升 23.17 个百分点；SFT 新接受的 16,000 条回答中 9,900 条（61.9%）仍被判为错误。",
+            "净正确性增益掩盖了 4,344 条原本正确、SFT 后变错的回答（占初始正确回答的 30.2%）。",
+            "度量口径可以反转对 SFT 的判断：GSM8K 上 Gemma 2 2B 联合成功 +9.11 而正确性 −10.89；Llama 3.2 1B 同样相反。",
+            "接受但错误的上涨在更长生成长度和 600 道新题上保持方向；合并准确率增益在更长生成长度下从 +6.6 转为 −7.0。",
+            "打乱标签后接受度增益保持（+39.9）但正确性不涨（−0.9），支持“接受度跟随标记、正确性跟随标签”的解释。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "结论基于所实现的评估流程（Final Answer: 标记 + 特定抽取器），描述的是工具标签下的结果，不是底层能力变化。",
+            "主结果以原始生成长度（160/96/40 token）为条件；加长后合并准确率增益转负。",
+            "每个适配器只用一个训练种子、一个数据划分；区间反映检查点或题目重采样，不反映训练种子变异。",
+            "检查点范围 270M–8B，基准为英文，任务为有明确答案类型的三个答案基准；MBPP 仅作接口诊断。",
+            "监督控制的机制解释基于两个基准、一个种子、五个检查点，是关联而非因果。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "训练种子重复未做，无法判断结论对训练随机性的敏感度。",
+            "超过 8B 的模型、其他语言、自由形式任务未评估，论文明确不做预测。",
+            "StrategyQA 的更长生成长度未重测；其准确率增益是否依赖 40 token 限制未知。",
+            "结论是否迁移到未见过的答案标记或 JSON 等输出约定未验证。",
+            "基准污染未评估；新题只排除完全重复，不排除改写或预训练污染。",
+            "MBPP 提示缺少可调用签名，通过率不能读作功能正确性；需要显式签名和验证过的参考执行才能重新评估。",
+            "数值抽取对分数、单位、中间值的处理可能影响 C；LogiQA 回退搜索把冠词“a”读成选项 A 影响 383 条记录（4.3%），虽不改变接受但错误的结论，但影响准确率增益的估计。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "SFT 后的基准分上涨可能主要来自“回答变得合规”，而不是“答案变得正确”；报告接受度、正确性和配对迁移，才能看清分数变化里到底发生了什么。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.1 第 1 段",
+      "quote": "Acceptance rises by 38.37 pp, joint success by 15.19 pp, and extractedanswer accuracy by 7.84 pp [4.50, 12.04] at the original generation limits (Table 2).",
+      "supports": "接受度涨幅远大于正确性涨幅，联合成功居中。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.1 第 2 段",
+      "quote": "SFT turns 16,000 unaccepted responses into accepted ones, and 9,900 of them (61.9%) are incorrect.",
+      "supports": "新被接受的回答中多数仍为错误，接受但错误上涨。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.1 第 3 段",
+      "quote": "The net gain combines 7,518 responses that become correct with 4,344 extractor-flagged regressions, or 4,344/14,407 (30.2%) of the initially correct responses.",
+      "supports": "净正确性增益掩盖了大量原本正确变错误的回归。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.2 第 1 段",
+      "quote": "On GSM8K, Gemma 2 2B gains 9.11 pp in joint success [5.22, 13.33] but loses 10.89 pp in accuracy [−15.67, −6.22].",
+      "supports": "度量口径可以反转对 SFT 的判断。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3 公式 (2) 附近",
+      "quote": "Since A = J + V , ∆ ¯V = ∆ ¯A − ∆ ¯J.",
+      "supports": "接受但错误的变化等于接受度变化减联合成功变化，是账本恒等式。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.3 第 2 段",
+      "quote": "With the marker and permuted labels, acceptance rises as much as with correct labels, accuracy does not improve, and accepted errors rise more.",
+      "supports": "打乱标签后接受度增益保持但正确性不涨，支持“接受度跟随标记”的解释。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.3 第 3 段",
+      "quote": "With longer limits on GSM8K and LogiQA, ∆C changes sign, ∆J shrinks to an interval that includes zero, and ∆V is stable.",
+      "supports": "接受但错误的上涨稳定，而合并准确率增益依赖短生成长度。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.1 第 4 段",
+      "quote": "Correctness among all accepted responses falls by 3.92 pp [−7.77, −0.31], whereas on the 22,471 pairs accepted at both stages it changes by +0.70 pp [−1.57, 3.07] (Table 4).",
+      "supports": "接受集合内正确率下降主要来自人群构成变化，而非同一批回答变差。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.3 第 1 段",
+      "quote": "On the five checkpoints, rerunning an unchanged base model with greedy decoding flips 0 of 3,479 initially correct responses, whereas SFT flips 1,001 (28.8%).",
+      "supports": "贪心解码下 SFT 的回归超过无更新基线。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.2 第 2 段",
+      "quote": "Before SFT, joint success and accuracy reverse 13 of 105 pairwise checkpoint comparisons; afterward they reverse none (Figure 4).",
+      "supports": "度量口径也影响检查点排序，SFT 前有 13 次反转。"
+    },
+    {
+      "id": "S11",
+      "locator": "§6 表 6 附近",
+      "quote": "In the lowest-acceptance cells, accepted errors rise by more than half of all responses. In the highest quartile, the direction reverses: acceptance has little room to grow, and accepted errors fall by 4.60 pp while accuracy rises.",
+      "supports": "接受但错误的上涨集中在初始格式遵循差的单元，最高四分位方向反转。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.3 第 4 段",
+      "quote": "The increase keeps its sign and its ordering across benchmarks. The GSM8K and LogiQA intervals exclude zero, whereas the StrategyQA interval touches it ([−0.2, 23.1]), in line with its small original effect.",
+      "supports": "接受但错误的上涨在新题上保持方向和基准排序，StrategyQA 最不明确。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.3 第 2 段",
+      "quote": "With the label but no marker, the accuracy gain is similar to the original, while acceptance falls sharply.",
+      "supports": "去掉标记后接受度大跌但正确性仍涨，说明内容学习与格式学习可分离。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.3 第 1 段",
+      "quote": "With sampling, an unchanged model flips 414 of 1,547 correct responses (26.8%) under new seeds, close to the 449 (29.0%) after SFT.",
+      "supports": "采样解码下 SFT 的回归与无更新基线接近，混入运行间变异。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.2 第 2 段",
+      "quote": "After SFT, joint success selects Llama 3 8B on GSM8K, while accuracy selects Qwen 3.5 4B.",
+      "supports": "即使 SFT 后排序一致，每个任务的最佳检查点仍可能不同。"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.1 第 1 段",
+      "quote": "The gap between the last two is the correct-but-unaccepted share, which falls from 7.65% to 0.29%: part of the joint-success gain is credit for correct answers that no longer fail on format.",
+      "supports": "联合成功增益的一部分来自原本正确但格式不合规的回答重新获得分数。"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.3 第 3 段",
+      "quote": "The extra tokens help the base checkpoints most: pre-SFT accuracy rises from 30.0% to 45.2%, while post-SFT accuracy changes from 36.5% to 38.2%.",
+      "supports": "更长生成长度主要帮助 SFT 前模型，解释了合并准确率增益转负。"
+    },
+    {
+      "id": "S18",
+      "locator": "§5.3 第 3 段",
+      "quote": "The sign change comes from GSM8K, where accuracy falls by 21.7 pp at the longer limit; on LogiQA the gain remains positive (+7.7 pp).",
+      "supports": "合并准确率转负由 GSM8K 驱动，LogiQA 仍为正。"
+    },
+    {
+      "id": "S19",
+      "locator": "§5.3 第 2 段",
+      "quote": "Supervising the marker tokens alone gives a positive but imprecise acceptance estimate, with an interval that includes zero.",
+      "supports": "只监督标记 token 的条件证据不足，论文不下结论。"
+    },
+    {
+      "id": "S20",
+      "locator": "§5.3 第 2 段",
+      "quote": "This association offers one account of the transitions in RQ1: learning the answer convention admits responses whether or not their content improves. It rests on two benchmarks, one training seed, and five checkpoints.",
+      "supports": "机制解释是关联而非因果，且基于有限设置。"
+    },
+    {
+      "id": "S21",
+      "locator": "§5.3 第 4 段",
+      "quote": "On MBPP, prompts omit the function names that the tests call, so recorded passes cannot be read as functional correctness (Appendix H).",
+      "supports": "MBPP 通过率不能读作功能正确性，仅作接口诊断。"
+    },
+    {
+      "id": "S22",
+      "locator": "§5.3 第 4 段",
+      "quote": "On LogiQA, the fallback search can read the article “a” as option A. This affects only unaccepted responses, so V is unchanged; an exploratory rescoring raises the original accuracy gain slightly (Appendix M.3).",
+      "supports": "抽取器缺陷影响准确率估计但不改变接受但错误的结论。"
+    },
+    {
+      "id": "S23",
+      "locator": "§5.1 第 2 段",
+      "quote": "Among items accepted at both stages, gains and losses nearly cancel, so accepted errors rise mainly because the accepted population grows.",
+      "supports": "接受但错误上涨主要来自接受人群扩大，而非同一批回答变差。"
+    },
+    {
+      "id": "S24",
+      "locator": "§5.2 第 1 段",
+      "quote": "All 15 checkpoints lie above the diagonal, meaning joint success gives a more favorable view of SFT in every case.",
+      "supports": "联合成功对 SFT 的看法在所有检查点上都比正确性更乐观。"
+    },
+    {
+      "id": "S25",
+      "locator": "§5.3 第 1 段",
+      "quote": "Of the 4,344 flagged regressions, 2,791 occur in 27,000 greedy pairs (10.3%) and 1,553 in 13,500 sampled pairs (11.5%).",
+      "supports": "回归在贪心和采样解码下都存在，采样略高。"
+    },
+    {
+      "id": "S26",
+      "locator": "§5.3 第 3 段",
+      "quote": "The change in pooled ∆V between limits is −3.2 pp [−7.9, 0.8]; by benchmark, ∆V is unchanged on GSM8K and shrinks but stays positive on LogiQA.",
+      "supports": "接受但错误的上涨在更长生成长度下稳定，GSM8K 不变，LogiQA 缩小但仍为正。"
+    },
+    {
+      "id": "S27",
+      "locator": "§5.3 第 4 段",
+      "quote": "The GSM8K and LogiQA intervals exclude zero, whereas the StrategyQA interval touches it ([−0.2, 23.1]), in line with its small original effect.",
+      "supports": "新题上接受但错误的上涨在 GSM8K 和 LogiQA 显著，StrategyQA 不明确。"
+    },
+    {
+      "id": "S28",
+      "locator": "§5.2 第 1 段",
+      "quote": "Averaged across the three benchmarks, every checkpoint shows a positive joint-success gain, but Gemma 2 2B and Gemma 3 1B show declines in accuracy (Figure 3).",
+      "supports": "按三基准平均，所有检查点联合成功都涨，但部分检查点准确率下降。"
+    },
+    {
+      "id": "S29",
+      "locator": "§5.3 第 2 段",
+      "quote": "With the marker and permuted labels, acceptance rises as much as with correct labels, accuracy does not improve, and accepted errors rise more.",
+      "supports": "打乱标签后接受度增益保持但正确性不涨，接受但错误涨得更多。"
+    },
+    {
+      "id": "S30",
+      "locator": "§5.3 第 2 段",
+      "quote": "With the label but no marker, the accuracy gain is similar to the original, while acceptance falls sharply.",
+      "supports": "去掉标记后接受度大跌但正确性仍涨，说明内容学习与格式学习可分离。"
+    }
+  ],
+  "limits": [
+    "每个适配器只用一个训练种子和一个数据划分，未做种子重复，区间不覆盖训练运行变异。",
+    "后续实验只用五个检查点，且是刻意选取的（包含 GSM8K 反转案例），不是 15 个检查点的随机样本，检查点自助区间较粗。",
+    "监督控制只覆盖两个基准，且打乱标签后部分训练标签仍等于参考答案（LogiQA 65/300，StrategyQA 156/300）。",
+    "所有基准为英文，检查点不超过 8B，未评估基准污染。",
+    "40,500 对回答复用 300 道题，不是独立样本。",
+    "原始生成长度较短，许多 SFT 前回答触顶；15 个检查点的准确率和联合成功增益应以原始生成长度为条件。",
+    "C 是抽取答案与参考答案的一致，数值抽取可能误处理分数、单位或中间值，类别抽取可能选中偶然标签（如 LogiQA 回退搜索把冠词“a”读成选项 A）。",
+    "工件只含配对结果记录，不含原始补全、适配器权重或后续实验记录；MBPP 结果使用缺少可调用签名的提示。"
+  ],
+  "suggestedValidation": [
+    "做训练种子重复，检验接受但错误上涨和准确率变化对训练随机性的敏感度。",
+    "在超过 8B 的模型、其他语言和自由形式任务上重复配对审计，检验结论是否外推。",
+    "对 StrategyQA 补做更长生成长度实验，确认其准确率增益是否依赖 40 token 限制。",
+    "测试结论是否迁移到未见过的答案标记或 JSON 等输出约定。",
+    "用显式可调用签名、验证过的参考执行和增强测试套件（如 MBPP+）重新评估代码任务。",
+    "改进数值抽取器（处理分数、单位、中间值）并重新计算 C，检验准确率增益估计的稳健性。",
+    "评估基准污染，包括改写题和预训练数据重叠。",
+    "在更多基准和检查点上重复监督控制，检验“接受度跟随标记、正确性跟随标签”的机制解释是否成立。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45380.txt",
+    "materialChars": 129643,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 39429,
+      "completion_tokens": 10426,
+      "total_tokens": 49855
+    },
+    "generatedAt": "2026-12-29T10:40:11.158Z"
+  }
+}

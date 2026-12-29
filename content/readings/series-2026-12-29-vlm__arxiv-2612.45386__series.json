@@ -1,0 +1,511 @@
+{
+  "paperId": "arxiv-2612.45386",
+  "mode": "series",
+  "seriesId": "series-2026-12-29-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T10:36:04.470Z",
+  "deck": "本篇主线：用可执行绘图代码做视觉思维，并以解耦GRPO教模型何时画、怎么画。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "数学解题经常需要“画出来”：几何题添辅助线、函数题画图像、多情形题分别构造图形。论文指出，当前视觉语言模型（VLM）在数学上主要依赖纯文本推理链，无法直接检查这些视觉构造；而直接在像素空间生成图像又难以精确控制几何关系。这导致模型在需要视觉辅助的题目上给出冗长、低效甚至错误的文本解法。"
+        },
+        {
+          "type": "p",
+          "text": "论文值得读的地方在于，它没有把“视觉思维”等同于“生成像素图”，而是把视觉构造改写为可执行的绘图代码，并让模型在继续推导前先观察渲染出的图。围绕这一范式，论文同时给出了数据与基准（Math-VR）、图像到代码转换器（MatplotCode）、监督微调流程，以及针对“推理文本+绘图代码”交错轨迹的强化学习算法 D-GRPO。"
+        },
+        {
+          "type": "p",
+          "text": "从问题签名看，这篇工作瞄准的是一个具体缺口：数学推理中的视觉构造需要精确的结构信息（长度、形状、角度、空间位置），而不是纹理细节。论文据此论证，结构化代码比原始像素更适合作为数学视觉思维的载体。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于“VLM 数学视觉推理 / thinking with images”这条线，具体任务是：给定一道数学题（纯文本或带图），模型在推理过程中按需生成可执行的 Python 绘图代码，外部解释器渲染成图后回灌给模型，模型观察图像再继续推导，最终输出答案。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "数学题 q，可为纯文本或带数学图（Math-VR 中 29% 纯文本、71% 多模态）"
+            ],
+            [
+              "中间输出",
+              "交错的自然语言推理与可执行绘图代码；代码经外部渲染为图像并回灌"
+            ],
+            [
+              "最终输出",
+              "最终答案（开放题为主，基准中已过滤证明题与多数选择题）"
+            ],
+            [
+              "成功标准",
+              "Answer Correctness（AC，严格二值）与 Process Score（PS，按评分点加权给分）"
+            ],
+            [
+              "评测基准",
+              "Math-VR 基准 2,500 道英文题（1,000 纯文本 + 1,500 多模态）"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文强调，Math-VR 与以往多模态数学基准的区别在于：无论输入是文本还是图像，解题过程都要求主动生成和操作多模态推理内容（如添辅助线、画函数图），而不是只解析给定图像。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法大致卡在三处。第一，多数多模态数学模型只“理解给定图像”，推理过程仍是纯文本，不会主动画图。第二，尝试“thinking with image”的方法直接在像素空间生成或编辑图像，但数学图需要严格几何精度，像素生成难以控制。第三，基于智能体加代码工具的方法虽然能保证执行精确，但高度依赖规划器能力，且往往需要额外输入（例如 Visual Sketchpad 需要原图的 matplotlib 代码才能加辅助线）。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "纯文本 CoT 的 VLM：只能读图，不能在解题中构造新图；论文称这类模型在 Math-VR 上 AC 普遍偏低。",
+            "像素级 Visual CoT / 统一生成模型：直接生成或编辑图像，几何关系不可控；论文在 Bagel 上的对照显示直接图像生成提升有限。",
+            "智能体+代码工具：执行精确但依赖零样本规划器，常需额外信息（如原图代码），限制复杂场景应用。",
+            "现有 RL 方法（GRPO 及其变体）：对推理文本与绘图代码一视同仁地做统一 token 监督，论文指出这会造成优化错配。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "数学视觉推理缺少一个既精确可控、又能让模型自主决定“何时画、怎么画”的范式与训练方法：像素生成不够准，纯文本不会画，统一 GRPO 又会把推理和代码混在一起优化。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“视觉思维的表示形式”这个环节：不生成像素，而是生成可执行绘图代码。理由是数学图的核心信息是结构（形状、坐标、角度），代码能显式定义这些参数，且代码是文本，天然适配大语言模型，绕开了像素空间的分布建模。模型输出代码后由外部解释器渲染，再把图回灌，形成“提出—可视化—验证”的闭环。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“生成一张精确数学图”这个难问题，翻译成“写一段结构化代码”这个语言建模问题，借用模型已有的编码能力；同时用渲染回灌保证模型看到的是可验证的视觉证据，而不是想象出来的图。"
+        },
+        {
+          "type": "p",
+          "text": "但仅有监督微调不够：论文观察到监督模型会机械模仿训练样例的绘图习惯，即使题目不需要画图也照画，且静态模仿限制探索。因此第二阶段引入 D-GRPO，把推理文本和绘图代码的梯度权重、KL 约束和奖励监督解耦：推理侧鼓励探索，代码侧用更强 KL 保持可执行性，并用图质量奖励单独监督代码。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：代码的结构化与可执行性，以及本地 Python 渲染的低开销（论文称每图不到一秒）。代价：需要构建图像到代码的训练数据（MatplotCode），且代码 token 占比高，需要专门的重加权与 KL 设计。适用边界：论文自述 MatplotCode 在复杂图上可能复现不准，模型直接指定点坐标，可能不严格满足共线、等距等几何约束。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分两阶段：Stage I 用 MatplotCode 生成代码驱动 CoT 数据并做监督微调，得到 CodePlot-CoT；Stage II 用 D-GRPO 做强化学习，得到 CodePlot-CoT-R1。基座为 Qwen-2.5-VL-32B。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键组件",
+          "headers": [
+            "组件",
+            "作用"
+          ],
+          "rows": [
+            [
+              "Math-VR",
+              "双语数据集与基准：89,075 道唯一题，86,575 训练 / 2,500 评测（每语言）"
+            ],
+            [
+              "MatplotCode",
+              "图像到代码转换器，用于批量生成监督微调所需的代码-图像对"
+            ],
+            [
+              "CodePlot-CoT",
+              "监督微调后的模型，能交错生成推理与绘图代码"
+            ],
+            [
+              "D-GRPO",
+              "解耦组相对策略优化，分别处理推理 token 与代码 token"
+            ],
+            [
+              "图质量奖励",
+              "用 Qwen-2.5-VL-32B 作为 VLM 裁判，按一致性、完整性、可读性三项二值标准打分"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "步骤 1：数据构建",
+              "text": "从 90 万道中学数学题中筛选解答含数学图的题目，用 Qwen-2.5-VL-72B 过滤无关图像、GPT-4.1 过滤逻辑残缺题，翻译得到 89,075 道唯一题（178,150 双语实例）。"
+            },
+            {
+              "title": "步骤 2：图像到代码转换",
+              "text": "在 ImgCode-8.6M 过滤后的高质量子集上训练 MatplotCode（基于 Qwen-2.5-VL-32B-Instruct），为每张图生成多个候选 Python 代码，再用 GPT-4.1 选出最准确的代码。"
+            },
+            {
+              "title": "步骤 3：监督微调",
+              "text": "先做图像到代码训练（1 epoch 仅更新 ViT 与 projector，再 2 epoch 全参微调，学习率 2e-5，batch 512），再在 Math-VR 上微调 5,000 步（学习率 3e-5，batch 256），损失只算在推理文本和代码上，不算渲染图像。"
+            },
+            {
+              "title": "步骤 4：D-GRPO 强化学习",
+              "text": "从 CodePlot-CoT 初始化，在 12,035 道去重题上训练 1,000 步；每题采样 G=8 条轨迹，温度 1.2，最多 2 张渲染图；推理与代码分别计算奖励和组归一化优势，代码侧用更强 KL。"
+            },
+            {
+              "title": "步骤 5：推理与评测",
+              "text": "评测时贪心解码；模型按需输出代码，外部渲染后回灌，继续推导，最终答案由 GPT-4.1 按 AC 与 PS 评分。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\tilde{A}_{i,t}=\\begin{cases}\\min\\!\\left(w_{\\max},\\;\\dfrac{w_{\\mathrm{reas}}}{f_{i}^{\\mathrm{reas}}}\\right)\\hat{A}_{i}^{\\mathrm{reas}},&t\\in\\mathcal{T}_{i}^{\\mathrm{reas}},\\\\[8.0pt]\\min\\!\\left(w_{\\max},\\;\\dfrac{1-w_{\\mathrm{reas}}}{f_{i}^{\\mathrm{code}}}\\right)\\hat{A}_{i}^{\\mathrm{code}},&t\\in\\mathcal{T}_{i}^{\\mathrm{code}},\\end{cases}$",
+          "plain": "白话解释：$f_i^{\\mathrm{reas}}$ 和 $f_i^{\\mathrm{code}}$ 是第 i 条轨迹中推理 token 与代码 token 各自占的比例；$w_{\\mathrm{reas}}$ 是给推理的目标权重预算（论文用 0.8），$1-w_{\\mathrm{reas}}$ 给代码；$w_{\\max}$ 是单 token 乘子上限（论文用 3.0）。整体意思是：按目标预算重新分配两类 token 的优势，避免代码 token 多就主导更新。"
+        },
+        {
+          "type": "formula",
+          "expression": "$R_{\\mathrm{code}}(q,y_{i})=(1-\\alpha_{\\mathrm{fig}})\\,R_{\\mathrm{reas}}(q,y_{i})+\\alpha_{\\mathrm{fig}}\\,\\bar{r}_{\\mathrm{fig}}(q,\\mathcal{I}_{i}),$",
+          "plain": "白话解释：代码侧奖励由数学结果奖励 $R_{\\mathrm{reas}}$ 和平均图质量 $\\bar{r}_{\\mathrm{fig}}$ 加权组成，$\\alpha_{\\mathrm{fig}}$ 控制图质量权重（论文用 0.3）。图质量奖励只路由给代码 token，不干扰推理 token。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：等腰三角形多情形题",
+          "text": "论文图 1 给出一个等腰三角形例子，要求考虑三种不同几何情形。纯文本推理和直接图像生成都失败；CodePlot-CoT 用代码构造图形并找到正确面积。在 Math-VR 的另一个例子中，CodePlot-CoT-R1 先在文本里规划多情形几何配置，再分别构造锐角和钝角图以避免漏解，并用更短的绘图代码和更深的推理完成解答。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "主实验在 Math-VR 基准的 2,500 道英文题上进行，报告 Answer Correctness（AC）与 Process Score（PS）。表 III 汇总了闭源模型、百亿以上开源模型和百亿以下开源模型的成绩。"
+        },
+        {
+          "type": "table",
+          "caption": "Math-VR 主结果（节选，数字来自表 III）",
+          "headers": [
+            "模型",
+            "Text AC",
+            "Multimodal AC",
+            "Overall AC",
+            "Overall PS"
+          ],
+          "rows": [
+            [
+              "Qwen-2.5-VL-32B（基座）",
+              "10.6",
+              "9.6",
+              "10.0",
+              "33.7"
+            ],
+            [
+              "CodePlot-CoT（SFT）",
+              "31.6",
+              "15.8",
+              "22.1",
+              "47.0"
+            ],
+            [
+              "CodePlot-CoT-R1（D-GRPO）",
+              "36.4",
+              "19.6",
+              "26.3",
+              "50.8"
+            ],
+            [
+              "GPT-4.1",
+              "26.6",
+              "25.6",
+              "26.0",
+              "53.9"
+            ],
+            [
+              "Gemini-2.5-Pro",
+              "58.7",
+              "68.7",
+              "64.7",
+              "80.8"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：CodePlot-CoT-R1 相对 32B 基座，整体 AC 从 10.0 升到 26.3（+16.3），纯文本子集 AC 从 10.6 升到 36.4（+25.8 个百分点，与摘要一致）。相对监督模型 CodePlot-CoT，整体 AC 从 22.1 升到 26.3，说明 D-GRPO 在监督之上还有增益。论文还指出 CodePlot-CoT-R1 整体 AC 超过 GPT-4.1（26.3 vs 26.0），但 Gemini-2.5-Pro 仍以 64.7 领先。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "支持主结果数字：整体 AC 22.1→26.3，纯文本子集相对基座 +25.8 个百分点。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字是在 Math-VR 英文 2,500 题、贪心解码、GPT-4.1 自动评分下得到的；AC 是严格二值匹配，PS 依赖评分点权重。论文也报告了自动评分与人工的相关性（AC 的 Cohen’s κ=0.75，PS 的 Pearson r=0.72），但不同基准、不同解码设置下的数字不能直接横比。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "Uniform GRPO 基线",
+              "setup": "在 CodePlot-CoT 上应用 Eq.(2) 的统一 GRPO，推理与代码共享优势与 KL",
+              "result": "AC 18.9，PS 43.8，渲染失败率 4.0%（SFT 为 22.1 / 47.0 / 0.2%）",
+              "conclusion": "统一优化会显著抬高代码执行失败率并降低准确率，说明解耦是必要的",
+              "status": "reported"
+            },
+            {
+              "name": "去掉梯度重加权（w/o Gradient Reweighting）",
+              "setup": "保留解耦 KL，去掉推理/代码的 token 权重重分配",
+              "result": "AC 24.1，PS 48.9，渲染失败率 0.3%",
+              "conclusion": "重加权主要贡献推理侧准确率，去掉后 AC 从 26.3 降到 24.1",
+              "status": "reported"
+            },
+            {
+              "name": "去掉解耦 KL（w/o Decoupled KL）",
+              "setup": "用单一统一 KL 权重替代 $\\beta_{\\mathrm{code}}\\gg\\beta_{\\mathrm{reas}}$",
+              "result": "AC 24.7，PS 49.4，渲染失败率 1.2%",
+              "conclusion": "解耦 KL 主要保障代码可执行性，去掉后执行失败率从 0.1% 升到 1.2%",
+              "status": "reported"
+            },
+            {
+              "name": "去掉图质量奖励（$\\alpha_{\\mathrm{fig}}=0$）",
+              "setup": "代码侧奖励只保留数学结果，不给图质量分",
+              "result": "AC 23.8，PS 48.5，渲染失败率 0.2%",
+              "conclusion": "图质量监督能提升下游推理准确率，去掉后 AC 从 26.3 降到 23.8",
+              "status": "reported"
+            },
+            {
+              "name": "去掉方差下限（$\\sigma_{\\min}=0$）",
+              "setup": "组归一化时不设标准差下限",
+              "result": "AC 24.8，PS 49.3，渲染失败率 0.3%",
+              "conclusion": "方差下限稳定了全错多子题组的信用分配，去掉后 AC 下降",
+              "status": "reported"
+            },
+            {
+              "name": "纯文本微调对照（Qwen-2.5-VL-32B-Text-Tune）",
+              "setup": "去掉训练解答中的中间图像与代码，只做文本推理微调",
+              "result": "整体 AC 18.8，PS 43.4；CodePlot-CoT 为 22.1 / 47.0",
+              "conclusion": "代码驱动的视觉思维本身带来增益，不只是微调效应",
+              "status": "reported"
+            },
+            {
+              "name": "直接图像生成对照（Bagel-Thinking-with-image vs CodePlot-CoT-Bagel）",
+              "setup": "同一 Bagel 模型上比较像素级交错生成与代码生成范式",
+              "result": "直接图像生成整体 AC 9.0，代码范式 10.9；Bagel 基座 7.6",
+              "conclusion": "程序化绘图在几何精度上优于直接图像合成",
+              "status": "reported"
+            },
+            {
+              "name": "MatplotCode 转换器对比",
+              "setup": "1,000 张图，比较执行成功率与 GPT-4.1 判定的重建保真度",
+              "result": "MatplotCode 与 FigCodifier-8B 执行成功率 100%，GPT-o3 79.6%，Gemini-2.5-Pro 86.2%；保真度 MatplotCode 554/1000 最佳",
+              "conclusion": "专用数学图像到代码转换器是构建可靠监督数据的必要条件",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融显示 D-GRPO 的两个优化机制互补——梯度重加权主要影响推理准确率，解耦 KL 主要影响代码执行可靠性；图质量奖励和方差下限各自贡献约 1.5 和 1.5 个百分点的 AC。行为分析还显示，RL 后模型在 GSM8K 上绘图率从 76.3% 降到 47.0%、准确率升 9.7 个百分点；在 MathVision-mini 上绘图率从 89.1% 降到 69.1%、准确率从 23.4% 升到 31.6%；而在 Math-VR 上仍保持 92.7% 的绘图率。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "受训练数据规模与模型容量限制，MatplotCode 可能难以准确复现复杂图。",
+            "模型在 Python 中直接指定点坐标，生成的图可能不严格满足共线、等距等几何约束（图 9 中中点 H 略偏离线段 AD）。",
+            "论文提出未来可引入符号几何求解器来强制严格关联关系。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "用可执行绘图代码作为数学视觉思维的载体，比纯文本推理和像素级图像生成更精确可控。",
+            "Math-VR 提供了 89,075 道双语视觉推理题及 2,500 题基准。",
+            "D-GRPO 通过解耦推理与代码的梯度权重、KL 和奖励，在 Math-VR 上把整体 AC 从监督模型的 22.1% 提升到 26.3%。",
+            "RL 后模型学会选择性绘图：GSM8K 绘图率 76.3%→47.0%，MathVision-mini 89.1%→69.1%，同时准确率提升。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "结果基于 Qwen-2.5-VL-32B 基座、Math-VR 英文 2,500 题、贪心解码和 GPT-4.1 自动评分。",
+            "D-GRPO 的增益依赖在线 VLM 裁判（Qwen-2.5-VL-32B）的可靠性；论文报告其与人工在 AC 上 96.0% 一致、图质量三项 82.5%–99.5% 一致。",
+            "代码执行依赖外部 Python 渲染环境，每图渲染不到一秒。",
+            "基准已过滤证明题与多数选择题，结论不直接覆盖这些题型。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "复杂函数图与高精度几何约束下的图像到代码保真度，论文自述仍是局限。",
+            "与同方向其他工作的相对位置，需与其他篇的证据对照后再比较。",
+            "符号几何求解器能否进一步提升严格几何关系，论文仅作为未来方向提出，未做实验。",
+            "更大规模或不同基座模型上的可迁移性，材料未报告。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "把数学视觉思维写成可执行代码，再用解耦的强化学习分别管推理和代码，模型就能既画得准、又知道什么时候不该画。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 5 句",
+      "quote": "On Math-VR, overall answer accuracy rises from 22.1% for the supervised model to 26.3% for CodePlot-CoT-R1.",
+      "supports": "主结果：整体 AC 从监督模型 22.1% 提升到 26.3%。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第 6 句",
+      "quote": "On the text-only subset, CodePlot-CoT-R1 outperforms the base model by 25.8 percentage points.",
+      "supports": "纯文本子集相对基座提升 25.8 个百分点。"
+    },
+    {
+      "id": "S3",
+      "locator": "§V-A 第 3 段",
+      "quote": "Under token-level loss normalization, lengthy plotting scripts account for a disproportionate fraction of the loss terms, potentially dominating policy updates despite their relatively rigid structure.",
+      "supports": "统一 GRPO 的优化错配：代码 token 占比高会主导更新。"
+    },
+    {
+      "id": "S4",
+      "locator": "§VI-F 表 VI 下方第 1 段",
+      "quote": "Applying the Uniform GRPO baseline in Eq. (2) to CodePlot-CoT increases the render failure rate to $4.0\\%$ and reduces AC to $18.9\\%$ .",
+      "supports": "Uniform GRPO 基线导致渲染失败率升至 4.0%、AC 降至 18.9%。"
+    },
+    {
+      "id": "S5",
+      "locator": "§VI-G 表 VII 下方第 1 段",
+      "quote": "on GSM8K, the plotting rate drops from $76.3\\%$ to $47.0\\%$ , average output length shrinks by roughly $28\\%$ , and accuracy rises by $9.7\\%$ to $91.0\\%$",
+      "supports": "RL 后模型学会选择性绘图，GSM8K 绘图率下降且准确率提升。"
+    },
+    {
+      "id": "S6",
+      "locator": "§VI-H Limitations 第 1 段",
+      "quote": "the model correctly identifies $EFGH$ as a rhombus but places midpoint $H$ slightly off segment $AD$ in the rendered plot.",
+      "supports": "论文自述局限：直接指定坐标可能不严格满足几何约束。"
+    },
+    {
+      "id": "S7",
+      "locator": "§VI-D 第 2 段",
+      "quote": "MatplotCode is selected as the best match in 554 out of 1,000 test cases, outperforming Gemini-2.5-Pro (207), FigCodifier-8B (190), and GPT-o3 (49) by a wide margin.",
+      "supports": "MatplotCode 在重建保真度上大幅领先对比方法。"
+    },
+    {
+      "id": "S8",
+      "locator": "§VI-A 第 2 段",
+      "quote": "On mathematical verification, Qwen-2.5-VL-32B achieves $96.0\\%$ agreement on Answer Correctness and $84.9\\%$ point-wise agreement across all $1,027$ step-rubric milestones.",
+      "supports": "在线 VLM 裁判与人工在数学验证上的一致性。"
+    }
+  ],
+  "limits": [
+    "受训练数据规模与模型容量限制，MatplotCode 可能难以准确复现复杂图。",
+    "模型在 Python 中直接指定点坐标，生成的图可能不严格满足共线、等距等几何约束（图 9 中中点 H 略偏离线段 AD）。",
+    "论文提出未来可引入符号几何求解器来强制严格关联关系，但未在本文实现。"
+  ],
+  "suggestedValidation": [
+    "在更多基座模型（不同规模、不同家族）上复现 D-GRPO 的增益，检验可迁移性。",
+    "引入符号几何求解器或约束求解后，检验严格几何关系（共线、等距）的满足率与下游准确率。",
+    "在证明题与选择题子集上补充评测，检验当前基准过滤掉的题型上的表现。",
+    "对复杂函数图与高精度几何图单独构建测试集，量化 MatplotCode 的保真度上限。",
+    "与同方向其他代码驱动或像素生成方法在统一设置下对照后再比较。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45386.txt",
+    "materialChars": 78403,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 21408,
+      "completion_tokens": 6297,
+      "total_tokens": 27705
+    },
+    "generatedAt": "2026-12-29T10:36:04.470Z"
+  }
+}

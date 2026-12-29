@@ -1,0 +1,566 @@
+{
+  "paperId": "arxiv-2612.45385",
+  "mode": "series",
+  "seriesId": "series-2026-12-29-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T10:39:37.056Z",
+  "deck": "本篇主线：LexA 用 CPU 常驻词法嵌入库扩展后训练容量，GPU 侧模块保持紧凑。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "参数高效微调（PEFT）让预训练语言模型只需训练少量参数就能适配下游任务，但论文指出，当适配任务需要更大可训练容量时，扩大适配器规模会直接推高 GPU 显存与计算成本。论文的核心问题是：能否利用充裕的 CPU 内存来扩展适配容量，同时把 GPU 开销压到最低。"
+        },
+        {
+          "type": "p",
+          "text": "值得读的地方在于它把“容量”和“GPU 显存”解耦：把大量可学习参数放到 CPU 内存，只在需要时取回少量向量。论文在合成传记基准上报告，词法库从 4K 扩到 128K 条目时 QA 准确率从 26.65% 升到 88.76%，而 GPU 常驻适配器参数固定为 10.10M；对照 LoRA 在 r=128 时用 80.74M GPU 参数达到 72.28%。"
+        },
+        {
+          "type": "p",
+          "text": "边界说明：这些数字来自论文自己的实验设置（Qwen3-0.6B-Base 等），材料没有提供与其他同方向工作的统一对比，因此本篇只讲清 LexA 的路线、假设与条件，不做跨论文排名。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "LexA 属于 LLM 基础方向下的后训练适配研究线，具体是参数高效微调与稀疏适配器的交叉：在冻结主干的前提下，用可学习的词法嵌入库提供额外容量，并用一个紧凑的 GPU 常驻门控模块把检索到的嵌入注入主干。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "适配语料与冻结的预训练主干；推理时输入 token 序列"
+            ],
+            [
+              "输出",
+              "适配后的模型预测（QA 答案、下游任务标签/生成）"
+            ],
+            [
+              "成功标准",
+              "知识获取基准准确率提升，通用下游任务持平或更好，GPU 显存与训练吞吐可控"
+            ],
+            [
+              "容量度量",
+              "Active Params（每 token 最多访问的适配器参数）与 GPU Params（GPU 常驻适配器参数，不含 CPU 词法库）"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文明确区分两种参数口径：Active Params 统计每 token 最多访问的适配器参数（含路由器），GPU Params 统计 GPU 内存中的适配器参数、排除 CPU 常驻词法库。这一区分是理解后续所有结果的前提。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有 PEFT 路线在“扩大容量”这一步上普遍受制于 GPU 显存：稠密适配器扩大秩就直接扩大 GPU 参数；稀疏适配器虽然每 token 只激活一部分参数，但参数池本身仍在 GPU 上。CPU offloading 能省显存，却引入数据传输与计算开销；预训练中的词法记忆虽然用稀疏查表扩展容量，但后训练场景有两个额外难点：单个词法嵌入能获得的训练观测更少，且嵌入必须整合进已有的冻结主干。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "LoRA / BoRA（稠密低秩适配）：扩大秩即扩大 GPU 常驻参数，容量与显存同步增长。",
+            "SMoRA / LoRA-MoE（稀疏激活适配）：每 token 只激活部分秩或专家，但参数池仍在 GPU，GPU Params 高于 Active Params。",
+            "CPU offloading（如 MEFT）：把适配器权重放 CPU 可省显存，但用中间隐藏状态选专家，传输与计算开销大；论文报告 LexA 每 token 传输字节约为 MEFT 的 1/37，训练吞吐约为其 4.9 倍。",
+            "预训练词法记忆（Engram、STEM、Engram Adapter）：用稀疏查表扩展容量，但 Engram Adapter 把词法嵌入留在 GPU；后训练中词法嵌入观测少、需与冻结主干整合。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有 PEFT 扩大容量就要扩大 GPU 常驻参数，而 CPU offloading 又缺少“可预测、细粒度、稀疏更新”的访问方式；LexA 要补的正是把大容量参数库放到 CPU 后仍能高效训练与推理的访问机制。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文没有去改主干的注意力或 MLP 结构，而是改“额外容量放在哪里、怎么被访问”这一环节：把大量可学习词法嵌入放在 CPU 内存，GPU 上只保留一个紧凑的门控适配模块（门投影 G、输出投影 P、共享嵌入 s）。这样容量随 CPU 词法库增长，而 GPU 常驻参数不随库大小增长。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "关键借力点是“地址可由输入 token 直接确定”：词法匹配只依赖输入 token，不依赖中间隐藏状态，因此所需行号可以在对应投影执行前就算出来，为 CPU 预取留出时间；每次只取回至多 3 个 r 维向量，传输量与库总大小无关；训练时只更新被访问的行，优化器更新量随访问量而非库大小增长。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "代价与适用边界",
+          "text": "代价是路由步骤依赖输入，不能折叠进固定主干权重（论文自述）；推理时 CPU 放置带来小幅减速（256K 条目、batch 32 时吞吐降 2.8%，batch 1 解码降 4.7%）。适用边界是后训练语料相对有限、需要为特定词法模式分配专用嵌入的场景；论文也指出更大模型与更大规模训练设置留待未来工作。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "LexA 由三部分组成：CPU 常驻的词法嵌入库 E（M 行、每行 r 维）、每个投影点上的紧凑 GPU 门控模块（G、P、s），以及基于语料统计的词法路由与稀疏 CPU 训练机制。下面按“建库 → 路由 → 注入 → 训练”的顺序讲。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键符号",
+          "headers": [
+            "符号/环节",
+            "含义"
+          ],
+          "rows": [
+            [
+              "E ∈ R^{M×r}",
+              "CPU 常驻词法嵌入库，M 为选中词法模式数，r 为嵌入维度"
+            ],
+            [
+              "e_t",
+              "位置 t 匹配到的词法嵌入之和（至多 3 个 n-gram 阶）"
+            ],
+            [
+              "s",
+              "可学习共享嵌入，每个位置都贡献"
+            ],
+            [
+              "G, P",
+              "门投影与输出投影，GPU 常驻，尺寸固定"
+            ],
+            [
+              "W",
+              "冻结的主干权重矩阵"
+            ],
+            [
+              "y_t",
+              "适配后的输出"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "1. 语料感知的词法模式选择",
+              "text": "从适配语料抽取 token 的 unigram、bigram、trigram 候选，用 TF-IDF 风格分数排序，选前 M 个作为词法键，每个键在库中占一行嵌入。"
+            },
+            {
+              "title": "2. 精确多阶查找",
+              "text": "在每个 token 位置 t，检查以 t 结尾的 unigram、bigram、trigram 是否命中词法键，把命中的嵌入求和得到 e_t；无命中则 e_t=0。"
+            },
+            {
+              "title": "3. 上下文相关门控注入",
+              "text": "用当前隐藏状态 x_t 经门投影 G 得到门控，与 s+e_t 逐元素相乘，再经输出投影 P 映射回输出空间，加到冻结投影 W x_t 上。"
+            },
+            {
+              "title": "4. 稀疏 CPU 训练",
+              "text": "词法库及其优化器状态留在 CPU；每步只按路由结果取回被访问的行到 GPU；未访问行的 AdamW 更新延迟到下次被访问时按零梯度回放。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathbf{y}_{t}=\\mathbf{W}\\mathbf{x}_{t}+\\mathbf{P}\\left[\\operatorname{SiLU}(\\mathbf{G}\\mathbf{x}_{t})\\odot(\\mathbf{s}+\\mathbf{e}_{t})\\right].$",
+          "plain": "白话解释：冻结主干先算出 W x_t；门投影 G 根据当前隐藏状态 x_t 产生一个 r 维门控，经 SiLU 后与“共享嵌入 s + 该位置检索到的词法嵌入 e_t”逐元素相乘，再由 P 映射到输出维度并加回主干输出。没有词法命中时 e_t=0，只剩共享嵌入这条通用适配路径。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\operatorname{score}(u)=\\log\\left(1+c(u)\\right)\\log\\frac{N}{\\operatorname{df}(u)},$",
+          "plain": "白话解释：c(u) 是模式 u 在语料中的总出现次数，df(u) 是包含 u 的训练记录数，N 是训练记录总数。第一项奖励出现足够多、学得动的模式，第二项奖励只在少数记录中出现、因而有区分度的模式；两者相乘后取前 M 个。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathbf{e}_{t}=\\sum_{j\\in\\mathcal{R}_{t}}\\mathbf{v}_{j},\\qquad|\\mathcal{R}_{t}|\\leq 3.$",
+          "plain": "白话解释：R_t 是位置 t 上 unigram、bigram、trigram 命中词法键的行号集合，最多 3 个；把这些行的嵌入向量 v_j 相加得到 e_t。论文选择把多阶命中都加起来，而不是只取最长匹配，让更多嵌入能收到训练信号。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个名字的三种命中",
+          "text": "假设词法库选中了 unigram “alice”、bigram “alice smith”、trigram “alice smith was”。在句子 “Alice Smith was born in ...” 中，位置 t 落在 “was” 上时，以 t 结尾的 unigram “was”、bigram “smith was”、trigram “alice smith was” 中只有 trigram 命中，于是 e_t 只取该 trigram 的嵌入；若位置落在 “smith” 上，则 unigram “smith” 与 bigram “alice smith” 同时命中，e_t 是两者嵌入之和（|R_t|=2）。若某个位置三个阶都没命中，e_t=0，门控模块仍通过共享嵌入 s 提供通用适配。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验分四块：合成传记上的容量扩展（§4.1）、WikiDYK 真实知识获取（§4.2）、七个通用下游任务（§4.3）、与内存适配器的对比（§4.4）以及训练/推理效率（§4.5）。所有方法在同一设置内使用相同主干、训练数据、目标投影与训练曝光，并按“每 token 激活参数大致匹配”而非名义秩来选配置。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果汇总（数字均来自材料）",
+          "headers": [
+            "设置",
+            "LexA",
+            "最强对照",
+            "条件"
+          ],
+          "rows": [
+            [
+              "合成传记容量扩展（4K→128K 库）",
+              "26.65% → 88.76%，GPU 参数固定 10.10M",
+              "LoRA r=128：72.28%，80.74M GPU 参数",
+              "Qwen3-0.6B-Base，Figure 1"
+            ],
+            [
+              "WikiDYK 低预算（~18–21M 激活）",
+              "33.63%",
+              "LoRA 25.64%，LoRA-MoE 27.36%",
+              "Qwen2.5-1.5B-Base，Table 1"
+            ],
+            [
+              "WikiDYK 高预算（~37–39M 激活）",
+              "36.19%",
+              "LoRA-MoE 32.05%，BoRA 31.72%",
+              "同上"
+            ],
+            [
+              "七个通用下游任务平均",
+              "58.2",
+              "LoRA-MoE 57.5，LoRA 57.0",
+              "Qwen3-1.7B-Base，Table 2"
+            ],
+            [
+              "训练效率（16K→256K 库）",
+              "吞吐约 25.6K tok/s 基本不变，GPU 峰值 61.2→63.8 GiB",
+              "GPU 库 256K：72.0 GiB，25.810K tok/s",
+              "Qwen2.5-1.5B-Base，H100，Table 4"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "读这些数字要注意三点。第一，合成传记的 88.76% 是在“训练时只给一半个体 QA 对、评估另一半”的设置下取得的，衡量的是从传记文本中获取事实的能力，不是通用能力。第二，WikiDYK 的 33.63% 是四个子类（reliability、generality、paraphrase、portability）的等权平均，且训练数据经过事实改写与解释增强。第三，效率数字是在 H100 80GB、最大序列长度 2K、microbatch 8、global batch 32、无激活检查点的条件下测的，换硬件或批大小结论可能变化。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "LexA 的优势是在“激活参数预算大致匹配”的对照下取得的；它的 GPU Params 与 Active Params 接近（如 18.48M vs 18.47M），而 SMoRA、LoRA-MoE 的 GPU Params 明显更高。跨论文比较需先对齐这些口径，材料不足以直接与其他篇排名。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持容量扩展、WikiDYK 与效率三组主结果。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "词法模式选择策略",
+              "setup": "Bio8K，32K 库条目，比较 TF-IDF、频率、随机、Engram 风格哈希",
+              "result": "TF-IDF 72.25%，哈希 51.71%，频率 24.43%，随机 4.53%；TF-IDF token 覆盖率仅 27.95% 但实体专属覆盖率 98.67%",
+              "conclusion": "选择“有信息量”的模式比最大化 token 覆盖率更重要",
+              "status": "reported"
+            },
+            {
+              "name": "词法嵌入贡献（掩码分析）",
+              "setup": "训练好的 LexA 检查点，推理时选择性掩码词法嵌入，不重训",
+              "result": "全掩码：WikiDYK 33.63→3.17，Bio32K 85.78→0.47；仅保留 unigram：5.85 / 1.04；保留 bigram+trigram：28.01 / 79.86",
+              "conclusion": "模型的事实获取强烈依赖词法嵌入，且高阶 n-gram 贡献更大",
+              "status": "reported"
+            },
+            {
+              "name": "层位置与投影类型",
+              "setup": "同上，按早/中/晚层组与注意力/MLP 投影分别掩码",
+              "result": "掩码晚层：WikiDYK 4.97、Bio32K 16.97；掩码早层：32.92 / 83.65；掩码注意力：10.89 / 06.93；掩码 MLP：18.04 / 60.62",
+              "conclusion": "后训练中词法记忆主要在晚层起作用，且同时通过注意力与 MLP 投影整合",
+              "status": "reported"
+            },
+            {
+              "name": "词法变化鲁棒性",
+              "setup": "Bio32K 上改变大小写、单字符拼写错误、代词指代；WikiDYK 上用别名替换实体名",
+              "result": "LexA 四项均最高：8.67 / 22.46 / 84.85 / 36.12；代词项 BoRA 为 21.52；掩码前文名字匹配后代词项降至 0.52",
+              "conclusion": "词法路由对表面变化有一定鲁棒性，且依赖前文名字的匹配",
+              "status": "reported"
+            },
+            {
+              "name": "词法引导（name-route swap）",
+              "setup": "把 A 名字内部的词法路由替换为 B 的嵌入，输入 token 与权重不变",
+              "result": "24 对实体中主属性 24/24 转向 donor 事实，第二属性 22/24",
+              "conclusion": "学到的词法嵌入可直接引导实体级事实预测",
+              "status": "reported"
+            },
+            {
+              "name": "延迟 AdamW 数值正确性",
+              "setup": "240 步训练，与稠密 FP64 AdamW 对比，三种初始化/权重衰减配置",
+              "result": "FP32 稠密与延迟实现的相对 l2 误差同量级（权重 6.96 vs 6.92 ×10^-7 等）",
+              "conclusion": "延迟更新在数值上与稠密 AdamW 可比",
+              "status": "reported"
+            },
+            {
+              "name": "共享嵌入 s 的单独消融",
+              "setup": "材料未给出单独去掉 s 的对照实验",
+              "result": "材料未报告",
+              "conclusion": "无法判断 s 的独立贡献",
+              "status": "not_reported"
+            },
+            {
+              "name": "门控模块 G/P 的单独消融",
+              "setup": "材料未给出去掉门控或替换为固定门控的对照",
+              "result": "材料未报告",
+              "conclusion": "无法判断上下文门控相对简单加和的增益",
+              "status": "not_reported"
+            },
+            {
+              "name": "多阶求和 vs 只取最长匹配",
+              "setup": "论文在 §3.3 说明选择多阶求和，但材料未给出两者对照数字",
+              "result": "材料未报告",
+              "conclusion": "设计理由有陈述，但缺少定量消融",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "这些分析共同说明：LexA 的收益主要来自“选对词法模式 + 高阶 n-gram 嵌入 + 晚层注入”，而不是单纯堆参数。掩码实验显示去掉词法嵌入后性能几乎归零，说明模型的事实预测高度依赖这条词法通路；层位置分析则与预训练词法记忆（Engram 偏早层）形成对照，论文推测后训练中词法记忆的作用是把新事实接到冻结主干已有的表示上。需要强调，这些是推理时掩码的观察，不是重新训练后的因果结论。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "研究聚焦于把 CPU 词法适配确立为扩展后训练容量的实用方法，探索更大语言模型与更大规模训练设置留待未来工作。",
+            "词法路由依赖输入，不能折叠进固定主干权重；所有适配器未合并时，LexA 吞吐与 LoRA 相当，但推理速度仍受路由影响。",
+            "论文在伦理部分指出，扩大可训练容量可能增加对敏感、专有或错误信息的记忆，词法路由本身不提供隐私保护或选择性遗忘保证。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "把词法嵌入库放在 CPU 内存、GPU 只保留紧凑门控模块，可以在 GPU 常驻参数不变的情况下扩展适配容量：合成传记上 4K→128K 库使准确率从 26.65% 升到 88.76%，GPU 参数固定 10.10M。",
+            "在激活参数预算大致匹配时，LexA 在 WikiDYK 上达到 33.63%（低预算）与 36.19%（高预算），高于所评估的 LoRA、BoRA、SMoRA、LoRA-MoE。",
+            "在七个通用下游任务上平均 58.2，与基线 57.0–57.5 相比持平或更好。",
+            "CPU 库从 16K 扩到 256K 条目时训练吞吐基本不变（约 25.6K tok/s），GPU 峰值从 61.2 升到 63.8 GiB；相比 GPU 库，256K 时峰值从 72.0 降到 63.8 GiB。",
+            "词法模式选择、高阶 n-gram 与晚层注入是性能的主要来源；词法嵌入可直接引导实体级事实预测。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "对照按“每 token 激活参数大致匹配”选取，而非名义秩；跨方法比较需对齐 Active/GPU Params 口径。",
+            "合成传记结果依赖“训练只给一半个体 QA 对、评估另一半”的设置；WikiDYK 训练数据经过事实改写与解释增强。",
+            "效率数字在特定硬件与批设置下测得（H100 80GB、序列 2K、microbatch 8、global batch 32、无激活检查点；Table 3 用 RTX 3090）。",
+            "词法库大小需与知识规模匹配：材料显示 1M 库在 Bio100K 上提升（54.4→88.8），但在 Bio32K 上下降（87.2→70.3）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "共享嵌入 s、门控 G/P、多阶求和 vs 最长匹配缺少单独消融，无法量化各自贡献。",
+            "更大语言模型与更大规模训练设置未验证（论文自述）。",
+            "推理时 CPU 放置有小幅减速（batch 32 降 2.8%，batch 1 解码降 4.7%），在延迟敏感场景的适用性需另行评估。",
+            "隐私、选择性遗忘与事实正确性没有保证（论文伦理部分自述）。",
+            "与其他同方向工作的优劣需与其他篇的证据对照后再比较，本篇材料不足以给出排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "LexA 的核心不是更大的适配器，而是把“可预测寻址的稀疏词法记忆”放到 CPU：容量随 CPU 内存扩展，GPU 只付紧凑门控与少量传输的代价，前提是任务确实需要为大量词法模式分配专用嵌入。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要",
+      "quote": "expanding the lexical bank from 4K to 128K entries improves QA accuracy from 26.65% to 88.76% while keeping GPU-resident adapter parameters fixed at 10.10M",
+      "supports": "容量扩展主结果：CPU 词法库扩大而 GPU 参数固定"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 表 1",
+      "quote": "LexA ( $r{=}16,\\,M{=}256\\mathrm{K}$ ) | 18.48 | 18.47 | 42.81 | 49.02 | 34.91 | 07.80 | 33.63 $\\pm 0.51$",
+      "supports": "WikiDYK 低预算下 LexA 33.63% 及参数口径"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.5 表 4",
+      "quote": "LexA | 256K | 018.5 | 840.6 | 25.628 | 63.8",
+      "supports": "256K 库时训练吞吐与 GPU 峰值显存"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.2 公式 (1)",
+      "quote": "$\\mathbf{y}_{t}=\\mathbf{W}\\mathbf{x}_{t}+\\mathbf{P}\\left[\\operatorname{SiLU}(\\mathbf{G}\\mathbf{x}_{t})\\odot(\\mathbf{s}+\\mathbf{e}_{t})\\right].$",
+      "supports": "门控注入公式"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.3 公式 (2)",
+      "quote": "$\\operatorname{score}(u)=\\log\\left(1+c(u)\\right)\\log\\frac{N}{\\operatorname{df}(u)},$",
+      "supports": "TF-IDF 风格词法模式选择"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.3 公式 (3)",
+      "quote": "$\\mathbf{e}_{t}=\\sum_{j\\in\\mathcal{R}_{t}}\\mathbf{v}_{j},\\qquad|\\mathcal{R}_{t}|\\leq 3.$",
+      "supports": "多阶词法查找与求和"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.1 表 5",
+      "quote": "TF-IDF | 72.25 | 27.95 | 98.67",
+      "supports": "词法模式选择消融：TF-IDF 优于频率/随机/哈希"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.1 表 6",
+      "quote": "Mask all lexical embeddings | 03.17 | 00.47",
+      "supports": "掩码全部词法嵌入后性能骤降"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.2 表 6",
+      "quote": "Mask late layers | 04.97 | 16.97",
+      "supports": "晚层词法嵌入贡献最大"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.3 表 2",
+      "quote": "LexA 17.45 17.44 69.5 35.3 90.1 65.3 47.1 41.5 58.5 58.2",
+      "supports": "七个通用下游任务平均 58.2"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.4 表 3",
+      "quote": "LexA CPU Token $1.00\\times$ $1.00\\times$ 88.8 33.6 58.2 024.8 3,726 12.6",
+      "supports": "与内存适配器对比：传输量、吞吐与显存"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.3 表 7",
+      "quote": "LexA | 8.67 | 22.46 | 84.85 | 36.12",
+      "supports": "词法变化鲁棒性四项均最高"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.4",
+      "quote": "Across 24 selected entity pairs, the resulting answers match the donor’s facts in all 24 primary-attribute interventions.",
+      "supports": "词法引导可重定向实体级事实预测"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.5",
+      "quote": "At 256K entries, CPU-bank training achieves similar throughput to GPU-bank training (25.628K versus 25.810K supervised tokens/s), while reducing peak GPU memory from 72.0 to 63.8 GiB.",
+      "supports": "CPU 库与 GPU 库的训练效率对比"
+    },
+    {
+      "id": "S15",
+      "locator": "Limitations",
+      "quote": "exploring substantially larger language models and large-scale training setup remains an important direction for future work",
+      "supports": "论文自述局限：更大模型与更大规模训练未覆盖"
+    },
+    {
+      "id": "S16",
+      "locator": "Limitations",
+      "quote": "the routing step cannot be folded into fixed backbone weights",
+      "supports": "路由依赖输入，不能折叠进主干权重"
+    },
+    {
+      "id": "S17",
+      "locator": "§C.2 表 10",
+      "quote": "Bio32K | 12.2 | 87.2 | 70.3 | $-16.9$",
+      "supports": "1M 库在 Bio32K 上反而下降，说明库大小需与知识规模匹配"
+    }
+  ],
+  "limits": [
+    "论文自述：研究聚焦于把 CPU 词法适配确立为扩展后训练容量的实用方法，探索更大语言模型与更大规模训练设置留待未来工作。",
+    "论文自述：词法路由依赖输入，不能折叠进固定主干权重；所有适配器未合并时，LexA 吞吐与 LoRA 相当，但推理速度仍受路由影响。",
+    "论文伦理部分自述：扩大可训练容量可能增加对敏感、专有或错误信息的记忆，词法路由本身不提供隐私保护或选择性遗忘保证。"
+  ],
+  "suggestedValidation": [
+    "在更大语言模型与更大规模训练设置上复现容量扩展与效率结论。",
+    "补充共享嵌入 s、门控 G/P、多阶求和 vs 最长匹配的单独消融，量化各自贡献。",
+    "在延迟敏感场景与不同硬件/批大小下评估 CPU 放置的推理代价。",
+    "评估隐私、选择性遗忘与事实正确性风险，尤其是改写与别名查询下的敏感信息泄露。",
+    "与其他同方向工作对齐 Active/GPU Params 口径后再做跨论文比较。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 3,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45385.txt",
+    "materialChars": 63633,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 105123,
+      "completion_tokens": 56333,
+      "total_tokens": 161456
+    },
+    "generatedAt": "2026-12-29T10:39:37.056Z"
+  }
+}
