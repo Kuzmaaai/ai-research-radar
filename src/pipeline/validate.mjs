@@ -555,7 +555,7 @@ export async function validateSite(outDir, generated, options = {}) {
   if (options.library) {
     const libHome = await read('library/index.html');
     if (libHome) {
-      for (const needle of ['学习资料库', 'href="./vla/"', 'href="./wam/"', 'data-filter-scope', '具身星图', 'id="lib-directions"', '按研究方向浏览']) {
+      for (const needle of ['学习资料库', 'href="./vla/"', 'href="./wam/"', 'data-filter-scope', '具身星图', 'id="lib-directions"', '按研究方向浏览', '资料库导航', 'class="sidebar lib-side"']) {
         if (!libHome.includes(needle)) errors.push(`资料库首页缺少内容：${needle}`);
       }
       if (libHome.includes('zhuyun97.github.io')) errors.push('资料库首页仍含指向参考站的外链');

@@ -488,6 +488,9 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     for (const needle of ['学习资料库', 'href="./vla/"', 'href="./wam/"', '具身星图', '按研究方向浏览', 'href="./vlm/"', 'href="./llm-foundations/"', 'href="./agentic-ai/"', 'href="./embodied-dynamics/"']) {
       assert.ok(home.includes(needle), `资料库首页缺 ${needle}`);
     }
+    for (const needle of ['资料库导航', 'class="sidebar lib-side"', 'lib-layout--wide', 'class="dir-item is-active"']) {
+      assert.ok(home.includes(needle), `资料库首页应保留左侧资料库导航：缺 ${needle}`);
+    }
     assert.ok(!home.includes('来源与归属：') && !home.includes('lib-source-banner'), '资料库首页不再展示来源与归属横幅');
     assert.ok((home.match(/lib-card/g) || []).length >= 100, '资料库首页应列出全部卡片');
     assert.ok(home.includes('<style>') && home.includes('--accent: #125e9e'), '资料库首页应内联站点样式');
@@ -505,7 +508,9 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     assert.ok(!detail.includes('打开参考站原文') && !detail.includes('>来源：<a '), '详情页不再有跳转参考站的外链');
     assert.ok(detail.includes('该方向各期雷达'), '资料库详情页应回链同方向雷达');
     const robovlmsDetail = await fs.readFile(path.join(outDir, 'library', 'vla', 'robovlms', 'index.html'), 'utf8');
-    assert.ok(robovlmsDetail.includes('lib-dir-link') && robovlmsDetail.includes('../../vlm/') && robovlmsDetail.includes('VLM · 归档方向'), '按内容归档的文档页头应展示归档方向徽章');
+    assert.ok(!robovlmsDetail.includes('· 归档方向'), 'VLA 设计实证研究 robovlms 不应再归档到 VLM');
+    const geminiDetail = await fs.readFile(path.join(outDir, 'library', 'vla', 'gemini-robotics', 'index.html'), 'utf8');
+    assert.ok(geminiDetail.includes('lib-dir-link') && geminiDetail.includes('../../vlm/') && geminiDetail.includes('VLM · 归档方向'), '按内容归档的文档页头应展示归档方向徽章');
     const modelsSpecDetail = await fs.readFile(path.join(outDir, 'library', 'vla', 'models-spec', 'index.html'), 'utf8');
     assert.ok(modelsSpecDetail.includes('lib-dir-link') && modelsSpecDetail.includes('../../embodied-dynamics/'), 'models-spec 应归档到具身智能动态方向');
 
@@ -526,10 +531,12 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
 
     // 研究方向归档页：按内容从资料库归档到 vlm / llm-foundations / agentic-ai / embodied-dynamics
     const vlmArchive = await fs.readFile(path.join(outDir, 'library', 'vlm', 'index.html'), 'utf8');
-    for (const needle of ['<style>', '--accent: #125e9e', 'radar-library-read', '研究方向归档', 'data-filter-card', 'data-filter-scope', '../vla/robovlms/', 'single/?dir=vlm', 'radar/#dir-vlm']) {
+    for (const needle of ['<style>', '--accent: #125e9e', 'radar-library-read', '研究方向归档', 'data-filter-card', 'data-filter-scope', '../vla/gemini-robotics/', 'single/?dir=vlm', 'radar/#dir-vlm']) {
       assert.ok(vlmArchive.includes(needle), `VLM 方向归档页缺 ${needle}`);
     }
-    assert.equal((vlmArchive.match(/data-filter-card data-directions=/g) || []).length, 12, 'VLM 方向归档页应列出 12 篇归档文档');
+    assert.equal((vlmArchive.match(/data-filter-card data-directions=/g) || []).length, 2, 'VLM 方向归档页应只列出 2 篇 VLM 相关文档');
+    const vlmCardHrefs = [...vlmArchive.matchAll(/class="card lib-card lib-embed-card" href="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(vlmCardHrefs.sort(), ['../vla/gemini-robotics/', '../vla/rynnbrain/'], 'VLM 归档只保留以 VLM 为研究对象的篇目，VLA 策略模型留在 VLA');
     assert.ok(!vlmArchive.includes('<link rel="stylesheet"'), '方向归档页应内联样式');
     for (const dirId of ['llm-foundations', 'agentic-ai', 'embodied-dynamics']) {
       const archive = await fs.readFile(path.join(outDir, 'library', dirId, 'index.html'), 'utf8');
@@ -572,7 +579,7 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
       assert.ok(!seriesIndex.includes(needle), `串讲索引不应再包含按方向浏览区块：${needle}`);
     }
     const vlmSeries = await fs.readFile(path.join(outDir, 'series', 'series-2026-12-28-vlm', 'index.html'), 'utf8');
-    for (const needle of ['id="library-series"', '同方向延伸阅读：学习资料库', 'series-lib-card', '../../library/vlm/', '../../library/vla/', '../../single/?dir=vlm', '../../radar/#dir-vlm', '../?dir=vlm', 'href="#library-series"', '同方向资料库 12 篇']) {
+    for (const needle of ['id="library-series"', '同方向延伸阅读：学习资料库', 'series-lib-card', '../../library/vlm/', '../../library/vla/', '../../single/?dir=vlm', '../../radar/#dir-vlm', '../?dir=vlm', 'href="#library-series"', '同方向资料库 2 篇']) {
       assert.ok(vlmSeries.includes(needle), `VLM 串讲页应包含同方向资料库延伸阅读：${needle}`);
     }
     assert.ok(vlmSeries.includes('.series-lib-grid'), '串讲独立页应内联串讲延伸阅读样式');
@@ -592,12 +599,12 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     assert.deepEqual(unknownArchiveSlugs(library), [], '归档规则白名单不应出现资料库中不存在的 slug');
     const catalog = libraryDirectionCatalog(library, rawConfig);
     const counts = Object.fromEntries(catalog.map((entry) => [entry.id, entry.docs.length]));
-    assert.deepEqual(counts, { 'llm-foundations': 13, vlm: 12, vla: 80, wam: 36, 'agentic-ai': 13, 'embodied-dynamics': 19 });
-    assert.ok(libraryDocsForDirection(library, rawConfig, 'vlm').some((doc) => doc.key === 'vla/robovlms'), 'VLM 归档应包含 robovlms');
+    assert.deepEqual(counts, { 'llm-foundations': 14, vlm: 2, vla: 80, wam: 36, 'agentic-ai': 9, 'embodied-dynamics': 20 });
+    assert.ok(libraryDocsForDirection(library, rawConfig, 'vlm').some((doc) => doc.key === 'vla/rynnbrain'), 'VLM 归档应包含 rynnbrain');
     const vlmEmbed = renderLibraryEmbedHtml(library, rawConfig);
     assert.ok(vlmEmbed.includes('data-directions="vla vlm"') && vlmEmbed.includes('../library/vlm/'), '内嵌卡片应标注并按归档方向筛选');
     const folderVlm = renderLibraryFolderHtml(library, 'vlm', rawConfig);
-    assert.ok(folderVlm.includes('../library/vlm/') && folderVlm.includes('../library/vla/') && folderVlm.includes('资料库归档（12 篇）'), '雷达方向文件夹应支持归档方向');
+    assert.ok(folderVlm.includes('../library/vlm/') && folderVlm.includes('../library/vla/') && folderVlm.includes('资料库归档（2 篇）'), '雷达方向文件夹应支持归档方向');
     assert.equal(renderLibraryFolderHtml(library, 'ai-dynamics', rawConfig), '', '没有归档文档的方向不渲染延伸阅读块');
 
     // Mermaid 图示：models-spec 渲染为构建期静态定位的分组 + 节点 + SVG 连线，pi07 含时序图步骤视图，roadmap 为阶段泳道

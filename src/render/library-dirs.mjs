@@ -23,24 +23,14 @@ export const LIBRARY_DIRECTION_ICONS = {
 /** 方向 id → 归档规则：why 说明归档口径，slugs 为文档 key（track/slug）白名单 */
 export const LIBRARY_DIRECTION_ARCHIVE = {
   vlm: {
-    why: '以 VLM 主干、视觉-语言表征、空间/几何接地为贡献的篇目',
+    why: '以 VLM 本身为研究对象的篇目：具身推理 VLM、多模态理解与时空定位（输出动作的 VLA 策略模型不归 VLM）',
     slugs: [
-      'vla/robovlms',
       'vla/gemini-robotics',
-      'vla/openvla',
-      'vla/cogact',
-      'vla/spatialvla',
-      'vla/g3vla',
-      'vla/pointact',
-      'vla/affordancevla',
-      'vla/svp-il',
-      'vla/steerable-policies',
-      'vla/steervla',
-      'vla/qwen-vla',
+      'vla/rynnbrain',
     ],
   },
   'llm-foundations': {
-    why: '预训练、后训练 / 强化微调、推理加速、量化部署与动作分词等通用训练推理主题',
+    why: '预训练方法、后训练 / 强化微调、推理加速、量化部署、动作分词与训练流水线等通用训练推理主题',
     slugs: [
       'vla/force-vla',
       'vla/simplevla-rl',
@@ -52,13 +42,14 @@ export const LIBRARY_DIRECTION_ARCHIVE = {
       'vla/training-pipeline',
       'vla/inference-deployment',
       'vla/x-tokenizer',
+      'vla/pi0-fast',
       'wam/lapa',
       'wam/uwm',
       'wam/gr-1',
     ],
   },
   'agentic-ai': {
-    why: '记忆、规划 / 反思、推理链与自主发现等 agentic 能力篇目',
+    why: '记忆库、规划 / 反思、推理链与自主发现等 agentic 能力机制（纯策略 / 导航模型不归）',
     slugs: [
       'vla/memoryvla',
       'vla/memoryvla-plusplus',
@@ -66,17 +57,13 @@ export const LIBRARY_DIRECTION_ARCHIVE = {
       'wam/dexworldmodel',
       'wam/wav',
       'wam/omega-eva',
-      'wam/navwm',
-      'vla/qwen-robotnav',
       'vla/reflective-vla',
       'vla/ecot',
       'vla/insight',
-      'vla/rynnbrain',
-      'vla/seetraceact',
     ],
   },
   'embodied-dynamics': {
-    why: '机器人本体、数据集、基准 / 成绩榜、规格表、代码库、运控、投稿与导航类速查篇目',
+    why: '资料型 / 速查型 / 入门导航篇目：基准与成绩榜、数据集、机器人本体、规格对比、代码库、运控、投稿、术语、路线图与架构速查',
     slugs: [
       'vla/benchmarks',
       'vla/leaderboard',
@@ -85,6 +72,7 @@ export const LIBRARY_DIRECTION_ARCHIVE = {
       'vla/motion-control',
       'vla/codebases',
       'vla/models-spec',
+      'vla/dual-system-architecture',
       'vla/publication-venues',
       'vla/roadmap',
       'vla/timeline',
@@ -100,8 +88,8 @@ export const LIBRARY_DIRECTION_ARCHIVE = {
     ],
   },
   wam: {
-    why: '以视频 / 世界模型预测驱动策略的篇目（虽在 VLA 主线细读，内容属于世界-动作模型）',
-    slugs: ['vla/predictive-vla', 'vla/supervise-what-survives'],
+    why: '以世界模型 / 未来预测驱动或以预测式策略为核心的篇目（含挂在 VLA 主线的预测式 VLA 与世界-动作联合建模）',
+    slugs: ['vla/predictive-vla', 'vla/gigabrain-05m'],
   },
 };
 

@@ -386,20 +386,16 @@ function renderLibrarySidebar(library, { pageUrl, currentKey, config = null }) {
   parts.push(
     `<a class="dir-item${currentKey === 'library' ? ' is-active' : ''}" href="${escapeHtml(rel('library/'))}"><span class="dir-icon" aria-hidden="true">📚</span><span class="dir-body"><span class="dir-title">资料库首页<small>Library</small></span><span class="dir-desc">全部篇目与速查入口</span></span></a>`,
   );
-  for (const track of library.tracks) {
-    const active = currentKey === `${track.id}/index`;
-    parts.push(
-      `<a class="dir-item${active ? ' is-active' : ''}" href="${escapeHtml(rel(`library/${track.id}/`))}" data-read-key="library/${track.id}/"><span class="dir-icon" aria-hidden="true">${track.icon}</span><span class="dir-body"><span class="dir-title">${escapeHtml(track.name)}<small>${escapeHtml(track.en)}</small></span><span class="dir-desc">总览报告 · ${track.docCount} 篇</span></span><span class="dir-count">${track.docCount}</span></a>`,
-    );
-  }
   if (config) {
-    const archiveDirs = libraryDirectionCatalog(library, config).filter((entry) => !entry.isTrack);
-    if (archiveDirs.length) {
-      parts.push(`<p class="directory-divider">研究方向归档 · Directions</p>`);
-      for (const entry of archiveDirs) {
-        const active = currentKey === `dir:${entry.id}`;
+    const catalog = libraryDirectionCatalog(library, config);
+    if (catalog.length) {
+      parts.push(`<p class="directory-divider">研究方向 · Directions</p>`);
+      for (const entry of catalog) {
+        const active = entry.isTrack ? currentKey === `${entry.id}/index` : currentKey === `dir:${entry.id}`;
+        const readKey = entry.isTrack ? ` data-read-key="library/${entry.id}/"` : '';
+        const scopeLabel = entry.isTrack ? '主线总览' : '按内容归档';
         parts.push(
-          `<a class="dir-item${active ? ' is-active' : ''}" href="${escapeHtml(rel(libraryDirectionPath(entry.id)))}"><span class="dir-icon" aria-hidden="true">${entry.icon}</span><span class="dir-body"><span class="dir-title">${escapeHtml(entry.name)}<small>${escapeHtml(entry.id)}</small></span><span class="dir-desc">按内容归档 · ${entry.docs.length} 篇</span></span><span class="dir-count">${entry.docs.length}</span></a>`,
+          `<a class="dir-item${active ? ' is-active' : ''}" href="${escapeHtml(rel(libraryDirectionPath(entry.id)))}"${readKey}><span class="dir-icon" aria-hidden="true">${entry.icon}</span><span class="dir-body"><span class="dir-title">${escapeHtml(entry.name)}<small>${escapeHtml(entry.id)}</small></span><span class="dir-desc">${scopeLabel} · ${entry.docs.length} 篇</span></span><span class="dir-count">${entry.docs.length}</span></a>`,
         );
       }
     }
@@ -643,7 +639,9 @@ ${groupBlock((group) => `专题与速查 · ${group.name}`, track.topicGroups)}
 </section>`
     : '';
 
-  const body = `<div class="article-shell lib-home" id="top" data-filter-scope>
+  const body = `<div class="home-layout lib-layout lib-layout--wide lib-home" id="top">
+${renderLibrarySidebar(library, { pageUrl: 'library/', currentKey: 'library', config })}
+<main class="home-main lib-main" data-filter-scope>
 <section class="hero lib-hero">
 <p class="kicker">LEARNING LIBRARY · 学习资料库</p>
 <h1 class="page-title">学习资料库</h1>
@@ -686,6 +684,7 @@ ${trackSections}
 </ul>
 </div>
 </section>
+</main>
 </div>`;
 
   return renderSiteDocument({
@@ -858,7 +857,7 @@ function renderLibraryDirectionPage({ library, config, entry }) {
 <ul class="hero-stats"><li><strong>${docs.length}</strong>收录篇目</li><li><strong>${papers.length}</strong>论文细读</li><li><strong>${topics.length}</strong>专题速查</li></ul>
 <div class="btn-row"><a class="btn" href="${escapeHtml(rel('library/'))}">返回资料库首页</a>${track ? `<a class="btn" href="${escapeHtml(rel(`library/${track.id}/`))}">进入 ${escapeHtml(track.name)} 总览 →</a>` : ''}<a class="btn" href="${escapeHtml(rel('single/'))}?dir=${encodeURIComponent(entry.id)}">该方向单篇精读 →</a><a class="btn" href="${escapeHtml(rel('radar/'))}#dir-${escapeHtml(entry.id)}">该方向各期雷达 →</a><a class="btn" href="${escapeHtml(rel('series/'))}?dir=${encodeURIComponent(entry.id)}">同方向串讲 →</a></div>
 </section>`;
-  const body = `<div class="home-layout lib-layout">
+  const body = `<div class="home-layout lib-layout lib-layout--wide">
 ${renderLibrarySidebar(library, { pageUrl, currentKey: `dir:${entry.id}`, config })}
 <main class="home-main lib-main">
 ${hero}

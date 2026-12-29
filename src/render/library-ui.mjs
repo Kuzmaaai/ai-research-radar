@@ -6,6 +6,7 @@
 export const LIBRARY_UI_CSS = `
 /* ---------- 资料库布局 ---------- */
 .lib-layout { grid-template-columns: 264px minmax(0, 1fr) 220px; gap: 28px; max-width: 1760px; padding-top: 24px; }
+.lib-layout--wide { grid-template-columns: 264px minmax(0, 1fr); }
 .lib-side { gap: 10px; }
 .dir-item.is-active { background: var(--accent-soft); border-color: transparent; }
 .dir-item.is-active .dir-title { color: var(--accent-strong); }
@@ -186,7 +187,7 @@ body.focus-mode .lib-layout { grid-template-columns: minmax(0, 1fr); max-width: 
   .lib-toc-col { display: none; }
 }
 @media (max-width: 1020px) {
-  .lib-layout { grid-template-columns: 1fr; gap: 16px; padding-top: 18px; }
+  .lib-layout, .lib-layout--wide { grid-template-columns: 1fr; gap: 16px; padding-top: 18px; }
   .lib-side { position: static; max-height: none; overflow: visible; }
   .lib-nav-group, .lib-side .sidebar-note, .lib-side .directory-heading { display: none; }
   .lib-doc { padding: 20px 18px 24px; }
