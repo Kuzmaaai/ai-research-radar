@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadLocalEnv } from './lib/config.mjs';
+import { loadConfig, loadLocalEnv } from './lib/config.mjs';
 import { runDaily } from './pipeline/daily.mjs';
 import { buildSite } from './render/site.mjs';
 import { loadLibrary } from './render/library.mjs';
@@ -9,6 +9,19 @@ import { loadLatestView } from './pipeline/store.mjs';
 import { validateGenerated, validateSite } from './pipeline/validate.mjs';
 import { startStaticServer } from './serve.mjs';
 import { SOURCE_STATUS } from './lib/schema.mjs';
+import { todayInTimeZone } from './lib/util.mjs';
+import { sendNotification, buildRadarPdf, loadNotifyView } from './notify/report.mjs';
+import { evaluateWatchdog } from './notify/watchdog.mjs';
+import { createBackup, resolveBackupDir } from './backup.mjs';
+import fs from 'node:fs';
+import {
+  auditTermConfig,
+  analyzeTermUsage,
+  formatCalibrationReport,
+  loadRecentIssues,
+  DEFAULT_CALIBRATE_WINDOW,
+} from './pipeline/calibrate.mjs';
+import { checkWechatMarkdownDir, formatWechatCheckReport } from './render/wechat-md.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__filename), '..');
@@ -21,7 +34,7 @@ function parseArgs(argv) {
       const [key, inlineValue] = token.slice(2).split('=');
       if (inlineValue !== undefined) {
         args[key] = inlineValue;
-      } else if (['demo', 'live', 'no-build', 'help'].includes(key)) {
+      } else if (['demo', 'live', 'no-build', 'help', 'dry-run', 'include-caches', 'no-pdf', 'include-images', 'force', 'strict', 'write', 'json', 'no-size-limit'].includes(key)) {
         args[key] = true;
       } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
         args[key] = argv[i + 1];
@@ -44,6 +57,13 @@ function printHelp() {
   node src/cli.mjs build [--out 目录]
   node src/cli.mjs validate
   node src/cli.mjs serve [--port 4321]
+  node src/cli.mjs notify [--kind success|failure|watchdog] [--date YYYY-MM-DD] [--reason 文本]
+                           [--step 步骤名] [--run-url URL] [--event 事件] [--dry-run] [--no-pdf] [--include-images]
+  node src/cli.mjs pdf [--date YYYY-MM-DD] [--out 文件] [--include-images]
+  node src/cli.mjs watchdog [--dry-run] [--force] [--run-url URL]
+  node src/cli.mjs backup [--out 目录] [--keep N] [--include-caches] [--dry-run]
+  node src/cli.mjs calibrate [--issues N] [--write] [--json] [--strict]
+  node src/cli.mjs wechat-check [--dir 目录] [--json] [--write] [--strict]
 
 说明：
   daily     采集 → 严格候选筛选 → 三种阅读稿 → 校验 → 写入 content/ → 构建并原子发布 dist/
@@ -53,6 +73,12 @@ function printHelp() {
   build     只从 content/ 重新构建静态站点，并执行站点自包含/覆盖校验
   validate  校验当前 content/ 最新一期与 dist/ 产物
   serve     本地预览 dist/（默认 http://127.0.0.1:4321）
+  notify    发送每日邮件：成功（附整期雷达页 PDF）/ 失败告警 / 漏跑告警；凭据见 SMTP_HOST 等环境变量
+  pdf       只生成整期雷达页 PDF（默认写到 .cache/notify/radar-<date>.pdf）
+  watchdog  漏跑检测：今天还没有期号且已过宽限时间时发告警邮件（供独立定时工作流调用）
+  backup    把 config/ content/ library-data/ 打包为 .tar.gz 快照到仓库外目录并保留最近 N 份
+  calibrate 体检方向关键词表 / watchlist 词表并统计最近 N 期命中，输出可校准信号（--strict 有错误即非零退出）
+  wechat-check 检查 downloads/md 下公众号 Markdown 的兼容性（伪标签、外链图片、公式、代码块、表格等），--strict 有错误即非零退出
 `);
 }
 
@@ -138,6 +164,138 @@ async function cmdServe(args) {
   process.on('SIGTERM', stop);
 }
 
+async function cmdNotify(args) {
+  const kind = typeof args.kind === 'string' ? args.kind : 'success';
+  const result = await sendNotification({
+    root: ROOT,
+    kind,
+    date: typeof args.date === 'string' ? args.date : null,
+    reason: typeof args.reason === 'string' ? args.reason : '',
+    step: typeof args.step === 'string' ? args.step : '',
+    runUrl: typeof args['run-url'] === 'string' ? args['run-url'] : '',
+    eventName: typeof args.event === 'string' ? args.event : '',
+    dryRun: Boolean(args['dry-run']),
+    withPdf: !args['no-pdf'] && kind === 'success',
+    includeImages: args['include-images'] ? true : undefined,
+  });
+  if (result.skipped) {
+    console.log(`[notify] ${result.reason}`);
+    return;
+  }
+  if (!result.dryRun) console.log(`[notify] 完成：${result.subject}`);
+}
+
+async function cmdPdf(args) {
+  const { view, config } = await loadNotifyView(ROOT);
+  const date = typeof args.date === 'string' ? args.date : view.issue.date;
+  const outArg = typeof args.out === 'string' ? path.resolve(ROOT, args.out) : null;
+  const result = await buildRadarPdf({
+    root: ROOT,
+    date,
+    config,
+    includeImages: args['include-images'] ? true : undefined,
+    maxAttachmentBytes: args['no-size-limit'] ? Number.MAX_SAFE_INTEGER : undefined,
+    outDir: outArg ? path.dirname(outArg) : undefined,
+  });
+  let finalPath = result.path;
+  if (outArg && path.resolve(outArg) !== path.resolve(result.path)) {
+    await fs.rename(result.path, outArg);
+    finalPath = outArg;
+  }
+  console.log(`[pdf] ${date} 整期雷达页 PDF：${path.relative(ROOT, finalPath)}（${(result.bytes / 1024 / 1024).toFixed(1)} MB）`);
+}
+
+async function cmdWatchdog(args) {
+  const config = await loadConfig(ROOT);
+  const cfg = config.watchdog || {};
+  const state = evaluateWatchdog({
+    root: ROOT,
+    timeZone: cfg.timeZone || process.env.TRACKER_TZ || config.runtime?.timezone || 'Asia/Shanghai',
+    graceHour: Number.isInteger(cfg.graceHour) ? cfg.graceHour : 9,
+    graceMinute: Number.isInteger(cfg.graceMinute) ? cfg.graceMinute : 30,
+  });
+  console.log(
+    `[watchdog] 现在 ${state.nowLabel}（${state.timeZone}）· 今天 ${state.today} · 最新期号 ${state.lastIssueDate || '无'} · 已有今天期号：${state.hasToday ? '是' : '否'} · 已过宽限：${state.afterGrace ? '是' : '否'}`,
+  );
+  if (!state.stale) {
+    console.log('[watchdog] 正常：今天已有期号，无需告警');
+    return;
+  }
+  if (!state.afterGrace && !args.force) {
+    console.log('[watchdog] 今天期号尚未生成，但还没到宽限时间，暂不告警');
+    return;
+  }
+  const result = await sendNotification({
+    root: ROOT,
+    kind: 'watchdog',
+    date: state.today,
+    runUrl: typeof args['run-url'] === 'string' ? args['run-url'] : '',
+    dryRun: Boolean(args['dry-run']),
+    withPdf: false,
+  });
+  if (result.skipped) {
+    console.log(`[watchdog] 漏跑告警未能发送：${result.reason}`);
+    if (args.strict) process.exitCode = 1;
+    return;
+  }
+  console.log(`[watchdog] 漏跑告警${result.dryRun ? '（dry-run）' : '已发送'}：${result.subject}`);
+}
+
+async function cmdBackup(args) {
+  const outDir = typeof args.out === 'string' ? path.resolve(ROOT, args.out) : resolveBackupDir(ROOT);
+  const keep = typeof args.keep === 'string' ? Number(args.keep) || 14 : 14;
+  if (args['dry-run']) {
+    console.log(`[backup] dry-run：将把 config/ content/ library-data/（${args['include-caches'] ? '含' : '不含'} fulltext/llm-cache/figures）打包到 ${outDir}，保留最近 ${keep} 份`);
+    return;
+  }
+  const result = await createBackup({ root: ROOT, outDir, keep, includeCaches: Boolean(args['include-caches']) });
+  console.log(
+    `[backup] 已生成 ${result.file}（${result.files} 个文件，${(result.bytes / 1024 / 1024).toFixed(2)} MB 压缩包；原始 ${(result.rawBytes / 1024 / 1024).toFixed(2)} MB）`,
+  );
+  if (result.pruned.length) console.log(`[backup] 按保留份数 ${keep} 清理旧备份：${result.pruned.join('、')}`);
+}
+
+async function cmdCalibrate(args) {
+  const config = await loadConfig(ROOT);
+  const windowIssues = typeof args.issues === 'string' ? Math.max(1, Number(args.issues) || DEFAULT_CALIBRATE_WINDOW) : DEFAULT_CALIBRATE_WINDOW;
+  const audit = auditTermConfig(config);
+  const issues = loadRecentIssues(ROOT, windowIssues);
+  const analysis = analyzeTermUsage({ config, issues, windowIssues });
+  const payload = { generatedAt: new Date().toISOString(), windowIssues, audit, analysis };
+  if (args.json) console.log(JSON.stringify(payload, null, 2));
+  else console.log(formatCalibrationReport(analysis, audit));
+  if (args.write) {
+    const dir = path.join(ROOT, '.cache', 'reports');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `calibration-${todayInTimeZone(config.runtime?.timezone || 'Asia/Shanghai')}.json`);
+    fs.writeFileSync(file, `${JSON.stringify(payload, null, 2)}\n`);
+    console.log(`[calibrate] 报告已写入 ${path.relative(ROOT, file)}`);
+  }
+  if (args.strict && audit.errors.length > 0) {
+    console.log(`[calibrate] --strict：词表存在 ${audit.errors.length} 个错误，请先修复`);
+    process.exitCode = 1;
+  }
+}
+
+async function cmdWechatCheck(args) {
+  const dir = typeof args.dir === 'string' ? path.resolve(ROOT, args.dir) : path.join(ROOT, 'dist', 'downloads', 'md');
+  if (!fs.existsSync(dir)) throw new Error(`目录不存在：${dir}（先运行 node src/cli.mjs build）`);
+  const report = checkWechatMarkdownDir(dir, { fs });
+  if (args.json) console.log(JSON.stringify(report, null, 2));
+  else console.log(formatWechatCheckReport(report));
+  if (args.write) {
+    const outDir = path.join(ROOT, '.cache', 'reports');
+    fs.mkdirSync(outDir, { recursive: true });
+    const file = path.join(outDir, `wechat-md-check-${todayInTimeZone('Asia/Shanghai')}.json`);
+    fs.writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
+    console.log(`[wechat-check] 报告已写入 ${path.relative(ROOT, file)}`);
+  }
+  if (args.strict && report.totals.errors > 0) {
+    console.log(`[wechat-check] --strict：存在 ${report.totals.errors} 个错误`);
+    process.exitCode = 1;
+  }
+}
+
 async function main() {
   loadLocalEnv(ROOT);
   const args = parseArgs(process.argv.slice(2));
@@ -161,6 +319,30 @@ async function main() {
   }
   if (command === 'serve') {
     await cmdServe(args);
+    return;
+  }
+  if (command === 'notify') {
+    await cmdNotify(args);
+    return;
+  }
+  if (command === 'pdf') {
+    await cmdPdf(args);
+    return;
+  }
+  if (command === 'watchdog') {
+    await cmdWatchdog(args);
+    return;
+  }
+  if (command === 'backup') {
+    await cmdBackup(args);
+    return;
+  }
+  if (command === 'calibrate') {
+    await cmdCalibrate(args);
+    return;
+  }
+  if (command === 'wechat-check') {
+    await cmdWechatCheck(args);
     return;
   }
   throw new Error(`未知命令：${command}。运行 node src/cli.mjs --help 查看用法。`);

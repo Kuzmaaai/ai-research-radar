@@ -412,14 +412,57 @@ export async function validateSite(outDir, generated, options = {}) {
     return fs.readFile(file, 'utf8');
   };
 
-  for (const relative of ['index.html', 'assets/site.css', 'assets/site.js', 'sources/index.html', 'radar/index.html', 'single/index.html', 'series/index.html']) {
+  for (const relative of ['index.html', 'assets/site.css', 'assets/site.js', 'sources/index.html', 'sources/health/index.html', 'radar/index.html', 'single/index.html', 'series/index.html']) {
     await read(relative);
+  }
+  for (const relative of ['favicon.svg', 'robots.txt', 'sitemap.xml', 'feed.xml', '404.html', 'assets/og-card.png']) {
+    const file = path.join(outDir, relative);
+    if (!(await pathExists(file))) errors.push(`缺少站点基础文件：${relative}`);
+    else if ((await fs.stat(file)).size === 0) errors.push(`站点基础文件为空：${relative}`);
+  }
+  const healthHtml = await read('sources/health/index.html');
+  if (healthHtml) {
+    if (!healthHtml.includes('来源健康状态')) errors.push('sources/health 缺标题');
+    for (const run of generated.sources) {
+      if (!healthHtml.includes(`id="source-${run.sourceId}"`)) errors.push(`sources/health 缺来源 ${run.sourceId} 的健康行`);
+    }
   }
   const home = await read('index.html');
   if (home) {
     for (const href of ['./radar/', './series/', './single/']) {
       if (!home.includes(`href="${href}"`)) errors.push(`首页缺少入口链接 ${href}`);
     }
+    for (const needle of [
+      'property="og:title"',
+      'property="og:description"',
+      'property="og:image"',
+      'name="twitter:card"',
+      'rel="canonical"',
+      'rel="icon"',
+      'type="application/rss+xml"',
+    ]) {
+      if (!home.includes(needle)) errors.push(`首页 head 缺少 SEO 元信息：${needle}`);
+    }
+  }
+  const sitemap = await read('sitemap.xml');
+  if (sitemap) {
+    if (!sitemap.includes('<urlset')) errors.push('sitemap.xml 不是合法 urlset');
+    if (!sitemap.includes(`/radar/${issue.date}/`)) errors.push(`sitemap.xml 缺少本期雷达页 radar/${issue.date}/`);
+  }
+  const robots = await read('robots.txt');
+  if (robots) {
+    if (!robots.includes('Sitemap:')) errors.push('robots.txt 缺少 Sitemap 声明');
+    if (!robots.includes('/sitemap.xml')) errors.push('robots.txt 的 Sitemap 地址不指向 /sitemap.xml');
+  }
+  const feed = await read('feed.xml');
+  if (feed) {
+    if (!feed.includes('<rss version="2.0"')) errors.push('feed.xml 不是 RSS 2.0');
+    if (!feed.includes(`/radar/${issue.date}/`)) errors.push('feed.xml 缺少本期雷达条目');
+  }
+  const notFound = await read('404.html');
+  if (notFound) {
+    if (!notFound.includes('noindex')) errors.push('404.html 缺少 noindex');
+    if (!notFound.includes('<style>')) errors.push('404.html 未内联样式');
   }
 
   for (const paper of generated.papers) {
@@ -560,6 +603,16 @@ export async function validateSite(outDir, generated, options = {}) {
       }
       if (!detailHtml.includes(`../../radar/${issue.date}/#${escapeHtml(item.id)}`)) {
         errors.push(`intel/${item.id} 缺返回本期雷达链接`);
+      }
+      for (const source of item.sources) {
+        if (source.sourceId && !detailHtml.includes(`../../sources/health/#source-${escapeHtml(source.sourceId)}`)) {
+          errors.push(`intel/${item.id} 缺来源 ${source.sourceId} 的健康状态链接`);
+        }
+      }
+      for (const source of item.sources) {
+        if (source.sourceId && !detailHtml.includes(`../../sources/health/#source-${escapeHtml(source.sourceId)}`)) {
+          errors.push(`intel/${item.id} 缺来源 ${source.sourceId} 的健康状态链接`);
+        }
       }
     }
     if (radarHtml && !radarHtml.includes(`href="../../intel/${item.id}/"`)) {

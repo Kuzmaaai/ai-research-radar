@@ -558,6 +558,7 @@ ${renderToc(rendered.toc)}
     active: 'library',
     body,
     config,
+    canonicalPath: pageUrl,
   });
 }
 
@@ -696,6 +697,7 @@ ${trackSections}
     active: 'library',
     body,
     config,
+    canonicalPath: 'library/',
   });
 }
 
@@ -883,6 +885,7 @@ ${groupHtml('专题 · 速查', topics)}
     active: 'library',
     body,
     config,
+    canonicalPath: `library/${entry.id}/`,
   });
 }
 

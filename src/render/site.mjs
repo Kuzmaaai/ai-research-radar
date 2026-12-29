@@ -18,6 +18,7 @@ import {
   writeFileAtomic,
 } from '../lib/util.mjs';
 import { renderBlocksMd } from './blocks.mjs';
+import { sanitizeWechatMarkdown } from './wechat-md.mjs';
 import {
   directionBadge,
   fixtureBadge,
@@ -35,8 +36,11 @@ import {
   renderSourceChipHtml,
   renderStandaloneDocument,
   renderTocHtml,
+  siteBasePath,
+  siteBaseUrl,
   statusBadge,
 } from './reading.mjs';
+import { OG_CARD_PNG_BASE64 } from './og-card-data.mjs';
 import { SITE_CSS, SITE_JS } from './theme.mjs';
 import { loadLibrary, renderLibraryEmbedHtml, renderLibraryFolderHtml, renderLibrarySite } from './library.mjs';
 import { libraryDirectionCatalog, libraryDirectionPath, libraryDocsForDirection } from './library-dirs.mjs';
@@ -263,6 +267,7 @@ ${renderEvidencePanelHtml(reading, { prefix: paper.id })}
     active: 'single',
     body,
     config,
+    canonicalPath: `single/${paper.id}/`,
   });
 }
 
@@ -522,6 +527,7 @@ ${relatedSection}
     active: 'series',
     body,
     config,
+    canonicalPath: `series/${series.id}/`,
   });
 }
 
@@ -695,7 +701,7 @@ function intelPageHtml({ item, issue, config, relatedIntel = [] }) {
   const sourceItems = (item.sources || [])
     .map(
       (source) =>
-        `<li><a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.name)}</a><span>${escapeHtml(source.publishedAt || '标注发布时间未提供')}</span><span class="source-kind">${escapeHtml(source.sourceId || 'source')}</span></li>`,
+        `<li><a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.name)}</a><span>${escapeHtml(source.publishedAt || '标注发布时间未提供')}</span><span class="source-kind"><a href="../../sources/health/#source-${escapeHtml(source.sourceId || 'source')}">${escapeHtml(source.sourceId || 'source')} · 来源健康 ↗</a></span></li>`,
     )
     .join('');
   const metaRows = [
@@ -847,6 +853,8 @@ ${relatedHtml}
     active: 'radar',
     body,
     config,
+    canonicalPath: `intel/${item.id}/`,
+    pageType: 'article',
   });
 }
 
@@ -998,6 +1006,7 @@ ${intelGroups || '<div class="empty-state">本期没有符合条件的非论文�
     active: 'radar',
     body,
     config,
+    canonicalPath: `radar/${issue.date}/`,
   });
 }
 
@@ -1216,6 +1225,7 @@ ${intelSection}
     active: '',
     body,
     config,
+    canonicalPath: '',
   });
 }
 
@@ -1301,6 +1311,7 @@ ${directionSection}
     active: 'radar',
     body,
     config,
+    canonicalPath: 'radar/',
   });
 }
 
@@ -1364,6 +1375,7 @@ ${embedHtml}
     active: 'single',
     body,
     config,
+    canonicalPath: 'single/',
   });
 }
 
@@ -1428,6 +1440,123 @@ ${chips}
     active: 'series',
     body,
     config,
+    canonicalPath: 'series/',
+  });
+}
+
+/** 汇总近 N 期各来源运行记录，得出健康状态（最近状态、最近成功、连续失败、成功/失败/未配置次数、累计条目） */
+export function buildSourceHealth({ data, windowIssues = 14 }) {
+  const issues = data.issues.slice(0, windowIssues);
+  const map = new Map();
+  for (const issue of issues) {
+    for (const run of issue.sources || []) {
+      const key = run.sourceId || run.name;
+      let entry = map.get(key);
+      if (!entry) {
+        entry = {
+          sourceId: key,
+          name: run.name || key,
+          kind: run.kind || '',
+          adapter: run.adapter || '',
+          attempts: 0,
+          successes: 0,
+          failures: 0,
+          unconfigured: 0,
+          totalIntel: 0,
+          totalPapers: 0,
+          lastDate: issue.date,
+          lastStatus: run.status,
+          lastSuccessDate: '',
+          lastError: '',
+          lastErrorDate: '',
+          recent: [],
+        };
+        map.set(key, entry);
+      }
+      entry.attempts += 1;
+      if (run.status === 'success') {
+        entry.successes += 1;
+        if (!entry.lastSuccessDate) entry.lastSuccessDate = issue.date;
+      } else if (run.status === 'unconfigured') {
+        entry.unconfigured += 1;
+      } else {
+        entry.failures += 1;
+        if (!entry.lastError) {
+          entry.lastError = run.error || '未知错误';
+          entry.lastErrorDate = issue.date;
+        }
+      }
+      entry.totalIntel += run.intelCount || 0;
+      entry.totalPapers += run.paperCount || 0;
+      entry.recent.push({
+        date: issue.date,
+        status: run.status,
+        intelCount: run.intelCount || 0,
+        paperCount: run.paperCount || 0,
+        error: run.error || '',
+      });
+    }
+  }
+  return [...map.values()]
+    .map((entry) => {
+      let consecutiveFailures = 0;
+      for (const item of entry.recent) {
+        if (item.status === 'success') break;
+        if (item.status === 'failed') consecutiveFailures += 1;
+      }
+      const successRate = entry.attempts ? Math.round((entry.successes / entry.attempts) * 100) : 0;
+      return { ...entry, consecutiveFailures, successRate, issuesCount: issues.length };
+    })
+    .sort((a, b) => b.consecutiveFailures - a.consecutiveFailures || b.failures - a.failures || a.name.localeCompare(b.name, 'zh-CN'));
+}
+
+function sourceHealthRows(health, { anchorBase = '' } = {}) {
+  return health
+    .map((entry) => {
+      const meta = SOURCE_STATUS[entry.lastStatus] || { label: entry.lastStatus, tone: 'neutral' };
+      const tone = entry.consecutiveFailures > 0 ? 'danger' : entry.lastStatus === 'success' ? 'ok' : entry.failures > 0 ? 'warn' : 'neutral';
+      const recentDots = entry.recent
+        .map((item) => {
+          const statusMeta = SOURCE_STATUS[item.status] || { label: item.status, tone: 'neutral' };
+          return `<span class="badge badge-${escapeHtml(statusMeta.tone)}" title="${escapeHtml(item.date)} · ${escapeHtml(statusMeta.label)}${item.error ? ` · ${escapeHtml(item.error.slice(0, 120))}` : ''}">${escapeHtml(item.date.slice(5))}</span>`;
+        })
+        .join(' ');
+      const anchor = anchorBase ? ` id="source-${escapeHtml(entry.sourceId)}"` : '';
+      return `<tr${anchor}><td><strong>${escapeHtml(entry.name)}</strong><div class="article-meta"><code>${escapeHtml(entry.sourceId)}</code>${entry.adapter ? ` · adapter: ${escapeHtml(entry.adapter)}` : ''}${entry.kind ? ` · ${escapeHtml(entry.kind)}` : ''}</div></td><td>${statusBadge(entry.lastStatus, SOURCE_STATUS)}<div class="article-meta">${escapeHtml(entry.lastDate || '—')}</div></td><td>${entry.lastSuccessDate ? escapeHtml(entry.lastSuccessDate) : '<span class="badge badge-danger">从未成功</span>'}<div class="article-meta">近 ${entry.issuesCount} 期成功 ${entry.successes} / 失败 ${entry.failures} / 未配置 ${entry.unconfigured}</div></td><td>${entry.consecutiveFailures > 0 ? `<span class="badge badge-danger">连续 ${entry.consecutiveFailures} 期失败</span>` : `<span class="badge badge-${tone}">正常</span>`}<div class="article-meta">累计情报 ${entry.totalIntel} 条 / 论文 ${entry.totalPapers} 篇</div></td><td><div class="source-health-dots">${recentDots}</div>${entry.lastError ? `<div style="color:var(--red);margin-top:6px">${escapeHtml(entry.lastErrorDate)}：${escapeHtml(entry.lastError)}</div>` : ''}</td></tr>`;
+    })
+    .join('');
+}
+
+function sourceHealthPageHtml({ data, config }) {
+  const root = '../../';
+  const health = buildSourceHealth({ data });
+  const failing = health.filter((entry) => entry.consecutiveFailures > 0);
+  const body = `<main class="page-main"><div class="container">
+<section class="archive-hero">
+<p class="kicker">SOURCE HEALTH</p>
+<h1 class="page-title">来源健康状态</h1>
+<p class="page-lead">按最近 ${health[0]?.issuesCount ?? 0} 期运行记录汇总每个来源的健康状况：最近状态、最近成功日期、连续失败期数、近几期逐期结果与最近一次错误。健康页只展示实际运行记录，失败与未配置不会被隐藏。</p>
+<div class="btn-row"><a class="btn" href="../">返回来源与运行状态</a><a class="btn" href="../../radar/">最新一期雷达</a></div>
+</section>
+<div class="kv-grid">
+<div class="kv"><span class="kv-num">${health.length}</span><span class="kv-label">纳入统计的来源</span></div>
+<div class="kv"><span class="kv-num">${health.filter((entry) => entry.lastStatus === 'success').length}</span><span class="kv-label">最近一期成功</span></div>
+<div class="kv"><span class="kv-num">${failing.length}</span><span class="kv-label">存在连续失败</span></div>
+<div class="kv"><span class="kv-num">${health.reduce((sum, entry) => sum + entry.attempts, 0)}</span><span class="kv-label">近 ${health[0]?.issuesCount ?? 0} 期运行次数</span></div>
+</div>
+<section>
+<div class="section-heading"><h2>逐来源健康</h2><p>连续失败优先排序；逐期徽章从新到旧排列，悬停可看当日错误</p></div>
+<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">来源</th><th scope="col">最近状态</th><th scope="col">最近成功</th><th scope="col">连续失败 / 累计</th><th scope="col">近几期逐期结果与最近错误</th></tr></thead><tbody>${sourceHealthRows(health, { anchorBase: 'health' })}</tbody></table></div>
+</section>
+</div></main>`;
+  return renderSiteDocument({
+    title: '来源健康状态',
+    description: '按最近若干期运行记录汇总每个来源的健康状况：最近状态、最近成功日期、连续失败期数与最近错误。',
+    root,
+    active: '',
+    body,
+    config,
+    canonicalPath: 'sources/health/',
   });
 }
 
@@ -1505,6 +1634,11 @@ ${warnings}
 </section>
 
 <section>
+<div class="section-heading"><h2>来源健康（近 14 期）</h2><p><a href="./health/">查看来源健康状态页 →</a> · 逐来源记录最近状态、最近成功、连续失败与错误</p></div>
+<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">来源</th><th scope="col">最近状态</th><th scope="col">最近成功</th><th scope="col">连续失败 / 累计</th><th scope="col">近几期逐期结果与最近错误</th></tr></thead><tbody>${sourceHealthRows(buildSourceHealth({ data }))}</tbody></table></div>
+</section>
+
+<section>
 <div class="section-heading"><h2>阅读覆盖与信息底线</h2><p>全部正式论文同等覆盖；未完成候选不生成正式解读</p></div>
 <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">论文</th><th scope="col">单篇精读</th><th scope="col">雷达解读</th><th scope="col">收录串讲</th></tr></thead><tbody>${readingRows}</tbody></table></div>
 ${unresolvedRows ? `<h3 style="font-family:var(--serif);font-size:20px;margin:22px 0 8px">未完成候选</h3><div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">候选</th><th scope="col">状态</th><th scope="col">原因</th></tr></thead><tbody>${unresolvedRows}</tbody></table></div>` : ''}
@@ -1528,7 +1662,186 @@ ${unresolvedRows ? `<h3 style="font-family:var(--serif);font-size:20px;margin:22
     active: '',
     body,
     config,
+    canonicalPath: 'sources/',
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* 站点基础文件：favicon / 404 / robots / sitemap / RSS                 */
+/* ------------------------------------------------------------------ */
+
+const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0e3a6b"/><stop offset="1" stop-color="#1d4ed8"/></linearGradient></defs>
+<rect width="64" height="64" rx="14" fill="url(#g)"/>
+<text x="32" y="45" font-size="38" text-anchor="middle" fill="#f4f7fb" font-family="'Songti SC','SimSun','Noto Serif SC',serif" font-weight="700">研</text>
+</svg>
+`;
+
+function xmlEscape(value = '') {
+  return String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
+}
+
+function rfc822Date(value) {
+  const date = value ? new Date(value) : new Date();
+  return Number.isNaN(date.getTime()) ? new Date(0).toUTCString() : date.toUTCString();
+}
+
+function notFoundPageHtml(config) {
+  const root = siteBasePath(config);
+  const links = [
+    [root, '回到首页'],
+    [`${root}radar/`, '雷达发现'],
+    [`${root}series/`, '同方向串讲'],
+    [`${root}single/`, '单篇精读'],
+    [`${root}sources/`, '来源与运行状态'],
+  ]
+    .map(([href, label], index) => `<a class="btn${index === 0 ? ' btn-primary' : ''}" href="${escapeHtml(href)}">${escapeHtml(label)}</a>`)
+    .join('');
+  const body = `<main class="page-main"><div class="container">
+<section class="archive-hero">
+<p class="kicker">404 · PAGE NOT FOUND</p>
+<h1 class="page-title">页面不存在</h1>
+<p class="page-lead">这个地址没有对应页面：可能是链接写错了，或者该往期页面已按保留策略下线。可以回到首页，或从下面的入口继续浏览。</p>
+<div class="btn-row">${links}</div>
+</section>
+</div></main>`;
+  return renderSiteDocument({
+    title: '页面不存在',
+    description: '页面不存在或已下线。',
+    root,
+    active: '',
+    body,
+    config,
+    noindex: true,
+  });
+}
+
+function rssFeedXml({ data, viewsByDate, config }) {
+  const base = siteBaseUrl(config);
+  const latest = data.issues[0];
+  const latestView = latest ? viewsByDate.get(latest.date) : null;
+  const items = [];
+  for (const issue of data.issues.slice(0, 10)) {
+    items.push({
+      title: `雷达发现 · ${issue.title}`,
+      link: `${base}/radar/${issue.date}/`,
+      category: '雷达发现',
+      pubDate: issue.generatedAt || `${issue.date}T00:00:00Z`,
+      description: issue.summary || '',
+    });
+  }
+  if (latestView) {
+    const issueTime = latestView.generatedAt || `${latest.date}T00:00:00Z`;
+    for (const series of latestView.series || []) {
+      items.push({
+        title: `同方向串讲 · ${series.title}`,
+        link: `${base}/series/${series.id}/`,
+        category: '同方向串讲',
+        pubDate: issueTime,
+        description: series.sharedProblem || '',
+      });
+    }
+    for (const paper of latestView.papers || []) {
+      const reading = latestView.readings.radar[paper.id];
+      items.push({
+        title: `单篇精读 · ${paper.title}`,
+        link: `${base}/single/${paper.id}/`,
+        category: '单篇精读',
+        pubDate: issueTime,
+        description: reading?.deck || paper.abstract || '',
+      });
+    }
+    for (const item of latestView.intel || []) {
+      items.push({
+        title: `${INTEL_KIND[item.kind]?.label || '动态'} · ${item.title}`,
+        link: `${base}/intel/${item.id}/`,
+        category: INTEL_KIND[item.kind]?.label || '情报',
+        pubDate: item.publishedAt || issueTime,
+        description: item.whatHappened || item.summary || '',
+      });
+    }
+  }
+  items.sort((a, b) => new Date(b.pubDate).getTime() - new Date(a.pubDate).getTime());
+  const feedItems = items
+    .slice(0, 60)
+    .map(
+      (item) => `    <item>
+      <title>${xmlEscape(item.title)}</title>
+      <link>${xmlEscape(item.link)}</link>
+      <guid isPermaLink="true">${xmlEscape(item.link)}</guid>
+      <category>${xmlEscape(item.category)}</category>
+      <pubDate>${rfc822Date(item.pubDate)}</pubDate>
+      <description>${xmlEscape(String(item.description).slice(0, 400))}</description>
+    </item>`,
+    )
+    .join('\n');
+  const buildDate = latestView?.generatedAt || (latest ? `${latest.date}T00:00:00Z` : new Date(0).toISOString());
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>${xmlEscape(config.site.name)}</title>
+    <link>${xmlEscape(`${base}/`)}</link>
+    <atom:link href="${xmlEscape(`${base}/feed.xml`)}" rel="self" type="application/rss+xml" />
+    <description>${xmlEscape(config.site.description || config.site.tagline || '')}</description>
+    <language>zh-cn</language>
+    <lastBuildDate>${rfc822Date(buildDate)}</lastBuildDate>
+    <ttl>60</ttl>
+${feedItems}
+  </channel>
+</rss>
+`;
+}
+
+async function collectIndexPages(dir, base = dir, out = []) {
+  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+    if (entry.name === 'downloads' || entry.name === 'assets') continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await collectIndexPages(full, base, out);
+    } else if (entry.name === 'index.html') {
+      const relative = path.relative(base, path.dirname(full)).split(path.sep).join('/');
+      out.push(relative ? `${relative}/` : '');
+    }
+  }
+  return out;
+}
+
+async function sitemapXml({ outDir, data, config }) {
+  const base = siteBaseUrl(config);
+  const pages = (await collectIndexPages(outDir)).sort(naturalCompare);
+  const issueDateByPage = new Map(data.issues.map((issue) => [`radar/${issue.date}/`, issue.date]));
+  const latestDate = data.issues[0]?.date || '';
+  const rows = pages.map((page) => {
+    const normalized = page ? `${base}/${page}` : `${base}/`;
+    const lastmod = issueDateByPage.get(page) || latestDate;
+    let changefreq = 'weekly';
+    let priority = '0.5';
+    if (page === '') [changefreq, priority] = ['daily', '1.0'];
+    else if (page === 'radar/' || /^radar\//.test(page)) [changefreq, priority] = ['daily', '0.8'];
+    else if (/^(series|single)\//.test(page)) [changefreq, priority] = ['weekly', '0.7'];
+    else if (page === 'sources/') [changefreq, priority] = ['daily', '0.3'];
+    else if (/^library\//.test(page)) [changefreq, priority] = ['monthly', '0.6'];
+    return `  <url><loc>${xmlEscape(normalized)}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ''}<changefreq>${changefreq}</changefreq><priority>${priority}</priority></url>`;
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${rows.join('\n')}
+</urlset>
+`;
+}
+
+function robotsTxt(config) {
+  const base = siteBaseUrl(config);
+  return `User-agent: *
+Allow: /
+
+Sitemap: ${base}/sitemap.xml
+`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1540,6 +1853,8 @@ async function renderAll(outDir, data, root = null) {
   const library = await loadLibrary(root);
   await writeFile(outDir, 'assets/site.css', SITE_CSS);
   await writeFile(outDir, 'assets/site.js', SITE_JS);
+  await writeFile(outDir, 'assets/og-card.png', Buffer.from(OG_CARD_PNG_BASE64, 'base64'));
+  await writeFile(outDir, 'favicon.svg', FAVICON_SVG);
   const figureOptions = figureOptionsFromConfig(config);
   const figuresByPaper = await loadPaperFigures(root, data, figureOptions);
   for (const [paperId, figures] of figuresByPaper) {
@@ -1573,7 +1888,7 @@ async function renderAll(outDir, data, root = null) {
     const html = radarPageHtml({ view, config, data, figuresByPaper });
     await writeFile(outDir, `radar/${issue.date}/index.html`, html);
     await writeFile(outDir, `downloads/html/radar-${issue.date}.html`, html);
-    await writeFile(outDir, `downloads/md/radar-${issue.date}.md`, radarMarkdown({ view, config, data, figuresByPaper }));
+    await writeFile(outDir, `downloads/md/radar-${issue.date}.md`, sanitizeWechatMarkdown(radarMarkdown({ view, config, data, figuresByPaper })));
   }
   await writeFile(outDir, 'radar/index.html', radarIndexHtml({ data, config, library }));
 
@@ -1620,7 +1935,7 @@ async function renderAll(outDir, data, root = null) {
     await writeFile(
       outDir,
       `downloads/md/single-${paper.id}.md`,
-      singleMarkdown({ paper, reading, config, issueDate, figures }),
+      sanitizeWechatMarkdown(singleMarkdown({ paper, reading, config, issueDate, figures })),
     );
   }
   await writeFile(outDir, 'single/index.html', singleIndexHtml({ data, config, paperIssueDate, paperSeries, library }));
@@ -1659,13 +1974,14 @@ async function renderAll(outDir, data, root = null) {
     await writeFile(
       outDir,
       `downloads/md/series-${series.id}.md`,
-      seriesMarkdown({ series, papersById: data.papersById, readings, config, figuresByPaper }),
+      sanitizeWechatMarkdown(seriesMarkdown({ series, papersById: data.papersById, readings, config, figuresByPaper })),
     );
   }
   await writeFile(outDir, 'series/index.html', seriesIndexHtml({ data, config, library }));
 
   await writeFile(outDir, 'index.html', homePageHtml({ latest, data, config, library }));
   await writeFile(outDir, 'sources/index.html', sourcesPageHtml({ data, latest, config }));
+  await writeFile(outDir, 'sources/health/index.html', sourceHealthPageHtml({ data, config }));
   if (library) {
     await renderLibrarySite({
       write: (relative, content) => writeFile(outDir, relative, content),
@@ -1674,6 +1990,12 @@ async function renderAll(outDir, data, root = null) {
       root,
     });
   }
+
+  // 站点基础文件：404 / robots / sitemap / RSS
+  await writeFile(outDir, '404.html', notFoundPageHtml(config));
+  await writeFile(outDir, 'robots.txt', robotsTxt(config));
+  await writeFile(outDir, 'feed.xml', rssFeedXml({ data, viewsByDate, config }));
+  await writeFile(outDir, 'sitemap.xml', await sitemapXml({ outDir, data, config }));
 }
 
 async function pathExists(target) {
@@ -1846,8 +2168,34 @@ async function swapDirectory(staged, target) {
     }
     throw error;
   }
-  if (hadTarget) await removeDirectoryEntries(backup);
+  if (hadTarget) {
+    try {
+      await fs.rm(backup, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch {
+      // 备份目录被占用时留待下次构建清理
+    }
+  }
   return 'swap';
+}
+
+/** 清理上次构建残留的 dist.bak-* 备份目录（原子替换失败或被占用时留下），避免工作区膨胀 */
+async function cleanupStaleDistBackups(target) {
+  const parent = path.dirname(target);
+  const prefix = `${path.basename(target)}.bak-`;
+  let entries = [];
+  try {
+    entries = await fs.readdir(parent, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue;
+    try {
+      await fs.rm(path.join(parent, entry.name), { recursive: true, force: true, maxRetries: 2, retryDelay: 200 });
+    } catch {
+      // 仍被占用则留待下次
+    }
+  }
 }
 
 export async function buildSite({ root = process.cwd(), outDir = null } = {}) {
@@ -1870,6 +2218,7 @@ export async function buildSite({ root = process.cwd(), outDir = null } = {}) {
     }
     const mode = await swapDirectory(staging, target);
     await removeDirectoryEntries(staging);
+    await cleanupStaleDistBackups(target);
     return { outDir: target, validation, mode };
   } catch (error) {
     await removeDirectoryEntries(staging);

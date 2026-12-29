@@ -5,6 +5,11 @@ export function evidenceAnchorId(prefix, ref) {
   return `evidence-${prefix || 'paper'}-${ref}`;
 }
 
+/** 去掉 LLM 偶发自带的「白话：」前缀（模板会再加 **白话：**，避免出现「白话：白话：」）。 */
+function plainExplanation(text) {
+  return String(text ?? '').replace(/^\s*白话[：:]\s*/, '');
+}
+
 export function renderBlockHtml(block, { evidencePrefix = 'paper' } = {}) {
   switch (block.type) {
     case 'p':
@@ -23,7 +28,7 @@ export function renderBlockHtml(block, { evidencePrefix = 'paper' } = {}) {
         .map((item) => `<li><span class="step-title">${inlineHtml(item.title)}</span><span class="step-text">${inlineHtml(item.text)}</span></li>`)
         .join('')}</ol>`;
     case 'formula':
-      return `<div class="formula"><div class="formula-expr">${escapeHtml(block.expression)}</div><div class="formula-plain"><strong>白话：</strong>${inlineHtml(block.plain)}</div></div>`;
+      return `<div class="formula"><div class="formula-expr">${escapeHtml(block.expression)}</div><div class="formula-plain"><strong>白话：</strong>${inlineHtml(plainExplanation(block.plain))}</div></div>`;
     case 'table': {
       const caption = block.caption ? `<caption>${inlineHtml(block.caption)}</caption>` : '';
       const head = block.headers.map((cell) => `<th scope="col">${inlineHtml(cell)}</th>`).join('');
@@ -86,7 +91,7 @@ export function renderBlockMd(block) {
     }
     case 'formula': {
       const fence = String.fromCharCode(96).repeat(3);
-      return `**公式**\n\n${fence}text\n${block.expression}\n${fence}\n\n**白话：**${block.plain}`;
+      return `**公式**\n\n${fence}text\n${block.expression}\n${fence}\n\n**白话：**${plainExplanation(block.plain)}`;
     }
     case 'table': {
       const caption = block.caption ? `*${block.caption}*\n\n` : '';

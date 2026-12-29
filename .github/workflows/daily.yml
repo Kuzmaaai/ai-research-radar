@@ -38,11 +38,21 @@ jobs:
       LLM_TIMEOUT_MS: ${{ vars.LLM_TIMEOUT_MS || '300000' }}
       LLM_EXTRA_BODY: ${{ vars.LLM_EXTRA_BODY }}
       ARXIV_MAX_CANDIDATES: ${{ vars.ARXIV_MAX_CANDIDATES }}
+      # 邮件通知（可选；任一缺失时跳过发信并在日志给出 warning，不影响站点发布）：
+      #   SMTP_HOST / SMTP_PORT（默认 465 隐式 TLS；587 走 STARTTLS）/ SMTP_USER / SMTP_PASS（授权码，不是登录密码）
+      #   MAIL_FROM（默认 = SMTP_USER）/ MAIL_TO（多个用逗号分隔）
+      SMTP_HOST: ${{ secrets.SMTP_HOST }}
+      SMTP_PORT: ${{ secrets.SMTP_PORT }}
+      SMTP_USER: ${{ secrets.SMTP_USER }}
+      SMTP_PASS: ${{ secrets.SMTP_PASS }}
+      MAIL_FROM: ${{ secrets.MAIL_FROM }}
+      MAIL_TO: ${{ secrets.MAIL_TO }}
 
     steps:
       # 不用 actions/checkout：直接用 git + GITHUB_TOKEN 同步 main，保留工作区里未入库的本地缓存
       # （content/fulltext、content/llm-cache、content/figures，已在 .gitignore 中），跨天复跑可命中缓存。
       - name: Checkout main (keep local caches)
+        id: checkout
         env:
           GIT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -62,9 +72,11 @@ jobs:
           echo "node: $(node -v) | npm: $(npm -v) | git: $(git --version)"
 
       - name: Run tests
+        id: tests
         run: npm test
 
       - name: Check live secrets
+        id: secrets
         run: |
           missing=0
           if [ -z "${LLM_MODEL:-}" ]; then
@@ -88,13 +100,24 @@ jobs:
               exit 1
             fi
           fi
+          if [ -z "${SMTP_HOST:-}" ] || [ -z "${MAIL_TO:-}" ]; then
+            echo "::warning::未配置邮件通知 Secrets（SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS / MAIL_FROM / MAIL_TO），本次不会发送成功/失败邮件"
+          fi
+
+      # 运行前先做内容快照（config/ + content/ 非缓存部分 + library-data/），默认写到仓库外 ~/.radar-backups，保留最近 14 份
+      - name: Backup snapshot before daily run
+        id: backup
+        continue-on-error: true
+        run: node src/cli.mjs backup --keep 14
 
       # 默认 runtime.dataMode 已是 live：真实 arXiv 采集 → 全文/图表提取 → LLM 阅读与串讲 → 校验 → 构建 dist/。
       # 可选 Variables：LLM_MAX_TOKENS（默认 24576）、LLM_TIMEOUT_MS（默认 300000）、LLM_EXTRA_BODY（推理模型关闭思考）、ARXIV_MAX_CANDIDATES。
       - name: Run daily pipeline and build site
+        id: pipeline
         run: node src/cli.mjs daily --live
 
       - name: Commit generated content to main
+        id: commit
         env:
           GIT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -108,23 +131,86 @@ jobs:
           fi
 
       # GitHub Pages 从 gh-pages 分支发布（Settings → Pages → Deploy from a branch: gh-pages /root）。
-      # dist/ 是自包含站点（相对链接），每次强制推成单提交快照，避免仓库历史随每日构建膨胀。
+      # 增量发布：先拉取远程 gh-pages 快照并检出，再把 dist/ 里“有变化/新增/已下线”的文件同步进去，
+      # 只提交并推送变化对象（不再每次全量强推单提交快照）；站点无变化时不产生提交。
       # 不直接 cp dist：用 src/deploy.mjs 经 Node 读出明文写到不受文档加密软件管控的临时目录并逐文件校验，
       # 防止本机透明加密把 .css/.md 变成密文后被 git 原样推上 gh-pages（线上表现为纯文本、无样式）。
-      - name: Deploy dist to gh-pages
+      - name: Deploy dist to gh-pages (incremental)
+        id: deploy
         env:
           GIT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          DEPLOY_DIR="$(mktemp -d)/stage"
-          node src/deploy.mjs dist "$DEPLOY_DIR"
-          cd "$DEPLOY_DIR"
+          ROOT_DIR="$(pwd)"
+          DEPLOY_ROOT="$(mktemp -d)"
+          STAGE="$DEPLOY_ROOT/stage"
+          REPO_DIR="$DEPLOY_ROOT/repo"
+          mkdir -p "$REPO_DIR"
+          node src/deploy.mjs dist "$STAGE"
+          cd "$REPO_DIR"
           git init -q -b gh-pages
           git config core.autocrlf false
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -qm "site: $(date +%F) $(date +%H:%M)"
-          git push --force "https://x-access-token:${GIT_TOKEN}@github.com/${{ github.repository }}.git" gh-pages
-          cd -
-          rm -rf "$DEPLOY_DIR"
+          git remote add origin "https://x-access-token:${GIT_TOKEN}@github.com/${{ github.repository }}.git"
+          if git fetch -q --depth=1 origin gh-pages 2>/dev/null; then
+            git checkout -q -B gh-pages FETCH_HEAD
+            echo "已获取远程 gh-pages 现有快照，将在其基础上增量同步"
+          else
+            echo "远程尚无 gh-pages 分支，首次发布"
+          fi
+          node "$ROOT_DIR/src/deploy.mjs" --sync "$STAGE" "$REPO_DIR"
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "站点无变化，跳过提交与推送"
+          else
+            git add -A
+            git commit -qm "site: $(date +%F) $(date +%H:%M)（增量）"
+            pushed=0
+            for attempt in 1 2 3; do
+              if git push origin gh-pages; then pushed=1; break; fi
+              echo "::warning::gh-pages 推送失败（第 ${attempt} 次），10 秒后重试"
+              sleep 10
+            done
+            if [ "$pushed" -ne 1 ]; then
+              echo "::error::gh-pages 推送失败（已重试 3 次）"
+              exit 1
+            fi
+            echo "已增量推送到 gh-pages"
+          fi
+          cd "$ROOT_DIR"
+          rm -rf "$DEPLOY_ROOT"
+
+      # 成功邮件：整期雷达页完整 PDF 作为附件（本机 Edge/Chrome 无头打印；约 100 页、纯文字约 8MB）。
+      # 邮件发送失败只给 warning，不回滚已上线的站点与内容。
+      - name: Send success email with radar PDF
+        id: mail-success
+        if: success()
+        run: |
+          set -euo pipefail
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if node src/cli.mjs notify --kind success --run-url "$RUN_URL" --event "${{ github.event_name }}"; then
+            exit 0
+          fi
+          echo "::warning::成功邮件发送失败（站点与内容已正常发布），请查看上方日志"
+
+      # 失败告警：任一前序步骤失败（测试、Secrets 校验、daily、提交、部署）时发送，含失败步骤与运行链接
+      - name: Send failure alert email
+        id: mail-failure
+        if: failure()
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          failed=""
+          for item in "tests:${{ steps.tests.outcome }}" "secrets:${{ steps.secrets.outcome }}" "pipeline:${{ steps.pipeline.outcome }}" "commit:${{ steps.commit.outcome }}" "deploy:${{ steps.deploy.outcome }}"; do
+            name="${item%%:*}"
+            outcome="${item#*:}"
+            if [ "$outcome" = "failure" ] || [ "$outcome" = "cancelled" ]; then
+              failed="${failed}${failed:+, }${name}(${outcome})"
+            fi
+          done
+          node src/cli.mjs notify --kind failure \
+            --step "工作流失败：${failed:-未知步骤}" \
+            --reason "触发方式 ${{ github.event_name }}；请打开运行日志查看失败步骤最后输出" \
+            --run-url "$RUN_URL" --event "${{ github.event_name }}" \
+            --date "$(date +%F)" || echo "::warning::失败告警邮件发送失败"

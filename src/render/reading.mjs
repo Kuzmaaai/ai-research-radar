@@ -20,12 +20,62 @@ export function renderFooterHtml(root, config) {
   return `<footer class="site-footer"><div class="footer-inner"><span>${escapeHtml(config.site.name)} · ${escapeHtml(config.site.tagline)}</span><span><a href="${root}sources/">来源与运行状态</a> · <a href="https://github.com/Kuzmaaai/ai-research-radar" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> · 三内容入口：雷达发现 / 同方向串讲 / 单篇精读 · 另有独立学习资料库</span></div></footer>`;
 }
 
+export function siteBaseUrl(config = {}) {
+  return String(config?.site?.baseUrl || config?.site?.figures?.baseUrl || '')
+    .replace(/\/downloads\/figures\/?$/, '')
+    .replace(/\/+$/, '');
+}
+
+/** 站点部署子路径（如 /ai-research-radar/），用于 404 等不依赖相对层级的页面 */
+export function siteBasePath(config = {}) {
+  const base = siteBaseUrl(config);
+  if (!base) return '/';
+  try {
+    const pathname = new URL(base).pathname || '/';
+    return pathname.endsWith('/') ? pathname : `${pathname}/`;
+  } catch {
+    return '/';
+  }
+}
+
+export function absoluteSiteUrl(config, relativePath = '') {
+  const base = siteBaseUrl(config);
+  if (!base) return '';
+  const clean = String(relativePath).replace(/^\/+/, '');
+  return clean ? `${base}/${clean}` : `${base}/`;
+}
+
+function renderSeoHead({ config, title, description, root, canonicalPath, pageType, noindex }) {
+  const base = siteBaseUrl(config);
+  const fullTitle = `${title} · ${config.site.name}`;
+  const desc = description || config.site.description || '';
+  const url = canonicalPath !== undefined && canonicalPath !== null ? absoluteSiteUrl(config, canonicalPath) : '';
+  const iconHref = base ? `${base}/favicon.svg` : `${root}favicon.svg`;
+  const feedHref = base ? `${base}/feed.xml` : `${root}feed.xml`;
+  const lines = [];
+  if (url) lines.push(`<link rel="canonical" href="${escapeHtml(url)}">`);
+  if (noindex) lines.push('<meta name="robots" content="noindex">');
+  lines.push(`<meta property="og:site_name" content="${escapeHtml(config.site.name)}">`);
+  lines.push('<meta property="og:locale" content="zh_CN">');
+  lines.push(`<meta property="og:type" content="${escapeHtml(pageType || 'website')}">`);
+  lines.push(`<meta property="og:title" content="${escapeHtml(fullTitle)}">`);
+  lines.push(`<meta property="og:description" content="${escapeHtml(desc)}">`);
+  if (url) lines.push(`<meta property="og:url" content="${escapeHtml(url)}">`);
+  lines.push(`<meta property="og:image" content="${escapeHtml(base ? `${base}/assets/og-card.png` : `${root}assets/og-card.png`)}">`);
+  lines.push('<meta name="twitter:card" content="summary_large_image">');
+  lines.push(`<meta name="twitter:title" content="${escapeHtml(fullTitle)}">`);
+  lines.push(`<meta name="twitter:description" content="${escapeHtml(desc)}">`);
+  lines.push(`<link rel="icon" type="image/svg+xml" href="${escapeHtml(iconHref)}">`);
+  lines.push(`<link rel="alternate" type="application/rss+xml" title="${escapeHtml(config.site.name)}" href="${escapeHtml(feedHref)}">`);
+  return lines.join('\n');
+}
+
 function renderHeadAssets() {
   return `<meta name="color-scheme" content="light dark">
 <script>${THEME_INIT_SCRIPT}</script>`;
 }
 
-export function renderSiteDocument({ title, description, root, active, body, config, bodyClass = '' }) {
+export function renderSiteDocument({ title, description, root, active, body, config, bodyClass = '', canonicalPath, pageType = 'website', noindex = false }) {
   // 样式与脚本全部内联：页面不依赖任何外链子资源，文件直开 / 离线 / 预览器 / CDN 旧缓存下都不会掉样式
   return `<!DOCTYPE html>
 <html lang="${escapeHtml(config.site.language || 'zh-CN')}">
@@ -34,6 +84,7 @@ export function renderSiteDocument({ title, description, root, active, body, con
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} · ${escapeHtml(config.site.name)}</title>
 <meta name="description" content="${escapeHtml(description || config.site.description)}">
+${renderSeoHead({ config, title, description, root, canonicalPath, pageType, noindex })}
 ${renderHeadAssets()}
 <style>${SITE_CSS}</style>
 </head>
@@ -51,7 +102,7 @@ ${renderFooterHtml(root, config)}
 /**
  * 自包含文章页：内联全部样式与脚本，不引用任何外部样式/脚本/字体，断网也能阅读。
  */
-export function renderStandaloneDocument({ title, description, root, active, body, config }) {
+export function renderStandaloneDocument({ title, description, root, active, body, config, canonicalPath, pageType = 'article' }) {
   return `<!DOCTYPE html>
 <html lang="${escapeHtml(config.site.language || 'zh-CN')}">
 <head>
@@ -59,6 +110,7 @@ export function renderStandaloneDocument({ title, description, root, active, bod
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} · ${escapeHtml(config.site.name)}</title>
 <meta name="description" content="${escapeHtml(description || config.site.description)}">
+${renderSeoHead({ config, title, description, root, canonicalPath, pageType })}
 ${renderHeadAssets()}
 <style>${BASE_CSS}</style>
 </head>
