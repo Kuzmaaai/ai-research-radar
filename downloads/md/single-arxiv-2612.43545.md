@@ -108,7 +108,7 @@ FAPO在LLMCoSolver的GRPO框架上做两处改动。整体流程是：对每个�
 $A_i^+=\frac{u_i^+}{\mathbb{E}_{j\in\mathcal{F}}[u_j^+]},\quad u_i^+=1+\lambda_{\mathrm{O}}\left(z_{\mathcal{F}}(R_i^{\mathrm{O}})-\min_{j\in\mathcal{F}}z_{\mathcal{F}}(R_j^{\mathrm{O}})\right)$
 ```
 
-**白话：**白话：可行通道里，先把每个可行解的目标奖励在可行集内标准化为 $z$，再减去通道内最小值并乘系数 $\lambda_O$、加1，得到 $u_i^+\ge 1$；除以通道均值后，所有可行解的优势都为正，均值恰为+1。目标质量越好的解 $u_i^+$ 越大，正优势越强。
+**白话：**可行通道里，先把每个可行解的目标奖励在可行集内标准化为 $z$，再减去通道内最小值并乘系数 $\lambda_O$、加1，得到 $u_i^+\ge 1$；除以通道均值后，所有可行解的优势都为正，均值恰为+1。目标质量越好的解 $u_i^+$ 越大，正优势越强。
 
 **公式**
 
@@ -116,7 +116,7 @@ $A_i^+=\frac{u_i^+}{\mathbb{E}_{j\in\mathcal{F}}[u_j^+]},\quad u_i^+=1+\lambda_{
 $A_i^-=-\frac{u_i^-}{\mathbb{E}_{j\in\mathcal{I}}[u_j^-]},\quad u_i^-=1+\lambda_{\mathrm{C}}\left(\max_{j\in\mathcal{I}}z_{\mathcal{I}}(R_j^{\mathrm{C}})-z_{\mathcal{I}}(R_i^{\mathrm{C}})\right)$
 ```
 
-**白话：**白话：不可行通道里，约束奖励 $R^C$ 越高表示越接近可行；用通道内最大值减去该样本的标准化值，使约束违反越严重的解 $u_i^-$ 越大，负优势越强（绝对值越大）。所有不可行解优势为负，均值恰为-1。$\lambda_O,\lambda_C$ 只调整通道内对比度，不改变通道平均强度。
+**白话：**不可行通道里，约束奖励 $R^C$ 越高表示越接近可行；用通道内最大值减去该样本的标准化值，使约束违反越严重的解 $u_i^-$ 越大，负优势越强（绝对值越大）。所有不可行解优势为负，均值恰为-1。$\lambda_O,\lambda_C$ 只调整通道内对比度，不改变通道平均强度。
 
 **公式**
 
@@ -124,7 +124,7 @@ $A_i^-=-\frac{u_i^-}{\mathbb{E}_{j\in\mathcal{I}}[u_j^-]},\quad u_i^-=1+\lambda_
 $\mathcal{L}_{\mathrm{mix}}=\frac{1}{2}\Bigl(\mathbb{E}_{i\in\mathcal{F}}\ell_i(\theta;A_i^+)+\mathbb{E}_{i\in\mathcal{I}}\ell_i(\theta;A_i^-)\Bigr)$
 ```
 
-**白话：**白话：两个通道都存在时，先在各自通道内求平均损失，再各占一半权重相加。这样可行与不可行样本对更新的贡献不被样本数量比例左右。
+**白话：**两个通道都存在时，先在各自通道内求平均损失，再各占一半权重相加。这样可行与不可行样本对更新的贡献不被样本数量比例左右。
 
 **公式**
 
@@ -132,7 +132,7 @@ $\mathcal{L}_{\mathrm{mix}}=\frac{1}{2}\Bigl(\mathbb{E}_{i\in\mathcal{F}}\ell_i(
 $\kappa(y,\bar{y})=\frac{1+|T(y)\cap T(\bar{y})|}{1+|T(y)\cup T(\bar{y})|},\quad \omega_k=\frac{\sqrt{\kappa(y_k,\bar{y}_k)}}{\sum_{j\in\mathcal{K}}\sqrt{\kappa(y_j,\bar{y}_j)}}$
 ```
 
-**白话：**白话：$T(y)$ 是问题结构（路由问题取边多重集，图问题取选中顶点集）。修复目标与原输出共享的结构越多，$\kappa$ 越大，权重 $\omega_k$ 越大；需要大改结构的目标影响更小。
+**白话：**$T(y)$ 是问题结构（路由问题取边多重集，图问题取选中顶点集）。修复目标与原输出共享的结构越多，$\kappa$ 越大，权重 $\omega_k$ 越大；需要大改结构的目标影响更小。
 
 > **贯穿例子：CVRP一个采样组的FAPO更新**
 >

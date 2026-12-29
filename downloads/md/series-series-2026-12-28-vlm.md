@@ -18,7 +18,7 @@
 | 比较维度 | 论文 A｜Rethinking Scene Graphs in the Foundation Model Era: From Visual Relations to World-State Abstractions | 论文 B｜One Native MLLM to Unify Streaming Spatial Reasoning and Reconstruction | 论文 C｜StreamFork: Ultra-Fast Parallel Streaming Video Reasoning | 论文 D｜RGBX-SR: RGB-Guided Intrinsic Super-Resolution |
 | --- | --- | --- | --- | --- |
 | 任务与设定 | 综述论文，不提出新模型；系统梳理 2015 年至 2026 年 10 月间图像、文本、视频、3D 场景和 4D 序列五类场景图的构建、维护与使用，核心判据是场景图对目标任务的“状态充分性”，并给出 L0–L3 证据分级。 | 提出 Uspace，一个原生 MLLM，在单次因果前向中对按时间到达的视频帧同时输出逐帧稠密深度、相机位姿和尺度，并回答流式空间问题、决定何时作答；要求第 t 帧输出只依赖 I_1:t 与此前对话。 | 提出 StreamFork，双系统框架：轻量监控器对每个更新做免解码的等待/记录/回复决策，冻结响应器按需调用；每个更新编码一次进共享有界缓存，AV-Fork Attention 为每个活跃请求提供私有分支。 | 提出 RGBX-SR，给定高分辨率 RGB 图像与对齐的低分辨率本征图（反照度、深度、辐照度、表面法线），输出与 RGB 网格对齐的高分辨率本征图；任务包括修正低分辨率估计中的缺失结构和错位边界，而不仅是插值。 |
-| 关键改动与机制 | 不改构建精度，而改判断标准：把场景图形式化为 G=(V,E)，沿空间范围、时间范围、功能角色三轴定位已有工作，用状态充分性公式 E_{h_t}[D(P(Y\|h_t,a)\|\|P(Y\|G_t,a))]≤ε 判断场景图是否保留任务所需变量，并用 L0–L3 给已发表证据分级。 | 把几何从外部模块或监督变成 MLLM 的原生输出：深度头从视觉 token 隐藏状态解码稠密深度，相机头从 <camera> 查询解码位姿；StreamLink 在视觉编码器最后一个 block 与 merger 之间插入 4 个 transformer block，在 16×16 patch 分辨率上链接当前帧与过去帧，零初始化线性层保证初始化时预训练 MLLM 不变。 | 把“决策”与“生成”拆开：监控器从选项标签输出头 logits 直接读出决策，一次前向传播不解码；把“编码”与“读取”拆开：每个更新编码一次进共享有界缓存，AV-Fork Attention 让每个请求的私有分支在精确算术下匹配单独跑一遍；用 CUSUM 累积和与 episode tuning 决定首次警报时机。 | 在“放大时信谁”上做文章：四种本征模态共享一个 Transformer 借力跨模态场景信息；用材质、遮挡、阴影、表面折痕四类边界监督区分本征特定不连续；两阶段训练先用条件流匹配适配预训练 FLUX 先验，再从低分辨率潜变量出发做单步确定性修正，推理无需迭代采样。 |
+| 关键改动与机制 | 不改构建精度，而改判断标准：把场景图形式化为 G=(V,E)，沿空间范围、时间范围、功能角色三轴定位已有工作，用状态充分性公式 E_{h_t}[D(P(Y\|h_t,a)\|\|P(Y\|G_t,a))]≤ε 判断场景图是否保留任务所需变量，并用 L0–L3 给已发表证据分级。 | 把几何从外部模块或监督变成 MLLM 的原生输出：深度头从视觉 token 隐藏状态解码稠密深度，相机头从 &lt;camera&gt; 查询解码位姿；StreamLink 在视觉编码器最后一个 block 与 merger 之间插入 4 个 transformer block，在 16×16 patch 分辨率上链接当前帧与过去帧，零初始化线性层保证初始化时预训练 MLLM 不变。 | 把“决策”与“生成”拆开：监控器从选项标签输出头 logits 直接读出决策，一次前向传播不解码；把“编码”与“读取”拆开：每个更新编码一次进共享有界缓存，AV-Fork Attention 让每个请求的私有分支在精确算术下匹配单独跑一遍；用 CUSUM 累积和与 episode tuning 决定首次警报时机。 | 在“放大时信谁”上做文章：四种本征模态共享一个 Transformer 借力跨模态场景信息；用材质、遮挡、阴影、表面折痕四类边界监督区分本征特定不连续；两阶段训练先用条件流匹配适配预训练 FLUX 先验，再从低分辨率潜变量出发做单步确定性修正，推理无需迭代采样。 |
 | 实验协议与证据 | 无传统主实验，主结果是定性汇总与证据分级：受控比较显示场景图对检索、问答、生成和仿真导航有贡献；少数测试中只读场景图的模型得分低于读原始输入；操作所需物体状态多来自标注或仿真器；尚无系统学会预测自身估计的场景图在自身动作下如何变化；现有指标只衡量与稀疏标注的一致。 | Uspace-4B 在 Co3Dv2 相机位姿 AUC@30 为 75.80，与 CUT3R 的 75.35、StreamVGGT 的 75.26 基本持平；KITTI 视频深度 AbsRel 0.077 优于 CUT3R 的 0.111 和 StreamVGGT 的 0.164；VSI-Bench 74.2；Stream3D-Bench 答案时机准确率 96.1%；每帧约 33 ms（单张 H100 GPU）；几何结果由作者用官方 checkpoint 在同一评分框架下重测。 | 用视觉 4B 监控器时四个主动基准全部提升，对 OneStreamer-4B 调用减少 41.4% 到 99.4%；OmniMMI-PA 首警准确率从 50.5% 升到 64.0%；ProactiveVideoQA 子集每次更新服务时间从 1,046.8 ms 降到 296.6 ms（3.53 倍）；16 个并发请求下共享编码让监控快 8.36 倍；效率数字在单张 NVIDIA H20、bfloat16 下测得。 | 在合成 4K 渲染训练、2K 到 8K 渲染测试集上，RGBX-SR 在八个评估设置中七个最佳、一个第二；深度 PSNR 相比双线性在 DepthPro、DA3Mono、Marigold V2 上分别提升 0.375、0.583、0.729 dB；法线平均角度误差在三种上游估计器上均低于双线性；深度评估做尺度和平移对齐，辐照度只有 80 张测试图有真值。 |
 | 成立条件与局限 | 状态充分性是任务相关的，同一环境可以有多个充分但不完整的场景图；证据分级分任务、分不足类型给出，L3 要求同一方法在同一任务设定下既满足 L2 又做受控比较；综述范围限定为写成数据结构、节点和边带词表标签的场景图；材料未提供具体数值结果表，所有判断为定性汇总。 | “追平”对象是流式重建模型 CUT3R/StreamVGGT，离线 VGGT（88.42）和 π³（87.73）在 Co3Dv2 上仍明显更高；全注意力层 KV cache 随流增长，每帧延迟从第 32 帧的 31 ms 增长到第 360 帧的 40 ms，峰值内存从 11 GiB 到 14 GiB；跨大视角变化的相对位姿仍是主要误差来源；StreamLink 窗口 W=8 等固定设计未报告更大窗口消融。 | 监控器只能从预定义选项里选，开放式需求仍依赖冻结响应器；分支隔离在精确算术下成立，舍入可能让接近阈值的决策翻转；并发加速是单独测的，基准重放中共享编码只省 1.54% 的编码；即使调用减少约 80%，仍有超过五分之一的更新超过 500 ms 帧间隔；大规模多用户部署未研究。 | 训练依赖合成 4K 渲染的 HR 本征真值，真实场景只在定性比较中展示；深度以归一化视差表示并做尺度平移对齐；边界监督主要改善边界和梯度指标，深度 PSNR 从 26.104 略降到 26.100、辐照度 PSNR 从 27.434 降到 27.309；两阶段训练各自定量贡献、边界监督权重敏感性、单步与迭代采样对比材料未报告。 |
 | 不能说明什么 | 不能说明任何具体场景图构建方法的组件级数值贡献；不能说明真实机器人上有无场景图的比较结果；不能说明跨观测实体关联和更新正确性的定量水平；低证据等级可能反映缺少实验，而不一定反映方法本身不行。 | 不能说明 Uspace 在离线重建上优于 VGGT/π³；不能说明 StreamLink 窗口大小是否饱和或存在更优值；不能说明尺度头和辅助位姿头的独立贡献；不能说明真实机器人部署中的流式空间推理表现。 | 不能说明监控器能处理预定义选项之外的开放式需求；不能说明大规模多用户并发部署下的行为；不能说明音频在 ProactiveVideoQA 上的整体收益（配对 95% 区间 -0.13 到 +1.49 跨过零）；不能说明排队延迟计入后的实时性能。 | 不能说明真实照片场景上的定量表现；不能说明两阶段训练各自的定量贡献；不能说明边界监督权重对结果的影响；不能说明单步推理相对迭代采样的定量效率优势；不能说明对上游估计器不同误差类型的鲁棒性边界。 |
@@ -129,7 +129,7 @@
 E_{h_t}[ D( P(Y | h_t, a) || P(Y | G_t, a) ) ] ≤ ε
 ```
 
-**白话：**白话：对系统可能收到的所有历史求期望，从完整历史预测目标 Y 的分布，与只从场景图预测的分布之间的散度，不超过任务能容忍的 ε。用 KL 散度时左边等于条件互信息 I(Y; h_t | G_t, a)，即场景图丢掉的历史中关于 Y 的信息。ε=0 时场景图是 Y 的充分统计量。
+**白话：**对系统可能收到的所有历史求期望，从完整历史预测目标 Y 的分布，与只从场景图预测的分布之间的散度，不超过任务能容忍的 ε。用 KL 散度时左边等于条件互信息 I(Y; h_t | G_t, a)，即场景图丢掉的历史中关于 Y 的信息。ε=0 时场景图是 Y 的充分统计量。
 
 > **贯穿例子：杯子能否放进架子上的空隙**
 >
@@ -327,8 +327,8 @@ E_{h_t}[ D( P(Y | h_t, a) || P(Y | G_t, a) ) ] ≤ ε
 
 | 维度 | 内容 |
 | --- | --- |
-| 输入 | 按时间顺序到达的视频帧流 I_1, I_2, …；每帧后跟一个可学习的 <camera> 查询；可穿插对话/问题 token |
-| 输出 | 每帧的稠密深度图、相机位姿（camera-to-world 平移、单位四元数旋转、视场角）、尺度；以及对话回答和回答时机状态 token（<silence>/<standby>/<response>） |
+| 输入 | 按时间顺序到达的视频帧流 I_1, I_2, …；每帧后跟一个可学习的 &lt;camera&gt; 查询；可穿插对话/问题 token |
+| 输出 | 每帧的稠密深度图、相机位姿（camera-to-world 平移、单位四元数旋转、视场角）、尺度；以及对话回答和回答时机状态 token（&lt;silence&gt;/&lt;standby&gt;/&lt;response&gt;） |
 | 成功标准 | 在线3D重建指标（深度 AbsRel/δ1、相机位姿 AUC/RRA/RTA、轨迹 ATE、点图 Acc/Comp）与空间理解指标（OST-Bench、Stream3D-Bench 含回答时机准确率 ATA、VSI-Bench、MindCube-Tiny）同时有竞争力，且保持流式效率 |
 
 与离线空间MLLM不同，这里的核心约束是因果性：第 t 帧的所有输出只能依赖 I_{1:t} 和此前的对话。论文用“单次因果前向 + KV cache 复用”来满足这一约束，并额外要求模型自己判断何时回答。
@@ -358,7 +358,7 @@ E_{h_t}[ D( P(Y | h_t, a) || P(Y | G_t, a) ) ] ≤ ε
 
 > **改动逻辑**
 >
-> 把深度头和相机头接到MLLM隐藏状态上，让同一份表示既生成文本又解码几何；再用一个可学习的 <camera> 查询给相机头一个固定的读取位置。这样不需要外部几何模块，MLLM本身就是在线重建器。
+> 把深度头和相机头接到MLLM隐藏状态上，让同一份表示既生成文本又解码几何；再用一个可学习的 &lt;camera&gt; 查询给相机头一个固定的读取位置。这样不需要外部几何模块，MLLM本身就是在线重建器。
 
 但只改输出端还不够。论文观察到在线几何依赖跨帧对应，而标准ViT独立编码每帧，且2×2 merger把每个视觉token压到覆盖32×32像素的区域，跨帧对应在LLM里只剩粗分辨率。因此第二个改动是 StreamLink：在视觉编码器内部、merger之前，以16×16 patch分辨率把当前帧与过去帧链接起来。
 
@@ -370,25 +370,25 @@ E_{h_t}[ D( P(Y | h_t, a) || P(Y | G_t, a) ) ] ≤ ε
 
 *信息底线：具体方法*
 
-Uspace 建立在 Qwen3.5 系列原生MLLM上，其因果LLM交替使用全注意力层和 Gated DeltaNet 层。整体流程是：每帧独立编码成视觉token，后接一个 <camera> 查询，再跟可选的对话token，组成一条交错序列送入LLM；深度头从视觉token的隐藏状态解码稠密深度，相机头从 <camera> 查询的隐藏状态解码位姿，尺度头回归首帧尺度；对话部分用状态token决定何时回答。
+Uspace 建立在 Qwen3.5 系列原生MLLM上，其因果LLM交替使用全注意力层和 Gated DeltaNet 层。整体流程是：每帧独立编码成视觉token，后接一个 &lt;camera&gt; 查询，再跟可选的对话token，组成一条交错序列送入LLM；深度头从视觉token的隐藏状态解码稠密深度，相机头从 &lt;camera&gt; 查询的隐藏状态解码位姿，尺度头回归首帧尺度；对话部分用状态token决定何时回答。
 
 *输入输出与关键组件*
 
 | 组件 | 作用 |
 | --- | --- |
 | 视觉编码器 + StreamLink | 每帧独立编码，StreamLink在merger前以patch分辨率链接当前帧与锚帧、最近窗口帧、过去相机token |
-| <camera> 查询 | 每帧后追加的可学习token，首帧一个嵌入、后续帧共享一个嵌入，供相机头读取 |
+| &lt;camera&gt; 查询 | 每帧后追加的可学习token，首帧一个嵌入、后续帧共享一个嵌入，供相机头读取 |
 | 深度头（DPT） | 从视觉token在LLM多个中间层和最后一层的隐藏状态解码稠密深度 |
-| 相机头（VGGT风格） | 从 <camera> 查询最后隐藏状态预测平移、单位四元数旋转、视场角，带因果跨帧注意力 |
-| 尺度头 | 在 <camera> 查询上回归 log ŝ_t 逼近 log σ_0，作为辅助损失 |
-| 状态token | <silence>/<standby>/<response> 决定是否回答 |
+| 相机头（VGGT风格） | 从 &lt;camera&gt; 查询最后隐藏状态预测平移、单位四元数旋转、视场角，带因果跨帧注意力 |
+| 尺度头 | 在 &lt;camera&gt; 查询上回归 log ŝ_t 逼近 log σ_0，作为辅助损失 |
+| 状态token | &lt;silence&gt;/&lt;standby&gt;/&lt;response&gt; 决定是否回答 |
 
 **从输入到输出的操作步骤**
 
 1. **逐帧编码与StreamLink链接**：第 t 帧 I_t 经视觉编码器得到patch token P_t；StreamLink的4个transformer块（从视觉编码器最后4块复制初始化）让当前帧的patch和相机token q_t 去注意一个流式几何KV cache：锚帧 P_1、最近 W=8 帧的patch、以及过去所有相机token。帧内双向、帧间因果。
-2. **零初始化注入原路径**：StreamLink输出经两个零初始化线性层 Z 和 Z_c 加回原patch token和 <camera> 查询嵌入，保证初始时预训练MLLM不变。
-3. **组成交错序列送入LLM**：每帧的视觉token v_t 后接 <camera> 查询 c_t，再跟对话token d_t，形成 x=[v_1,c_1,d_1,…,v_t,c_t,d_t,…]。LLM一次因果前向处理，全注意力层复用KV cache，线性注意力层携带循环状态。
-4. **解码几何与回答**：在每帧，深度头从视觉token隐藏状态解码 D̂_t，相机头从 c_t 最后隐藏状态解码 ĝ_t，尺度头回归 ŝ_t；对话部分生成状态token，只有 <response> 后才生成答案。
+2. **零初始化注入原路径**：StreamLink输出经两个零初始化线性层 Z 和 Z_c 加回原patch token和 &lt;camera&gt; 查询嵌入，保证初始时预训练MLLM不变。
+3. **组成交错序列送入LLM**：每帧的视觉token v_t 后接 &lt;camera&gt; 查询 c_t，再跟对话token d_t，形成 x=[v_1,c_1,d_1,…,v_t,c_t,d_t,…]。LLM一次因果前向处理，全注意力层复用KV cache，线性注意力层携带循环状态。
+4. **解码几何与回答**：在每帧，深度头从视觉token隐藏状态解码 D̂_t，相机头从 c_t 最后隐藏状态解码 ĝ_t，尺度头回归 ŝ_t；对话部分生成状态token，只有 &lt;response&gt; 后才生成答案。
 5. **尺度归一化与训练**：所有几何相对首帧平均有效深度 σ_0 归一化；训练损失为深度L1、相机损失加成对相对位姿项、尺度L1、辅助位姿头损失和语言损失之和，几何项只用有真值的帧。
 
 **公式**
@@ -417,7 +417,7 @@ L = L_depth + L_cam + L_scale + λ_aux L_aux + L_LM,  λ_aux=0.3
 
 > **贯穿例子：一段室内视频流中的一帧**
 >
-> 假设相机在房间里移动，第 t 帧到达时用户问“相机相对8秒前转了多少度”。Uspace先把第 t 帧编码成patch token，StreamLink让它注意锚帧（第1帧）、最近8帧和过去所有相机token，得到细化后的patch和相机token；这些token与 <camera> 查询、问题一起送入LLM。深度头从视觉token隐藏状态输出这一帧的稠密深度图，相机头从 <camera> 查询输出这一帧的位姿。对话部分先输出 <standby> 如果证据还没到，等看到足够帧后输出 <response> 再作答。所有几何相对首帧平均深度归一化，所以深度和位姿在同一尺度下可比。
+> 假设相机在房间里移动，第 t 帧到达时用户问“相机相对8秒前转了多少度”。Uspace先把第 t 帧编码成patch token，StreamLink让它注意锚帧（第1帧）、最近8帧和过去所有相机token，得到细化后的patch和相机token；这些token与 &lt;camera&gt; 查询、问题一起送入LLM。深度头从视觉token隐藏状态输出这一帧的稠密深度图，相机头从 &lt;camera&gt; 查询输出这一帧的位姿。对话部分先输出 &lt;standby&gt; 如果证据还没到，等看到足够帧后输出 &lt;response&gt; 再作答。所有几何相对首帧平均深度归一化，所以深度和位姿在同一尺度下可比。
 
 ### 06 主结果：整体取得了什么，在什么条件下
 
@@ -465,7 +465,7 @@ L = L_depth + L_cam + L_scale + λ_aux L_aux + L_LM,  λ_aux=0.3
   - 结果：Base+100K：VSI 54.2，OST 47.9；Base+100K+Joint：63.8 / 60.6；Geo+100K：56.0 / 53.7；Geo+100K+Joint：63.3 / 59.4；Base+1M：66.1 / 63.6；Uspace完整：74.2 / 65.9。
   - 判断：学习几何无论哪种方式都提升空间理解；但强几何只在联合监督下保留，纯语言训练会抹掉几何。由于预测几何从不反馈给LLM，增益来自训练时的几何监督。
 - **显式利用学到的几何（插入相机轨迹文本行）** ｜ 状态：已报告
-  - 设置：两行都用相同数据和步数微调Uspace，第二行在问题帧的 <camera> 查询后插入由自身相机位姿渲染的一行文本（如“9s ago: path 2.6 m, net 1.7 m at 11 o'clock, turned 70 degrees counter-clockwise”）。
+  - 设置：两行都用相同数据和步数微调Uspace，第二行在问题帧的 &lt;camera&gt; 查询后插入由自身相机位姿渲染的一行文本（如“9s ago: path 2.6 m, net 1.7 m at 11 o'clock, turned 70 degrees counter-clockwise”）。
   - 结果：Stream3D-Bench：Cam. 73.6→78.6（+5.0），Desc. 53.6→74.2（+20.6），Ctrl 66.4→66.1（−0.3），Obj. 70.3→70.3（0.0）；VSI 73.9→74.6（+0.7），MC 89.2→89.5（+0.3）。
   - 判断：把学到的几何显式转成文本能提升相机运动和相机描述类问题，其他题型和离线基准基本保持；在相机运动上模型结合自身几何与视觉证据，优于对同一批位姿直接套规则（78.6 vs 75.8）。
 - **通用多模态能力保持** ｜ 状态：已报告
@@ -560,7 +560,7 @@ L = L_depth + L_cam + L_scale + λ_aux L_aux + L_LM,  λ_aux=0.3
 
 ![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.41456/fig-01.png)
 
-*图 1：Figure 2 : Architecture overview of Uspace. Inside the vision encoder, StreamLink links the patches of each frame to the anchor frame, recent frames, and the camera tokens. The LLM reads frames, <camera> queries, and dialogue in one causal stream, from which the heads decode depth, camera pose, and scale. Blue, orange, and grey squares are visual tokens, <camera> queries, and dialogue tokens. ｜ 出处：https://arxiv.org/html/2612.41456v1/fig2.png*
+*图 1：Figure 2 : Architecture overview of Uspace. Inside the vision encoder, StreamLink links the patches of each frame to the anchor frame, recent frames, and the camera tokens. The LLM reads frames, &lt;camera&gt; queries, and dialogue in one causal stream, from which the heads decode depth, camera pose, and scale. Blue, orange, and grey squares are visual tokens, &lt;camera&gt; queries, and dialogue tokens. ｜ 出处：https://arxiv.org/html/2612.41456v1/fig2.png*
 
 ![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.41456/fig-02.png)
 
@@ -679,7 +679,7 @@ L = L_depth + L_cam + L_scale + λ_aux L_aux + L_LM,  λ_aux=0.3
 C_total = Σ_t [C_encode(t) + C_score(t, B_t)] + C_probe + C_write + C_reply
 ```
 
-**白话：**白话：总成本 = 每个更新上“编码一次 + 给 B_t 个分支打分”的监控成本，加上按需发生的探测、写入、回复成本。关键点是编码项不随分支数 B_t 增长，只有打分项随分支数增长。
+**白话：**总成本 = 每个更新上“编码一次 + 给 B_t 个分支打分”的监控成本，加上按需发生的探测、写入、回复成本。关键点是编码项不随分支数 B_t 增长，只有打分项随分支数增长。
 
 **公式**
 
@@ -687,7 +687,7 @@ C_total = Σ_t [C_encode(t) + C_score(t, B_t)] + C_probe + C_write + C_reply
 K_t(b,i) = P_t ∪ {(b,j): 1 ≤ j ≤ i}
 ```
 
-**白话：**白话：分支 b 的第 i 个 token 能看到的键，只有共享快照 P_t 和它自己分支里位置不超过 i 的 token；别的分支不在集合里，所以不会互相影响。
+**白话：**分支 b 的第 i 个 token 能看到的键，只有共享快照 P_t 和它自己分支里位置不超过 i 的 token；别的分支不在集合里，所以不会互相影响。
 
 **公式**
 
@@ -695,7 +695,7 @@ K_t(b,i) = P_t ∪ {(b,j): 1 ≤ j ≤ i}
 z_a = w_a^T h_t(b),  p_t(a|b) = exp(z_a) / Σ_{u∈A(b)} exp(z_u)
 ```
 
-**白话：**白话：把分支最终隐藏状态 h_t(b) 投影到选项标签 a 的输出头行 w_a 上得到分数 z_a，再在允许的选项集合 A(b) 内做 softmax。全程不生成 token，所以“决策”只需一次前向。
+**白话：**把分支最终隐藏状态 h_t(b) 投影到选项标签 a 的输出头行 w_a 上得到分数 z_a，再在允许的选项集合 A(b) 内做 softmax。全程不生成 token，所以“决策”只需一次前向。
 
 **公式**
 
@@ -703,7 +703,7 @@ z_a = w_a^T h_t(b),  p_t(a|b) = exp(z_a) / Σ_{u∈A(b)} exp(z_u)
 m_t = (1-α)m_{t-1} + α·min(0, ℓ_t),  G̃_t = max{0, G_{t-1} + ℓ_t - m_{t-1} - δ}
 ```
 
-**白话：**白话：ℓ_t 是“onset 相对沉默/前兆”的对数几率；m_t 是缓慢跟随的基线（只吸收负证据），δ 折扣小波动；G̃_t 是累积证据，超过阈值 θ 且冷却期 τ_cool 已过就提议回复并清零。α 控制基线适应速度。
+**白话：**ℓ_t 是“onset 相对沉默/前兆”的对数几率；m_t 是缓慢跟随的基线（只吸收负证据），δ 折扣小波动；G̃_t 是累积证据，超过阈值 θ 且冷却期 τ_cool 已过就提议回复并清零。α 控制基线适应速度。
 
 > **贯穿例子：同一条流上的两个请求**
 >

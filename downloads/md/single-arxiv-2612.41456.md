@@ -35,9 +35,9 @@
 
 | 维度 | 内容 |
 | --- | --- |
-| 输入 | 按时间顺序到达的视频帧 I_1, I_2, …；每帧后跟一个可学习的 <camera> 查询；可选的对话 token（问题可能在任何时刻提出） |
+| 输入 | 按时间顺序到达的视频帧 I_1, I_2, …；每帧后跟一个可学习的 &lt;camera&gt; 查询；可选的对话 token（问题可能在任何时刻提出） |
 | 输出（几何） | 每帧稠密深度 D̂_t、相机位姿 ĝ_t（平移、旋转四元数、视场角）、尺度 ŝ_t |
-| 输出（语言） | 每帧后的状态 token（<silence>/<standby>/<response>）以及 <response> 后的答案文本 |
+| 输出（语言） | 每帧后的状态 token（&lt;silence&gt;/&lt;standby&gt;/&lt;response&gt;）以及 &lt;response&gt; 后的答案文本 |
 | 成功标准（几何） | 深度 AbsRel 越低越好、δ1 越高越好；相机位姿 RRA/RTA/AUC 越高越好；轨迹 ATE/RPE 越低越好 |
 | 成功标准（空间理解） | OST-Bench、Stream3D-Bench、VSI-Bench、MindCube-Tiny 的准确率；Stream3D-Bench 额外评答案时机准确率 ATA |
 | 因果约束 | 第 t 帧的所有输出只能依赖 I_1:t 和此前的对话，不能看未来帧 |
@@ -70,7 +70,7 @@
 
 > **改动逻辑**
 >
-> 把“几何”从外部输入/监督变成 MLLM 的原生输出：深度头从视觉 token 的隐藏状态解码稠密深度，相机头从 <camera> 查询的隐藏状态解码位姿，两者与文本共享同一批隐藏状态。借力点是 MLLM 已有的因果前向和 KV cache；代价是视觉编码器原本逐帧独立、且 merger 把 patch 压粗，跨帧对应在 LLM 里分辨率不够——这引出第二个改动 StreamLink。
+> 把“几何”从外部输入/监督变成 MLLM 的原生输出：深度头从视觉 token 的隐藏状态解码稠密深度，相机头从 &lt;camera&gt; 查询的隐藏状态解码位姿，两者与文本共享同一批隐藏状态。借力点是 MLLM 已有的因果前向和 KV cache；代价是视觉编码器原本逐帧独立、且 merger 把 patch 压粗，跨帧对应在 LLM 里分辨率不够——这引出第二个改动 StreamLink。
 
 第二个改动针对视觉编码器：标准 ViT 逐帧独立编码，2×2 merger 把 patch 压缩后，每个视觉 token 到达 LLM 时已覆盖 32×32 像素区域，跨帧对应只能在这个粗分辨率上做。StreamLink 在视觉编码器最后一个 block 与 merger 之间插入 4 个 transformer block，在 16×16 patch 分辨率、merger 之前就把当前帧与过去帧链接起来。它只精炼视觉 token，几何仍从 LLM 解码，因此不引入独立几何编码器，且通过零初始化线性层保证初始化时预训练 MLLM 不变。
 
@@ -82,13 +82,13 @@
 
 *信息底线：具体方法*
 
-Uspace 建在 Qwen3.5 系列上，这是一个原生 MLLM，其因果 LLM 交替使用全注意力层和 Gated DeltaNet 层。核心流程是：每帧单独编码（不像原生视频格式那样把连续两帧合并成一个时间 patch），得到视觉 token v_t；紧跟一个可学习的 <camera> 查询 c_t（第一帧一个嵌入，之后共享一个）；再跟可选的对话 token d_t。LLM 读入交错序列，深度头从视觉 token 的隐藏状态解码稠密深度，相机头从 c_t 的隐藏状态解码位姿，语言头生成状态 token 和答案。
+Uspace 建在 Qwen3.5 系列上，这是一个原生 MLLM，其因果 LLM 交替使用全注意力层和 Gated DeltaNet 层。核心流程是：每帧单独编码（不像原生视频格式那样把连续两帧合并成一个时间 patch），得到视觉 token v_t；紧跟一个可学习的 &lt;camera&gt; 查询 c_t（第一帧一个嵌入，之后共享一个）；再跟可选的对话 token d_t。LLM 读入交错序列，深度头从视觉 token 的隐藏状态解码稠密深度，相机头从 c_t 的隐藏状态解码位姿，语言头生成状态 token 和答案。
 
 *输入与输出*
 
 | 项目 | 说明 |
 | --- | --- |
-| 输入序列 | x = [v_1, c_1, d_1, …, v_t, c_t, d_t, …]，v_t 为第 t 帧视觉 token，c_t 为 <camera> 查询，d_t 为对话 token（可为空） |
+| 输入序列 | x = [v_1, c_1, d_1, …, v_t, c_t, d_t, …]，v_t 为第 t 帧视觉 token，c_t 为 &lt;camera&gt; 查询，d_t 为对话 token（可为空） |
 | 几何输出 | (D̂_t, ĝ_t, ŝ_t) = Φ(H(x_{≤c_t}))：深度图、相机位姿（平移+四元数+视场角）、尺度 |
 | 语言输出 | a_t ~ p_θ(· \| x_{≤c_t})，即状态 token 与答案 |
 | 因果性 | 第 t 帧所有输出只依赖 I_1:t 与此前对话；全注意力层复用 KV cache，线性注意力层携带循环状态 |
@@ -97,10 +97,10 @@ Uspace 建在 Qwen3.5 系列上，这是一个原生 MLLM，其因果 LLM 交替
 
 1. **逐帧编码与 StreamLink 链接**：每帧 I_t 经视觉编码器得到 patch token P_t；在最后一个 block 与 merger 之间，4 个 StreamLink block 让当前帧的 patch 和 StreamLink 相机 token q_t 去注意一个流式几何 KV cache：锚帧 P_1、最近 W=8 帧的 patch、以及所有过去帧的相机 token。帧内双向、跨帧因果。
 2. **零初始化注入原路径**：StreamLink 输出 P̃_t 和 q̃_t 经两个零初始化线性层 Z、Z_c 加回原路径：P_t ← P_t + Z(P̃_t − P_t)，e(c_t) ← e(c_t) + Z_c(LN(q̃_t))。初始化时预训练 MLLM 完全不变。
-3. **交错序列送入 LLM**：merger 压缩后的视觉 token v_t、<camera> 查询 c_t、对话 token d_t 按帧交错送入因果 LLM，得到隐藏状态 H。
+3. **交错序列送入 LLM**：merger 压缩后的视觉 token v_t、&lt;camera&gt; 查询 c_t、对话 token d_t 按帧交错送入因果 LLM，得到隐藏状态 H。
 4. **几何头解码**：DPT 头从视觉 token 在 LLM 多个中间层和最后一层的隐藏状态解码稠密深度 D̂_t；VGGT 风格的相机头从 c_t 的最后一层隐藏状态解码相机位姿 ĝ_t（平移、单位四元数旋转、视场角），其 transformer 主干跨帧因果注意；尺度头从 c_t 回归 log ŝ_t。
 5. **尺度归一化**：所有几何相对第一帧的平均有效深度 σ_0 表达：真值深度和平移除以 σ_0，预测深度除以第一帧的统计量 σ̂_0；尺度头把 log ŝ_t 向 log σ_0 回归作为辅助损失。
-6. **流式对话与作答时机**：每个助手回合以 <silence>（无待答问题）、<standby>（有问题但证据未到）、<response>（可作答，后跟答案）之一开头。推理时追加新帧、解码状态，仅在 <response> 后生成答案。
+6. **流式对话与作答时机**：每个助手回合以 &lt;silence&gt;（无待答问题）、&lt;standby&gt;（有问题但证据未到）、&lt;response&gt;（可作答，后跟答案）之一开头。推理时追加新帧、解码状态，仅在 &lt;response&gt; 后生成答案。
 
 **公式**
 
@@ -108,7 +108,7 @@ Uspace 建在 Qwen3.5 系列上，这是一个原生 MLLM，其因果 LLM 交替
 K_t = P_1 ∪ {P_τ}_{τ=t−W+1}^{t} ∪ {q_τ}_{τ=1}^{t}，W=8
 ```
 
-**白话：**白话：第 t 帧在 StreamLink 里能注意到的键集合由三部分组成——第一帧的 patch（锚帧，定义全局坐标系）、最近 8 帧的 patch（细粒度对应）、以及从第 1 帧到当前帧的所有 StreamLink 相机 token（相机记忆，概括轨迹）。帧内双向、跨帧因果。
+**白话：**第 t 帧在 StreamLink 里能注意到的键集合由三部分组成——第一帧的 patch（锚帧，定义全局坐标系）、最近 8 帧的 patch（细粒度对应）、以及从第 1 帧到当前帧的所有 StreamLink 相机 token（相机记忆，概括轨迹）。帧内双向、跨帧因果。
 
 **公式**
 
@@ -116,11 +116,11 @@ K_t = P_1 ∪ {P_τ}_{τ=t−W+1}^{t} ∪ {q_τ}_{τ=1}^{t}，W=8
 L = L_depth + L_cam + L_scale + λ_aux·L_aux + L_LM，λ_aux=0.3
 ```
 
-**白话：**白话：总损失是五项之和。L_depth 是对数尺度归一化深度上的 ℓ1 损失；L_cam 是 VGGT 的相机损失加一个成对相对位姿项；L_scale 是 log ŝ_t 与 log σ_0 的 ℓ1 损失（仅在有度量真值的来源上）；L_LM 是状态 token 的 focal loss 加答案的下一 token 损失；L_aux 把去掉成对项的 L_cam 施加到辅助位姿头（StreamLink 相机 token 上的 MLP），只在训练时直接监督 StreamLink。几何项只用有真值的帧。
+**白话：**总损失是五项之和。L_depth 是对数尺度归一化深度上的 ℓ1 损失；L_cam 是 VGGT 的相机损失加一个成对相对位姿项；L_scale 是 log ŝ_t 与 log σ_0 的 ℓ1 损失（仅在有度量真值的来源上）；L_LM 是状态 token 的 focal loss 加答案的下一 token 损失；L_aux 把去掉成对项的 L_cam 施加到辅助位姿头（StreamLink 相机 token 上的 MLP），只在训练时直接监督 StreamLink。几何项只用有真值的帧。
 
 > **贯穿例子：一段 10 秒的室内视频流**
 >
-> 假设视频流按时间到达，第 1 帧是房间全景，第 5 秒用户问“相机从开始到现在移动了多远”，第 9 秒问“刚才那个白板在哪个方向”。处理过程：第 1 帧编码后，StreamLink 以它为锚帧；第 2 帧起，每帧的 patch 在 16×16 分辨率上注意锚帧、最近 8 帧和过去相机 token，经零初始化层注入后送入 LLM；LLM 在每帧的 <camera> 查询后解码该帧深度和位姿。第 5 秒问题到达时，模型先输出 <standby> 或 <response> 取决于证据是否足够；若证据已到，则从当前隐藏状态生成答案。第 9 秒问白板方向时，白板已离开视野，但相机记忆和锚帧仍保留其几何线索，模型可回答过去时刻的位移和方向。整个过程中每帧只编码一次，历史在 KV cache 中复用。
+> 假设视频流按时间到达，第 1 帧是房间全景，第 5 秒用户问“相机从开始到现在移动了多远”，第 9 秒问“刚才那个白板在哪个方向”。处理过程：第 1 帧编码后，StreamLink 以它为锚帧；第 2 帧起，每帧的 patch 在 16×16 分辨率上注意锚帧、最近 8 帧和过去相机 token，经零初始化层注入后送入 LLM；LLM 在每帧的 &lt;camera&gt; 查询后解码该帧深度和位姿。第 5 秒问题到达时，模型先输出 &lt;standby&gt; 或 &lt;response&gt; 取决于证据是否足够；若证据已到，则从当前隐藏状态生成答案。第 9 秒问白板方向时，白板已离开视野，但相机记忆和锚帧仍保留其几何线索，模型可回答过去时刻的位移和方向。整个过程中每帧只编码一次，历史在 KV cache 中复用。
 
 ## 06 主结果：整体取得了什么，在什么条件下
 
@@ -168,7 +168,7 @@ L = L_depth + L_cam + L_scale + λ_aux·L_aux + L_LM，λ_aux=0.3
   - 结果：Base+100K：VSI 54.2、OST 47.9；Base+100K+Joint：63.8、60.6；Geo+100K：56.0、53.7；Geo+100K+Joint：63.3、59.4；Base+1M：66.1、63.6；Uspace（full）：74.2、65.9
   - 判断：几何监督提升空间理解；但强几何只在联合监督下保留（Geo+100K 无 Joint 时 Co3Dv2 仅 1.6），纯语言训练会抹掉几何；Uspace 通过混合几何与语言步数同时保住两者
 - **显式利用学到的几何（文本化相机轨迹）** ｜ 状态：已报告
-  - 设置：用相同数据和步数微调 Uspace，第二行在问题帧的 <camera> 查询后插入一行由自身相机位姿渲染的文本（如“9s ago: path 2.6 m, net 1.7 m at 11 o'clock, turned 70 degrees counter-clockwise”）
+  - 设置：用相同数据和步数微调 Uspace，第二行在问题帧的 &lt;camera&gt; 查询后插入一行由自身相机位姿渲染的文本（如“9s ago: path 2.6 m, net 1.7 m at 11 o'clock, turned 70 degrees counter-clockwise”）
   - 结果：Stream3D-Bench：Cam. 73.6→78.6（+5.0）、Desc. 53.6→74.2（+20.6）、Ctrl 66.4→66.1（−0.3）、Obj. 70.3→70.3（0.0）；离线 VSI 73.9→74.6（+0.7）、MC 89.2→89.5（+0.3）
   - 判断：把学到的几何显式文本化能提升相机运动与相机描述类问题，其他类型和离线基准基本保持；模型在相机运动上（78.6）还超过把同一规则直接作用于其位姿的结果（75.8）
 - **通用多模态能力保持** ｜ 状态：已报告
@@ -272,7 +272,7 @@ L = L_depth + L_cam + L_scale + λ_aux·L_aux + L_LM，λ_aux=0.3
 
 ![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.41456/fig-01.png)
 
-*图 1：Figure 2 : Architecture overview of Uspace. Inside the vision encoder, StreamLink links the patches of each frame to the anchor frame, recent frames, and the camera tokens. The LLM reads frames, <camera> queries, and dialogue in one causal stream, from which the heads decode depth, camera pose, and scale. Blue, orange, and grey squares are visual tokens, <camera> queries, and dialogue tokens. ｜ 出处：https://arxiv.org/html/2612.41456v1/fig2.png*
+*图 1：Figure 2 : Architecture overview of Uspace. Inside the vision encoder, StreamLink links the patches of each frame to the anchor frame, recent frames, and the camera tokens. The LLM reads frames, &lt;camera&gt; queries, and dialogue in one causal stream, from which the heads decode depth, camera pose, and scale. Blue, orange, and grey squares are visual tokens, &lt;camera&gt; queries, and dialogue tokens. ｜ 出处：https://arxiv.org/html/2612.41456v1/fig2.png*
 
 ![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.41456/fig-02.png)
 
