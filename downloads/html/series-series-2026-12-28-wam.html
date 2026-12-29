@@ -1,0 +1,1915 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>自回归世界模型的可编辑记忆与多模态控制特征｜同方向串讲 · 研究方向雷达</title>
+<meta name="description" content="两篇工作都围绕预训练视频/世界模型在交互或控制场景中的适配问题：A 面对自回归世界模型在探索过程中无法持久修订已生成内容，需要免训练地把编辑写入模型记忆；B 面对多模态未来预测通常需要扩骨干加分支的高成本，需要在不增加模态专用分支的前提下把运动与深度监督变成控制特征。共同点是都试图在不重训或最小化结构改动的前提下，让预训练世界模型服务于新的交互或控制目标。">
+<meta name="color-scheme" content="light dark">
+<script>(function(){try{var k='radar-theme';var p=localStorage.getItem(k)||'system';if(['light','dark','system'].indexOf(p)<0)p='system';var d=p==='system'?(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):p;var e=document.documentElement;e.dataset.themePreference=p;e.dataset.theme=d;}catch(e){}})();</script>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #edf3f9;
+  --paper: #ffffff;
+  --paper-2: #f4f8fc;
+  --surface-soft: #e3ecf6;
+  --ink: #0e1d30;
+  --muted: #52657b;
+  --faint: #7c8da1;
+  --line: #d5e0ec;
+  --line-strong: #b6c6d8;
+  --accent: #125e9e;
+  --accent-strong: #0b3f6e;
+  --accent-soft: #e2effc;
+  --on-accent: #ffffff;
+  --gold: #a55a08;
+  --gold-soft: #fdf1de;
+  --red: #b1291d;
+  --red-soft: #fdeae7;
+  --blue: #0b6a83;
+  --blue-soft: #e0f3f8;
+  --grid-line: rgba(18, 94, 158, 0.075);
+  --header-bg: rgba(255, 255, 255, 0.86);
+  --shadow: 0 16px 40px rgba(14, 40, 72, 0.09);
+  --shadow-sm: 0 4px 14px rgba(14, 40, 72, 0.06);
+  --radius: 16px;
+  --sans: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --display: var(--sans);
+  --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #07111e;
+  --paper: #0f1f33;
+  --paper-2: #0c1929;
+  --surface-soft: #162b43;
+  --ink: #e8f0fa;
+  --muted: #a7b9ce;
+  --faint: #7d92aa;
+  --line: #1e3650;
+  --line-strong: #304d6e;
+  --accent: #6db4ff;
+  --accent-strong: #a3d0ff;
+  --accent-soft: #132d49;
+  --on-accent: #071a2e;
+  --gold: #efb25c;
+  --gold-soft: #2e2410;
+  --red: #ff9388;
+  --red-soft: #3a1714;
+  --blue: #63c7da;
+  --blue-soft: #0d2c36;
+  --grid-line: rgba(109, 180, 255, 0.09);
+  --header-bg: rgba(15, 31, 51, 0.86);
+  --shadow: 0 16px 40px rgba(0, 0, 0, 0.42);
+  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 88px; }
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--bg);
+  font-family: var(--sans);
+  font-size: 15.5px;
+  line-height: 1.75;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+[hidden] { display: none !important; }
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+a:hover { color: var(--accent-strong); }
+img { max-width: 100%; height: auto; }
+button { font: inherit; }
+code { font-family: var(--mono); font-size: 0.88em; background: var(--surface-soft); color: var(--accent-strong); padding: 0.12em 0.4em; border-radius: 5px; }
+strong { font-weight: 700; }
+:focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 2px; }
+::selection { background: var(--accent-soft); color: var(--ink); }
+
+#reading-progress { position: fixed; top: 0; left: 0; height: 3px; width: 0; background: linear-gradient(90deg, var(--accent), var(--blue)); z-index: 100; transition: width 80ms linear; }
+
+/* ---------- Header & footer ---------- */
+.site-header { position: sticky; top: 0; z-index: 60; background: var(--header-bg); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
+.header-inner { max-width: 1720px; margin: 0 auto; padding: 12px clamp(20px, 2.4vw, 44px); display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; font-weight: 800; letter-spacing: -0.01em; font-size: 17px; line-height: 1.2; }
+.brand:hover { color: var(--ink); }
+.brand-mark { width: 32px; height: 32px; display: inline-grid; place-items: center; border-radius: 10px; background: linear-gradient(135deg, var(--accent), var(--blue)); color: var(--on-accent); font-size: 16px; font-weight: 800; flex: none; }
+.brand small { display: block; color: var(--faint); font-weight: 500; font-size: 10px; letter-spacing: 0.12em; line-height: 1.3; margin-top: 2px; }
+.nav { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-left: 10px; }
+.nav-link { color: var(--muted); text-decoration: none; padding: 7px 12px; border-radius: 9px; font-size: 14px; font-weight: 600; transition: background 120ms ease, color 120ms ease; }
+.nav-link:hover { background: var(--surface-soft); color: var(--ink); }
+.nav-link.active { background: var(--accent-soft); color: var(--accent-strong); }
+.header-tools { display: flex; align-items: center; gap: 12px; margin-left: auto; flex-wrap: wrap; }
+.header-link { color: var(--muted); text-decoration: none; font-size: 12.5px; font-weight: 600; }
+.header-link:hover { color: var(--accent); }
+.theme-switch { display: inline-flex; gap: 2px; padding: 3px; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 10px; }
+.theme-switch button { border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; padding: 5px 9px; border-radius: 7px; cursor: pointer; line-height: 1.3; }
+.theme-switch button:hover { color: var(--ink); }
+.theme-switch button[aria-pressed="true"] { background: var(--paper); color: var(--ink); box-shadow: var(--shadow-sm); }
+
+.site-footer { border-top: 1px solid var(--line); margin-top: 44px; padding: 24px clamp(20px, 2.4vw, 44px) 34px; color: var(--faint); font-size: 12.5px; }
+.footer-inner { max-width: 1720px; margin: 0 auto; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.site-footer a { color: var(--muted); text-decoration: none; }
+.site-footer a:hover { color: var(--accent); text-decoration: underline; }
+
+/* ---------- Generic layout & typography ---------- */
+.container { max-width: 1600px; margin: 0 auto; padding: 0 clamp(20px, 2.4vw, 44px); }
+.narrow { max-width: 880px; }
+.page-main { padding: 30px 0 64px; }
+.kicker { display: inline-flex; align-items: center; gap: 8px; color: var(--accent); font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; font-weight: 700; margin: 0 0 12px; }
+.kicker::before { content: ""; width: 18px; height: 1.5px; background: var(--accent); display: inline-block; }
+.page-title { font-family: var(--display); font-size: clamp(30px, 4.2vw, 46px); line-height: 1.2; margin: 0 0 12px; letter-spacing: -0.025em; font-weight: 800; }
+.page-lead { color: var(--muted); font-size: 16px; max-width: 760px; margin: 0 0 18px; line-height: 1.75; }
+.section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; margin: 0 0 14px; flex-wrap: wrap; }
+.section-heading h2 { font-family: var(--display); font-size: clamp(19px, 2.2vw, 23px); margin: 0; line-height: 1.35; font-weight: 800; letter-spacing: -0.01em; }
+.section-heading p { margin: 0; color: var(--muted); font-size: 13px; }
+.fixture-banner { margin: 0 0 22px; padding: 11px 15px; border: 1px dashed var(--gold); background: var(--gold-soft); color: var(--gold); border-radius: 12px; font-size: 13.5px; line-height: 1.65; }
+.fixture-banner strong { color: inherit; }
+.note-line { color: var(--faint); font-size: 12.5px; margin: 8px 0 0; }
+.empty-state { padding: 26px; text-align: center; color: var(--muted); border: 1px dashed var(--line-strong); border-radius: 12px; background: var(--paper); }
+
+/* ---------- Home page: sidebar + main ---------- */
+.home-layout { max-width: 1720px; margin: 0 auto; padding: 28px clamp(20px, 2.4vw, 44px) 0; display: grid; grid-template-columns: 284px minmax(0, 1fr); gap: 44px; align-items: start; }
+.sidebar { position: sticky; top: 84px; display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 104px); overflow-y: auto; padding-right: 2px; scrollbar-width: thin; }
+.directory-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); padding: 0 8px 9px; flex: none; }
+.directory-heading h2 { margin: 0; font-size: 13.5px; font-weight: 800; letter-spacing: 0.02em; }
+.directory-heading span { font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.16em; color: var(--faint); }
+.directory-links { display: flex; flex-direction: column; gap: 1px; }
+.directory-links p { margin: 0; }
+.dir-item { display: flex; align-items: flex-start; gap: 10px; padding: 7px 9px; border-radius: 11px; color: var(--ink); text-decoration: none; border: 1px solid transparent; transition: background 120ms ease, border-color 120ms ease; }
+.dir-item:hover { background: var(--paper); border-color: var(--line); color: var(--ink); }
+.dir-icon { width: 27px; height: 27px; display: inline-grid; place-items: center; border-radius: 9px; background: var(--surface-soft); font-size: 14px; line-height: 1; flex: none; margin-top: 1px; }
+.dir-body { flex: 1 1 auto; min-width: 0; }
+.dir-title { display: block; font-size: 13.5px; font-weight: 700; line-height: 1.35; letter-spacing: -0.005em; }
+.dir-title small { display: inline-block; margin-left: 6px; font-family: var(--mono); font-weight: 500; font-size: 9.5px; letter-spacing: 0.05em; color: var(--faint); text-transform: uppercase; vertical-align: 1px; }
+.dir-desc { display: block; margin-top: 1px; font-size: 11.5px; line-height: 1.45; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dir-item:hover .dir-desc { color: var(--muted); }
+.dir-count { flex: none; margin-top: 2px; min-width: 22px; text-align: center; font-family: var(--mono); font-size: 10.5px; font-weight: 600; color: var(--muted); background: var(--paper-2); border: 1px solid var(--line); border-radius: 999px; padding: 1px 6px; line-height: 1.6; }
+.directory-divider { margin: 11px 0 3px; padding: 0 9px; font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.14em; color: var(--faint); text-transform: uppercase; }
+.sidebar-note { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 13px 14px; font-size: 12.5px; color: var(--muted); line-height: 1.75; }
+.sidebar-note b { color: var(--ink); }
+.sidebar-note p { margin: 6px 0 0; font-size: 11.5px; color: var(--faint); }
+.home-main { min-width: 0; }
+
+/* ---------- Hero & search ---------- */
+.hero { position: relative; overflow: hidden; background: var(--paper); border: 1px solid var(--line); border-radius: 20px; padding: 38px 44px 30px; box-shadow: var(--shadow); margin-bottom: 22px; }
+.hero::before { content: ""; position: absolute; inset: 0; background-image: linear-gradient(var(--grid-line) 1px, transparent 1px), linear-gradient(90deg, var(--grid-line) 1px, transparent 1px); background-size: 26px 26px; -webkit-mask-image: linear-gradient(115deg, transparent 18%, #000 100%); mask-image: linear-gradient(115deg, transparent 18%, #000 100%); pointer-events: none; }
+.hero > * { position: relative; }
+.hero .page-title { font-size: clamp(32px, 5vw, 52px); margin-bottom: 12px; }
+.hero .page-lead { font-size: 16.5px; margin-bottom: 18px; }
+.hero-stats { display: flex; flex-wrap: wrap; gap: 20px 34px; margin: 24px 0 0; padding: 18px 0 0; border-top: 1px solid var(--line); list-style: none; }
+.hero-stats li { display: flex; flex-direction: column-reverse; gap: 2px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+.hero-stats strong { font-family: var(--display); font-size: 25px; font-weight: 800; color: var(--ink); letter-spacing: -0.02em; line-height: 1.15; }
+.hero-note { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 22px; box-shadow: var(--shadow-sm); }
+.hero-note h2 { font-family: var(--display); margin: 0 0 8px; font-size: 18px; }
+.hero-note p { margin: 0 0 10px; color: var(--muted); font-size: 13.5px; }
+.hero-note p:last-child { margin-bottom: 0; }
+.rule-list { margin: 10px 0 0; padding-left: 18px; color: var(--ink); font-size: 13.5px; }
+.rule-list li { margin: 4px 0; }
+
+.search-panel { margin: 0 0 20px; }
+.search-box { display: flex; align-items: center; gap: 10px; background: var(--paper); border: 1px solid var(--line-strong); border-radius: 14px; padding: 11px 15px; box-shadow: var(--shadow-sm); }
+.search-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.search-box svg { width: 18px; height: 18px; color: var(--faint); flex: none; }
+.search-box input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 14.5px; }
+.search-box input::placeholder { color: var(--faint); }
+.clear-search { border: 1px solid var(--line); background: var(--paper-2); color: var(--muted); border-radius: 8px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.clear-search:hover { color: var(--ink); border-color: var(--line-strong); }
+.search-meta { margin: 8px 2px 0; font-size: 12.5px; color: var(--faint); }
+.search-empty { margin-top: 4px; }
+
+/* ---------- Content sections & fold panels ---------- */
+.home-content { display: grid; gap: 30px; }
+.content-section { scroll-margin-top: 88px; }
+.fold-section { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); overflow: clip; scroll-margin-top: 88px; box-shadow: var(--shadow-sm); }
+.fold-section > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; padding: 15px 20px; border-bottom: 1px solid var(--line); }
+.fold-section:not([open]) > summary { border-bottom: 0; }
+.fold-section > summary::-webkit-details-marker { display: none; }
+.fold-heading { display: inline-flex; align-items: center; gap: 9px; margin: 0; font-family: var(--display); font-size: 19px; font-weight: 800; letter-spacing: -0.01em; }
+.fold-heading::before { content: ""; width: 8px; height: 8px; border-radius: 2px; transform: rotate(45deg); background: var(--accent); flex: none; }
+.fold-sub { color: var(--muted); font-size: 12.5px; flex: 1 1 200px; }
+.fold-chevron { width: 9px; height: 9px; border-right: 1.8px solid var(--faint); border-bottom: 1.8px solid var(--faint); transform: rotate(45deg); margin-left: auto; transition: transform 140ms ease; flex: none; }
+.fold-section[open] > summary .fold-chevron { transform: rotate(-135deg); }
+.fold-body { padding: 18px 20px 20px; }
+.protocol-card .fold-body p { margin: 0 0 8px; color: var(--muted); font-size: 13.5px; }
+.protocol-card .fold-body p:last-child { margin-bottom: 0; }
+
+/* ---------- Buttons & badges ---------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 6px 14px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--paper); color: var(--ink); font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; transition: border-color 120ms ease, color 120ms ease, background 120ms ease; }
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn-primary:hover { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--on-accent); }
+.btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; }
+.badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 600; line-height: 1.7; border: 1px solid var(--line); background: var(--paper-2); color: var(--muted); white-space: nowrap; }
+.badge-ok, .badge-teal { background: var(--accent-soft); color: var(--accent-strong); border-color: transparent; }
+.badge-warn, .badge-missing { background: var(--gold-soft); color: var(--gold); border-color: transparent; }
+.badge-danger, .badge-red { background: var(--red-soft); color: var(--red); border-color: transparent; }
+.badge-blue { background: var(--blue-soft); color: var(--blue); border-color: transparent; }
+.badge-neutral { background: var(--surface-soft); color: var(--muted); border-color: transparent; }
+.badge-fixture { background: transparent; color: var(--faint); border-color: var(--line-strong); border-style: dashed; font-weight: 500; }
+
+/* ---------- Cards & grids ---------- */
+.card { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
+.card-pad { padding: 20px 22px; }
+.card-topline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.meta-row { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--faint); font-size: 12px; align-items: center; }
+.card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+
+.mode-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.mode-card { display: flex; flex-direction: column; gap: 7px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 19px; text-decoration: none; color: var(--ink); box-shadow: var(--shadow-sm); transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease; }
+.mode-card:hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: var(--accent); color: var(--ink); }
+.mode-eyebrow { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em; color: var(--accent); font-weight: 700; }
+.mode-card h3 { font-family: var(--display); font-size: 18px; margin: 0; line-height: 1.35; letter-spacing: -0.01em; }
+.mode-card p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.7; flex: 1; }
+.mode-card .mode-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--accent); font-size: 12.5px; font-weight: 600; margin-top: 4px; }
+
+.paper-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 18px; }
+.paper-card { padding: 20px 24px; display: flex; flex-direction: column; gap: 8px; box-shadow: none; transition: border-color 130ms ease, box-shadow 130ms ease, transform 130ms ease; }
+.paper-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-sm); transform: translateY(-1px); }
+.paper-card h3 { margin: 0; font-family: var(--display); font-size: 17px; line-height: 1.45; letter-spacing: -0.005em; }
+.paper-card h3 a { color: var(--ink); text-decoration: none; }
+.paper-card h3 a:hover { color: var(--accent); }
+.paper-card p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.7; }
+
+.top-picks { display: flex; flex-wrap: wrap; gap: 9px; margin: 12px 0 0; padding: 0; list-style: none; }
+.top-picks li { display: flex; align-items: center; gap: 8px; background: var(--paper); border: 1px solid var(--line); border-radius: 11px; padding: 6px 12px; font-size: 13px; }
+.top-picks .rank { display: inline-grid; place-items: center; width: 21px; height: 21px; border-radius: 6px; background: var(--accent); color: var(--on-accent); font-family: var(--mono); font-size: 10.5px; font-weight: 700; }
+.top-picks a { color: var(--ink); text-decoration: none; font-weight: 600; }
+.top-picks a:hover { color: var(--accent); }
+
+.download-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 18px; }
+.download-card { padding: 18px 20px; }
+.download-card h3 { margin: 0 0 5px; font-family: var(--display); font-size: 17px; }
+.download-card p { margin: 0 0 10px; color: var(--muted); font-size: 13.5px; }
+
+/* ---------- Filters & pills ---------- */
+.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 18px; padding: 12px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-sm); }
+.search-input { flex: 1 1 240px; min-width: 180px; padding: 8px 12px; border-radius: 9px; border: 1px solid var(--line-strong); background: var(--paper-2); color: var(--ink); font: inherit; font-size: 13.5px; }
+.search-input:focus { border-color: var(--accent); outline: 3px solid var(--accent-soft); }
+.filter-chip { border: 1px solid var(--line); background: transparent; color: var(--muted); padding: 5px 11px; border-radius: 999px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.filter-chip:hover { color: var(--ink); border-color: var(--line-strong); }
+.filter-chip.is-active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.filter-count { color: var(--faint); font-size: 12.5px; margin-left: auto; font-family: var(--mono); }
+.subnav { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+.pill-link { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--paper-2); padding: 4px 11px; border-radius: 999px; color: var(--muted); font-size: 12px; text-decoration: none; font-weight: 500; }
+.pill-link:hover { border-color: var(--accent); color: var(--accent); }
+
+/* ---------- Source chips & status ---------- */
+.source-strip { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+.source-chip { display: inline-flex; align-items: center; gap: 7px; background: var(--paper-2); border: 1px solid var(--line); border-radius: 9px; padding: 5px 10px; font-size: 12px; color: var(--muted); }
+.source-chip strong { color: var(--ink); font-weight: 600; }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
+.status-dot.ok { background: #1f9d75; }
+.status-dot.danger { background: var(--red); }
+.status-dot.neutral { background: var(--faint); }
+.status-dot.warn { background: var(--gold); }
+
+/* ---------- Archive pages ---------- */
+.archive-hero { position: relative; overflow: hidden; background: var(--paper); border: 1px solid var(--line); border-radius: 18px; padding: 26px 30px; margin-bottom: 20px; box-shadow: var(--shadow-sm); }
+.archive-hero::before { content: ""; position: absolute; inset: 0; background-image: linear-gradient(var(--grid-line) 1px, transparent 1px), linear-gradient(90deg, var(--grid-line) 1px, transparent 1px); background-size: 26px 26px; -webkit-mask-image: linear-gradient(110deg, transparent 25%, #000 100%); mask-image: linear-gradient(110deg, transparent 25%, #000 100%); pointer-events: none; }
+.archive-hero > * { position: relative; }
+.archive-hero .page-title { font-size: clamp(26px, 3.4vw, 36px); }
+.archive-hero .page-lead { margin-bottom: 0; font-size: 14.5px; }
+
+/* ---------- Sources / status page ---------- */
+.kv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.kv { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px; }
+.kv .kv-num { display: block; font-family: var(--display); font-size: 26px; line-height: 1.25; font-weight: 800; letter-spacing: -0.02em; }
+.kv .kv-label { color: var(--muted); font-size: 12.5px; }
+.run-meta { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
+.run-meta code { word-break: break-all; }
+.run-table code { font-size: 12px; background: transparent; padding: 0; }
+
+/* ---------- Reading pages ---------- */
+.article-shell { max-width: 1360px; margin: 0 auto; padding: 26px clamp(20px, 2.4vw, 44px) 70px; }
+.article-hero { background: var(--paper); border: 1px solid var(--line); border-radius: 18px; padding: 28px 36px; margin: 0 auto 22px; box-shadow: var(--shadow-sm); }
+.article-hero h1 { font-family: var(--display); font-size: clamp(28px, 4.2vw, 42px); line-height: 1.24; margin: 0 0 12px; letter-spacing: -0.02em; font-weight: 800; }
+.article-hero .deck { font-size: 16px; color: var(--muted); margin: 0 0 14px; max-width: 820px; line-height: 1.75; }
+.article-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; color: var(--muted); font-size: 12.5px; margin: 0 0 6px; }
+.article-hero .btn-row { margin-top: 14px; }
+.reading-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 40px; align-items: start; max-width: 1300px; margin: 0 auto; }
+.toc { position: sticky; top: 84px; align-self: start; max-height: calc(100vh - 104px); overflow-y: auto; border-left: 2px solid var(--line); padding: 2px 4px 2px 14px; }
+.toc-title { font-family: var(--mono); font-size: 10px; letter-spacing: 0.14em; color: var(--faint); font-weight: 700; margin: 0 0 8px; text-transform: uppercase; }
+.toc a { display: block; color: var(--muted); text-decoration: none; font-size: 12.5px; line-height: 1.55; padding: 4px 0; }
+.toc a:hover { color: var(--accent); }
+.toc a .toc-num { display: inline-block; width: 22px; color: var(--faint); font-family: var(--mono); font-size: 10.5px; }
+.toc-extra { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.reading-body { min-width: 0; }
+.reading-section { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 26px 32px 24px; margin: 0 0 16px; box-shadow: var(--shadow-sm); scroll-margin-top: 88px; }
+.reading-section > h2 { font-family: var(--display); font-size: clamp(20px, 2.5vw, 25px); line-height: 1.35; margin: 0 0 14px; display: flex; gap: 10px; align-items: baseline; font-weight: 800; letter-spacing: -0.012em; }
+.sec-num { font-family: var(--mono); font-size: 11.5px; color: var(--accent); flex: none; font-weight: 700; letter-spacing: 0.04em; }
+.sec-floor { display: flex; flex-wrap: wrap; gap: 5px; margin: -4px 0 14px; }
+.reading-section p { margin: 0 0 12px; }
+.reading-section p:last-child { margin-bottom: 0; }
+.callout { border-radius: 12px; padding: 12px 15px; margin: 14px 0; border: 1px solid var(--line); background: var(--paper-2); }
+.callout-title { font-weight: 700; font-size: 12.5px; letter-spacing: 0.01em; margin: 0 0 4px; }
+.callout-text { margin: 0; font-size: 14px; }
+.callout.insight { background: var(--accent-soft); border-color: transparent; }
+.callout.insight .callout-title { color: var(--accent-strong); }
+.callout.note { background: var(--blue-soft); border-color: transparent; }
+.callout.note .callout-title { color: var(--blue); }
+.callout.warn { background: var(--gold-soft); border-color: transparent; }
+.callout.warn .callout-title { color: var(--gold); }
+.callout.example { background: var(--paper-2); border-color: var(--line); }
+.callout.example .callout-title { color: var(--muted); }
+.block-title { font-weight: 700; font-size: 14px; margin: 16px 0 6px; }
+.steps { margin: 14px 0; padding: 0; list-style: none; counter-reset: step; }
+.steps li { position: relative; padding: 0 0 14px 38px; counter-increment: step; }
+.steps li::before { content: counter(step); position: absolute; left: 0; top: 1px; width: 25px; height: 25px; display: grid; place-items: center; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-family: var(--mono); font-size: 11.5px; font-weight: 700; }
+.steps li:last-child { padding-bottom: 0; }
+.steps .step-title { display: block; font-weight: 700; margin-bottom: 2px; }
+.steps .step-text { color: var(--muted); }
+.formula { margin: 14px 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper-2); }
+.formula-expr { padding: 12px 15px; font-family: var(--mono); font-size: 13.5px; overflow-x: auto; background: #0b1829; color: #dce9f8; white-space: pre-wrap; word-break: break-word; }
+.formula-plain { padding: 11px 15px; font-size: 14px; color: var(--muted); }
+.formula-plain strong { color: var(--ink); }
+.table-wrap { margin: 14px 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.data-table { width: 100%; border-collapse: collapse; font-size: 13.5px; line-height: 1.65; min-width: 460px; }
+.data-table caption { caption-side: top; text-align: left; padding: 10px 14px 8px; color: var(--faint); font-size: 12px; }
+.data-table th { text-align: left; background: var(--paper-2); color: var(--ink); font-weight: 700; padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; font-size: 12.5px; }
+.data-table td { padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.data-table tr:last-child td { border-bottom: 0; }
+.data-table tr:last-child td:first-child { font-weight: 600; }
+.evidence-ref { display: flex; align-items: flex-start; gap: 9px; margin: 12px 0; padding: 9px 12px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 10px 10px 0; font-size: 13px; color: var(--muted); }
+.evidence-ref a { display: inline-block; font-family: var(--mono); font-size: 11.5px; font-weight: 700; background: var(--accent); color: var(--on-accent); border-radius: 5px; padding: 1px 7px; text-decoration: none; margin-right: 4px; white-space: nowrap; }
+.ablation-list { display: grid; gap: 10px; margin: 14px 0; }
+.ablation-item { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--paper-2); }
+.ablation-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 5px; }
+.ablation-name { font-weight: 700; }
+.ablation-row { font-size: 13.5px; color: var(--muted); margin: 3px 0; }
+.ablation-row b { color: var(--ink); }
+.evidence-panel { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 26px 32px; margin-top: 22px; scroll-margin-top: 88px; box-shadow: var(--shadow-sm); }
+.evidence-panel h2 { font-family: var(--display); font-size: 23px; margin: 0 0 6px; font-weight: 800; }
+.evidence-panel > p { color: var(--muted); font-size: 13.5px; }
+.evidence-item { border-top: 1px solid var(--line); padding: 14px 0 4px; scroll-margin-top: 92px; }
+.evidence-item:first-of-type { border-top: 0; }
+.evidence-id { display: inline-block; font-family: var(--mono); font-size: 11.5px; font-weight: 700; background: var(--accent); color: var(--on-accent); border-radius: 5px; padding: 1px 7px; margin-right: 7px; }
+.evidence-locator { font-weight: 600; font-size: 13.5px; }
+.evidence-quote { margin: 7px 0; padding: 9px 12px; border-left: 3px solid var(--line-strong); color: var(--muted); font-size: 13.5px; background: var(--paper-2); border-radius: 0 8px 8px 0; }
+.evidence-supports { margin: 5px 0 0; color: var(--muted); font-size: 13.5px; }
+.limit-list { margin: 8px 0 0; padding-left: 20px; color: var(--muted); }
+.limit-list li { margin: 5px 0; }
+.paper-block { margin: 30px 0 0; scroll-margin-top: 88px; }
+.paper-block-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
+.paper-block-head h2 { font-family: var(--display); font-size: clamp(21px, 2.7vw, 27px); margin: 0; line-height: 1.32; flex: 1 1 320px; font-weight: 800; letter-spacing: -0.012em; }
+.paper-block-head .paper-index { font-family: var(--mono); color: var(--accent); font-weight: 700; font-size: 11.5px; letter-spacing: 0.06em; }
+.paper-block-lead { color: var(--muted); margin: -4px 0 14px; }
+.intel-list { display: grid; gap: 14px; }
+.intel-card { padding: 20px 24px; border-left: 3px solid var(--blue); }
+.intel-card h3 { font-family: var(--display); font-size: 18px; margin: 6px 0 8px; line-height: 1.42; font-weight: 800; }
+.intel-card p { margin: 0 0 8px; font-size: 13.5px; }
+.intel-card .intel-label { font-weight: 700; color: var(--ink); }
+.intel-sources { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: 12.5px; }
+.intel-sources li { display: flex; flex-wrap: wrap; gap: 5px 10px; }
+.intel-sources .source-kind { color: var(--faint); font-family: var(--mono); font-size: 11px; }
+.intel-card h3 a { color: inherit; text-decoration: none; }
+.intel-card h3 a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.intel-actions { margin-top: 12px; }
+.intel-detail-link { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 700; color: var(--accent); text-decoration: none; }
+.intel-detail-link:hover { color: var(--accent-strong); text-decoration: underline; text-underline-offset: 3px; }
+.intel-detail .article-hero h1 { font-size: clamp(24px, 3.2vw, 34px); }
+.intel-detail-body p { font-size: 15px; line-height: 1.85; margin: 0 0 12px; }
+.intel-keypoints { margin: 14px 0 4px; }
+.intel-keypoints-title { font-weight: 700; color: var(--ink); font-size: 14.5px !important; margin: 0 0 8px !important; }
+.intel-points { margin: 0; padding-left: 22px; display: grid; gap: 7px; font-size: 14.5px; line-height: 1.75; color: var(--ink); }
+.intel-points li { padding-left: 2px; }
+.intel-points li::marker { color: var(--accent); }
+.intel-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 24px; margin: 16px 0 0; padding: 0; }
+.intel-meta-grid > div { border-top: 1px solid var(--line); padding-top: 9px; min-width: 0; }
+.intel-meta-grid dt { font-size: 11.5px; letter-spacing: 0.04em; color: var(--faint); margin: 0 0 4px; }
+.intel-meta-grid dd { margin: 0; font-size: 13px; color: var(--ink); word-break: break-word; line-height: 1.6; }
+.intel-meta-grid dd code { font-family: var(--mono); font-size: 11.5px; }
+.intel-related-list { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; }
+.intel-related-list li { border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; background: var(--paper); display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.intel-related-list a { font-weight: 700; color: var(--ink); text-decoration: none; }
+.intel-related-list a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.intel-related-list .intel-related-meta { color: var(--faint); font-size: 12px; }
+.unresolved-card { border: 1px dashed var(--gold); background: var(--gold-soft); border-radius: 12px; padding: 13px 15px; margin: 10px 0; }
+.unresolved-card h3 { margin: 0 0 4px; font-size: 15.5px; }
+.unresolved-card p { margin: 0 0 4px; font-size: 13.5px; color: var(--muted); }
+.comparison-block { overflow-x: auto; margin: 16px 0; }
+.comparison-table { min-width: 700px; }
+.comparison-table td:first-child, .comparison-table th:first-child { min-width: 130px; }
+.evidence-boundary { border-left: 4px solid var(--gold); background: var(--gold-soft); padding: 12px 15px; border-radius: 0 12px 12px 0; margin: 14px 0; }
+.evidence-boundary strong { display: block; margin-bottom: 3px; }
+.paper-figure { margin: 18px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); }
+.paper-figure img { display: block; max-width: 100%; height: auto; margin: 0 auto 8px; border-radius: 6px; }
+.paper-figure figcaption { font-size: 13px; color: var(--muted); line-height: 1.65; }
+.paper-figure figcaption strong { color: var(--ink); }
+.figure-source { display: block; margin-top: 4px; font-size: 12px; color: var(--faint); word-break: break-all; }
+.figures-note { font-size: 12.5px; color: var(--muted); margin: 0 0 8px; }
+
+/* ---------- Home: in-page topic filter ---------- */
+.topic-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 18px; padding: 11px 15px; border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 13px; font-size: 13px; color: var(--accent-strong); }
+.topic-filter-label { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); font-weight: 700; }
+.topic-filter-bar strong { font-family: var(--display); font-size: 16.5px; font-weight: 800; letter-spacing: -0.01em; }
+.topic-filter-count { color: var(--muted); font-size: 12.5px; }
+.topic-filter-bar .btn { min-height: 30px; padding: 3px 10px; font-size: 12px; background: var(--paper); }
+.topic-filter-bar .clear-search { margin-left: auto; }
+.dir-item.is-active { background: var(--paper); border-color: var(--line-strong); color: var(--ink); }
+.dir-item.is-active .dir-icon { background: var(--accent); color: var(--on-accent); }
+.dir-item.is-active .dir-count { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+
+/* ---------- Radar archive: grouped by direction ---------- */
+.direction-folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 18px; margin-top: 14px; }
+.direction-folder { padding: 18px 20px; scroll-margin-top: 92px; }
+.folder-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 11px; margin-bottom: 12px; }
+.folder-head .dir-icon { width: 32px; height: 32px; font-size: 16px; border-radius: 10px; }
+.folder-head > div { flex: 1 1 200px; min-width: 0; }
+.folder-head h3 { margin: 0; font-family: var(--display); font-size: 17px; font-weight: 800; line-height: 1.35; letter-spacing: -0.01em; }
+.folder-head h3 small { margin-left: 7px; font-family: var(--mono); font-size: 10.5px; font-weight: 500; color: var(--faint); letter-spacing: 0.02em; }
+.folder-head p { margin: 3px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+.folder-head .btn { flex: none; font-size: 12px; min-height: 32px; padding: 4px 11px; }
+.issue-links { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
+.issue-links li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding-top: 9px; border-top: 1px dashed var(--line); }
+.issue-links li:first-child { border-top: 0; padding-top: 0; }
+.issue-date { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--ink); text-decoration: none; white-space: nowrap; }
+.issue-date:hover { color: var(--accent); }
+.issue-paper-links { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.issue-paper-links a { font-family: var(--mono); font-size: 11px; color: var(--accent); text-decoration: none; padding: 1px 7px; border-radius: 6px; background: var(--paper-2); border: 1px solid var(--line); }
+.issue-paper-links a:hover { border-color: var(--accent); }
+
+/* ---------- Reading navigation (issue / paper) ---------- */
+.mini-nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; padding: 0; list-style: none; }
+.mini-nav a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--paper-2); color: var(--muted); font-size: 12.5px; font-weight: 600; text-decoration: none; }
+.mini-nav a:hover { border-color: var(--accent); color: var(--accent); }
+.direction-index { display: grid; gap: 8px; margin: 14px 0 6px; }
+.direction-index > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); font-size: 13px; }
+.direction-index strong { font-size: 12.5px; color: var(--ink); margin-right: 4px; }
+.direction-index a { font-family: var(--mono); font-size: 11.5px; color: var(--accent); text-decoration: none; padding: 1px 7px; border-radius: 6px; background: var(--paper); border: 1px solid var(--line); }
+.direction-index a:hover { border-color: var(--accent); }
+.paper-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 10px 0 2px; font-size: 12px; color: var(--faint); }
+.paper-nav a { color: var(--muted); text-decoration: none; padding: 2px 8px; border-radius: 7px; background: var(--paper-2); border: 1px solid var(--line); font-size: 12px; }
+.paper-nav a:hover { color: var(--accent); border-color: var(--accent); }
+.section-back { margin-left: auto; flex: none; font-family: var(--sans); font-size: 11px; font-weight: 600; letter-spacing: 0; color: var(--faint); text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; line-height: 1.7; }
+.section-back:hover { color: var(--accent); border-color: var(--accent); }
+
+/* ---------- Series: same-direction library & related series ---------- */
+.series-lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); grid-auto-rows: 1fr; gap: 12px; margin: 14px 0 0; }
+.series-lib-card { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; color: inherit; text-decoration: none; }
+a.series-lib-card { transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease; }
+a.series-lib-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-sm); transform: translateY(-1px); }
+.series-lib-card h3 { margin: 0; font-family: var(--display); font-size: 15px; line-height: 1.45; color: var(--ink); letter-spacing: -0.005em; }
+a.series-lib-card h3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.series-lib-card h3 a { color: inherit; text-decoration: none; }
+.series-lib-card p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+a.series-lib-card p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.series-lib-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+.series-lib-more { display: inline-block; margin-top: 12px; font-size: 13px; font-weight: 600; }
+.comparison-table a.badge { text-decoration: none; }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 1020px) {
+  .home-layout { grid-template-columns: 1fr; gap: 18px; padding-top: 20px; }
+  .sidebar { position: static; gap: 10px; max-height: none; overflow: visible; padding-right: 0; }
+  .directory-links { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+  .dir-item { align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 999px; padding: 5px 10px; background: var(--paper); }
+  .dir-item:hover { border-color: var(--accent); }
+  .dir-icon, .dir-desc, .dir-title small { display: none; }
+  .dir-count { margin-top: 0; background: transparent; border: 0; padding: 0 0 0 2px; }
+  .directory-divider, .sidebar-note { display: none; }
+  .reading-layout { grid-template-columns: 1fr; gap: 16px; }
+  .toc { position: static; max-height: none; overflow: visible; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; border-left: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); padding: 12px 14px; }
+  .toc-title { flex-basis: 100%; margin: 0 0 2px; }
+  .toc a { display: inline-block; }
+  .toc-extra { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0; padding: 0; border-top: 0; }
+}
+@media (max-width: 860px) {
+  .mode-grid { grid-template-columns: 1fr; }
+  .paper-grid { grid-template-columns: 1fr; }
+  .download-grid { grid-template-columns: 1fr; }
+  .kv-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 600px) {
+  .container, .article-shell, .home-layout { padding-left: 16px; padding-right: 16px; }
+  .direction-folders { grid-template-columns: 1fr; }
+  .folder-head { flex-wrap: wrap; }
+  .folder-head .folder-actions, .folder-head > .btn { margin-left: 43px; }
+  .header-inner { padding: 10px 16px; gap: 8px; }
+  .nav { margin-left: 0; order: 3; width: 100%; }
+  .header-tools { margin-left: 0; }
+  .header-link { display: none; }
+  .brand small { display: none; }
+  .nav-link { padding: 6px 10px; font-size: 13px; }
+  .hero, .archive-hero, .article-hero { padding: 20px 18px; border-radius: 16px; }
+  .hero-stats { gap: 14px 22px; }
+  .hero-stats strong { font-size: 21px; }
+  .reading-section, .evidence-panel { padding: 18px 16px; }
+  .reading-section > h2 { font-size: 20px; }
+  .fold-section > summary { padding: 13px 15px; }
+  .fold-body { padding: 14px 15px 16px; }
+  .page-main { padding-top: 20px; }
+}
+@media print {
+  body { background: #fff; font-size: 11.5pt; }
+  .site-header, .site-footer, .toc, .btn-row, #reading-progress, .section-back, .paper-nav, .mini-nav, .fixture-banner .no-print { display: none !important; }
+  .article-shell { max-width: none; padding: 0; }
+  .reading-layout { display: block; }
+  .article-hero { border: 0; box-shadow: none; padding: 0 0 14px; }
+  .reading-section, .evidence-panel { border: 0; box-shadow: none; padding: 0 0 18px; break-inside: avoid; border-radius: 0; background: transparent; }
+  .reading-section { border-top: 1px solid #ccc; padding-top: 16px; margin-bottom: 14px; }
+  a { color: inherit; text-decoration: none; }
+}
+</style>
+</head>
+<body>
+<div id="reading-progress" aria-hidden="true"></div>
+<header class="site-header"><div class="header-inner"><a class="brand" href="../../index.html"><span class="brand-mark" aria-hidden="true">研</span><span>研究方向雷达<small>把论文讲清楚，把动态标上来源</small></span></a><nav class="nav" aria-label="内容入口"><a class="nav-link" href="../../radar/">雷达发现</a><a class="nav-link active" href="../../series/">同方向串讲</a><a class="nav-link" href="../../single/">单篇精读</a><a class="nav-link" href="../../library/">学习资料库</a></nav><div class="header-tools"><a class="header-link" href="../../sources/">运行状态</a><div class="theme-switch" role="group" aria-label="外观主题"><button type="button" data-theme-choice="light" aria-pressed="false">浅色</button><button type="button" data-theme-choice="dark" aria-pressed="false">深色</button><button type="button" data-theme-choice="system" aria-pressed="false">系统</button></div></div></div></header>
+<main class="article-shell">
+
+<header class="article-hero">
+<p class="kicker">同方向串讲 · SERIES</p>
+<h1>自回归世界模型的可编辑记忆与多模态控制特征</h1>
+<p class="deck">两篇工作都围绕预训练视频/世界模型在交互或控制场景中的适配问题：A 面对自回归世界模型在探索过程中无法持久修订已生成内容，需要免训练地把编辑写入模型记忆；B 面对多模态未来预测通常需要扩骨干加分支的高成本，需要在不增加模态专用分支的前提下把运动与深度监督变成控制特征。共同点是都试图在不重训或最小化结构改动的前提下，让预训练世界模型服务于新的交互或控制目标。</p>
+<div class="article-meta"><span class="badge badge-ok">同方向串讲 · SERIES</span><span class="badge badge-neutral">WAM</span><span class="badge badge-neutral">2 篇工作</span><span class="badge badge-neutral">不画无证据继承箭头</span><span class="badge badge-neutral">不排统一榜</span><span class="badge badge-blue">同方向资料库 36 篇</span></div>
+<div class="btn-row">
+<a class="btn btn-primary" href="../../downloads/html/series-series-2026-12-28-wam.html" download="series-series-2026-12-28-wam.html">下载 HTML</a>
+<a class="btn" href="../../downloads/md/series-series-2026-12-28-wam.md" download="series-series-2026-12-28-wam.md">下载公众号 Markdown</a>
+<a class="btn" href="../../radar/2026-12-28/">返回本期雷达</a>
+<a class="btn" href="#library-series">同方向延伸阅读 ↓</a>
+</div>
+</header>
+<div class="reading-layout">
+<nav class="toc" aria-label="本页目录"><p class="toc-title">本页目录</p><a href="#comparison-series"><span class="toc-num">01</span>比较速览</a><a href="#boundary-series"><span class="toc-num">02</span>证据边界</a><a href="#paper-arxiv-2612.41455"><span class="toc-num">A</span>论文 A｜WorldShop: Training-Free Scene Editing for Interactive World Models</a><a href="#paper-arxiv-2612.41448"><span class="toc-num">B</span>论文 B｜Motion World Models for Robot Control</a><a href="#synthesis-series"><span class="toc-num">§</span>综合判断</a><a href="#library-series"><span class="toc-num">L</span>同方向延伸阅读 · 学习资料库</a></nav>
+<div class="reading-body">
+<section class="reading-section" id="comparison-series">
+<h2><span class="sec-num">01</span><span>比较速览：同一问题下的不同选择</span></h2>
+<p>下表按共同问题结构并列比较，不把不同演示协议下的数字当作统一榜单。每篇论文的完整主线见下方，各自都覆盖八项信息底线。</p>
+<div class="table-wrap comparison-block"><table class="data-table comparison-table"><thead><tr><th scope="col">比较维度</th><th scope="col"><a class="badge badge-neutral" href="#paper-arxiv-2612.41455">论文 A</a><div style="margin-top:5px;white-space:normal;min-width:190px">WorldShop: Training-Free Scene Editing for Interactive World Models</div></th><th scope="col"><a class="badge badge-neutral" href="#paper-arxiv-2612.41448">论文 B</a><div style="margin-top:5px;white-space:normal;min-width:190px">Motion World Models for Robot Control</div></th></tr></thead><tbody><tr><td><strong>任务与设定</strong></td><td>在冻结的自回归世界模型上进行 in-rollout 场景编辑：输入初始参考图、相机动作序列和文本/参考图编辑指令，输出更新后的潜在记忆与继续生成的可探索视频；支持物体替换、插入、删除和全局重风格化，成功标准是编辑在 After、Away（仅全局）、Back 窗口可见且关键细节正确。</td><td>语言条件机器人控制：输入当前 RGB 观测（可多相机）、语言指令和机器人本体状态，视觉条件仅 RGB；Motion Dreamer 训练时联合预测未来 RGB、稠密像素运动和相对深度，推理时 Action Expert 读取 DiT 最后一层特征一次前向输出动作块，不解码未来图像。</td></tr><tr><td><strong>关键改动与机制</strong></td><td>把模型上下文记忆当作编辑接口：用 SIFT 估计旋转并加权融合重叠记忆观测为统一全景，在全景上调用冻结图像编辑模型（Qwen-Image-2.1）和检测器（Grounding DINO）生成编辑与软掩码，再重投影并以潜在差分 Δz=Enc(F′)−Enc(F) 写回受影响的记忆切片，复用模型原有位姿检索机制传播编辑。</td><td>用视图平铺把每个相机-模态对排进固定网格的独立瓦片，使一个预训练视频 DiT（Wan2.2-TI2V-5B）通过 LoRA 同时预测 RGB、运动（RAFT 估计的 HSV 编码图）和深度（记录值或 Video Depth Anything 估计），无需模态专用分支或分支间交叉注意力；动作专家与 LoRA 联合训练，基础 DiT、VAE、文本编码器冻结。</td></tr><tr><td><strong>实验协议与证据</strong></td><td>在 WorldPlay 1.5 上评估 100 个局部和 100 个全局编辑，固定相机轨迹（68 latent、269 帧、11.2 秒、24 fps）、编辑点 latent 16、seed 1；编辑成功由 Qwen3-VL-235B-A22B-Instruct 按 WBench 问题判定，并用两个额外裁判复核排序稳定性（Kendall τ 0.89–1.00 与 0.93–1.00）；局部背景保持用 Back 窗口编辑区域外 LPIPS 衡量；另迁移到 Matrix-Game 3.5。</td><td>CALVIN ABC→D 语言条件操作（每种子 1000 条最多 5 任务指令链，预测 17 动作执行 12 步后重规划，两阶段均只用 CALVIN ABC），三个真实机器人任务（xArm7 水果打包与对齐、Galaxea A1X 二臂锅放炉灶），以及 Motion Dreamer 预测质量；消融基于 3 个随机种子、20,000 步训练；推理延迟与显存在 RTX 5090 上测量。</td></tr><tr><td><strong>成立条件与局限</strong></td><td>全景拼接假设共享相机中心，主要面向旋转轨迹，平移轨迹只有定性补充视频、无定量指标；编辑质量受外部图像编辑器上限约束，编辑器错误会被忠实写入并保持一致；全局编辑持续性更依赖骨干（Matrix-Game 3.5 上全局 Back 为 82.0，低于 WorldPlay 1.5 的 97.0）；每次编辑增加约 10 秒（约 rollout 时间的 5%）；继承冻结世界模型的失败模式与偏差。</td><td>网格布局固定，单格分辨率随相机数和模态数下降（CALVIN 中每格 128×128）；高精度二臂操作仍是挑战（二臂任务成功率 3/10）；与 π0.5 比较时 π0.5 在大规模跨本体机器人数据上预训练而 MWMs 无额外机器人预训练，对齐任务平均误差 π0.5 更低（3.87 对 4.74 cm）；真实任务样本量小（打包 10 回合、对齐 10 固定布局、二臂 10 次）；MWMs-Plus 各组件单独消融在补充材料中，现有材料无法核对。</td></tr><tr><td><strong>不能说明什么</strong></td><td>不能说明平移轨迹下的定量编辑成功率、不同编辑时机或更长 rollout 下的成功率变化、编辑后长时间连续探索的记忆累积误差或漂移、物理合理性错误的自动检测或修正、多用户并发编辑或编辑冲突处理；也不能说明低 LPIPS 等于编辑成功（未改场景也能有低 LPIPS）。</td><td>不能说明视图平铺能否容纳更多图像模态（如触觉图）的验证结果、网格规模或分辨率的系统性消融、与大规模机器人预训练模型在同数据条件下的公平比较、执行步数 12 的结论能否外推到其他机器人频率；也不能说明 MWMs-Plus 各组件（LoRA 秩、傅里叶状态编码、噪声重采样、图像增强一致性损失）的单独贡献。</td></tr></tbody></table></div>
+</section>
+<section class="reading-section" id="boundary-series">
+<h2><span class="sec-num">02</span><span>证据边界：不造继承箭头，不排统一榜</span></h2>
+<div class="evidence-boundary"><strong>为什么没有继承箭头</strong>两篇工作是同一 WAM 方向下的并行方案，没有证据表明存在继承或引用关系。A 的评估基于固定相机轨迹、固定编辑点、固定种子和 VLM 裁判，B 的评估基于 CALVIN ABC→D、真实机器人任务和特定训练步数，协议、数据集与指标不同，不排统一榜，也不做跨协议数字比较。文中所有数字均来自对应论文的材料或单篇阅读稿，仅用于说明各自机制与成立条件。</div>
+<div class="callout warn"><p class="callout-title">比较协议不同，数字不直接横比</p><p class="callout-text">各论文的指标名称、数据集、预算与演示设定可能不同。表格中的数字只用于说明机制差异，不能据此判定谁更优。继承或引用关系只有在提供明确证据时才允许画出，本页当前证据边数：0。</p></div>
+</section>
+<article class="paper-block" id="paper-arxiv-2612.41455">
+<div class="paper-block-head">
+<span class="paper-index">论文 A</span>
+<h2>WorldShop: Training-Free Scene Editing for Interactive World Models</h2>
+</div>
+<div class="card-topline"><span class="badge badge-ok">同方向串讲 · SERIES</span><span class="badge badge-ok">完整精读</span><span class="badge badge-neutral">WAM</span></div>
+<p class="paper-block-lead">本篇主线：把世界模型的上下文记忆当编辑界面，免训练实现可持久化的场景编辑。</p>
+<p class="article-meta">作者：Kiymet Akdemir、Yusuf Dalva、Pinar Yanardag · 发布：2026-12-25 · 来源：arXiv preprint · cs.CV</p>
+<div class="subnav"><a class="pill-link" href="../../single/arxiv-2612.41455/">打开单篇精读</a><a class="pill-link" href="../../radar/2026-12-28/#paper-arxiv-2612.41455">在雷达中查看</a><a class="pill-link" href="https://arxiv.org/abs/2612.41455v1" target="_blank" rel="noopener noreferrer">原文链接</a></div>
+<div style="height:14px"></div>
+
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41455-background">
+<h2><span class="sec-num">01</span><span>背景：这篇论文在回答什么现实问题</span><a class="section-back" href="#paper-arxiv-2612.41455">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">背景</span></div>
+<p>自回归世界模型能把一张参考图变成可探索的环境：用户移动相机，模型逐块生成未见内容，并在回访时保持场景一致。但“能探索”不等于“能修改”。当用户已经看到一间木屋、想把它换成石屋，或想加一盏路灯、删掉一棵树时，这些修改针对的是模型已经生成并存入记忆的内容，而不是下一步该生成什么。</p>
+<p>论文指出，只改当前画面不够：模型存储的观测里仍保留原物体，相机转开再回来时，原物体可能重新出现。传统视频编辑方法作用于已渲染的序列，而不是驱动持续生成的内部状态。因此需要一种在 rollout 进行中、无需训练、且修改能跨视角持久的编辑方式。</p>
+<p>这篇论文值得读的地方在于它把编辑对象从“帧”换成了“记忆”：不改模型参数、不改架构，而是直接改写自回归世界模型用于条件生成的潜在历史。它回答的是一个很实际的问题——交互式世界模型能否像“Photoshop 一张图”那样被持续修改，同时不打断探索。</p>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41455-direction-task">
+<h2><span class="sec-num">02</span><span>方向与任务：它属于哪条线，具体要完成什么</span><a class="section-back" href="#paper-arxiv-2612.41455">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">方向/任务</span></div>
+<p>它属于交互式世界模型（interactive world models）与视频编辑交叉的一条线：世界模型负责按相机动作自回归生成可探索环境，编辑方法负责在生成过程中修改已生成内容。论文把任务称为 in-rollout world editing，即在一次持续 rollout 中编辑已生成内容。</p>
+<div class="table-wrap"><table class="data-table"><caption>任务设定：输入、输出与成功标准</caption><thead><tr><th scope="col">要素</th><th scope="col">材料中的设定</th></tr></thead><tbody><tr><td>输入</td><td>一张参考图、相机动作序列、编辑指令 e（文本和/或参考图）</td></tr><tr><td>输出</td><td>更新后的潜在记忆 z′，以及继续生成时反映编辑的后续视频块</td></tr><tr><td>编辑类型</td><td>物体替换、插入、删除、全局重风格化；文本或参考图引导</td></tr><tr><td>成功标准</td><td>编辑在 After、Away、Back 时间窗内可见且关键细节正确；局部编辑还需保持无关区域（LPIPS）；用户研究评估编辑保真与视觉质量</td></tr><tr><td>约束</td><td>无需额外训练、无需架构修改、不打断交互式生成</td></tr></tbody></table></div>
+<p>关键设定是“持久性”：编辑不仅要出现在当前视角，还要在相机转开（Away）和转回（Back）时保持。论文用三个预定义时间窗评估：After 是编辑后立即，Away 是相机转到离编辑视角最远处，Back 是相机返回编辑视角时。局部编辑评 After 和 Back，全局编辑评三个窗口。</p>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41455-gap">
+<h2><span class="sec-num">03</span><span>问题与前作缺口：现有做法卡在哪</span><a class="section-back" href="#paper-arxiv-2612.41455">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">问题与前作缺口</span></div>
+<p>现有做法卡在三个地方。第一，自回归世界模型依赖存储的观测维持一致性，只改当前视角会与记忆中的旧内容矛盾。第二，同一场景元素可能出现在多个视角的观测里，编辑需要跨这些观测一致传播，同时保留无关内容。第三，编辑必须兼容交互式生成，不能要求重训练或昂贵的逐次优化。</p>
+<p class="block-title">前作/既有路线及其局限</p><ul><li>提示词编辑（prompt-only）：只改文本提示，存储观测不变，已生成内容几乎不改；材料中 WorldPlay 1.5 prompt-only 的局部 After 成功率为 1.0%。</li><li>离线视频编辑（如 TokenFlow、AnyV2V、Video-P2P 等）：作用于已完成的渲染序列，不能修改正在进行的可导航 rollout，也不能把修改写回模型记忆。</li><li>EditWorld：支持流式世界修改，但需要专门的注意力机制和模型特定的监督训练，不是免训练方案。</li><li>交互式世界模型（WorldPlay 1.5、Matrix-Game、Zing-0.5、Hy-Nomas 等）：控制下一步生成什么，但不修订已经生成的内容。</li><li>长时记忆方法（外部记忆库、surfel 索引、3D patch 记忆、姿态检索等）：设计目标是保留已生成内容，而不是修订它；LongLive 可让新提示在生成中途生效，但只影响未来内容。</li></ul>
+<div class="callout warn"><p class="callout-title">缺口一句话</p><p class="callout-text">现有方法要么改不了已生成内容，要么需要训练或离线处理；缺的是一个免训练、能在 rollout 中直接改写模型记忆、并让修改跨视角持久的编辑接口。</p></div>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41455-solution">
+<h2><span class="sec-num">04</span><span>解决思路：为什么改这个环节，而不是别的</span><a class="section-back" href="#paper-arxiv-2612.41455">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">解决思路</span></div>
+<p>论文选择改“记忆”而不是改“帧”或“提示词”。原因在于：自回归世界模型在回访时通过姿态检索从潜在历史中取回旧观测作为条件。如果只改当前帧，检索到的旧记忆仍会把原物体带回来；如果只改提示词，模型对已生成内容几乎没有响应。把编辑写进潜在记忆，后续生成就会通过模型已有的检索机制自然继承修改。</p>
+<div class="callout insight"><p class="callout-title">改动逻辑</p><p class="callout-text">把模型的上下文记忆当作编辑界面：先把重叠的记忆观测投影成统一全景，在全景上做一次编辑，再把变化重投影回各记忆帧，并以潜在空间差值写回。这样一次编辑只做一次图像模型调用，且所有记忆切片对同一物体达成一致。</p></div>
+<div class="callout note"><p class="callout-title">借力点、代价与适用边界</p><p class="callout-text">借力点：复用冻结的 VAE、冻结的图像编辑模型（Qwen-Image-2.1）和世界模型原有的姿态检索机制，不改参数与架构。代价：编辑质量受外部图像编辑器上限约束；全景构建假设共享相机中心，主要适用于以旋转为主的轨迹；局部编辑依赖 Grounding DINO 检测目标区域。适用边界：材料显示在相机平移轨迹上也能用，但共享中心假设被违反时依赖高指数权重让最中心视角主导。</p></div>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41455-method">
+<h2><span class="sec-num">05</span><span>具体方法：从输入到输出怎么做</span><a class="section-back" href="#paper-arxiv-2612.41455">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">具体方法</span></div>
+<p>WorldShop 建立在 WorldPlay 1.5 这类动作可控自回归世界模型上。模型参数固定，按块生成视频，每块以姿态检索到的过去潜在观测和最近时间上下文为条件。编辑发生在某个块边界：先把存储的去噪潜在历史 z 解码成 N 帧有序图像 F，在全景上编辑，再把变化写回潜在记忆 z′，然后让模型从下一个未生成块继续。</p>
+<div class="table-wrap"><table class="data-table"><caption>输入输出与关键组件</caption><thead><tr><th scope="col">组件</th><th scope="col">作用</th></tr></thead><tbody><tr><td>潜在历史 z</td><td>模型存储的去噪潜在切片，供姿态检索条件生成</td></tr><tr><td>解码帧 F = Dec(z)</td><td>把潜在历史暴露给图像编辑模型</td></tr><tr><td>全景 P</td><td>由重叠记忆帧按估计相机旋转加权拼接的统一视觉空间</td></tr><tr><td>编辑模型</td><td>冻结的图像编辑模型，把 P 变成 P′</td></tr><tr><td>软掩码 M</td><td>控制哪些变化写回记忆；全局编辑覆盖整个观测区域，局部编辑由 Grounding DINO 定位</td></tr><tr><td>写回</td><td>重投影 P′ 和 M 到各记忆帧，计算 VAE 编码差值并加到受影响的潜在切片</td></tr></tbody></table></div>
+<p class="block-title">操作步骤</p><ol class="steps"><li><span class="step-title">构建统一全景</span><span class="step-text">用 SIFT 对应估计相邻解码帧之间的单应性，恢复相对相机旋转并组合到第一帧，只保留 yaw 分量并假设共享相机中心。对每个观测方向，按羽化权重加权平均对应像素，得到全景 P。权重 wi(ω) = (ϕi(ω) + 10−3)^64，高指数让最中心视角主导，减少轻微错位造成的鬼影。</span></li><li><span class="step-title">在全景上执行编辑</span><span class="step-text">裁剪全景的观测区域，用冻结的图像编辑模型按指令 e 生成 P′，再映射回原位置。仅用于准备模型输入的填充像素保持“未观测”标记。用软掩码 M 控制写回范围：全局编辑覆盖整个观测区域；局部编辑用 Grounding DINO 在编辑后全景定位插入目标、在原全景定位删除目标、在两者中定位替换目标，并用像素差识别变化区域。</span></li><li><span class="step-title">重投影并写回潜在记忆</span><span class="step-text">用构建全景时的同一相机旋转和内参，把 P′ 和 M 重投影到每个记忆帧，按 F′i = (1 − αi) ⊙ Fi + αi ⊙ F̂i 混合。然后对原帧和编辑帧分别做 VAE 编码，取差值 Δz = Enc(F′) − Enc(F)，只加到受影响的潜在切片上：若某切片关联的任一帧有掩码值超过阈值 ε，则 z′j = zj + Δzj，否则保持不变。</span></li><li><span class="step-title">恢复 rollout 与连续编辑</span><span class="step-text">模型从下一个未生成块继续，用原有姿态检索规则从更新后的潜在历史取条件。若编辑影响第一帧，则重新计算第一帧的视觉特征和图像编码。连续编辑时，在每个请求的块边界重复上述流程；每次指令作用于当前记忆（包含之前的编辑和后续生成）。全景处理、图像模型推理和两次 VAE 编码只在请求编辑时运行。</span></li></ol>
+<div class="formula"><div class="formula-expr">P(ω) = ∑_{i∈V(ω)} wi(ω) Fi(ui(ω)) / ∑_{i∈V(ω)} wi(ω),  wi(ω) = (ϕi(ω) + 10−3)^64</div><div class="formula-plain"><strong>白话：</strong>白话解释：对每个观测方向 ω，把所有能看到这个方向的记忆帧 i 的像素按权重加权平均。权重 wi 由羽化函数 ϕi 决定：帧中心为 1、边缘为 0，加 10−3 防止零权重，再取 64 次方让最中心的视角几乎独占该方向，从而减少拼接鬼影。Fi(ui(ω)) 是帧 i 在对应像素位置的双线性采样值。</div></div>
+<div class="formula"><div class="formula-expr">F′i = (1 − αi) ⊙ Fi + αi ⊙ F̂i,  Δz = Enc(F′) − Enc(F),  z′j = zj + Δzj (j ∈ T), 否则 zj</div><div class="formula-plain"><strong>白话：</strong>白话解释：αi 是重投影到帧 i 的软掩码，αi=0 的像素保持原帧不变，αi=1 的像素完全采用编辑后全景的重投影 F̂i。写回时不直接用 Enc(F′) 替换记忆，而是把“编辑帧编码减原帧编码”的差值加到原潜在上，这样保留原记忆与对应帧编码之间已有的差异，只引入编辑带来的变化。T 是被掩码触及的潜在切片集合，未触及的切片不动。</div></div>
+<div class="callout example"><p class="callout-title">贯穿例子：一次 rollout 中的五次连续编辑</p><p class="callout-text">从一张雪景初始图开始，用户在一次 rollout 中依次发出五条指令：(1) “Make it a stone cottage.” 把木屋换成石屋；(2) “Add a street lamp.” 加一盏路灯；(3) “Remove the tree.” 删掉路灯后的松树；(4) “Make it nighttime.” 改成夜晚；(5) “Add string lights to the roof.” 在屋檐加串灯。每次编辑都在当前记忆的全景上执行并写回潜在历史。相机先向右平移（1–3），再向左返回（4–5）。返回时，石屋和路灯仍在，树保持被删除，夜晚和串灯叠加在之前编辑之上。这说明编辑不是只改当前画面，而是写进了模型后续检索的记忆。</p></div>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41455-main-result">
+<h2><span class="sec-num">06</span><span>主结果：整体取得了什么，在什么条件下</span><a class="section-back" href="#paper-arxiv-2612.41455">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">主结果</span></div>
+<p>实验在 WorldPlay 1.5 上进行，使用 100 个局部编辑和 100 个全局编辑案例，沿固定相机轨迹：先平移建立记忆，在目标可见时发出编辑，然后转开再返回。轨迹跨 68 个潜在切片（269 帧，24 fps 下 11.2 秒），编辑在潜在位置 16 发出。所有方法使用相同输入图、caption、路线、编辑点和编辑文本，seed 为 1。编辑成功由 Qwen3-VL-235B-A22B-Instruct 按 WBench 事件遵循问题判定：请求的变化可见且关键细节正确才算成功。</p>
+<div class="table-wrap"><table class="data-table"><caption>主结果（表 1，节选关键列；数字来自材料）</caption><thead><tr><th scope="col">方法</th><th scope="col">局部 After↑</th><th scope="col">局部 Back↑</th><th scope="col">局部 LPIPS↓</th><th scope="col">全局 After↑</th><th scope="col">全局 Away↑</th><th scope="col">全局 Back↑</th></tr></thead><tbody><tr><td>No edit (WorldPlay 1.5, same seed)</td><td>0.0</td><td>0.0</td><td>–</td><td>3.0</td><td>3.0</td><td>4.0</td></tr><tr><td>WorldPlay 1.5, prompt only</td><td>1.0</td><td>4.0</td><td>0.098</td><td>3.0</td><td>4.0</td><td>3.0</td></tr><tr><td>EditWorld</td><td>80.0</td><td>86.0</td><td>0.413</td><td>38.0</td><td>74.0</td><td>75.0</td></tr><tr><td>WorldPlay2-Fast</td><td>18.0</td><td>25.0</td><td>0.377</td><td>4.0</td><td>6.0</td><td>4.0</td></tr><tr><td>Zing-0.5 (same duration)</td><td>6.0</td><td>5.0</td><td>0.200</td><td>3.0</td><td>4.0</td><td>3.0</td></tr><tr><td>Zing-0.5 (same angles)</td><td>4.0</td><td>34.0</td><td>0.468</td><td>1.0</td><td>3.0</td><td>3.0</td></tr><tr><td>Hy-Nomas</td><td>47.0</td><td>39.0</td><td>0.354</td><td>17.0</td><td>30.0</td><td>10.0</td></tr><tr><td>WorldShop + WorldPlay 1.5</td><td>97.0</td><td>95.0</td><td>0.174</td><td>99.0</td><td>96.0</td><td>97.0</td></tr><tr><td>WorldShop + Matrix-Game 3.5</td><td>97.0</td><td>94.0</td><td>0.199</td><td>95.0</td><td>75.0</td><td>82.0</td></tr></tbody></table></div>
+<p>数字解读：在 WorldPlay 1.5 上，WorldShop 局部 After 97.0%、Back 95.0%，全局 After 99.0%、Away 96.0%、Back 97.0%。最强基线 EditWorld 对应为局部 80.0%/86.0%，全局 38.0%/74.0%/75.0%。prompt-only 几乎无效（局部 After 1.0%），说明只改提示词不能修订已生成内容。局部 LPIPS 0.174 高于 prompt-only 的 0.098，但论文明确提醒：低差异可能只是没做编辑，必须与编辑成功一起看。用户研究中 WorldShop 在编辑和视觉质量两项的 Top-1 分别为 47.7% 和 35.9%，Top-2 为 71.9% 和 59.5%，均领先。</p>
+<div class="callout warn"><p class="callout-title">读数字前先看条件</p><p class="callout-text">这些成功率是在固定相机轨迹、固定编辑点、seed 1、11.2 秒 rollout 下测得的；After/Away/Back 是独立窗口成功率，Back 不是条件保持率。Zing-0.5 因转向更慢，另设 same angles 的 31.9 秒路线单独评估。全局编辑的视觉质量分数会因刻意改变场景而下降，不能与局部编辑直接比。跨骨干结果中，Matrix-Game 3.5 的全局 Back 为 82.0%，低于 WorldPlay 1.5 的 97.0%，论文自述“持续全局变化更依赖骨干”。</p></div>
+<div class="evidence-ref"><span><a href="#evidence-series-2026-12-28-wam-arxiv-2612.41455-S1" aria-label="查看证据 S1">S1</a><a href="#evidence-series-2026-12-28-wam-arxiv-2612.41455-S2" aria-label="查看证据 S2">S2</a><a href="#evidence-series-2026-12-28-wam-arxiv-2612.41455-S3" aria-label="查看证据 S3">S3</a></span><span>S1 支持主结果数字；S2 支持用户研究结论；S3 支持跨骨干泛化及其条件性。</span></div>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41455-ablation">
+<h2><span class="sec-num">07</span><span>消融与分析结论：哪些设计有效、无效、饱和或有代价</span><a class="section-back" href="#paper-arxiv-2612.41455">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">消融/分析结论</span></div>
+<div class="ablation-list"><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">更新范围：仅当前视角（Current view only）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>只更新最新生成的块，保留原始第一帧条件；复用标准配置的 200 个案例、编辑后全景、掩码、seed 和续写噪声</div><div class="ablation-row"><b>结果：</b>局部 After 92.0 / Back 74.0；全局 After 85.0 / Away 39.0 / Back 44.0；局部 LPIPS 0.145</div><div class="ablation-row"><b>判断：</b>只改当前视角能提升 After，但 Away/Back 大幅下降，说明不更新早期记忆会导致编辑在转开和返回时丢失</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">更新范围：仅近期记忆（Recent memory only）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>更新除第一块之外的所有存储块，保留原始第一帧条件</div><div class="ablation-row"><b>结果：</b>局部 After 92.0 / Back 75.0；全局 After 89.0 / Away 53.0 / Back 49.0；局部 LPIPS 0.133</div><div class="ablation-row"><b>判断：</b>比仅当前视角略好，但仍远低于全量更新，说明早期记忆和第一帧条件对持久性重要</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">更新范围：全部记忆 + 第一帧（完整方法）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>更新记忆中所有受影响的观测，并在受影响时刷新第一帧条件</div><div class="ablation-row"><b>结果：</b>局部 After 97.0 / Back 95.0；全局 After 99.0 / Away 96.0 / Back 97.0；局部 LPIPS 0.174</div><div class="ablation-row"><b>判断：</b>全量更新加第一帧刷新在 Back 和全局 Away 上明显最好，支持“修订早期记忆与第一帧条件一起做”</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">处理编辑前记忆：保留并追加编辑副本（Keep）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>保留原始记忆并追加编辑后的观测副本，同时保留原始第一帧条件</div><div class="ablation-row"><b>结果：</b>局部 After 91.0 / Back 71.0；全局 After 89.0 / Away 50.0 / Back 50.0；局部 LPIPS 0.200</div><div class="ablation-row"><b>判断：</b>保留旧记忆会让检索到旧内容，Back 成功率和场景保持都差于原地替换</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">处理编辑前记忆：原地替换（Replace，完整方法）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>原地更新受影响的观测</div><div class="ablation-row"><b>结果：</b>局部 After 97.0 / Back 95.0；全局 After 99.0 / Away 96.0 / Back 97.0；局部 LPIPS 0.174</div><div class="ablation-row"><b>判断：</b>原地替换在 Back 成功率和局部背景 LPIPS 上均优于 Keep 和 Drop</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">处理编辑前记忆：丢弃历史并从编辑视角重启（Drop）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>丢弃历史，从最后一个编辑后的记忆帧重启</div><div class="ablation-row"><b>结果：</b>局部 After 97.0 / Back 94.0；全局 After 98.0 / Away 95.0 / Back 96.0；局部 LPIPS 0.381</div><div class="ablation-row"><b>判断：</b>Back 成功率接近完整方法，但轨迹回到保留的编辑视角，未测试该视角之外早期区域的保持；局部背景 LPIPS 明显更差</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">图像编辑器替换（Qwen-Image-2.1 vs FLUX.1 Kontext）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>在 50 个局部和 50 个全局编辑上替换编辑器，相同记忆和 seed，用 Gemma 4 31B-it 评判</div><div class="ablation-row"><b>结果：</b>局部 Back 98.0 vs 94.0；全局各窗口 94–98；LPIPS 0.082 vs 0.086</div><div class="ablation-row"><b>判断：</b>写回机制不绑定单一编辑器，两个编辑器结果相近</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">VLM 评判器替换（Qwen3-VL-235B vs Qwen3-VL-8B vs Gemma 4 31B）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>用两个其他评判器重判相同视频，相同 WBench 问题、窗口和帧</div><div class="ablation-row"><b>结果：</b>方法排序 Kendall τ 0.89–1.00（Qwen3-VL-8B）和 0.93–1.00（Gemma 4）；两个成功问题答案一致率 94–95%，Cohen’s κ 0.88–0.91</div><div class="ablation-row"><b>判断：</b>结论不依赖单一评判器；未编辑视频最多被判成功 7%</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">全景编辑 vs 逐潜在切片编辑</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>对四个局部编辑，用相同指令、编辑器和相机路径，比较共享全景编辑与每帧独立编辑</div><div class="ablation-row"><b>结果：</b>逐帧编辑产生不一致物体（植物变色、卫星天线变形、天鹅移动、气球位置和图案变化）；全景编辑一次调用，逐潜在编辑需 42 次调用，约 40 倍编辑时间</div><div class="ablation-row"><b>判断：</b>共享全景给所有潜在切片一个一致物体，且便宜得多</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">相机平移轨迹上的泛化</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>在相机先平移再转向的轨迹上不加修改地应用 WorldShop，相机中心仍视为重合</div><div class="ablation-row"><b>结果：</b>补充视频显示编辑写入记忆正确位置，转回时重新生成编辑内容而非原场景</div><div class="ablation-row"><b>判断：</b>高指数权重让最中心视角主导，使共享中心假设被违反时仍可用；但这是定性补充，未给定量成功率</div></div></div>
+<p>消融的核心结论是：编辑必须写进“足够早、足够全”的记忆，并且要原地替换而不是保留旧副本。只改当前视角或近期记忆，After 尚可但 Away/Back 崩塌；保留旧记忆会让模型检索到旧内容；丢弃历史虽然 Back 成功率接近，但轨迹回到保留的编辑视角，没有真正测试早期区域保持，且背景 LPIPS 更差。全景编辑相对逐帧编辑的优势在于一致性和成本：一次调用 vs 42 次调用。</p>
+<p class="block-title">论文自述局限</p><ul><li>免训练意味着继承冻结骨干的失败模式和偏差，可能对某些场景、文化或风格表征不足。</li><li>编辑质量受外部图像编辑器上限约束：编辑后全景不协调会导致整合不佳。</li><li>失败案例显示编辑器错误会被忠实保留：如把鹿放在屋顶、把灯塔插进小屋中间；编辑也可能扩散到目标之外（如相邻屋顶也变绿）。</li><li>局部编辑依赖 Grounding DINO 检测目标区域，掩码和编辑器鲁棒性在补充材料中仅做定性测试。</li><li>共享相机中心假设主要适用于旋转轨迹；平移轨迹仅做定性补充。</li><li>更广泛影响：可能被滥用来制造逼真但虚构的视频，需明确标注为合成内容。</li></ul>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41455-summary">
+<h2><span class="sec-num">08</span><span>带条件的总结：能带走什么，不能带走什么</span><a class="section-back" href="#paper-arxiv-2612.41455">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">带条件总结</span></div>
+<p class="block-title">论文主张（限定在材料证据内）</p><ul><li>WorldShop 是免训练、免架构修改的 in-rollout 世界编辑框架，把模型上下文记忆作为编辑界面。</li><li>在 WorldPlay 1.5 上，局部编辑 After 97.0%、Back 95.0%，全局编辑 After 99.0%、Away 96.0%、Back 97.0%，优于材料中所有基线。</li><li>支持物体替换、插入、删除和全局重风格化，可由文本或参考图引导。</li><li>在 Matrix-Game 3.5 上局部编辑表现接近（After 97.0%、Back 94.0%），全局 Back 为 82.0%，仍高于基线但低于 WorldPlay 1.5。</li><li>用户研究中 WorldShop 在编辑和视觉质量两项均获最高 Top-1 和 Top-2 票率。</li><li>消融表明全量更新记忆并原地替换、刷新第一帧条件对持久性关键；全景编辑比逐帧编辑一致且约便宜 40 倍。</li></ul>
+<p class="block-title">结论成立的条件</p><ul><li>主结果在固定相机轨迹（以旋转为主）、固定编辑点、seed 1、11.2 秒 rollout 下测得；After/Away/Back 是独立窗口成功率。</li><li>编辑成功由 VLM 评判器按 WBench 问题判定；换用两个其他评判器排序基本不变，但仍是自动评判。</li><li>局部编辑的场景保持用 LPIPS 衡量，需与编辑成功一起解读；全局编辑的视觉质量分数会因刻意改场景而下降。</li><li>全景构建假设共享相机中心；平移轨迹仅定性验证。</li><li>编辑质量受外部图像编辑器（Qwen-Image-2.1 或 FLUX.1 Kontext）和 Grounding DINO 检测能力约束。</li></ul>
+<p class="block-title">仍不确定或未覆盖的部分</p><ul><li>材料未报告在更长 rollout、更多连续编辑或更复杂相机运动下的定量成功率。</li><li>平移轨迹的泛化只有补充视频的定性展示，没有定量指标。</li><li>掩码和编辑器鲁棒性（小物体、多实例、歧义术语）只有定性示例，没有系统成功率。</li><li>失败案例显示编辑器错误会被保留，但材料未给出失败率统计。</li><li>与其他同方向工作的系统比较需与其他篇的证据对照后再比较；本篇材料只提供其自身基线对比。</li></ul>
+<div class="callout insight"><p class="callout-title">带走一句话</p><p class="callout-text">在自回归世界模型里，想让编辑持久，别只改当前画面或提示词——把修改写进模型检索的记忆，并让所有重叠观测对同一个编辑达成一致。</p></div>
+</section>
+<section class="evidence-panel" id="evidence-panel-series-2026-12-28-wam-arxiv-2612.41455" aria-label="证据与限制">
+<h2>证据与限制</h2>
+<p>关键结论应能回到原文位置核对。下列短引与位置来自本页使用的阅读材料；演示 fixture 中的数字和引文均为虚构示例。</p>
+<h3>证据定位</h3>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S1">
+<div><span class="evidence-id">S1</span><span class="evidence-locator">§4.3 表 1</span></div>
+<blockquote class="evidence-quote">WorldShop + WorldPlay 1.5 [33] 97.0 95.0 0.174 99.0 96.0 97.0</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>主结果中 WorldShop 在 WorldPlay 1.5 上的局部和全局编辑成功率</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S2">
+<div><span class="evidence-id">S2</span><span class="evidence-locator">§4.3 表 2</span></div>
+<blockquote class="evidence-quote">WorldShop (ours) 47.7 71.9 35.9 59.5</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>用户研究中 WorldShop 在编辑和视觉质量两项的 Top-1/Top-2 票率最高</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S3">
+<div><span class="evidence-id">S3</span><span class="evidence-locator">§4.3 表 1</span></div>
+<blockquote class="evidence-quote">WorldShop + Matrix-Game 3.5 [29] 97.0 94.0 0.199 95.0 75.0 82.0</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>跨骨干泛化结果：局部接近，全局 Back 较低</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S4">
+<div><span class="evidence-id">S4</span><span class="evidence-locator">§3.2 公式 (1)</span></div>
+<blockquote class="evidence-quote">wi(ω) = (ϕi(ω) + 10−3)64</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>全景拼接的羽化权重公式，高指数让最中心视角主导</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S5">
+<div><span class="evidence-id">S5</span><span class="evidence-locator">§3.3 公式 (4)</span></div>
+<blockquote class="evidence-quote">∆z = Enc(F′) − Enc(F)</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>写回时用 VAE 编码差值而非直接替换记忆</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S6">
+<div><span class="evidence-id">S6</span><span class="evidence-locator">§4.4 表 3</span></div>
+<blockquote class="evidence-quote">Current view only 92.0 74.0 0.145 85.0 39.0 44.0 0.695 0.697</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>消融：只更新当前视角导致 Away/Back 大幅下降</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S7">
+<div><span class="evidence-id">S7</span><span class="evidence-locator">§4.4 表 3</span></div>
+<blockquote class="evidence-quote">Replace in place (ours) 97.0 95.0 0.174 99.0 96.0 97.0 0.688 0.692</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>消融：原地替换优于保留旧记忆和丢弃历史</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S8">
+<div><span class="evidence-id">S8</span><span class="evidence-locator">§4.1 实现细节</span></div>
+<blockquote class="evidence-quote">On a single NVIDIA H100, generating a 269-frame rollout takes about 205 s, and each edit adds about 10s</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>编辑开销约为 rollout 时间的 5%</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S9">
+<div><span class="evidence-id">S9</span><span class="evidence-locator">§5 Limitations</span></div>
+<blockquote class="evidence-quote">Because it operates on a frozen world model, it inherits the backbone’s failure modes and biases</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>论文自述局限：继承骨干失败模式和偏差</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S10">
+<div><span class="evidence-id">S10</span><span class="evidence-locator">§5 Limitations</span></div>
+<blockquote class="evidence-quote">Edit quality is likewise bounded by the external image editor</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>论文自述局限：编辑质量受外部图像编辑器上限约束</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S11">
+<div><span class="evidence-id">S11</span><span class="evidence-locator">补充材料 §4.3</span></div>
+<blockquote class="evidence-quote">the panorama is edited with a single editor call, whereas per-latent editing needs one call per memory latent (42 here), about 40× the editing time.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>全景编辑相对逐潜在编辑的成本优势</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S12">
+<div><span class="evidence-id">S12</span><span class="evidence-locator">补充材料 §4.2</span></div>
+<blockquote class="evidence-quote">the ranking of methods is nearly unchanged (Kendall τ of 0.89–1.00 for Qwen3-VL-8B and 0.93–1.00 for Gemma 4 over the five columns)</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>评判器替换后方法排序基本不变</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S13">
+<div><span class="evidence-id">S13</span><span class="evidence-locator">§1 Introduction</span></div>
+<blockquote class="evidence-quote">WorldShop achieves 97.0% and 99.0% edit success on local and global edits, respectively, compared with 80.0% and 38.0% for the strongest baseline.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>摘要与引言中的主结果对比</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41455-S14">
+<div><span class="evidence-id">S14</span><span class="evidence-locator">§3.1 Memory and Editing Objective</span></div>
+<blockquote class="evidence-quote">Editing the displayed frame alone leaves the history available to retrieval unchanged.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>问题缺口：只改当前帧不改记忆会导致旧内容被检索回来</p>
+</div>
+<h3>论文自述局限</h3>
+<ul class="limit-list"><li>免训练意味着继承冻结骨干的失败模式和偏差，可能对某些场景、文化或风格表征不足。</li><li>编辑质量受外部图像编辑器上限约束：编辑后全景不协调会导致整合不佳。</li><li>失败案例显示编辑器错误会被忠实保留（如鹿放在屋顶、灯塔插进小屋中间），编辑也可能扩散到目标之外。</li><li>局部编辑依赖 Grounding DINO 检测目标区域，掩码和编辑器鲁棒性仅做定性测试。</li><li>共享相机中心假设主要适用于旋转轨迹；平移轨迹仅做定性补充。</li><li>可能被滥用来制造逼真但虚构的视频，需明确标注为合成内容。</li></ul>
+<h3>建议后续验证</h3>
+<ul class="limit-list"><li>在更长 rollout、更多连续编辑和更复杂相机运动（含显著平移）下定量评估编辑持久性。</li><li>系统统计掩码和编辑器在失败案例中的失败率，而非仅定性展示。</li><li>在更多世界模型骨干上验证跨骨干泛化，尤其是全局编辑的持久性。</li><li>用人工评估或更细粒度指标检验 VLM 评判器未覆盖的编辑质量维度（如物理合理性、时序一致性）。</li><li>测试不同图像编辑器与检测器组合对局部编辑成功率和场景保持的影响。</li></ul>
+</section>
+</article>
+<article class="paper-block" id="paper-arxiv-2612.41448">
+<div class="paper-block-head">
+<span class="paper-index">论文 B</span>
+<h2>Motion World Models for Robot Control</h2>
+</div>
+<div class="card-topline"><span class="badge badge-ok">同方向串讲 · SERIES</span><span class="badge badge-ok">完整精读</span><span class="badge badge-neutral">WAM</span></div>
+<p class="paper-block-lead">本篇主线：用视图平铺让一个预训练视频扩散模型同时预测RGB、运动与深度，再以内部特征驱动离散动作块。</p>
+<p class="article-meta">作者：Xiang Li、Yichi Zhang、Kanchana Ranasinghe、Ryan Burgert、Michael S. Ryoo · 发布：2026-12-25 · 来源：arXiv preprint · cs.RO</p>
+<div class="subnav"><a class="pill-link" href="../../single/arxiv-2612.41448/">打开单篇精读</a><a class="pill-link" href="../../radar/2026-12-28/#paper-arxiv-2612.41448">在雷达中查看</a><a class="pill-link" href="https://arxiv.org/abs/2612.41448v1" target="_blank" rel="noopener noreferrer">原文链接</a></div>
+<div style="height:14px"></div>
+<section class="reading-section figures-section" id="figures-arxiv-2612.41448">
+<h2><span class="sec-num">图</span><span>论文图表：原文图表本地化</span></h2>
+<p class="figures-note">以下图表托管在外部图床 / 对象存储，以独立图片 URL 外链引用（不再内嵌 base64，显著减小页面体积）；每张图保留原始图注与出处链接，未做重绘或修改。</p>
+<figure class="paper-figure" id="figure-arxiv-2612.41448-fig-01">
+<img src="https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.41448/fig-01.png" alt="Refer to caption" loading="lazy" width="685" height="492">
+<figcaption><strong>图 1</strong>：Figure 1 : Conceptual comparison: MWMs predict RGB, motion, and depth with one shared backbone. (a) RGB world models predict appearance only. (b) RynnWorld-4D [ 62 ] adds modality-specific branches and cross attention between modality branches. (c) MWMs use view tiling to combine camera views and modality images in one image grid. One pretrained video DiT with LoRA jointly predicts future RGB, dense pixel motion, and relative depth with RGB-only visual conditioning, without extra modality branches or cross attention between them.<span class="figure-source">出处：<a href="https://arxiv.org/html/2612.41448v1/teaser.png" target="_blank" rel="noopener noreferrer">原图地址</a> · <a href="https://arxiv.org/html/2612.41448v1" target="_blank" rel="noopener noreferrer">论文 HTML</a> · 图片以独立文件外链</span></figcaption>
+</figure>
+<figure class="paper-figure" id="figure-arxiv-2612.41448-fig-02">
+<img src="https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.41448/fig-02.png" alt="Refer to caption" loading="lazy" width="685" height="307">
+<figcaption><strong>图 2</strong>：Figure 2 : Overview of MWMs. Stage 1 trains the Motion Dreamer’s LoRA $\phi$ for joint RGB, dense pixel motion, and relative-depth prediction. Stage 2 jointly trains $\phi$ and the Action Expert parameters $\theta$ using a cross-entropy loss on demonstrated action bins. The Action Expert predicts action chunks from single-pass DiT features, language, and robot state. The DROID [ 23 ] panel shows recorded future RGB with motion and relative-depth targets derived from the recorded clip. Solid arrows show forward computation, and dotted arrows show gradient flow during training. Badges mark the stages in which each component is trainable, and locks mark frozen weights.<span class="figure-source">出处：<a href="https://arxiv.org/html/2612.41448v1/method_overview.png" target="_blank" rel="noopener noreferrer">原图地址</a> · <a href="https://arxiv.org/html/2612.41448v1" target="_blank" rel="noopener noreferrer">论文 HTML</a> · 图片以独立文件外链</span></figcaption>
+</figure>
+<figure class="paper-figure" id="figure-arxiv-2612.41448-fig-03">
+<img src="https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.41448/fig-03.png" alt="Refer to caption" loading="lazy" width="685" height="190">
+<figcaption><strong>图 3</strong>：Figure 3 : Motion Dreamer predictions during block rotation on CALVIN. Left: the current RGB conditioning frame, with black motion and depth tiles. Top right: stage 1 predictions of RGB, dense pixel motion, and relative depth at five future steps. Middle right: directions recovered from the predicted motion tiles, shown on faded predicted RGB with arrow lengths normalized per tile. Bottom right: actual static and gripper RGB observations after the same numbers of executed actions. Predictions are decoded with sixteen denoising steps for visualization; the policy uses single-pass DiT features and decodes no video. More examples appear in Fig. S5 .<span class="figure-source">出处：<a href="https://arxiv.org/html/2612.41448v1/motion_dreamer_calvin.png" target="_blank" rel="noopener noreferrer">原图地址</a> · <a href="https://arxiv.org/html/2612.41448v1" target="_blank" rel="noopener noreferrer">论文 HTML</a> · 图片以独立文件外链</span></figcaption>
+</figure>
+<figure class="paper-figure" id="figure-arxiv-2612.41448-fig-04">
+<img src="https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.41448/fig-04.jpg" alt="Refer to caption" loading="lazy" width="283" height="251">
+<figcaption><strong>图 4</strong>：Figure 5 : Real-world robots. Left: single-arm xArm7 with a static and a wrist camera, used for fruit packing and alignment. Right: bimanual Galaxea A1X with a static camera and two wrist cameras, used to move a pot onto the left stove burner.<span class="figure-source">出处：<a href="https://arxiv.org/html/2612.41448v1/figures/xarm7_realworld.jpg" target="_blank" rel="noopener noreferrer">原图地址</a> · <a href="https://arxiv.org/html/2612.41448v1" target="_blank" rel="noopener noreferrer">论文 HTML</a> · 图片以独立文件外链</span></figcaption>
+</figure>
+<figure class="paper-figure" id="figure-arxiv-2612.41448-fig-05">
+<img src="https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.41448/fig-05.png" alt="Refer to caption" loading="lazy" width="685" height="298">
+<figcaption><strong>图 5</strong>：Figure 6 : Camera views and rollout snapshots. Top row (xArm7 fruit alignment): (a) static RealSense D435 view and (b) wrist RealSense D405 view during grasping, with static views of (c) a randomized initial layout and (d) the aligned final layout produced by MWMs (mean error 0.90 cm). Bottom row (Galaxea A1X pot on stove): (e) left wrist D405, (f) static ZED 2, and (g) right wrist D405 views during bimanual grasping and transfer, with (h) the final placement on the left burner produced by MWMs (error 1.72 cm).<span class="figure-source">出处：<a href="https://arxiv.org/html/2612.41448v1/realworld_camera_views.png" target="_blank" rel="noopener noreferrer">原图地址</a> · <a href="https://arxiv.org/html/2612.41448v1" target="_blank" rel="noopener noreferrer">论文 HTML</a> · 图片以独立文件外链</span></figcaption>
+</figure>
+<figure class="paper-figure" id="figure-arxiv-2612.41448-fig-06">
+<img src="https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.41448/fig-06.png" alt="Refer to caption" loading="lazy" width="685" height="305">
+<figcaption><strong>图 6</strong>：Figure 7 : Motion Dreamer predictions during real-world rollouts. (a) xArm7 fruit alignment with a $2\times 3$ image grid (static and wrist rows; RGB, dense pixel motion, and relative depth columns). (b) Galaxea A1X pot on stove with a $3\times 3$ image grid (RGB, dense pixel motion, and relative depth rows; left-wrist, static, and right-wrist columns). Left: the current RGB conditioning frame, with black motion and depth tiles. Top right: stage 1 predictions at five future steps; brighter depth denotes closer. Middle right: directions recovered from the predicted motion tiles, shown on faded predicted RGB. Bottom right: recorded RGB views after the same numbers of executed actions. Predictions are decoded with sixteen denoising steps for visualization; the policy uses single-pass DiT features and decodes no video. More examples appear in Figs. S1 and S2 .<span class="figure-source">出处：<a href="https://arxiv.org/html/2612.41448v1/motion_dreamer_realworld_main.png" target="_blank" rel="noopener noreferrer">原图地址</a> · <a href="https://arxiv.org/html/2612.41448v1" target="_blank" rel="noopener noreferrer">论文 HTML</a> · 图片以独立文件外链</span></figcaption>
+</figure>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41448-background">
+<h2><span class="sec-num">01</span><span>背景：这篇论文在回答什么现实问题</span><a class="section-back" href="#paper-arxiv-2612.41448">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">背景</span></div>
+<p>机器人学习里，视觉世界模型（visual world models）试图预测未来画面或潜在表示，用来支撑规划、策略评估和基于模型的强化学习。近年的视觉-语言-动作（VLA）研究进一步把“预测未来视觉”与“指令条件下的行为克隆”连起来，形成世界-动作模型（WAM）这条线。论文指出，这类策略底下的视觉世界模型往往受益于视频预训练，因为大规模通用视频数据提供了外观与时间先验。</p>
+<p>但只预测 RGB 有一个现实问题：场景变化（物体怎么动、手往哪走）和空间结构（谁近谁远）都只能从外观里间接学。于是近期工作把预测目标扩展到点轨迹、稠密像素运动、深度等。论文的出发点是：这些额外目标对控制有用，但怎么把它们塞进一个预训练视频骨干，同时不把参数和数据开销撑爆，是一个尚未解决好的工程与建模问题。</p>
+<p>这篇论文值得读的地方在于它给了一个“极简复用”的答案：不新增模态分支、不新增跨模态注意力，而是把相机视角和三种模态图像平铺进同一张图像网格，让一个预训练视频扩散 Transformer 一起处理；控制端则只读一次前向的内部特征，不解码未来视频。它同时报告了仿真（CALVIN）和真实单臂/双臂机器人上的结果，以及一组较系统的消融。</p>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41448-direction-task">
+<h2><span class="sec-num">02</span><span>方向与任务：它属于哪条线，具体要完成什么</span><a class="section-back" href="#paper-arxiv-2612.41448">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">方向/任务</span></div>
+<p>它属于“视觉世界模型 + 行为克隆”这条线，具体落在世界-动作模型（WAM）的范畴：用一个预测未来的视觉模型提供特征，再由一个动作头输出机器人动作。论文把它命名为 Motion World Models（MWMs）。</p>
+<p>任务设定是语言条件视觉运动策略：给定当前 RGB 观测（可多相机）、机器人本体状态和一条语言指令，策略输出一个长度为 H 的连续动作块，并用演示数据做行为克隆。成功标准在仿真里是 CALVIN ABC→D 的平均任务链长度（最多 5 个任务），在真实机器人上是任务完成率、放置误差等。</p>
+<div class="table-wrap"><table class="data-table"><caption>任务输入输出与成功标准（据材料 §3.1、§4.1、§4.2）</caption><thead><tr><th scope="col">项目</th><th scope="col">设定</th></tr></thead><tbody><tr><td>输入</td><td>当前 RGB 图像（多视角）、语言指令、机器人本体状态</td></tr><tr><td>输出</td><td>H 步动作块（CALVIN 为 17 步×7 维，执行前 12 步后重规划）</td></tr><tr><td>训练信号</td><td>演示动作的行为克隆（离散 bin 交叉熵）</td></tr><tr><td>仿真成功标准</td><td>CALVIN ABC→D 平均序列长度（1000 条链，每条最多 5 任务）</td></tr><tr><td>真实成功标准</td><td>水果装篮数量、对齐误差与 2cm 内数量、锅放灶台成功率</td></tr></tbody></table></div>
+<p>需要强调一个约束：论文的视觉条件始终只有 RGB。运动与深度是“预测目标/监督信号”，不是推理时的输入；真实机器人上相机虽然能测深度，但策略不读深度。这一点决定了它和 RGB-D 输入类方法的可比性边界。</p>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41448-gap">
+<h2><span class="sec-num">03</span><span>问题与前作缺口：现有做法卡在哪</span><a class="section-back" href="#paper-arxiv-2612.41448">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">问题与前作缺口</span></div>
+<p>现有做法大致分两路。一路是 RGB-only 世界模型：只预测外观，场景变化和几何结构要靠网络从像素里自己悟。另一路是多模态预测：把运动、深度等作为额外目标，但为了处理不同模态，往往要扩展骨干——加模态专用分支、加分支间交叉注意力。论文点名 RynnWorld-4D 作为后者的代表：它复制预训练 Transformer 组件、引入十个跨模态注意力模块，其发布的训练配置在原始 5B 视频骨干上增加了约 9.82B 参数，并在 254.4M 帧上训练，且报告没有这种大规模预训练时预测会明显变差；它在策略学习阶段冻结世界模型，策略只用单个头相机视角，深度分支需要直接提供或在线从 RGB 估计。</p>
+<p>另一类相关工作是“用内部特征控制、不解码未来视频”，例如 Fast-WAM 在推理时省略未来预测、DiT4DiT 用中间去噪特征条件化动作。论文承认自己的训练框架与这些 WAM 架构正交，可以接入它们的训练管线。</p>
+<p class="block-title">既有路线与局限</p><ul><li>RGB-only 世界模型：只预测外观，运动与几何只能间接学；论文消融显示其控制分数低于多模态版本。</li><li>多模态分支式世界模型（如 RynnWorld-4D 风格）：需要复制骨干组件和跨模态注意力，参数与数据开销大；论文的复现式消融中，双分支版本在两种检查点规则下都低于共享骨干版本。</li><li>单模态运动预测（DAWN 风格）：只预测稠密像素运动，论文消融中其控制分数低于 RGB+运动+深度三模态。</li><li>冻结世界模型做策略：论文的适配消融显示，冻结第一阶段适配器明显低于继续联合训练。</li></ul>
+<div class="callout warn"><p class="callout-title">缺口一句话</p><p class="callout-text">多模态未来预测对控制有用，但现有做法要么只给 RGB，要么为多模态付出分支与跨模态注意力的参数/数据代价；缺一个“不扩骨干、只用 RGB 条件、还能把运动与深度监督塞进同一个预训练视频模型”的方案。</p></div>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41448-solution">
+<h2><span class="sec-num">04</span><span>解决思路：为什么改这个环节，而不是别的</span><a class="section-back" href="#paper-arxiv-2612.41448">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">解决思路</span></div>
+<p>论文选择改“多模态怎么进骨干”这个环节，而不是改动作头结构或换更强的视觉编码器。核心观察是：预训练视频扩散模型本身就是一个处理“图像序列”的模型，而 RGB、运动图、深度图都可以表示成三通道图像。既然如此，就不必为每种模态开分支，而是把它们当成同一张图像网格里的不同瓦片（tile），让同一个 VAE 和 DiT 一起处理。</p>
+<div class="callout insight"><p class="callout-title">改动逻辑</p><p class="callout-text">把“模态”问题转化为“空间布局”问题：每个相机-模态对占一个固定瓦片，行是相机、列是模态（或反之），整段视频的布局固定。这样预训练骨干的权重、VAE、文本编码器全部原样复用，只训练 LoRA 适配器；不需要模态专用分支，也不需要分支间交叉注意力。</p></div>
+<p>控制端的第二个取舍是“只读特征、不解码”。Action Expert 取 DiT 最后一个块的单次前向特征，与语言 token、机器人状态 token、可学习动作查询拼接，一次前向输出动作块。推理时不解码未来 RGB/运动/深度图像，因此省掉了迭代去噪和 VAE 解码的开销。</p>
+<div class="callout note"><p class="callout-title">借力点、代价与适用边界</p><p class="callout-text">借力点：预训练视频模型的外观与时间先验，以及“图像即模态”的表示统一。代价：所有模态共享同一套注意力与容量，瓦片分辨率受限（CALVIN 每瓦片 128×128），且需要预先定义固定的网格布局；运动图由 RAFT 在固定时间偏移上估计并编码为 HSV 图，深度在无记录时由 Video Depth Anything 估计，这些目标本身有估计误差。适用边界：视觉条件只有 RGB；论文的消融都在 CALVIN 与三个真实任务上，未报告其他机器人平台或更大规模数据下的表现。</p></div>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41448-method">
+<h2><span class="sec-num">05</span><span>具体方法：从输入到输出怎么做</span><a class="section-back" href="#paper-arxiv-2612.41448">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">具体方法</span></div>
+<p>MWMs 由两部分组成：Motion Dreamer（把预训练视频扩散模型改造成多模态未来预测器）和 Action Expert（把内部特征映射成动作块）。训练分两阶段：第一阶段用 LoRA 微调 DiT 做多模态未来预测；第二阶段在动作监督下联合更新 Action Expert 和第一阶段的 LoRA，基础 DiT、VAE、文本编码器始终冻结。</p>
+<div class="table-wrap"><table class="data-table"><caption>输入输出与关键组件（据材料 §3.3–§3.5）</caption><thead><tr><th scope="col">组件</th><th scope="col">输入</th><th scope="col">输出/作用</th></tr></thead><tbody><tr><td>Motion Dreamer</td><td>当前 RGB 瓦片 + 语言指令</td><td>未来 RGB、稠密像素运动、相对深度的平铺视频</td></tr><tr><td>Action Expert</td><td>DiT 末块特征、语言 token、状态 token、动作查询</td><td>H 步动作的 256-bin 分布</td></tr><tr><td>视图平铺</td><td>多相机 × 三模态</td><td>固定网格的平铺帧/平铺片段</td></tr><tr><td>训练</td><td>演示数据</td><td>阶段1：潜空间流匹配；阶段2：动作 bin 交叉熵</td></tr></tbody></table></div>
+<p class="block-title">从输入到输出的操作步骤</p><ol class="steps"><li><span class="step-title">构造多模态目标</span><span class="step-text">用 RAFT 在固定时间偏移上估计帧间稠密像素运动，编码为 HSV 派生的 RGB 图（色相表方向，饱和度与明度表逐帧归一化幅值）；深度用记录的深度，否则用 Video Depth Anything 估计，逐帧归一化后复制到三个通道。三者都成为三通道图像。</span></li><li><span class="step-title">视图平铺</span><span class="step-text">把每个相机-模态对放进固定、不重叠的瓦片，组成一张图像网格；每个数据集的行列布局固定。未使用的相机槽位补零且不计入预测损失。条件帧只填 RGB 瓦片，运动与深度瓦片为黑；未来帧填全部模态瓦片。</span></li><li><span class="step-title">第一阶段：多模态视频适配</span><span class="step-text">用 LoRA 微调 Wan2.2-TI2V-5B 的 DiT，在平铺片段上做潜空间流匹配，联合预测未来 RGB、运动、深度。基础 DiT、VAE、文本编码器冻结。</span></li><li><span class="step-title">第二阶段：联合策略训练</span><span class="step-text">Action Expert 取 DiT 最后一个块的单次前向特征，与池化投影后的语言 token、状态 token、H 个可学习动作查询拼接；每个查询输出该步各动作维度的 256-bin 分布，用演示动作 bin 的交叉熵训练，同时继续更新第一阶段 LoRA。</span></li><li><span class="step-title">推理</span><span class="step-text">给定当前 RGB、指令和状态，一次 DiT 前向取特征，Action Expert 一次前向输出动作块；执行前若干步后重规划。不解码未来视频，也不做迭代去噪。</span></li></ol>
+<div class="formula"><div class="formula-expr">$\mathcal{L}_{\mathrm{Plus}}=\tfrac{1}{2}\bigl(\mathcal{L}_{\mathrm{CE}}^{(1)}+\mathcal{L}_{\mathrm{CE}}^{(2)}\bigr)+\lambda\mathcal{L}_{\mathrm{cons}}$</div><div class="formula-plain"><strong>白话：</strong>白话解释：MWMs-Plus 对同一观测做两次独立的小幅图像平移，分别算动作 bin 的交叉熵，再对两次预测分布加一个对称 KL 一致性项；λ 控制一致性权重。论文消融里 λ=1、平移 4 像素（夹爪 2 像素）最好。</div></div>
+<div class="callout example"><p class="callout-title">贯穿例子：CALVIN 上的一个重规划点</p><p class="callout-text">假设当前是 CALVIN 的静态相机与夹爪相机两路 RGB，指令是“旋转方块”。视图平铺把两路相机作为行、RGB/运动/深度作为列，组成 2×3 网格，每瓦片 128×128。条件帧只填两路 RGB，运动与深度瓦片为黑。Motion Dreamer 预测未来 16 帧的平铺视频：RGB 瓦片给出外观变化，运动瓦片用色相表示像素往哪走，深度瓦片给出相对远近。Action Expert 不读这些解码图像，而是读 DiT 末块特征，一次前向输出 17 步动作的 256-bin 分布，执行前 12 步后重规划。论文图 3 展示了这个任务在第二个重规划点的预测与后续仿真观测的对照。</p></div>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41448-main-result">
+<h2><span class="sec-num">06</span><span>主结果：整体取得了什么，在什么条件下</span><a class="section-back" href="#paper-arxiv-2612.41448">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">主结果</span></div>
+<p>仿真主实验是 CALVIN ABC→D：在场景 A、B、C 上训练，在 D 上测试；每个种子评估 1000 条最多 5 个任务的指令链，指标是平均完成长度。策略观察两路 RGB、指令和机器人状态，预测 17 步动作，执行 12 步后重规划。两个训练阶段都只用 CALVIN ABC，没有额外数据集。</p>
+<div class="table-wrap"><table class="data-table"><caption>CALVIN ABC→D 主结果（据材料表 1，仅列无额外数据行）</caption><thead><tr><th scope="col">方法</th><th scope="col">额外数据</th><th scope="col">平均长度</th></tr></thead><tbody><tr><td>DAWN</td><td>×</td><td>4.00</td></tr><tr><td>Seer-Large</td><td>×</td><td>4.28</td></tr><tr><td>VLA-Adapter-Pro‡</td><td>×</td><td>4.40</td></tr><tr><td>FLOWER</td><td>×</td><td>4.44</td></tr><tr><td>SLIM</td><td>×</td><td>4.56</td></tr><tr><td>GeomVLA (RGB-D)‡</td><td>×</td><td>4.58</td></tr><tr><td>MAST-VLA (RGB-D)</td><td>×</td><td>4.65</td></tr><tr><td>MWMs (Ours)</td><td>×</td><td>4.63</td></tr><tr><td>MWMs-Plus (Ours)</td><td>×</td><td>4.74</td></tr></tbody></table></div>
+<p>读数字：在“无额外数据”这一组里，MWMs 的 4.63 和 MWMs-Plus 的 4.74 处于前列；MWMs-Plus 的 4.74 高于同组所有无额外数据基线，包括使用 RGB-D 观测的 MAST-VLA（4.65）。但表 1 中带额外数据的方法（如 MMaDA-VLA 4.78、Xiaomi-Robotics-0 4.75）分数更高，论文用“Extra data”列明确区分，不能直接混比。</p>
+<p>真实机器人上，论文报告三个任务：单臂 xArm7 水果装篮、单臂水果对齐、双臂 Galaxea A1X 锅放灶台。与同演示数据训练的 RGB 世界模型相比，MWMs 在装篮中平均装 3.30 个水果对 1.70 个（总数 33/50 对 17/50，全装完 4/10 对 0/10）；对齐平均误差 4.74cm 对 5.19cm，2cm 内 32/50 对 28/50；双臂任务成功率 3/10 对 0/10。与预训练过的 π0.5 相比，对齐误差 π0.5 更低（3.87cm 对 4.74cm），但 MWMs 在 2cm 内总数更多（32/50 对 29/50），双臂任务 MWMs 3/10 对 π0.5 1/10。</p>
+<div class="evidence-ref"><span><a href="#evidence-series-2026-12-28-wam-arxiv-2612.41448-S1" aria-label="查看证据 S1">S1</a><a href="#evidence-series-2026-12-28-wam-arxiv-2612.41448-S2" aria-label="查看证据 S2">S2</a><a href="#evidence-series-2026-12-28-wam-arxiv-2612.41448-S3" aria-label="查看证据 S3">S3</a></span><span>S1 支持 CALVIN 主结果与无额外数据条件；S2 支持真实装篮结果；S3 支持双臂任务结果。</span></div>
+<div class="callout warn"><p class="callout-title">读数字前先看条件</p><p class="callout-text">第一，CALVIN 表 1 混有“额外数据”和“本地复测‡”两类行，论文用列标记区分；MWMs 的 4.74 是种子 31337 第 16000 步的检查点，三种子均值是 4.692±0.059（表 2 行 11），不是 4.74。第二，真实任务样本量小（装篮 10 集、对齐 10 个固定布局、双臂 10 次），标准差大。第三，真实机器人上 MWMs 与 RGB 世界模型共享同一 Action Expert 和 LoRA 训练配方，差异主要来自预测目标。</p></div>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41448-ablation">
+<h2><span class="sec-num">07</span><span>消融与分析结论：哪些设计有效、无效、饱和或有代价</span><a class="section-back" href="#paper-arxiv-2612.41448">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">消融/分析结论</span></div>
+<div class="ablation-list"><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">预测目标：RGB-only vs 运动 vs 深度 vs 三模态</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>CALVIN，同一 Action Expert，三随机种子，20,000 步；比较 RGB、运动、RGB+深度、RGB+运动、RGB+运动+深度</div><div class="ablation-row"><b>结果：</b>Head+LoRA 下 min val.：RGB 4.353，运动 4.077，RGB+深度 4.414，RGB+运动 4.271，三模态 4.528；last：三模态 4.512</div><div class="ablation-row"><b>判断：</b>三模态联合预测在两种检查点规则下均值最高；单模态运动低于 RGB-only</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">共享骨干 vs 双分支（RynnWorld-4D 风格）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>RGB+运动，双分支用分支间双向交叉注意力、共享冻结 Wan 权重、各自 LoRA；与共享骨干的 RGB+运动变体同网格同动作解码器</div><div class="ablation-row"><b>结果：</b>Head+LoRA 下双分支 min val. 3.742、last 3.784；共享骨干 RGB+运动 min val. 4.271、last 4.505</div><div class="ablation-row"><b>判断：</b>共享骨干在两种训练方式和两种检查点规则下都优于双分支</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">第二阶段是否继续训练 LoRA</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>Head only（冻结骨干 LoRA）vs Head+LoRA（联合更新）</div><div class="ablation-row"><b>结果：</b>所有有完整结果的变体在 Head+LoRA 下都更高，例如三模态 min val. 3.517→4.528</div><div class="ablation-row"><b>判断：</b>动作监督下继续适配骨干 LoRA 是关键</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">动作解码器：L1 / 动作扩散 / 离散分类</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>同一 Motion Dreamer 初始化与 Head+LoRA 训练，三随机种子</div><div class="ablation-row"><b>结果：</b>min val.：L1 3.705，扩散 4.199，离散 4.528；last：3.991 / 4.201 / 4.512</div><div class="ablation-row"><b>判断：</b>离散 bin 分类在两种检查点规则下最好</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">额外视觉特征（DINOv3）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>在完整 MWMs 上加入冻结 DINOv3-B/16 特征</div><div class="ablation-row"><b>结果：</b>Head+LoRA min val. 4.442 vs 4.528，last 4.491 vs 4.512；论文称跨种子无一致增益</div><div class="ablation-row"><b>判断：</b>Motion Dreamer 特征已足够，额外视觉编码器无稳定收益</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">执行步数（重规划间隔）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>两个固定检查点，预测 17 步动作，改变执行步数</div><div class="ablation-row"><b>结果：</b>MWMs-Plus 在 12 步最高 4.743；8–17 步相近；6–7 步下降。MWMs (Linear) 在 12 步最高 4.598</div><div class="ablation-row"><b>判断：</b>默认执行 12 步在该设置下合理；更频繁重规划不提升</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">MWMs-Plus 正则化：平移+一致性、Fourier 状态编码、未来潜变量噪声重采样</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>以 MWMs (Linear) 继续 rank-32 适配器为参照，三随机种子</div><div class="ablation-row"><b>结果：</b>平移 4px+λ=1 一致性 min val. 4.577、last 4.643（参照 4.432/4.543）；平移 16px 降到 4.215；Fourier 状态特征 last 4.610；重采样噪声 min val. 4.339</div><div class="ablation-row"><b>判断：</b>小幅平移加一致性有效，过大平移有害；Fourier 状态与噪声重采样有小幅或混合收益</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">多模态预测对 RGB 生成质量的影响</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>CALVIN ABC 与 DROID 子集上训练第一阶段检查点，预测 16 帧，DreamSim 越低越好；运动/深度用 PSNR</div><div class="ablation-row"><b>结果：</b>各去噪步数下三模态 DreamSim 最低；4 步去噪的完整模型已优于 16 步的 RGB-only；直接预测运动/深度 PSNR 高于从 RGB 预测中提取</div><div class="ablation-row"><b>判断：</b>运动与深度监督不仅帮控制，也提升 RGB 预测本身</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">推理延迟与显存</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>RTX 5090，合成 CALVIN 输入，缓存文本嵌入与每步编码文本两种设置</div><div class="ablation-row"><b>结果：</b>缓存文本时 MWMs-Plus 97.0 ms/plan、8.1 ms/action、10.85 GiB；每步编码文本时 136.5 ms/plan、11.4 ms/action、21.43 GiB</div><div class="ablation-row"><b>判断：</b>缓存指令嵌入时延迟与 VPP 相当且每动作更低；每步编码文本时显存翻倍</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">真实机器人上的组件消融（如去掉运动或深度）</span><span class="badge badge-neutral" title="材料完整，但论文没有做/没有报告这个实验">未报告</span></div><div class="ablation-row"><b>设置：</b>材料只报告了 MWMs 与 RGB 世界模型的对比，未报告真实任务上的逐模态消融</div><div class="ablation-row"><b>结果：</b>材料未提供</div><div class="ablation-row"><b>判断：</b>真实任务上各模态的独立贡献未在材料中报告</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">跨机器人平台/更大规模数据的泛化消融</span><span class="badge badge-warn" title="现有材料不足以判断，不能当作“未报告”">材料缺失</span></div><div class="ablation-row"><b>设置：</b>材料只覆盖 CALVIN 与三个真实任务</div><div class="ablation-row"><b>结果：</b>材料未提供</div><div class="ablation-row"><b>判断：</b>无法从现有材料判断其他平台上的表现</div></div></div>
+<p>把这些消融串起来看，论文的主张有三条支撑：第一，多模态联合预测（RGB+运动+深度）比 RGB-only 和任何两模态组合都好，且单模态运动预测反而低于 RGB-only，说明“加模态”不是越多越好，而是要看组合；第二，共享骨干的视图平铺优于双分支跨注意力，这是它相对 RynnWorld-4D 风格设计的核心取舍；第三，动作监督下继续训练 LoRA 比冻结骨干明显更好，说明第一阶段的多模态适配不是终点，第二阶段还在重塑特征。动作解码器方面，离散 bin 分类优于 L1 和动作扩散。</p>
+<p>需要区分“观察”和“推测”：以上分数是论文在 CALVIN 三随机种子上的实测；至于为什么三模态最好、为什么双分支差，论文没有给出机制层面的因果解释，只能从结果推断共享骨干更充分地复用了预训练先验。真实机器人上只对比了 MWMs 与 RGB 世界模型，没有逐模态消融，因此“运动与深度各自贡献多少”在真实任务上仍是未报告项。</p>
+<p class="block-title">论文自述局限（据材料）</p><ul><li>材料未明确列出独立的“局限”章节；结论部分只总结方法与结果，未自述局限。</li><li>从材料可读出的边界：视觉条件仅 RGB；运动图依赖 RAFT 在固定偏移上的估计，深度在无记录时依赖 Video Depth Anything 估计。</li><li>真实任务样本量小（10 集/10 次），双臂任务成功率 3/10，论文称高精度双臂操作对各类策略仍是挑战。</li><li>CALVIN 结果依赖特定检查点选择（种子 31337 第 16000 步），三种子均值低于单检查点分数。</li></ul>
+</section>
+<section class="reading-section" id="sec-series-2026-12-28-wam-arxiv-2612.41448-summary">
+<h2><span class="sec-num">08</span><span>带条件的总结：能带走什么，不能带走什么</span><a class="section-back" href="#paper-arxiv-2612.41448">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">带条件总结</span></div>
+<p class="block-title">论文主张（限定在材料证据内）</p><ul><li>用视图平铺把多相机与 RGB/运动/深度放进同一图像网格，可在不新增模态分支和跨模态注意力的前提下，让一个预训练视频 DiT 联合预测三种目标。</li><li>在 CALVIN ABC→D 上，仅用 CALVIN ABC 训练时，MWMs 与 MWMs-Plus 分别达到 4.63 和 4.74 的平均序列长度（单检查点），三模态联合预测在消融中优于 RGB-only 与两模态组合。</li><li>动作监督下继续训练骨干 LoRA 优于冻结；离散 bin 动作解码优于 L1 与动作扩散。</li><li>在三个真实机器人任务上，MWMs 优于同演示数据训练的 RGB 世界模型；与 π0.5 相比各有胜负。</li><li>运动与深度监督也提升 RGB 预测质量（DreamSim 更低，直接预测运动/深度 PSNR 更高）。</li></ul>
+<p class="block-title">结论成立的条件</p><ul><li>视觉条件只有 RGB；运动与深度是监督目标，不是推理输入。</li><li>预训练骨干为 Wan2.2-TI2V-5B，适配用 LoRA；基础 DiT、VAE、文本编码器冻结。</li><li>CALVIN 结果在 1000 条链、执行 12 步后重规划、两路 RGB 输入的协议下测得；单检查点分数与三种子均值不同。</li><li>真实任务结果基于 10 集/10 次的小样本，且 MWMs 与 RGB 世界模型共享同一动作头与训练配方。</li><li>视图平铺布局按数据集固定，瓦片分辨率受限（CALVIN 128×128，真实任务 128×160）。</li></ul>
+<p class="block-title">仍不确定或未覆盖的部分</p><ul><li>真实机器人上没有逐模态消融，运动与深度各自的贡献未报告。</li><li>材料未报告其他机器人平台、更大规模数据或更长任务链上的表现。</li><li>运动图由 RAFT 固定偏移估计、深度由 Video Depth Anything 估计，这些估计误差对控制的影响未单独分析。</li><li>与同方向其他工作的系统比较需与其他篇的证据对照后再比较；本篇材料不足以给出统一排名。</li><li>论文未明确自述局限，上述边界是从实验设置与结果条件中读出的。</li></ul>
+<div class="callout insight"><p class="callout-title">带走一句话</p><p class="callout-text">MWMs 的贡献不是“多预测两个模态”，而是用视图平铺把多模态塞进同一个预训练视频骨干，并用“只读特征、不解码”的动作头把预测能力转成控制；它的收益在 CALVIN 与三个小样本真实任务上成立，跨平台与逐模态贡献仍需验证。</p></div>
+</section>
+<section class="evidence-panel" id="evidence-panel-series-2026-12-28-wam-arxiv-2612.41448" aria-label="证据与限制">
+<h2>证据与限制</h2>
+<p>关键结论应能回到原文位置核对。下列短引与位置来自本页使用的阅读材料；演示 fixture 中的数字和引文均为虚构示例。</p>
+<h3>证据定位</h3>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S1">
+<div><span class="evidence-id">S1</span><span class="evidence-locator">§4.1 表 1 及正文</span></div>
+<blockquote class="evidence-quote">Using only CALVIN ABC for both training stages, the best evaluated MWMs and MWMs-Plus checkpoints reach 4.625 and 4.743, respectively.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>CALVIN 主结果：仅用 CALVIN ABC 训练时 MWMs 与 MWMs-Plus 的单检查点分数。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S2">
+<div><span class="evidence-id">S2</span><span class="evidence-locator">§4.2 表 6 及正文</span></div>
+<blockquote class="evidence-quote">In fruit packing, MWMs pack nearly twice as many fruits as RGB world models (33 vs. 17) and pack all five in 4 of 10 episodes (Tab. 6).</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>真实单臂装篮任务上 MWMs 优于 RGB 世界模型。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S3">
+<div><span class="evidence-id">S3</span><span class="evidence-locator">§4.2 表 8 及正文</span></div>
+<blockquote class="evidence-quote">In the bimanual task, MWMs achieve the highest success rate (3 of 10 trials), whereas RGB world models complete no transfers (Tab. 8).</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>真实双臂任务上 MWMs 成功率高于 RGB 世界模型。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S4">
+<div><span class="evidence-id">S4</span><span class="evidence-locator">§2.2 对 RynnWorld-4D 的描述</span></div>
+<blockquote class="evidence-quote">Its released training configuration adds approximately 9.82B parameters to the original 5B video backbone.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>多模态分支式做法参数开销大，是论文选择共享骨干的动机。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S5">
+<div><span class="evidence-id">S5</span><span class="evidence-locator">§3.3 视图平铺</span></div>
+<blockquote class="evidence-quote">View tiling arranges all camera views and modality images into fixed, non-overlapping tiles of one image grid.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>方法核心：用视图平铺把多相机与多模态放进同一图像网格。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S6">
+<div><span class="evidence-id">S6</span><span class="evidence-locator">§3.4 Action Expert</span></div>
+<blockquote class="evidence-quote">Following VPP [20], we extract the last DiT block’s features in one pass per observation, bypassing iterative video denoising and VAE decoding.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>控制端只读单次前向特征、不解码未来视频。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S7">
+<div><span class="evidence-id">S7</span><span class="evidence-locator">§4.1.1 表 2 行 9 与行 8</span></div>
+<blockquote class="evidence-quote">Our shared-backbone variant outperforms the dual-branch variant under both head-only training and joint adaptation across both checkpoint rules.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>共享骨干优于双分支跨注意力设计。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S8">
+<div><span class="evidence-id">S8</span><span class="evidence-locator">§4.1.1 表 2 行 9 与行 3</span></div>
+<blockquote class="evidence-quote">With joint adaptation, it outperforms RGB-only prediction and its padded-feature control (rows 2–2), motion-only prediction (row 2), and both two-modality variants (rows 2–2).</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>三模态联合预测在消融中优于 RGB-only、单模态运动与两模态组合。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S9">
+<div><span class="evidence-id">S9</span><span class="evidence-locator">§4.1.2 表 3</span></div>
+<blockquote class="evidence-quote">Discrete classification achieves the highest mean under both checkpoint rules in Tab. 3, outperforming L1 regression and action diffusion.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>离散 bin 动作解码优于 L1 与动作扩散。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S10">
+<div><span class="evidence-id">S10</span><span class="evidence-locator">§4.3 表 9 及正文</span></div>
+<blockquote class="evidence-quote">Adding motion and depth targets lowers RGB DreamSim at every denoising budget on both datasets (Fig. 8).</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>运动与深度监督提升 RGB 预测质量。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S11">
+<div><span class="evidence-id">S11</span><span class="evidence-locator">§4.1.4 表 4</span></div>
+<blockquote class="evidence-quote">With cached instruction embeddings, MWMs-Plus match VPP in latency per plan and achieve lower latency per executed action (8.1 ms), fitting within 10.85 GiB of GPU memory.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>推理延迟与显存条件：缓存文本嵌入时 8.1 ms/action、10.85 GiB。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S12">
+<div><span class="evidence-id">S12</span><span class="evidence-locator">§4.1.1 表 2 行 11</span></div>
+<blockquote class="evidence-quote">With the same prediction targets, the complete MWMs-Plus recipe reaches $4.692{\color[rgb]{0.5016,0.5252,0.6197}\scriptstyle\,\pm\,0.059}$ at step 16,000 and $4.658{\color[rgb]{0.5016,0.5252,0.6197}\scriptstyle\,\pm\,0.044}$ at step 20,000 (row 2).</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>MWMs-Plus 三随机种子均值与单检查点 4.743 的区别。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S13">
+<div><span class="evidence-id">S13</span><span class="evidence-locator">§4.2 表 7 及正文</span></div>
+<blockquote class="evidence-quote">In fruit alignment, MWMs reach lower mean error and place more fruits within 2 cm (Tab. 7).</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>真实对齐任务上 MWMs 优于 RGB 世界模型。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S14">
+<div><span class="evidence-id">S14</span><span class="evidence-locator">§4.2 与 π0.5 对比段</span></div>
+<blockquote class="evidence-quote">In fruit alignment, $\pi_{0.5}$ reaches lower mean error and 2 of 10 all-five episodes, whereas MWMs—adapted from Wan2.2-TI2V-5B without extra robot pretraining—place more fruits overall within the 2 cm tolerance (32/50 vs. 29/50).</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>与 π0.5 对比各有胜负，需带条件解读。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S15">
+<div><span class="evidence-id">S15</span><span class="evidence-locator">§3.5 MWMs training</span></div>
+<blockquote class="evidence-quote">In stage 2, joint training updates the Action Expert parameters $\theta$ together with the stage-1 LoRA $\phi$, using only a cross-entropy loss $\mathcal{L}_{\mathrm{CE}}$ on demonstrated action bins.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>第二阶段联合训练 Action Expert 与第一阶段 LoRA。</p>
+</div>
+<div class="evidence-item" id="evidence-series-2026-12-28-wam-arxiv-2612.41448-S16">
+<div><span class="evidence-id">S16</span><span class="evidence-locator">§3.6 MWMs-Plus 公式 (1)</span></div>
+<blockquote class="evidence-quote">$\displaystyle\mathcal{L}_{\mathrm{Plus}}$ | $\displaystyle=\tfrac{1}{2}\bigl(\mathcal{L}_{\mathrm{CE}}^{(1)}+\mathcal{L}_{\mathrm{CE}}^{(2)}\bigr)+\lambda\mathcal{L}_{\mathrm{cons}},$</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>MWMs-Plus 的一致性正则目标。</p>
+</div>
+<h3>论文自述局限</h3>
+<ul class="limit-list"><li>材料未明确列出论文自述局限；结论部分只总结方法与结果，未自述局限。</li><li>从材料可读出的边界：视觉条件仅 RGB；运动图依赖 RAFT 在固定偏移上的估计，深度在无记录时依赖 Video Depth Anything 估计。</li><li>真实任务样本量小（装篮 10 集、对齐 10 个固定布局、双臂 10 次），双臂任务成功率 3/10，论文称高精度双臂操作对各类策略仍是挑战。</li><li>CALVIN 主表分数依赖特定检查点选择（种子 31337 第 16000 步），三随机种子均值低于单检查点分数。</li></ul>
+<h3>建议后续验证</h3>
+<ul class="limit-list"><li>在真实机器人上补做逐模态消融（RGB-only、RGB+运动、RGB+深度、三模态），确认运动与深度各自的贡献。</li><li>在更多机器人平台、更大规模演示数据和更长任务链上验证视图平铺与共享骨干的泛化性。</li><li>单独分析 RAFT 运动估计与 Video Depth Anything 深度估计的误差对控制性能的影响。</li><li>与同方向其他工作在同一协议、同一数据条件下做对照后再比较排名。</li><li>验证视图平铺布局变化（行列安排、瓦片分辨率）对控制与预测质量的影响。</li></ul>
+</section>
+</article>
+<section class="reading-section" id="synthesis-series">
+<h2><span class="sec-num">§</span><span>综合判断：共同点、差异与选择条件</span></h2>
+<p>两篇工作都把“预训练世界模型如何低成本适配新目标”作为核心设计问题，但适配的环节不同：A 改的是模型检索的记忆内容，通过统一全景和潜在差分写回，让编辑在回访时持久，不训练、不改架构；B 改的是多模态目标进入共享骨干的方式，通过视图平铺把运动与深度变成同一帧里的空间瓦片，只训练 LoRA 和动作专家。共同点是都避免为新增能力复制或扩展骨干：A 复用冻结世界模型已有的位姿检索机制，B 复用预训练视频 DiT 的时空先验。</p>
+<p>关键差异在约束与代价：A 的成立依赖共享相机中心假设和外部图像编辑器质量，编辑质量上限由编辑器决定，全局编辑持续性更依赖骨干（Matrix-Game 3.5 上全局 Back 为 82.0，低于 WorldPlay 1.5 的 97.0）；B 的成立依赖固定网格布局和单格分辨率（CALVIN 中每格 128×128），网格格子数随相机数和模态数增长，且高精度二臂操作仍是挑战（3/10）。从并列中能读出的判断是：免训练写回记忆适合交互式场景的持久修订，而共享骨干的多模态监督适合把预测目标转化为控制特征；两者解决的是同一大方向下不同环节的问题，没有证据表明存在继承或引用关系。</p>
+<p class="block-title">按约束选择，而不是按名次选择</p><ul><li>若约束是“不训练、不改架构、在探索进行中修订已生成内容并跨回访持久”，且轨迹以旋转为主、可接受外部图像编辑器质量上限，可参考 A 的记忆写回路线。</li><li>若约束是“用有限机器人数据适配预训练视频模型、希望运动与深度监督提升控制而不扩骨干”，且可接受固定网格布局和单格分辨率下降，可参考 B 的视图平铺与动作专家路线。</li><li>若需要平移轨迹下的定量编辑保证或更长 rollout 的漂移评估，A 的材料未覆盖，需另行验证；若需要高精度二臂操作或更多模态（如触觉）的验证，B 的材料未覆盖，需另行验证。</li><li>两篇的评估协议、数据集和指标不同（A 用 VLM 裁判的编辑成功率与 LPIPS，B 用 CALVIN 平均序列长度与真实任务成功率），不应跨协议直接比较数字。</li></ul>
+<p class="block-title">仍待回答的问题</p><ul><li>A 的平移轨迹定量编辑成功率、不同编辑时机与更长 rollout 下的成功率变化、编辑后长时间连续探索的记忆累积误差或漂移，材料均未报告。</li><li>A 的物理合理性错误自动检测或修正机制、多用户并发编辑或编辑冲突处理，材料未报告。</li><li>B 的视图平铺能否容纳更多图像模态（如触觉图）、网格规模或分辨率的系统性消融，材料未报告验证。</li><li>B 的 MWMs-Plus 各组件（LoRA 秩、傅里叶状态编码、噪声重采样、图像增强一致性损失）单独贡献在补充材料中，现有材料无法核对。</li><li>两篇工作都未提供跨骨干、跨硬件或跨数据条件的统一成本对比，A 只给出单张 H100 上约 205 秒 rollout、每次编辑约 10 秒，B 只给出 RTX 5090 上的延迟与显存测量。</li></ul>
+<div class="callout note"><p class="callout-title">阅读顺序不是排名</p><p class="callout-text">本页按主题组织论文顺序；所有篇目同等覆盖，不设“最佳论文”或统一榜单。</p></div>
+</section>
+<section class="reading-section" id="library-series">
+<h2><span class="sec-num">L</span><span>同方向延伸阅读：学习资料库</span></h2>
+<p>「WAM」方向在<a href="../../library/wam/">学习资料库</a>中按内容归档了 36 篇（论文细读 34 篇 · 专题速查 2 篇）。以下列出其中 8 篇，作为本组串讲的背景阅读与方法对照；它们不参与上表的横向比较。</p>
+<div class="series-lib-actions"><a class="btn" href="../../library/wam/">查看全部 36 篇归档 →</a><a class="btn" href="../../single/?dir=wam">该方向单篇精读 →</a><a class="btn" href="../../radar/#dir-wam">该方向各期雷达 →</a><a class="btn" href="../?dir=wam">同方向全部串讲 →</a></div>
+<div class="series-lib-grid"><a class="card series-lib-card" href="../../library/vla/gigabrain-05m/">
+<div class="card-topline"><span class="badge badge-neutral">论文细读</span><span class="badge badge-neutral">新范式探索</span></div>
+<h3>GigaBrain-0.5M* 细读</h3>
+<p>GigaBrain-0.5M* 解读(arXiv:2602.12099,GigaAI/极佳视界)。提出 RAMP(Reinforcement leArning via world Model-conditioned Policy)——把世界模型既当预训练数据引擎、又当 RL 训…</p>
+</a>
+<a class="card series-lib-card" href="../../library/vla/predictive-vla/">
+<div class="card-topline"><span class="badge badge-neutral">专题 · 速查</span><span class="badge badge-neutral">专题综述</span></div>
+<h3>预测式 VLA(世界模型作策略)</h3>
+<p>预测式 VLA / 世界模型作策略主体专题——VPP、DreamVLA、WorldVLA 等把&quot;预测的未来&quot;在推理时直接当策略依据(预演未来→反推动作),区别于 RynnVLA 式&quot;视频预测只当训练期先验、推理丢弃&quot;,也区别于 DreamGen/Cosmos 式&quot;离线生成数据&quot;…</p>
+</a>
+<a class="card series-lib-card" href="../../library/wam/unipi/">
+<div class="card-topline"><span class="badge badge-neutral">论文细读</span><span class="badge badge-neutral">级联 · 显式</span></div>
+<h3>UniPi 细读：Learning Universal Policies via Text-Guided Video Generation</h3>
+<p>把序贯决策重述为文本条件的视频生成、再用逆动力学从生成帧抽动作的级联·显式 WAM 奠基工作。</p>
+</a>
+<a class="card series-lib-card" href="../../library/wam/gen2act/">
+<div class="card-topline"><span class="badge badge-neutral">论文细读</span><span class="badge badge-neutral">级联 · 显式</span></div>
+<h3>Gen2Act 细读:零样本生成人类视频、再据此执行,实现可泛化的机器人操作</h3>
+<p>细读 Gen2Act(arXiv:2409.16283):把语言条件操作重述为「零样本人类视频生成 + 单一策略据生成视频执行」的级联·显式两段式,不微调视频模型、用少一个数量级的机器人数据实现对未见物体与新动作的泛化。</p>
+</a>
+<a class="card series-lib-card" href="../../library/wam/veo-act/">
+<div class="card-topline"><span class="badge badge-neutral">论文细读</span><span class="badge badge-neutral">级联 · 显式</span></div>
+<h3>Veo-Act 细读:前沿视频模型 Veo-3 能把通用操作推多远?</h3>
+<p>细读 Veo-Act(arXiv:2604.04502,清华大学):先做零样本「Veo-3 + 逆动力学」研究——通用前沿视频模型能生成大致正确的任务级轨迹、但低层精度不够;再提出分层框架,用 Veo-3 当高层运动规划器、π0.5 当底层执行器,门控信号在接触密集阶段切换,显…</p>
+</a>
+<a class="card series-lib-card" href="../../library/wam/lapa/">
+<div class="card-topline"><span class="badge badge-neutral">论文细读</span><span class="badge badge-neutral">级联 · 隐式</span></div>
+<h3>LAPA 细读：Latent Action Pretraining from Videos</h3>
+<p>从无动作的互联网级视频用 VQ-VAE 学「离散潜动作」,再以潜动作预训练 latent VLA、最后在机器人数据上微调的无监督路线。</p>
+</a>
+<a class="card series-lib-card" href="../../library/wam/vpp/">
+<div class="card-topline"><span class="badge badge-neutral">论文细读</span><span class="badge badge-neutral">级联 · 隐式</span></div>
+<h3>VPP 细读:用视频扩散模型的&quot;预测性视觉表征&quot;驱动隐式逆动力学策略</h3>
+<p>细读 Video Prediction Policy(arXiv:2412.14803,ICML 2025 Spotlight):以视频扩散模型内部&quot;既含当前静态、又含预测未来动态&quot;的表征为条件,学习隐式逆动力学策略;CALVIN ABC-D 较 SOTA +18.6%、真机灵…</p>
+</a>
+<a class="card series-lib-card" href="../../library/wam/dexworldmodel/">
+<div class="card-topline"><span class="badge badge-neutral">论文细读</span><span class="badge badge-neutral">级联 · 隐式</span></div>
+<h3>DexWorldModel(CLWM)细读:用 DINOv3 潜空间做因果世界模型 + O(1) 测试时记忆</h3>
+<p>细读 DexWorldModel / 因果潜世界模型 CLWM(arXiv:2604.16484,DexForce AI):以冻结 DINOv3 特征为生成目标(不预测像素)、双态测试时训练记忆保持 O(1) 显存、推测式异步推理把阻塞延迟砍约一半,配 EmbodiChain …</p>
+</a></div>
+<a class="series-lib-more" href="../../library/wam/">还有 28 篇 → 进入「WAM」资料库归档</a>
+</section>
+
+</div>
+</div>
+</main>
+<footer class="site-footer"><div class="footer-inner"><span>研究方向雷达 · 把论文讲清楚，把动态标上来源</span><span><a href="../../sources/">来源与运行状态</a> · <a href="https://github.com/Kuzmaaai/ai-research-radar" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> · 三内容入口：雷达发现 / 同方向串讲 / 单篇精读 · 另有独立学习资料库</span></div></footer>
+<script>
+(function () {
+  var KEY = 'radar-theme';
+  var root = document.documentElement;
+  var choices = Array.prototype.slice.call(document.querySelectorAll('[data-theme-choice]'));
+  var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  var readPref = function () {
+    try {
+      var v = localStorage.getItem(KEY);
+      return ['light', 'dark', 'system'].indexOf(v) >= 0 ? v : 'system';
+    } catch (e) { return 'system'; }
+  };
+  var resolve = function (p) { return p === 'system' ? (mq && mq.matches ? 'dark' : 'light') : p; };
+  var applyTheme = function (p, persist) {
+    if (['light', 'dark', 'system'].indexOf(p) < 0) p = 'system';
+    root.dataset.themePreference = p;
+    root.dataset.theme = resolve(p);
+    if (persist) { try { localStorage.setItem(KEY, p); } catch (e) {} }
+    choices.forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-theme-choice') === p));
+    });
+  };
+  choices.forEach(function (b) {
+    b.addEventListener('click', function () { applyTheme(b.getAttribute('data-theme-choice'), true); });
+  });
+  if (mq) {
+    var onSystemChange = function () { if (readPref() === 'system') applyTheme('system', false); };
+    if (mq.addEventListener) mq.addEventListener('change', onSystemChange);
+    else if (mq.addListener) mq.addListener(onSystemChange);
+  }
+  applyTheme(readPref(), false);
+
+  var bar = document.getElementById('reading-progress');
+  if (bar) {
+    var update = function () {
+      var max = root.scrollHeight - root.clientHeight;
+      var pct = max > 0 ? Math.min(100, Math.max(0, (root.scrollTop / max) * 100)) : 0;
+      bar.style.width = pct + '%';
+    };
+    window.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    update();
+  }
+
+  var scopes = document.querySelectorAll('[data-filter-scope]');
+  scopes.forEach(function (scope) {
+    var input = scope.querySelector('[data-filter-input]');
+    var cards = Array.prototype.slice.call(scope.querySelectorAll('[data-filter-card]'));
+    var chips = Array.prototype.slice.call(scope.querySelectorAll('[data-filter-chip]'));
+    var countEl = scope.querySelector('[data-filter-count]');
+    var emptyEl = scope.querySelector('[data-empty]');
+    var clearEl = scope.querySelector('[data-filter-clear]');
+    var embedBlocks = Array.prototype.slice.call(scope.querySelectorAll('[data-embed-block]'));
+    var embedSection = scope.querySelector('[data-embed-section]');
+    var active = 'all';
+    var syncUrl = function () {
+      try {
+        if (!window.history || !history.replaceState) return;
+        var url = new URL(location.href);
+        if (active === 'all') url.searchParams.delete('dir');
+        else url.searchParams.set('dir', active);
+        history.replaceState(null, '', url.toString());
+      } catch (e) {}
+    };
+    var setChips = function (value) {
+      chips.forEach(function (other) {
+        var on = (other.getAttribute('data-filter-chip') || 'all') === value;
+        other.classList.toggle('is-active', on);
+        other.setAttribute('aria-pressed', String(on));
+      });
+    };
+
+    var apply = function () {
+      var q = input ? input.value.trim().toLowerCase() : '';
+      var shown = 0;
+      cards.forEach(function (card) {
+        var dirs = (card.getAttribute('data-directions') || '').split(/\s+/).filter(Boolean);
+        var text = (card.getAttribute('data-search') || card.textContent || '').toLowerCase();
+        var okQuery = !q || text.indexOf(q) !== -1;
+        var okDir = active === 'all' || dirs.indexOf(active) !== -1;
+        var visible = okQuery && okDir;
+        card.hidden = !visible;
+        if (visible) shown += 1;
+      });
+      embedBlocks.forEach(function (block) {
+        var own = block.querySelectorAll('[data-filter-card]');
+        var any = false;
+        for (var i = 0; i < own.length; i++) {
+          if (!own[i].hidden) { any = true; break; }
+        }
+        block.hidden = !any;
+      });
+      if (embedSection && embedBlocks.length) embedSection.hidden = !embedBlocks.some(function (block) { return !block.hidden; });
+      if (countEl) countEl.textContent = String(shown);
+      if (emptyEl) emptyEl.hidden = shown > 0;
+      if (clearEl) clearEl.hidden = !q;
+    };
+
+    if (input) input.addEventListener('input', apply);
+    if (clearEl) clearEl.addEventListener('click', function () {
+      if (input) { input.value = ''; input.focus(); }
+      active = 'all';
+      setChips('all');
+      syncUrl();
+      apply();
+    });
+    chips.forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        active = chip.getAttribute('data-filter-chip') || 'all';
+        setChips(active);
+        syncUrl();
+        apply();
+      });
+    });
+    try {
+      var initialDir = new URLSearchParams(location.search).get('dir');
+      if (initialDir && chips.some(function (c) { return (c.getAttribute('data-filter-chip') || '') === initialDir; })) {
+        active = initialDir;
+        setChips(initialDir);
+      }
+    } catch (e) {}
+    apply();
+  });
+
+  var topicLinks = Array.prototype.slice.call(document.querySelectorAll('[data-topic-filter]'));
+  var topicBar = document.querySelector('[data-topic-bar]');
+  var topicNameEl = topicBar ? topicBar.querySelector('[data-topic-name]') : null;
+  var topicCountEl = topicBar ? topicBar.querySelector('[data-topic-count]') : null;
+  var topicSingle = topicBar ? topicBar.querySelector('[data-topic-single]') : null;
+  var topicRadar = topicBar ? topicBar.querySelector('[data-topic-radar]') : null;
+  var topicLibrary = topicBar ? topicBar.querySelector('[data-topic-library]') : null;
+  var topicClear = topicBar ? topicBar.querySelector('[data-topic-clear]') : null;
+
+  var siteScopes = document.querySelectorAll('[data-site-search]');
+  siteScopes.forEach(function (scope) {
+    var input = scope.querySelector('[data-site-input]');
+    var clear = scope.querySelector('[data-site-clear]');
+    var items = Array.prototype.slice.call(scope.querySelectorAll('[data-search-item]'));
+    var sections = Array.prototype.slice.call(scope.querySelectorAll('[data-search-section]'));
+    var topicSections = Array.prototype.slice.call(scope.querySelectorAll('[data-topic-hide]'));
+    var status = scope.querySelector('[data-site-status]');
+    var empty = scope.querySelector('[data-site-empty]');
+    var baseStatus = status ? (status.getAttribute('data-default-text') || status.textContent) : '';
+    var activeTopic = '';
+
+    var apply = function () {
+      var raw = input ? input.value.trim() : '';
+      var q = raw.toLowerCase();
+      var shown = 0;
+      var topicMatched = 0;
+      items.forEach(function (item) {
+        var text = (item.getAttribute('data-search') || item.textContent || '').toLowerCase();
+        var dirs = (item.getAttribute('data-directions') || '').split(/s+/).filter(Boolean);
+        var okQuery = !q || text.indexOf(q) !== -1;
+        var okTopic = !activeTopic || dirs.length === 0 || dirs.indexOf(activeTopic) !== -1;
+        var ok = okQuery && okTopic;
+        item.hidden = !ok;
+        if (ok) {
+          shown += 1;
+          if (dirs.length > 0) topicMatched += 1;
+        }
+      });
+      sections.forEach(function (section) {
+        var own = Array.prototype.slice.call(section.querySelectorAll('[data-search-item]'));
+        var any = own.length === 0;
+        for (var i = 0; i < own.length; i++) {
+          if (!own[i].hidden) { any = true; break; }
+        }
+        section.hidden = !any;
+        if (any && (q || activeTopic) && section.tagName === 'DETAILS') section.open = true;
+      });
+      topicSections.forEach(function (section) {
+        if (activeTopic) section.hidden = true;
+      });
+      if (clear) clear.hidden = !q;
+      var noTopicMatch = Boolean(activeTopic) && topicMatched === 0;
+      if (empty) empty.hidden = !(noTopicMatch || (!activeTopic && q && shown === 0));
+      if (topicCountEl) {
+        topicCountEl.textContent = activeTopic
+          ? (q ? '命中 ' + topicMatched + ' 条' : '共 ' + topicMatched + ' 条内容')
+          : '';
+      }
+      if (status) {
+        if (activeTopic) {
+          status.textContent = q
+            ? (topicMatched > 0 ? '在当前方向内找到 ' + topicMatched + ' 条与“' + raw + '”相关的内容' : '当前方向内没有找到相关内容。')
+            : baseStatus;
+        } else {
+          status.textContent = q
+            ? (shown > 0 ? '找到 ' + shown + ' 条与“' + raw + '”相关的内容' : '没有找到相关内容，试试更短的关键词。')
+            : baseStatus;
+        }
+      }
+    };
+
+    var setTopic = function (id, opts) {
+      var valid = false;
+      topicLinks.forEach(function (link) {
+        var on = Boolean(id) && link.getAttribute('data-topic-filter') === id;
+        link.classList.toggle('is-active', on);
+        if (on) {
+          valid = true;
+          if (topicNameEl) topicNameEl.textContent = link.getAttribute('data-topic-name') || '';
+        }
+      });
+      activeTopic = valid ? id : '';
+      if (topicNameEl && !activeTopic) topicNameEl.textContent = '';
+      if (topicBar) topicBar.hidden = !activeTopic;
+      if (activeTopic) {
+        if (topicSingle) topicSingle.href = './single/?dir=' + encodeURIComponent(activeTopic);
+        if (topicRadar) topicRadar.href = './radar/#dir-' + encodeURIComponent(activeTopic);
+      }
+      if (topicLibrary) {
+        var libTopics = (topicLibrary.getAttribute('data-library-topics') || '').split(/s+/).filter(Boolean);
+        var hasLib = Boolean(activeTopic) && libTopics.indexOf(activeTopic) !== -1;
+        topicLibrary.hidden = !hasLib;
+        if (hasLib) topicLibrary.href = './library/' + encodeURIComponent(activeTopic) + '/';
+      }
+      try {
+        var url = new URL(location.href);
+        if (activeTopic) url.searchParams.set('topic', activeTopic);
+        else url.searchParams.delete('topic');
+        if (history.replaceState) history.replaceState(null, '', url.toString());
+      } catch (e) {}
+      apply();
+      if (activeTopic && opts && opts.scroll && topicBar) {
+        var y = topicBar.getBoundingClientRect().top + (window.pageYOffset || 0) - 84;
+        window.scrollTo({ top: y > 0 ? y : 0, behavior: 'smooth' });
+      }
+    };
+
+    topicLinks.forEach(function (link) {
+      link.addEventListener('click', function (event) {
+        event.preventDefault();
+        var id = link.getAttribute('data-topic-filter');
+        setTopic(activeTopic === id ? '' : id, { scroll: activeTopic !== id });
+      });
+    });
+    if (topicClear) {
+      topicClear.addEventListener('click', function () { setTopic('', { scroll: false }); });
+    }
+    if (input) input.addEventListener('input', apply);
+    if (clear) clear.addEventListener('click', function () {
+      if (input) { input.value = ''; input.focus(); }
+      apply();
+    });
+    try {
+      var initialTopic = new URLSearchParams(location.search).get('topic');
+      if (initialTopic) setTopic(initialTopic, { scroll: false });
+    } catch (e) {}
+    apply();
+  });
+
+  /* ---------- 学习资料库：可信度透镜 / 专注阅读 / 已读 / 灯箱 / 回到顶部 ---------- */
+  var toArray = function (list) { return Array.prototype.slice.call(list || []); };
+
+  // 可信度透镜：只切换展示，不改原文
+  toArray(document.querySelectorAll('[data-cred-scope]')).forEach(function (scope) {
+    var buttons = toArray(scope.querySelectorAll('button[data-cred-lens]'));
+    var applyLens = function (lens) {
+      if (['all', 'dim', 'verified'].indexOf(lens) < 0) lens = 'all';
+      scope.setAttribute('data-cred-lens', lens);
+      buttons.forEach(function (btn) {
+        btn.setAttribute('aria-pressed', btn.getAttribute('data-cred-lens') === lens ? 'true' : 'false');
+      });
+    };
+    buttons.forEach(function (btn) {
+      btn.addEventListener('click', function () { applyLens(btn.getAttribute('data-cred-lens')); });
+    });
+    applyLens(scope.getAttribute('data-cred-lens') || 'all');
+  });
+
+  // 专注阅读：隐藏侧栏与目录列
+  var focusBtns = toArray(document.querySelectorAll('[data-focus-toggle]'));
+  var setFocus = function (on) {
+    document.body.classList.toggle('focus-mode', !!on);
+    focusBtns.forEach(function (btn) { btn.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+  };
+  focusBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () { setFocus(!document.body.classList.contains('focus-mode')); });
+  });
+
+  // 已读记录：localStorage 持久化，作用于卡片、侧栏导航项与「标记已读」按钮
+  var READ_KEY = 'radar-library-read';
+  var readMap = {};
+  try { readMap = JSON.parse(localStorage.getItem(READ_KEY) || '{}') || {}; } catch (e) { readMap = {}; }
+  var saveRead = function () { try { localStorage.setItem(READ_KEY, JSON.stringify(readMap)); } catch (e) {} };
+  var paintRead = function () {
+    toArray(document.querySelectorAll('[data-read-key]')).forEach(function (node) {
+      var key = node.getAttribute('data-read-key');
+      var isRead = !!readMap[key];
+      node.classList.toggle('is-read', isRead);
+      if (node.hasAttribute('data-read-toggle')) {
+        node.setAttribute('aria-pressed', isRead ? 'true' : 'false');
+        node.textContent = isRead ? '已读 ✓（点击取消）' : '标记已读';
+      }
+    });
+  };
+  toArray(document.querySelectorAll('[data-read-toggle][data-read-key]')).forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var key = btn.getAttribute('data-read-key');
+      if (readMap[key]) delete readMap[key];
+      else readMap[key] = Date.now();
+      saveRead();
+      paintRead();
+    });
+  });
+  paintRead();
+
+  // 图片灯箱
+  var lightbox = document.querySelector('[data-lightbox]');
+  if (lightbox) {
+    var lbImg = lightbox.querySelector('img');
+    var lbCap = lightbox.querySelector('.md-lightbox-caption');
+    var closeLightbox = function () {
+      lightbox.hidden = true;
+      if (lbImg) lbImg.removeAttribute('src');
+    };
+    document.addEventListener('click', function (event) {
+      var target = event.target;
+      if (!target || !target.closest) return;
+      var img = target.closest('.md-img');
+      if (img) {
+        if (lbImg) {
+          lbImg.src = img.currentSrc || img.src;
+          lbImg.alt = img.alt || '';
+        }
+        if (lbCap) lbCap.textContent = img.alt || '';
+        lightbox.hidden = false;
+        return;
+      }
+      if (target.closest('[data-lightbox-close]') || target === lightbox) closeLightbox();
+    });
+    document.addEventListener('keydown', function (event) {
+      if ((event.key === 'Escape' || event.key === 'Esc') && !lightbox.hidden) closeLightbox();
+    });
+  }
+
+  // 回到页首
+  var backTops = toArray(document.querySelectorAll('[data-back-top]'));
+  if (backTops.length) {
+    var topBtn = document.querySelector('.to-top[data-back-top]');
+    var onScrollTop = function () {
+      if (!topBtn) return;
+      var y = window.pageYOffset || document.documentElement.scrollTop || 0;
+      topBtn.hidden = y < 600;
+    };
+    window.addEventListener('scroll', onScrollTop, { passive: true });
+    onScrollTop();
+    backTops.forEach(function (btn) {
+      btn.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: 'smooth' }); });
+    });
+  }
+})();
+/* 资料库 Mermaid 图示运行期：分层布局 + DOM 测量 + SVG 连线 + 缩放适配。
+ * 由构建期拼进 assets/site.js（theme.mjs 的 SITE_JS 末尾）；源码保持 ES5 兼容。
+ * 无 document 环境（Node 测试）下只暴露分层布局函数 __MMD_RUNTIME__.layoutLayers。 */
+(function (global) {
+  'use strict';
+
+  function clamp(value, min, max) {
+    return value < min ? min : value > max ? max : value;
+  }
+
+  /**
+   * 简化分层布局（Sugiyama-lite）：
+   *  - 最长路径分层（松弛 n 轮，容忍环）；
+   *  - 重心法（barycenter）排序减少交叉；
+   *  - 主轴按层排布，交叉轴按邻居重心对齐并去重叠。
+   * entities: [{ id, w, h }]；edges: [{ from, to }]；dir: 'LR' | 'TD'
+   * 返回 { pos: { id: { x, y, w, h } }, width, height, layers }
+   */
+  function layoutLayers(entities, edges, dir, gapMain, gapCross) {
+    var horizontal = dir === 'LR';
+    var n = entities.length;
+    var gapM = gapMain > 0 ? gapMain : 44;
+    var gapC = gapCross > 0 ? gapCross : 18;
+    if (!n) return { pos: {}, width: 0, height: 0, layers: [] };
+
+    var index = {};
+    var i;
+    for (i = 0; i < n; i++) index[entities[i].id] = i;
+
+    var succ = [];
+    var pred = [];
+    for (i = 0; i < n; i++) {
+      succ.push([]);
+      pred.push([]);
+    }
+    var seen = {};
+    var list = edges || [];
+    for (var e = 0; e < list.length; e++) {
+      var a = index[list[e].from];
+      var b = index[list[e].to];
+      if (a === undefined || b === undefined || a === b) continue;
+      var key = a + '>' + b;
+      if (seen[key]) continue;
+      seen[key] = 1;
+      succ[a].push(b);
+      pred[b].push(a);
+    }
+
+    // 1) 分层：最长路径（有环时松弛上限 n 轮）
+    var rank = [];
+    for (i = 0; i < n; i++) rank.push(0);
+    for (var iter = 0; iter < n; iter++) {
+      var changed = false;
+      for (i = 0; i < n; i++) {
+        for (var s = 0; s < succ[i].length; s++) {
+          var to = succ[i][s];
+          if (rank[to] < rank[i] + 1) {
+            rank[to] = rank[i] + 1;
+            changed = true;
+          }
+        }
+      }
+      if (!changed) break;
+    }
+    var maxRank = 0;
+    for (i = 0; i < n; i++) if (rank[i] > maxRank) maxRank = rank[i];
+    var layers = [];
+    for (i = 0; i <= maxRank; i++) layers.push([]);
+    for (i = 0; i < n; i++) layers[rank[i]].push(i);
+
+    // 2) 层内排序：重心法往返扫描
+    function orderMap(layer) {
+      var map = {};
+      for (var j = 0; j < layers[layer].length; j++) map[layers[layer][j]] = j;
+      return map;
+    }
+    function sortLayer(layerIdx, neighbors, refLayer) {
+      var arr = layers[layerIdx];
+      if (arr.length < 2) return;
+      var ref = orderMap(refLayer);
+      var meta = {};
+      for (var j = 0; j < arr.length; j++) {
+        var id = arr[j];
+        var ns = neighbors[id] || [];
+        var sum = 0;
+        var cnt = 0;
+        for (var k = 0; k < ns.length; k++) {
+          if (ref[ns[k]] !== undefined) {
+            sum += ref[ns[k]];
+            cnt += 1;
+          }
+        }
+        meta[id] = cnt ? sum / cnt : j;
+      }
+      arr.sort(function (x, y) {
+        return meta[x] - meta[y] || x - y;
+      });
+    }
+    for (var sweep = 0; sweep < 3; sweep++) {
+      var k;
+      for (k = 1; k <= maxRank; k++) sortLayer(k, pred, k - 1);
+      for (k = maxRank - 1; k >= 0; k--) sortLayer(k, succ, k + 1);
+    }
+
+    function mainSize(idx) {
+      return horizontal ? entities[idx].w : entities[idx].h;
+    }
+    function crossSize(idx) {
+      return horizontal ? entities[idx].h : entities[idx].w;
+    }
+
+    // 3) 主轴：每层一个槽位，层内居中
+    var layerMain = [];
+    for (k = 0; k <= maxRank; k++) {
+      var mMax = 0;
+      for (var j = 0; j < layers[k].length; j++) mMax = Math.max(mMax, mainSize(layers[k][j]));
+      layerMain.push(mMax);
+    }
+    var layerStart = [];
+    var cur = 0;
+    for (k = 0; k <= maxRank; k++) {
+      layerStart.push(cur);
+      cur += layerMain[k] + gapM;
+    }
+    var mainPos = [];
+    for (i = 0; i < n; i++) mainPos.push(0);
+    for (k = 0; k <= maxRank; k++) {
+      for (j = 0; j < layers[k].length; j++) {
+        var idx = layers[k][j];
+        mainPos[idx] = layerStart[k] + (layerMain[k] - mainSize(idx)) / 2;
+      }
+    }
+
+    // 4) 交叉轴：每层内部按顺序排布，再向邻居重心对齐
+    var maxCross = 0;
+    for (k = 0; k <= maxRank; k++) {
+      var total = 0;
+      for (j = 0; j < layers[k].length; j++) total += crossSize(layers[k][j]);
+      total += gapC * Math.max(0, layers[k].length - 1);
+      if (total > maxCross) maxCross = total;
+    }
+    var crossPos = [];
+    for (i = 0; i < n; i++) crossPos.push(0);
+
+    function placeLayer(layerIdx, desired, center) {
+      var arr = layers[layerIdx];
+      if (!arr.length) return;
+      var cursor = 0;
+      var positions = [];
+      var j;
+      for (j = 0; j < arr.length; j++) {
+        var id = arr[j];
+        var sz = crossSize(id);
+        var want = desired && desired[id] !== undefined ? desired[id] - sz / 2 : 0;
+        var p = Math.max(cursor, want);
+        positions.push(p);
+        cursor = p + sz + gapC;
+      }
+      var minP = Infinity;
+      var maxP = -Infinity;
+      for (j = 0; j < arr.length; j++) {
+        var end = positions[j] + crossSize(arr[j]);
+        if (positions[j] < minP) minP = positions[j];
+        if (end > maxP) maxP = end;
+      }
+      var shift = 0;
+      if (center) {
+        shift = (maxCross - (maxP - minP)) / 2 - minP;
+      } else {
+        if (maxP > maxCross) shift = maxCross - maxP;
+        if (minP + shift < 0) shift = -minP;
+      }
+      for (j = 0; j < arr.length; j++) crossPos[arr[j]] = positions[j] + shift;
+    }
+
+    for (k = 0; k <= maxRank; k++) placeLayer(k, null, true);
+    for (var pass = 0; pass < 3; pass++) {
+      var forward = pass % 2 === 0;
+      for (var step = 0; step <= maxRank; step++) {
+        k = forward ? step : maxRank - step;
+        var arr = layers[k];
+        if (!arr.length) continue;
+        var desired = {};
+        var any = false;
+        for (j = 0; j < arr.length; j++) {
+          var id = arr[j];
+          var ns = [];
+          if (k > 0) ns = ns.concat(pred[id]);
+          if (k < maxRank) ns = ns.concat(succ[id]);
+          var sum = 0;
+          var cnt = 0;
+          for (var q = 0; q < ns.length; q++) {
+            sum += crossPos[ns[q]] + crossSize(ns[q]) / 2;
+            cnt += 1;
+          }
+          if (cnt) {
+            desired[id] = sum / cnt;
+            any = true;
+          }
+        }
+        if (any) placeLayer(k, desired, false);
+      }
+    }
+
+    // 5) 输出坐标
+    var pos = {};
+    var width = 0;
+    var height = 0;
+    for (i = 0; i < n; i++) {
+      var x = horizontal ? mainPos[i] : crossPos[i];
+      var y = horizontal ? crossPos[i] : mainPos[i];
+      pos[entities[i].id] = { x: x, y: y, w: entities[i].w, h: entities[i].h };
+      if (x + entities[i].w > width) width = x + entities[i].w;
+      if (y + entities[i].h > height) height = y + entities[i].h;
+    }
+    return { pos: pos, width: width, height: height, layers: layers.map(function (arr) { return arr.map(function (idx) { return entities[idx].id; }); }) };
+  }
+
+  /* --------------------------------- 运行期 DOM 布局 --------------------------------- */
+
+  var NS = 'http://www.w3.org/2000/svg';
+  var PAD = 16;
+  var uidSeq = 0;
+  var figures = [];
+
+  function round(v) {
+    return Math.round(v * 10) / 10;
+  }
+
+  function measure(el) {
+    var rect = el.getBoundingClientRect();
+    return { w: Math.max(48, Math.ceil(rect.width)), h: Math.max(22, Math.ceil(rect.height)) };
+  }
+
+  function svgEl(name, attrs) {
+    var node = document.createElementNS(NS, name);
+    if (attrs) {
+      for (var key in attrs) {
+        if (Object.prototype.hasOwnProperty.call(attrs, key)) node.setAttribute(key, attrs[key]);
+      }
+    }
+    return node;
+  }
+
+  function edgePath(from, to, selfLoop) {
+    if (selfLoop) {
+      var sx = from.x + from.w;
+      var sy = from.y + from.h / 2;
+      var r = 26;
+      var d = 'M' + round(sx) + ',' + round(sy - 6) + ' C' + round(sx + r) + ',' + round(sy - 26) + ' ' + round(sx + r) + ',' + round(sy + 26) + ' ' + round(sx) + ',' + round(sy + 8);
+      return { d: d, labelX: sx + r - 2, labelY: sy - 14, x1: sx, y1: sy, x2: sx, y2: sy + 8 };
+    }
+    var c1x = from.x + from.w / 2;
+    var c1y = from.y + from.h / 2;
+    var c2x = to.x + to.w / 2;
+    var c2y = to.y + to.h / 2;
+    var dx = c2x - c1x;
+    var dy = c2y - c1y;
+    if (!dx && !dy) {
+      dx = 0.01;
+      dy = 0.01;
+    }
+    function borderPoint(rect, cx, cy, ddx, ddy, gap) {
+      var ax = Math.abs(ddx);
+      var ay = Math.abs(ddy);
+      var sxRatio = ax > 0 ? (rect.w / 2 + gap) / ax : Infinity;
+      var syRatio = ay > 0 ? (rect.h / 2 + gap) / ay : Infinity;
+      var t = Math.min(sxRatio, syRatio);
+      return { x: cx + ddx * t, y: cy + ddy * t };
+    }
+    var p1 = borderPoint(from, c1x, c1y, dx, dy, 3);
+    var p2 = borderPoint(to, c2x, c2y, -dx, -dy, 5);
+    var horizontal = Math.abs(p2.x - p1.x) >= Math.abs(p2.y - p1.y);
+    var span = horizontal ? Math.abs(p2.x - p1.x) : Math.abs(p2.y - p1.y);
+    var bend = Math.max(18, span * 0.42);
+    var b1x = p1.x;
+    var b1y = p1.y;
+    var b2x = p2.x;
+    var b2y = p2.y;
+    if (horizontal) {
+      b1x = p1.x + (p2.x >= p1.x ? bend : -bend);
+      b2x = p2.x - (p2.x >= p1.x ? bend : -bend);
+    } else {
+      b1y = p1.y + (p2.y >= p1.y ? bend : -bend);
+      b2y = p2.y - (p2.y >= p1.y ? bend : -bend);
+    }
+    var d = 'M' + round(p1.x) + ',' + round(p1.y) + ' C' + round(b1x) + ',' + round(b1y) + ' ' + round(b2x) + ',' + round(b2y) + ' ' + round(p2.x) + ',' + round(p2.y);
+    var labelX = 0.125 * p1.x + 0.375 * b1x + 0.375 * b2x + 0.125 * p2.x;
+    var labelY = 0.125 * p1.y + 0.375 * b1y + 0.375 * b2y + 0.125 * p2.y;
+    return { d: d, labelX: labelX, labelY: labelY, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+  }
+
+  function initFigure(fig) {
+    if (fig.getAttribute('data-mmd-ready') === '1') return;
+    var stage = fig.querySelector('[data-mmd-canvas]');
+    var viewport = fig.querySelector('.mmd-viewport');
+    var sizer = fig.querySelector('.mmd-sizer');
+    if (!stage || !viewport || !sizer) return;
+
+    // 构建期已烘焙好坐标与 SVG 连线（data-mmd-static="1"）：只需接管缩放 / 按钮 / 横向滚动提示
+    if (fig.getAttribute('data-mmd-static') === '1') {
+      var staticW = parseFloat(fig.getAttribute('data-mmd-w')) || 0;
+      var staticH = parseFloat(fig.getAttribute('data-mmd-h')) || 0;
+      if (!staticW || !staticH) return;
+      setupScaling(fig, viewport, sizer, stage, staticW, staticH);
+      return;
+    }
+
+    var dataEl = fig.querySelector('script.mmd-data');
+    if (!dataEl) return;
+    var model;
+    try {
+      model = JSON.parse(dataEl.textContent || '{}');
+    } catch (err) {
+      return;
+    }
+    if (!model || !model.edges) return;
+
+    var dir = model.dir === 'LR' ? 'LR' : 'TD';
+    var children = Array.prototype.slice.call(stage.children);
+    var groupEls = {};
+    var nodeEls = {};
+    children.forEach(function (el) {
+      if (el.hasAttribute('data-group')) groupEls[el.getAttribute('data-group')] = el;
+      else if (el.hasAttribute('data-node')) nodeEls[el.getAttribute('data-node')] = el;
+    });
+    Array.prototype.forEach.call(stage.querySelectorAll('[data-node]'), function (el) {
+      var id = el.getAttribute('data-node');
+      if (!nodeEls[id]) nodeEls[id] = el;
+    });
+
+    // 1) 测量原始节点尺寸（仍在流式降级布局中）
+    var nodeSize = {};
+    Object.keys(nodeEls).forEach(function (id) {
+      nodeSize[id] = measure(nodeEls[id]);
+    });
+
+    // 2) 分组内部布局
+    var innerInfo = {};
+    var groupSize = {};
+    var nodeGroup = {};
+    (model.groups || []).forEach(function (group) {
+      var groupEl = groupEls[group.id];
+      if (!groupEl) return;
+      var members = (group.nodes || []).filter(function (id) {
+        return nodeEls[id];
+      });
+      members.forEach(function (id) {
+        nodeGroup[id] = group.id;
+      });
+      var memberSet = {};
+      members.forEach(function (id) { memberSet[id] = 1; });
+      var entities = members.map(function (id) {
+        return { id: id, w: nodeSize[id].w, h: nodeSize[id].h };
+      });
+      var innerEdges = [];
+      model.edges.forEach(function (edge) {
+        if (memberSet[edge[0]] && memberSet[edge[1]] && edge[0] !== edge[1]) innerEdges.push({ from: edge[0], to: edge[1] });
+      });
+      var innerDir = groupEl.getAttribute('data-dir') === 'LR' ? 'LR' : groupEl.getAttribute('data-dir') === 'TD' ? 'TD' : dir;
+      var res = layoutLayers(entities, innerEdges, innerDir, 30, 14);
+      var titleEl = groupEl.querySelector('.mmd-group-title');
+      var titleSpan = titleEl ? titleEl.querySelector('span') : null;
+      var titleW = titleSpan ? Math.ceil(titleSpan.getBoundingClientRect().width) : 0;
+      var padL = 14;
+      var padR = 14;
+      var padB = 16;
+      var padT = 34;
+      var contentW = res.width + padL + padR;
+      var gw = Math.max(contentW, titleW + 26, 140);
+      var gh = padT + res.height + padB;
+      var offsetX = padL + Math.max(0, (gw - contentW) / 2);
+      innerInfo[group.id] = { pos: res.pos, offsetX: offsetX, offsetY: padT };
+      groupSize[group.id] = { w: Math.ceil(gw), h: Math.ceil(gh) };
+    });
+
+    // 3) 顶层实体布局（节点 + 分组框）
+    var outerEntities = [];
+    var outerEdges = [];
+    var entityOf = {};
+    var groupIds = Object.keys(groupEls);
+    groupIds.forEach(function (id) {
+      if (!groupSize[id]) return;
+      outerEntities.push({ id: id, w: groupSize[id].w, h: groupSize[id].h });
+      entityOf[id] = id;
+    });
+    Object.keys(nodeEls).forEach(function (id) {
+      entityOf[id] = nodeGroup[id] || id;
+      if (!nodeGroup[id] && !groupEls[id]) {
+        outerEntities.push({ id: id, w: nodeSize[id].w, h: nodeSize[id].h });
+      }
+    });
+    model.edges.forEach(function (edge) {
+      var a = entityOf[edge[0]];
+      var b = entityOf[edge[1]];
+      if (a && b && a !== b) outerEdges.push({ from: a, to: b });
+    });
+    var outer = layoutLayers(outerEntities, outerEdges, dir, dir === 'LR' ? 48 : 34, dir === 'LR' ? 24 : 26);
+    var canvasW = Math.ceil(outer.width + PAD * 2);
+    var canvasH = Math.ceil(outer.height + PAD * 2);
+
+    // 4) 绝对定位
+    stage.style.position = 'relative';
+    stage.style.display = 'block';
+    stage.style.width = canvasW + 'px';
+    stage.style.height = canvasH + 'px';
+    stage.style.padding = '0';
+    stage.style.gap = '0';
+    var rects = {};
+    children.forEach(function (el) {
+      if (el.hasAttribute('data-group')) {
+        var gid = el.getAttribute('data-group');
+        var rect = outer.pos[gid];
+        if (!rect || !groupSize[gid]) return;
+        var gx = round(rect.x + PAD);
+        var gy = round(rect.y + PAD);
+        el.style.position = 'absolute';
+        el.style.left = gx + 'px';
+        el.style.top = gy + 'px';
+        el.style.width = groupSize[gid].w + 'px';
+        el.style.height = groupSize[gid].h + 'px';
+        el.style.margin = '0';
+        rects[gid] = { x: gx, y: gy, w: groupSize[gid].w, h: groupSize[gid].h };
+        var info = innerInfo[gid];
+        var group = (model.groups || []).filter(function (g) { return g.id === gid; })[0];
+        if (!info || !group) return;
+        (group.nodes || []).forEach(function (mid) {
+          var p = info.pos[mid];
+          var nel = nodeEls[mid];
+          if (!p || !nel) return;
+          var nx = round(gx + info.offsetX + p.x);
+          var ny = round(gy + info.offsetY + p.y);
+          nel.style.position = 'absolute';
+          nel.style.left = round(info.offsetX + p.x) + 'px';
+          nel.style.top = round(info.offsetY + p.y) + 'px';
+          nel.style.width = nodeSize[mid].w + 'px';
+          nel.style.height = nodeSize[mid].h + 'px';
+          nel.style.margin = '0';
+          rects[mid] = { x: nx, y: ny, w: nodeSize[mid].w, h: nodeSize[mid].h };
+        });
+      } else if (el.hasAttribute('data-node')) {
+        var nid = el.getAttribute('data-node');
+        var nRect = outer.pos[nid];
+        if (!nRect) return;
+        var x = round(nRect.x + PAD);
+        var y = round(nRect.y + PAD);
+        el.style.position = 'absolute';
+        el.style.left = x + 'px';
+        el.style.top = y + 'px';
+        el.style.width = nodeSize[nid].w + 'px';
+        el.style.height = nodeSize[nid].h + 'px';
+        el.style.margin = '0';
+        rects[nid] = { x: x, y: y, w: nodeSize[nid].w, h: nodeSize[nid].h };
+      }
+    });
+
+    // 5) SVG 连线
+    uidSeq += 1;
+    var uid = 'mmd' + uidSeq;
+    var svg = svgEl('svg', {
+      class: 'mmd-edges',
+      width: canvasW,
+      height: canvasH,
+      viewBox: '0 0 ' + canvasW + ' ' + canvasH,
+      'aria-hidden': 'true',
+    });
+    var defs = svgEl('defs');
+    function marker(id, inner, extra) {
+      var mk = svgEl('marker', {
+        id: id,
+        viewBox: '0 0 10 10',
+        refX: extra && extra.refX !== undefined ? extra.refX : 9,
+        refY: 5,
+        markerWidth: 8,
+        markerHeight: 8,
+        orient: 'auto-start-reverse',
+        markerUnits: 'userSpaceOnUse',
+      });
+      mk.innerHTML = inner;
+      return mk;
+    }
+    defs.appendChild(marker(uid + '-arrow', '<path d="M0.5,1 L9,5 L0.5,9 z" class="mmd-mk-fill"></path>'));
+    defs.appendChild(marker(uid + '-cross', '<path d="M1,1 L9,9 M9,1 L1,9" fill="none" stroke-width="1.8" class="mmd-mk-stroke"></path>', { refX: 5 }));
+    defs.appendChild(marker(uid + '-circle', '<circle cx="5" cy="5" r="3.4" fill="none" stroke-width="1.8" class="mmd-mk-stroke"></circle>', { refX: 5 }));
+    svg.appendChild(defs);
+
+    var placedLabels = [];
+    model.edges.forEach(function (edge) {
+      if (edge[6] === 1) return;
+      var from = rects[edge[0]];
+      var to = rects[edge[1]];
+      if (!from || !to) return;
+      var path = svgEl('path', { class: 'mmd-edge' });
+      var selfLoop = edge[0] === edge[1];
+      var geo = edgePath(from, to, selfLoop);
+      var kind = edge[3];
+      if (kind === 1) path.setAttribute('class', 'mmd-edge is-dotted');
+      else if (kind === 2) path.setAttribute('class', 'mmd-edge is-thick');
+      if (edge[4] === 1) path.setAttribute('marker-start', 'url(#' + uid + '-arrow)');
+      else if (edge[4] === 2) path.setAttribute('marker-start', 'url(#' + uid + '-cross)');
+      else if (edge[4] === 3) path.setAttribute('marker-start', 'url(#' + uid + '-circle)');
+      if (edge[5] === 1) path.setAttribute('marker-end', 'url(#' + uid + '-arrow)');
+      else if (edge[5] === 2) path.setAttribute('marker-end', 'url(#' + uid + '-cross)');
+      else if (edge[5] === 3) path.setAttribute('marker-end', 'url(#' + uid + '-circle)');
+      path.setAttribute('d', geo.d);
+      var tip = document.createElementNS(NS, 'title');
+      tip.textContent = edge[0] + ' → ' + edge[1] + (edge[2] ? '：' + edge[2] : '');
+      path.appendChild(tip);
+      svg.appendChild(path);
+
+      var labelText = edge[2];
+      if (!labelText) return;
+      var lx = geo.labelX;
+      var ly = geo.labelY;
+      for (var attempt = 0; attempt < 6; attempt++) {
+        var hit = false;
+        for (var pi = 0; pi < placedLabels.length; pi++) {
+          var pl = placedLabels[pi];
+          if (Math.abs(pl.x - lx) < 54 && Math.abs(pl.y - ly) < 20) {
+            ly += attempt % 2 === 0 ? 22 : -44;
+            hit = true;
+            break;
+          }
+        }
+        if (!hit) break;
+      }
+      placedLabels.push({ x: lx, y: ly });
+      var label = document.createElement('span');
+      label.className = 'mmd-edge-label';
+      label.style.left = round(lx) + 'px';
+      label.style.top = round(ly) + 'px';
+      label.textContent = labelText;
+      stage.appendChild(label);
+    });
+    stage.insertBefore(svg, stage.firstChild);
+
+    // 6) 缩放 / 适应宽度
+    setupScaling(fig, viewport, sizer, stage, canvasW, canvasH);
+  }
+
+  /* 缩放 / 适应宽度 / 缩放按钮：静态图示与运行期布局共用 */
+  function setupScaling(fig, viewport, sizer, stage, canvasW, canvasH) {
+    var zoom = 1;
+    var hintEl = fig.querySelector('[data-mmd-hint]');
+    function applyScale() {
+      var avail = viewport.clientWidth - 32;
+      var base = avail > 0 ? Math.min(1, avail / canvasW) : 1;
+      // 宽图不再无限缩小以保证可读性：最低 0.78，超出部分横向滚动，可手动再缩小
+      if (base < 0.78) base = 0.78;
+      var scale = base * zoom;
+      sizer.style.width = Math.round(canvasW * scale) + 'px';
+      sizer.style.height = Math.round(canvasH * scale) + 'px';
+      stage.style.position = 'absolute';
+      stage.style.left = '0';
+      stage.style.top = '0';
+      stage.style.transformOrigin = '0 0';
+      stage.style.transform = 'scale(' + round(scale * 1000) / 1000 + ')';
+      fig.setAttribute('data-mmd-scale', (Math.round(scale * 100) / 100).toString());
+      if (hintEl) hintEl.hidden = canvasW * scale <= viewport.clientWidth + 1;
+    }
+    Array.prototype.forEach.call(fig.querySelectorAll('[data-mmd-zoom]'), function (btn) {
+      btn.addEventListener('click', function () {
+        var action = btn.getAttribute('data-mmd-zoom');
+        if (action === 'in') zoom = clamp(zoom * 1.14, 0.5, 2.4);
+        else if (action === 'out') zoom = clamp(zoom / 1.14, 0.5, 2.4);
+        else zoom = 1;
+        applyScale();
+      });
+    });
+    fig.setAttribute('data-mmd-ready', '1');
+    sizer.style.position = 'relative';
+    applyScale();
+    figures.push({ fig: fig, applyScale: applyScale });
+  }
+
+  function initAll() {
+    Array.prototype.forEach.call(document.querySelectorAll('figure.mmd[data-mmd-kind="flow"]'), function (fig) {
+      try {
+        initFigure(fig);
+      } catch (err) {
+        /* 单张图失败不影响其他图 */
+      }
+    });
+    if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
+      document.fonts.ready.then(function () {
+        for (var i = 0; i < figures.length; i++) figures[i].applyScale();
+      });
+    }
+    var resizeTimer = null;
+    window.addEventListener('resize', function () {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () {
+        for (var i = 0; i < figures.length; i++) figures[i].applyScale();
+      }, 160);
+    });
+  }
+
+  if (typeof document === 'undefined') {
+    global.__MMD_RUNTIME__ = { layoutLayers: layoutLayers, edgePath: edgePath };
+    return;
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initAll);
+  else initAll();
+  global.__MMD_RUNTIME__ = { layoutLayers: layoutLayers, edgePath: edgePath };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+</body>
+</html>
