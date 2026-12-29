@@ -627,7 +627,11 @@ function radarMarkdown({ view, config, data, figuresByPaper = new Map() }) {
       lines.push('');
       lines.push(`- 核实状态：${verify.label} ｜ 方向：${directionNames(config, item.directionIds)} ｜ 发布：${item.publishedAt}`);
       lines.push(`- **发生了什么：**${item.whatHappened}`);
+      if (Array.isArray(item.keyPoints) && item.keyPoints.length > 0) {
+        for (const point of item.keyPoints) lines.push(`  - ${point}`);
+      }
       lines.push(`- **为什么值得关注：**${item.whyItMatters}`);
+      if (item.limitations) lines.push(`- **材料边界与不确定点：**${item.limitations}`);
       lines.push(`- **证据与不确定性：**${item.evidenceNote}`);
       for (const source of item.sources) {
         lines.push(`- 来源：[${source.name}](${source.url})${source.publishedAt ? `（${source.publishedAt}）` : ''}`);
@@ -662,6 +666,23 @@ function sourceTableHtml(view) {
 /* ------------------------------------------------------------------ */
 /* 进展、动态与重大事件详情页                                            */
 /* ------------------------------------------------------------------ */
+
+function describeIntelEnrichment(meta) {
+  if (!meta) return '未提供';
+  const model = meta.model ? `，模型 ${meta.model}` : '';
+  const version = meta.promptVersion ? `，提示词 ${meta.promptVersion}` : '';
+  if (meta.status === 'generated') return `LLM 基于原始材料自动摘要（发生了什么 / 关键要点 / 为什么值得关注 / 材料边界）${model}${version}`;
+  if (meta.status === 'cached') return `LLM 自动摘要（命中本地缓存，未重复调用模型）${model}${version}`;
+  if (meta.status === 'skipped') return `未增强：${meta.reason || '材料不足'}（保留原有模板文案）`;
+  return `未增强：${meta.reason || '生成失败'}（保留原有模板文案）`;
+}
+
+function describeIntelArticleFetch(meta) {
+  if (!meta) return '未提供';
+  if (meta.materialSource === 'openreview_metadata') return '未抓取全文（OpenReview 页面需挑战验证，只使用标题、摘要、更新时间等元数据）';
+  if (meta.articleFetched) return `成功（提取正文约 ${meta.articleChars || 0} 字符）`;
+  return `未成功${meta.articleError ? `：${meta.articleError}` : ''}`;
+}
 
 function intelPageHtml({ item, issue, config, relatedIntel = [] }) {
   const root = '../../';
@@ -728,6 +749,12 @@ function intelPageHtml({ item, issue, config, relatedIntel = [] }) {
           ],
         ]
       : []),
+    ...(item.intelEnrichment
+      ? [
+          ['解读方式', escapeHtml(describeIntelEnrichment(item.intelEnrichment))],
+          ['原始页面抓取', escapeHtml(describeIntelArticleFetch(item.intelEnrichment))],
+        ]
+      : []),
   ]
     .map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`)
     .join('');
@@ -777,6 +804,7 @@ ${customToc(tocItems)}
 <section class="reading-section" id="intel-what">
 <h2><span class="sec-num">01</span><span>发生了什么</span></h2>
 <p>${inlineHtml(item.whatHappened)}</p>
+${Array.isArray(item.keyPoints) && item.keyPoints.length > 0 ? `<div class="intel-keypoints"><p class="intel-keypoints-title">关键要点</p><ul class="intel-points">${item.keyPoints.map((point) => `<li>${inlineHtml(point)}</li>`).join('')}</ul></div>` : ''}
 </section>
 <section class="reading-section" id="intel-why">
 <h2><span class="sec-num">02</span><span>为什么值得关注</span></h2>
@@ -785,6 +813,7 @@ ${customToc(tocItems)}
 <section class="reading-section" id="intel-evidence">
 <h2><span class="sec-num">03</span><span>证据与不确定性</span></h2>
 <p>${inlineHtml(item.evidenceNote)}</p>
+${item.limitations ? `<div class="callout warn"><p class="callout-title">材料边界与不确定点</p><p class="callout-text">${inlineHtml(item.limitations)}</p></div>` : ''}
 <div class="callout note"><p class="callout-title">核实状态：${escapeHtml(verify.label)}（${escapeHtml(item.verification)}）</p><p class="callout-text">${escapeHtml(VERIFICATION_NOTE[item.verification] || '请以外链原文为准，本条不构成结论。')}</p></div>
 </section>
 <section class="reading-section" id="intel-meta">

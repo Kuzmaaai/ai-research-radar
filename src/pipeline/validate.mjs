@@ -265,6 +265,17 @@ export function validateGenerated(generated) {
     for (const field of ['whatHappened', 'whyItMatters', 'evidenceNote']) {
       if (!isNonEmptyString(item[field])) errors.push(`情报 ${item.id} 缺字段 ${field}`);
     }
+    if (item.keyPoints !== undefined) {
+      if (!Array.isArray(item.keyPoints) || item.keyPoints.some((point) => !isNonEmptyString(point))) {
+        errors.push(`情报 ${item.id} 的 keyPoints 必须是非空字符串数组`);
+      }
+    }
+    if (item.limitations !== undefined && !isNonEmptyString(item.limitations)) {
+      errors.push(`情报 ${item.id} 的 limitations 必须是非空字符串`);
+    }
+    if (item.intelEnrichment !== undefined && (!item.intelEnrichment || typeof item.intelEnrichment !== 'object')) {
+      errors.push(`情报 ${item.id} 的 intelEnrichment 必须是对象`);
+    }
     if (!Array.isArray(item.sources) || item.sources.length === 0) {
       errors.push(`情报 ${item.id} 没有来源`);
     } else {
@@ -511,6 +522,14 @@ export async function validateSite(outDir, generated, options = {}) {
       }
       for (const field of ['whatHappened', 'whyItMatters', 'evidenceNote']) {
         if (!detailHtml.includes(inlineHtml(item[field]))) errors.push(`intel/${item.id} 缺字段 ${field}`);
+      }
+      if (item.limitations && !detailHtml.includes(inlineHtml(item.limitations))) {
+        errors.push(`intel/${item.id} 缺字段 limitations`);
+      }
+      if (Array.isArray(item.keyPoints)) {
+        for (const [index, point] of item.keyPoints.entries()) {
+          if (!detailHtml.includes(inlineHtml(point))) errors.push(`intel/${item.id} 缺 keyPoints 第 ${index + 1} 条`);
+        }
       }
       for (const source of item.sources) {
         if (!detailHtml.includes(escapeHtml(source.url))) errors.push(`intel/${item.id} 缺来源链接 ${source.name}`);

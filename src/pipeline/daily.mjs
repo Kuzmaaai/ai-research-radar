@@ -13,6 +13,7 @@ import { collectSources, summarizeSourceRuns } from './adapters.mjs';
 import { clusterPapersForSeries, defaultSeriesTitle, resolveSeriesOptions } from './series.mjs';
 import { getReader } from './reader.mjs';
 import { validateGenerated } from './validate.mjs';
+import { enrichIntelItems } from './intel-enrich.mjs';
 import { saveGenerated } from './store.mjs';
 import { buildSite } from '../render/site.mjs';
 
@@ -195,6 +196,12 @@ export async function runDaily({
     keptIntelBySource.set(sourceId, used + 1);
     intel.push(item);
   }
+
+  // 1c) 情报详情增强：抓取原始页面正文并用 LLM 生成结构化解读（发生了什么 / 关键要点 / 为什么值得关注 / 材料边界）；
+  //     方向归类保持不变，抓取或校验失败时回退原有模板文案并留痕，不阻断整期。
+  const intelEnrichment = await enrichIntelItems({ intel, config, root, env: process.env, dataMode, runtime });
+  if (intelEnrichment.items !== intel) intel.splice(0, intel.length, ...intelEnrichment.items);
+  const intelEnrichmentSummary = intelEnrichment.summary;
 
   // 2) 去重：保持候选顺序，重复项只保留第一条
   const seen = new Map();
@@ -431,7 +438,13 @@ export async function runDaily({
     `另有 ${intel.length} 条研究进展、动态与重大事件，逐条标注来源与核实状态。`,
   ];
   if (collection.isFixture) summaryParts.push('全部内容为演示 fixture（虚构数据），仅用于验证站点结构与阅读协议。');
-  else summaryParts.push('本期论文来自真实来源采集（当前接入 arXiv API），动态情报来自已启用的 RSS/Atom feed 与 OpenReview 会议投稿公共检索（只含标题、摘要等元数据，未抓全文）；方向归类由关键词规则自动完成，同方向串讲按论文主方向自动聚类，均未做人工筛选或标注。');
+  else {
+    const enrichNote =
+      intelEnrichmentSummary && intelEnrichmentSummary.enabled && !intelEnrichmentSummary.skipped
+        ? '，并由 LLM 基于抓取的原始页面正文（不可用时回退 feed 摘要）自动摘要为「发生了什么 / 关键要点 / 为什么值得关注 / 材料边界」'
+        : '';
+    summaryParts.push(`本期论文来自真实来源采集（当前接入 arXiv API），动态情报来自已启用的 RSS/Atom feed 与 OpenReview 会议投稿公共检索（只含标题、摘要等元数据，未抓全文）${enrichNote}；方向归类由关键词规则自动完成，同方向串讲按论文主方向自动聚类，均未做人工筛选或标注。`);
+  }
 
   const readerKind = readerInfo.kind || 'unknown';
   const knownLimitations = [];
@@ -449,6 +462,9 @@ export async function runDaily({
     knownLimitations.push('同方向串讲（series）只按论文主方向聚类：同一主方向本期至少入选两篇才生成一组，次要方向不参与聚类；串讲综合依据各篇单篇阅读稿生成，比较单元格中的数字须与对应论文材料一致，但比较维度由模型选择，可能仍有漏项；不排统一榜、没有证据不画继承箭头；综合或串讲阅读稿生成失败时该组不发布并在 manifest.skippedSeries 留痕。');
     if (readerKind === 'template') {
       knownLimitations.push('本期使用模板阅读器（template）；它只适用于 fixture 演示数据，不适用于真实论文，真实论文会被保留为未完成候选。');
+    }
+    if (intelEnrichmentSummary && intelEnrichmentSummary.enabled && !intelEnrichmentSummary.skipped) {
+      knownLimitations.push(`动态情报详情由 LLM（${intelEnrichmentSummary.model || 'unknown'}，提示词 ${intelEnrichmentSummary.promptVersion || ''}）基于本站抓取的原始页面正文与 feed / OpenReview 元数据自动摘要：生成文本中的数字须能在材料中溯源，原始页面抓取失败或校验耗尽时回退为 feed 标题与摘要的模板文案；部分站点有付费墙、反爬或依赖 JS 渲染，可能取不到正文，摘要与要点仍需回到原文核对，不替代原文。`);
     }
   }
 
@@ -498,6 +514,7 @@ export async function runDaily({
     seriesIds: series.map((entry) => entry.id),
     skippedSeries,
     ...(seriesClustering ? { seriesClustering } : {}),
+    intelEnrichment: intelEnrichmentSummary,
     directions: config.directions.map((direction) => direction.id),
     knownLimitations,
   };

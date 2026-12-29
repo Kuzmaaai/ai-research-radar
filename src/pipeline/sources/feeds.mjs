@@ -264,19 +264,25 @@ function sourcePublishedAtText(item) {
   return raw || 'feed 未标注发布时间';
 }
 
-function buildEvidenceNote({ sources, publishedAt, rawPublishedAt, timezone, channel = 'feed' }) {
+/**
+ * 生成情报的「证据与不确定性」说明。
+ * materialNote 用于情报增强后说明解读所依据的材料（如抓取的原始页面正文）；
+ * 不传时保持原有的「本条由 feed / OpenReview 元数据自动整理」文案。
+ */
+export function buildEvidenceNote({ sources, publishedAt, rawPublishedAt, timezone, channel = 'feed', materialNote = '' }) {
   const uniqueSourceIds = [...new Set(sources.map((s) => s.sourceId).filter(Boolean))];
   const names = [...new Set(sources.map((s) => s.name).filter(Boolean))].join('、') || '未知来源';
+  const note = String(materialNote || '').trim();
   if (channel === 'openreview') {
     if (uniqueSourceIds.length >= 2) {
-      return `由 ${uniqueSourceIds.length} 个独立来源出现相同链接/标题（${names}），仅说明多个来源发布了同一内容，不代表经过独立核实；本条目由 OpenReview 会议记录（标题、摘要、更新时间等元数据）自动整理，未做人工编辑或论文精读，也不代表录用或同行评审结论。时间以 OpenReview 记录更新时间为准（${rawPublishedAt || publishedAt}），按 ${timezone} 归入 ${publishedAt}。`;
+      return `由 ${uniqueSourceIds.length} 个独立来源出现相同链接/标题（${names}），仅说明多个来源发布了同一内容，不代表经过独立核实；${note || '本条目由 OpenReview 会议记录（标题、摘要、更新时间等元数据）自动整理，未做人工编辑或论文精读，也不代表录用或同行评审结论。'}时间以 OpenReview 记录更新时间为准（${rawPublishedAt || publishedAt}），按 ${timezone} 归入 ${publishedAt}。`;
     }
-    return `仅来自 ${names} 的 OpenReview 公共检索记录单来源（single_source），尚未经其他来源交叉核实；本条目由 OpenReview 返回的标题、摘要与更新时间等元数据自动整理，未做人工编辑或论文精读，也不代表录用或同行评审结论（PDF/全文需挑战验证，本站未抓取全文）。时间以 OpenReview 记录更新时间为准（${rawPublishedAt || publishedAt}），按 ${timezone} 归入 ${publishedAt}。`;
+    return `仅来自 ${names} 的 OpenReview 公共检索记录单来源（single_source），尚未经其他来源交叉核实；${note || '本条目由 OpenReview 返回的标题、摘要与更新时间等元数据自动整理，未做人工编辑或论文精读，也不代表录用或同行评审结论（PDF/全文需挑战验证，本站未抓取全文）。'}时间以 OpenReview 记录更新时间为准（${rawPublishedAt || publishedAt}），按 ${timezone} 归入 ${publishedAt}。`;
   }
   if (uniqueSourceIds.length >= 2) {
-    return `由 ${uniqueSourceIds.length} 个独立来源的 feed 先后出现相同链接/标题（${names}），仅说明多个来源发布了同一内容，不代表经过独立核实；本条目由 feed 标题与摘要自动整理，未做人工编辑或论文精读。时间以 feed 标注为准（${rawPublishedAt || publishedAt}），按 ${timezone} 归入 ${publishedAt}。`;
+    return `由 ${uniqueSourceIds.length} 个独立来源的 feed 先后出现相同链接/标题（${names}），仅说明多个来源发布了同一内容，不代表经过独立核实；${note || '本条目由 feed 标题与摘要自动整理，未做人工编辑或论文精读。'}时间以 feed 标注为准（${rawPublishedAt || publishedAt}），按 ${timezone} 归入 ${publishedAt}。`;
   }
-  return `仅来自 ${names} 的 RSS/Atom feed 单来源（single_source），尚未经其他来源交叉核实；本条目由 feed 标题与摘要自动整理，未做人工编辑或论文精读。时间以 feed 标注为准（${rawPublishedAt || publishedAt}），按 ${timezone} 归入 ${publishedAt}。`;
+  return `仅来自 ${names} 的 RSS/Atom feed 单来源（single_source），尚未经其他来源交叉核实；${note || '本条目由 feed 标题与摘要自动整理，未做人工编辑或论文精读。'}时间以 feed 标注为准（${rawPublishedAt || publishedAt}），按 ${timezone} 归入 ${publishedAt}。`;
 }
 
 /**

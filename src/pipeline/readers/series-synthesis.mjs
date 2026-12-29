@@ -197,12 +197,14 @@ ${list.map((error, index) => `${index + 1}. ${error}`).join('\n')}
 - 不得声称继承或引用关系；evidenceBoundaryNote 应说明并行方案、无继承证据、协议不同不排统一榜。`;
 }
 
-// 数字只认小数点；逗号先按千分位/LaTeX 排版处理，避免 (0,1]、{5,10} 被当成 01、510
-const NUMBER_RE = /(?<![A-Za-z0-9])(\d+(?:\.\d+)?)(%?)/g;
+// 数字只认小数点（连续点分序列如 0.36.0 整体视为一个版本号 token）；逗号先按千分位/LaTeX 排版处理，避免 (0,1]、{5,10} 被当成 01、510
+const NUMBER_RE = /(?<![A-Za-z0-9])(\d+(?:\.\d+)+|\d+)(%?)/g;
 
-function normalizeNumberText(value) {
+export function normalizeNumberText(value) {
   return String(value ?? '')
     .toLowerCase()
+    // 版本号前缀：v0.36.0 → 0.36.0，让整段点分版本号被完整识别，避免被切成 36.0 片段后误判为材料里找不到
+    .replace(/\bv(?=\d+(?:\.\d+)+)/g, ' ')
     // LaTeX 千分位与稀疏排版：256{,}000 与 256\,000 都还原为 256000
     .replace(/\{\s*,\s*\}/g, ',')
     .replace(/(\d)\\,(?=(\d{3})+(?!\d))/g, '$1')
@@ -211,7 +213,7 @@ function normalizeNumberText(value) {
     .replace(/(\d),(?=(\d{3})+(?!\d))/g, '$1');
 }
 
-function numbersIn(value) {
+export function numbersIn(value) {
   const found = [];
   const text = normalizeNumberText(value);
   NUMBER_RE.lastIndex = 0;
@@ -230,7 +232,7 @@ function numbersIn(value) {
  * 不能用“去掉所有标点再 includes”的办法：论文 ID（如 arxiv-2612.50011）里的连续数字
  * 会把 6.1 → 61 之类的片段误判为已找到。
  */
-function numberAppears(token, haystack) {
+export function numberAppears(token, haystack) {
   const core = String(token || '').replace(/%$/, '');
   if (!core) return true;
   const escaped = core.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -370,6 +370,11 @@ strong { font-weight: 700; }
 .intel-detail-link:hover { color: var(--accent-strong); text-decoration: underline; text-underline-offset: 3px; }
 .intel-detail .article-hero h1 { font-size: clamp(24px, 3.2vw, 34px); }
 .intel-detail-body p { font-size: 15px; line-height: 1.85; margin: 0 0 12px; }
+.intel-keypoints { margin: 14px 0 4px; }
+.intel-keypoints-title { font-weight: 700; color: var(--ink); font-size: 14.5px !important; margin: 0 0 8px !important; }
+.intel-points { margin: 0; padding-left: 22px; display: grid; gap: 7px; font-size: 14.5px; line-height: 1.75; color: var(--ink); }
+.intel-points li { padding-left: 2px; }
+.intel-points li::marker { color: var(--accent); }
 .intel-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 24px; margin: 16px 0 0; padding: 0; }
 .intel-meta-grid > div { border-top: 1px solid var(--line); padding-top: 9px; min-width: 0; }
 .intel-meta-grid dt { font-size: 11.5px; letter-spacing: 0.04em; color: var(--faint); margin: 0 0 4px; }
