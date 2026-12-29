@@ -1,0 +1,641 @@
+{
+  "paperId": "arxiv-2612.41959",
+  "mode": "series",
+  "seriesId": "series-2026-12-29-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T02:55:00.536Z",
+  "deck": "本篇主线：TELL用离线去噪轨迹为每个词元校准置信阈值，替代全局固定阈值以加速扩散语言模型并行解码。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "扩散语言模型（DLM）被视为自回归模型的有力替代，因为它在理论上可以并行生成多个词元，而不必严格从左到右。但论文指出，实际推理仍然很慢：LLaDA、Dream、SDAR 等模型仍依赖数百个顺序去噪步骤，因为激进的并行解码常常严重损害生成质量。于是核心现实问题变成：如何在不牺牲性能的前提下加速 DLM 推理？"
+        },
+        {
+          "type": "p",
+          "text": "目前广泛使用的加速手段是置信度感知的自适应并行解码（APD）：每个去噪步骤中，模型为每个掩码位置预测一个词元和置信度，置信度超过固定全局阈值（例如 0.9）的词元被并行提交，其余保持掩码。论文认为，这种做法隐含假设“置信度在不同预测词元之间含义相同、校准一致”。如果这个假设不成立，固定阈值就会在某些词元上过于保守、在另一些词元上过于激进。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它没有训练新模块，也没有增加模型前向次数，而是先做诊断性分析，发现不同词元的“置信度—最终一致性”关系存在系统性差异，然后据此提出一个可插拔的离线校准方法 TELL。它回答的是 DLM 推理加速中一个很具体、可检验的环节：并行提交决策的阈值应该全局共享，还是按词元分别校准。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于“扩散语言模型推理加速”这条研究线，具体落在置信度感知自适应并行解码（confidence-aware APD）的子方向上。它不改变模型参数，也不改变去噪目标，而是改变解码策略：在每一步决定哪些掩码位置可以提前提交。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "一个提示 x_{1:m}，以及一个已训练好的 DLM（论文主实验用 LLaDA-8B-Instruct，另在 Dream-7B-Base 上验证）；离线阶段还需要去噪轨迹。"
+            ],
+            [
+              "输出",
+              "长度为 n 的续写文本；解码过程中每个去噪步骤输出一组被并行提交的词元位置及其 top-1 预测。"
+            ],
+            [
+              "成功标准",
+              "在任务准确率（GSM8K、MATH500、HumanEval 等）与推理成本（NFE、加速比、TPS）之间取得更好的速度—质量权衡；论文强调“maintaining comparable task performance”而非追求准确率绝对提升。"
+            ],
+            [
+              "约束",
+              "不增加训练、不增加神经组件、不增加模型前向次数；推理时只做词元级查表。"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "需要区分两类信息：论文实测的是在 LLaDA-8B-Instruct 和 Dream-7B-Base 上、若干推理与代码基准上的准确率与 NFE/吞吐；论文建议但未在主文完整展开的是跨推理配置、跨模型变体的迁移性（部分放在附录）。材料在附录处被截断，因此附录中未展示的细节不能当作已核实结论。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法的卡点可以概括为“一个阈值管所有词元”。固定阈值 APD 用同一个全局阈值 τ 决定并行提交，隐含假设置信度在不同词元之间可比且校准一致。论文的分析显示这个假设不成立：不同词元的平均解码置信度差异很大；即使置信度相近（例如 c≈0.70），不同词元的最终一致性率也明显不同；一些低置信词元在早期步骤就已经与最终解码结果一致，固定阈值因此过于保守。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限（按论文 Related Work 的归类）",
+          "items": [
+            "固定阈值 APD（如 Fast-dLLM）：用单一全局阈值决定并行提交；论文指出它无法同时校准所有词元，频繁但低置信的词元很少被提前提交，削弱并行效率。",
+            "序列级早停（如 Prophet）：利用 DLM 在最终去噪步之前常已稳定的观察做序列级停止；它不解决词元级提交决策的粒度问题。",
+            "动态阈值/在线信号方法（Dynamic-dLLM、Jot、STaRR、OSDT、Learn2PD 等）：用当前或历史解码信号在线调整提交决策；论文将其定位为与 TELL 不同的路线——TELL 做离线词元级校准，推理时只查表，不需要额外神经模块或前向。",
+            "训练型过滤器（Learn2PD）：训练轻量预测模块决定词元提交；论文主表中它在 GSM8K 上出现明显准确率下降，且需要学习组件。",
+            "草稿—验证类方法（WINO）：通过 draft-and-verify 与重掩码提升效率；论文主表中它在平均准确率上低于标准解码（45.7 vs 47.9）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "固定全局阈值把“置信度”当成跨词元同义的量，但论文观察到置信度—最终一致性关系随词元系统性变化；现有在线动态方法又没有利用离线轨迹做词元级校准，因此缺少一个无需训练、无需额外前向的词元级阈值校准方案。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“阈值”这个环节，而不是改模型、改去噪步数或改提交后的修正机制。理由来自它的诊断：并行解码的决策规则是“置信度 ≥ 阈值就提交”，如果不同词元的置信度—稳定性关系不同，那么最直接的修正就是把共享阈值换成词元特定阈值。这样改动最小，且不触碰模型计算图。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“一个全局 τ”换成“每个词元一个 τ_v”，其中 τ_v 由离线去噪轨迹上该词元的经验最终一致性率反推：在满足目标一致性 ρ 的前提下，选最低的阈值。推理时只需查表比较 c_i ≥ τ_{v̂_i}，不增加任何模型前向。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点是“自最终一致性”标签：不需要 ground-truth 词元级标注，只用模型自己在标准解码下的最终输出作为参考。代价是离线需要跑去噪轨迹并统计每个词元的置信度—一致性曲线；稀有词元样本不足时只能回退到默认阈值。适用边界：论文明确说 ρ 是离线轨迹上的经验校准标准，不是对加速后解码轨迹的保证；阈值表在提示格式、生成长度、块大小、INT8 量化等推理配置变化下仍有效，但“substantial model modifications, such as GRPO fine-tuning, may require recalibration”。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "TELL 分两个阶段：离线校准和在线解码。离线阶段用标准块式解码（256 步、块大小 32、不做自适应提前提交）跑一批提示，记录每个掩码位置在每一步的 top-1 预测和置信度，并与该位置的最终参考词元比较，得到二值“最终一致性”标签；然后对每个词元统计“置信度 ≥ τ 的样本中最终一致的比例”，选满足目标 ρ 的最低 τ 作为该词元的阈值。在线阶段把固定阈值替换为词元级查表。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键符号",
+          "headers": [
+            "符号/对象",
+            "含义"
+          ],
+          "rows": [
+            [
+              "x_{1:m}",
+              "提示序列"
+            ],
+            [
+              "v̂_{i,t}",
+              "第 t 步、位置 i 的 top-1 预测词元"
+            ],
+            [
+              "c_{i,t}",
+              "该预测的置信度（top-1 概率）"
+            ],
+            [
+              "y_i^*",
+              "标准块式解码（256 步、块大小 32）得到的参考序列在位置 i 的词元"
+            ],
+            [
+              "z_{i,t}",
+              "二值最终一致性标签：v̂_{i,t} 是否等于 y_i^*"
+            ],
+            [
+              "D_v",
+              "所有 top-1 预测等于词元 v 的 (c, z) 记录集合"
+            ],
+            [
+              "R_v(τ)",
+              "词元 v 在置信度 ≥ τ 的样本中的经验最终一致性率"
+            ],
+            [
+              "τ_v",
+              "词元 v 的校准阈值"
+            ],
+            [
+              "ρ",
+              "目标经验最终一致性水平（主实验取 0.995）"
+            ],
+            [
+              "N_min, A_min",
+              "支撑约束：词元总观测数下限与超过阈值的观测数下限（默认 200 和 100）"
+            ],
+            [
+              "τ_default, τ_max",
+              "回退默认阈值与阈值上限；实现中 τ_max 设为默认阈值"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "步骤 1：收集离线去噪轨迹",
+              "text": "对校准集提示（主实验用 Minerva-Math 训练集，默认 5,000 条轨迹）运行标准块式解码：256 个去噪步、块大小 32、不做自适应提前提交。每一步对每个仍掩码的位置记录 top-1 预测 v̂_{i,t} 和置信度 c_{i,t}。"
+            },
+            {
+              "title": "步骤 2：构造自最终一致性标签",
+              "text": "用同一条标准解码轨迹的最终输出作为参考 y_i^*，对每个中间记录定义 z_{i,t} = 1[v̂_{i,t} = y_i^*]。这个标签不需要 ground-truth 标注，只衡量中间预测是否已与最终解码结果一致。"
+            },
+            {
+              "title": "步骤 3：按词元估计经验一致性曲线并选阈值",
+              "text": "对每个词元 v 收集 D_v = {(c_{i,t}, z_{i,t}) : v̂_{i,t} = v}，计算 R_v(τ) = 置信度 ≥ τ 的样本中 z=1 的比例。选满足 R_v(τ) ≥ ρ、N_v ≥ N_min、A_v(τ) ≥ A_min 的最低 τ 作为 τ_v。"
+            },
+            {
+              "title": "步骤 4：回退与阈值封顶",
+              "text": "不满足支撑约束的词元使用 τ_default；所有阈值再与 τ_max 取最小，实现中 τ_max = τ_default，因此校准只会放宽词元接受条件，不会比全局默认阈值更保守。"
+            },
+            {
+              "title": "步骤 5：在线词元级查表解码",
+              "text": "每个去噪步，对每个掩码位置取 top-1 预测 v̂_i 和置信度 c_i，查表得 τ_i = τ_{v̂_i}（无校准则用 τ_default）。若 c_i ≥ τ_i，该位置进入并行提交集合 S，用 top-1 预测提交；若 S 为空，则回退为提交单个最高置信位置。重复直到没有掩码位置。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "τ_v = min{ τ : R_v(τ) ≥ ρ, N_v ≥ N_min, A_v(τ) ≥ A_min }，其中 R_v(τ) = Σ_{(c,z)∈D_v} 1[c≥τ]·z / Σ_{(c,z)∈D_v} 1[c≥τ]",
+          "plain": "白话解释：对词元 v，把所有“模型 top-1 预测为 v”的历史记录拿出来，按置信度从高到低看；阈值 τ 越高，留下的样本越少但通常越可靠。R_v(τ) 是“置信度不低于 τ 的样本里，最终与标准解码结果一致的比例”。我们要找满足目标一致性 ρ 的最低阈值，同时要求总样本数 N_v 和超过阈值的样本数 A_v(τ) 足够多，避免稀有词元或高阈值处样本太少导致估计不稳。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个低置信但稳定的词元如何被提前提交",
+          "text": "假设在某个提示的块式解码中，位置 i 在第 0 步的 top-1 预测是词元“relationships”，置信度 c=0.62。固定阈值 APD（τ=0.90）不会提交它，因为 0.62 < 0.90；它要等到后续步骤置信度升高或被迫单步提交。TELL 的离线统计可能发现：在历史轨迹中，当 top-1 预测为“relationships”且置信度 ≥ 0.60 时，最终一致性率已经达到 0.995，于是 τ_{relationships} 被校准为约 0.60。在线解码时查表得 τ_i=0.60，0.62 ≥ 0.60，该位置进入并行提交集合 S，与同一步其他满足条件的词元一起提交。论文的 Finding 1 正是观察到“relationships”“construct”这类词元平均置信度很低、很少被并行提交；Finding 2 则显示早期步骤已有 11/32 个词元与最终结果一致。这个例子说明 TELL 的收益来自把“低置信但稳定”的词元从等待中释放出来。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "主实验在 LLaDA-8B-Instruct 上进行，基准为 GSM8K、MATH500、HumanEval；LLaDA 为零样本设置。校准数据用 Minerva-Math 训练集，默认 5,000 条轨迹；最大生成长度 256、块大小 32；所有方法关闭 KV-cache 以隔离解码策略的影响；ρ=0.995，N_min=200，A_min=100。评价指标为准确率、NFE 和基于 NFE 的加速比，另用 TPS 和墙钟加速比验证 NFE 下降能转化为实际吞吐。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1（LLaDA-8B-Instruct）主结果摘录：准确率 / NFE / 加速比",
+          "headers": [
+            "方法",
+            "GSM8K Acc / NFE / SpeedUp",
+            "MATH500 Acc / NFE / SpeedUp",
+            "HumanEval Acc / NFE / SpeedUp",
+            "Average Acc / NFE / SpeedUp"
+          ],
+          "rows": [
+            [
+              "Standard decoding",
+              "72.9 / 256 / x1.00",
+              "32.4 / 256 / x1.00",
+              "38.4 / 256 / x1.00",
+              "47.9 / 256.0 / x1.00"
+            ],
+            [
+              "Fixed APD (0.80)",
+              "73.0 / 60.6 / x4.22",
+              "33.2 / 87.8 / x2.92",
+              "37.0 / 76.5 / x3.35",
+              "47.7 / 74.9 / x3.42"
+            ],
+            [
+              "Fixed APD (0.90)",
+              "72.9 / 77.5 / x3.30",
+              "32.4 / 106.0 / x2.42",
+              "37.8 / 100.7 / x2.54",
+              "47.7 / 94.7 / x2.70"
+            ],
+            [
+              "TELL (0.80)",
+              "72.3 / 53.8 / x4.76",
+              "33.2 / 80.7 / x3.17",
+              "37.6 / 62.1 / x4.12",
+              "47.7 / 65.5 / x3.91"
+            ],
+            [
+              "TELL (0.90)",
+              "72.1 / 56.4 / x4.54",
+              "33.4 / 82.5 / x3.10",
+              "38.4 / 66.9 / x3.83",
+              "48.0 / 68.6 / x3.73"
+            ],
+            [
+              "Dynamic-dLLM",
+              "73.0 / 76.8 / x3.33",
+              "32.0 / 105.0 / x2.43",
+              "37.2 / 97.5 / x2.62",
+              "47.4 / 93.1 / x2.75"
+            ],
+            [
+              "OSDT",
+              "68.6 / 40.8 / x6.27",
+              "30.2 / 61.2 / x4.18",
+              "27.4 / 61.8 / x4.14",
+              "42.1 / 54.6 / x4.69"
+            ],
+            [
+              "Learn2PD",
+              "69.9 / 57.8 / x4.43",
+              "33.4 / 88.4 / x2.90",
+              "37.8 / 78.8 / x3.25",
+              "47.0 / 75.0 / x3.41"
+            ],
+            [
+              "WINO",
+              "71.3 / 51.1 / x5.01",
+              "30.8 / 73.7 / x3.47",
+              "35.0 / 61.9 / x4.14",
+              "45.7 / 62.2 / x4.12"
+            ],
+            [
+              "Prophet",
+              "74.2 / 111.1 / x2.30",
+              "28.6 / 111.8 / x2.29",
+              "34.1 / 103.2 / x2.48",
+              "45.6 / 108.7 / x2.36"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "读数字：在最大阈值 0.90 的设置下，TELL 把平均 NFE 从固定 APD 的 94.7 降到 68.6，平均准确率 48.0 对 47.7；在 0.80 设置下，平均 NFE 从 74.9 降到 65.5，平均准确率同为 47.7。也就是说，论文主张的“更好速度—质量权衡”在平均层面成立，但逐基准看并非每个点都更高：例如 GSM8K 上 TELL (0.90) 为 72.1，低于固定 APD (0.90) 的 72.9；MATH500 上 TELL (0.90) 为 33.4，高于固定 APD 的 32.4；HumanEval 上 TELL (0.90) 为 38.4，与标准解码持平。更激进的 OSDT 加速比更高（平均 x4.69），但平均准确率降到 42.1，说明“更快”和“保持质量”之间存在取舍。"
+        },
+        {
+          "type": "table",
+          "caption": "表 2（LLaDA-8B-Instruct）墙钟效率：TPS 与相对标准解码的加速比",
+          "headers": [
+            "方法",
+            "GSM8K TPS / Speedup",
+            "MATH500 TPS / Speedup",
+            "HumanEval TPS / Speedup"
+          ],
+          "rows": [
+            [
+              "Standard",
+              "24.8 / 1.00×",
+              "24.1 / 1.00×",
+              "21.0 / 1.00×"
+            ],
+            [
+              "Fixed APD (0.90)",
+              "85.6 / 3.45×",
+              "60.8 / 2.52×",
+              "56.9 / 2.71×"
+            ],
+            [
+              "TELL (0.90)",
+              "108.5 / 4.37×",
+              "73.1 / 3.03×",
+              "82.3 / 3.91×"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "墙钟结果与 NFE 方向一致：TELL (0.90) 在三个基准上的 TPS 和加速比都高于固定 APD (0.90)。论文还报告了 Dream-7B-Base 的结果（附录 B.1，材料中可见表 A3）：在最大阈值 0.90 下，TELL 平均准确率 55.6、NFE 105.4，固定 APD 在 0.85 下平均准确率 55.5、NFE 121.5；但 Dream 上 TELL 在 GSM8K 相对标准解码有明显准确率下降，论文解释这主要来自更激进的并行提交，固定 APD 在可比加速比下也有类似取舍。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些结果成立的条件包括：LLaDA-8B-Instruct 零样本、Dream-7B-Base 在 HumanEval 零样本/数学基准 3 样本；最大生成长度 256、块大小 32；所有方法关闭 KV-cache；校准数据为 Minerva-Math（Dream 用混合域校准）；ρ=0.995；主表阈值上限为 0.80 或 0.90。论文明确说 ρ 是离线轨迹上的经验标准，不是对加速后轨迹的保证；跨模型时校准数据选择也不同（Dream 更受益于混合域校准）。因此不能把 LLaDA 上的平均结论直接外推到任意模型、任意阈值或开启 KV-cache 的配置。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“TELL 在 0.90 设置下降低平均 NFE 并保持可比准确率”的主结果；S2 支持墙钟吞吐提升；S3 支持 Dream-7B-Base 上的速度—质量权衡结论及其条件。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "校准轨迹数量（100 到 5,000）",
+              "setup": "LLaDA-8B-Instruct；默认 5,000 条 Minerva-Math 轨迹，向下采样 100/200/500/1,000/2,000，每个规模抽三个独立子集报告均值±样本标准差。",
+              "result": "100 条轨迹平均准确率 47.14±0.79、NFE 71.65±1.16；5,000 条为准确率 47.75、NFE 69.14。500 到 5,000 条时有效词元阈值数从 410 增至 1,453，候选词元概率质量覆盖从 92.93% 增至 98.22%。",
+              "conclusion": "即使 100 条轨迹也能在保持可比准确率的同时降低 NFE；增加校准数据主要改善阈值估计和解码效率，准确率大体稳定。",
+              "status": "reported"
+            },
+            {
+              "name": "经验一致性目标 ρ（1.0 / 0.995 / 0.990）",
+              "setup": "LLaDA-8B-Instruct；最大阈值 0.8 和 0.9 两组设置。",
+              "result": "ρ=0.990 时加速比更高但准确率下降（最大阈值 0.8 下平均准确率 46.2、加速比 4.40；0.9 下 46.9、4.28）；ρ=1.0 没有带来更高准确率且加速比更低（0.8 下 47.7、3.69；0.9 下 47.8、3.35）；ρ=0.995 在两组设置下分别为 47.7/3.91 和 48.0/3.73。",
+              "conclusion": "ρ=0.995 是论文观察到的最佳准确率—效率平衡点；放松目标会牺牲准确率，收紧目标没有额外准确率收益。",
+              "status": "reported"
+            },
+            {
+              "name": "支撑约束 N_min 与 A_min",
+              "setup": "论文固定 N_min=200、A_min=100，未做进一步调参。",
+              "result": "材料只说明这两个约束决定词元是否有足够校准数据使用词元特定阈值，否则回退默认全局阈值；没有给出不同取值的对比结果。",
+              "conclusion": "论文没有报告这两个超参数的消融，因此不能判断其敏感度；只能确认它们被固定使用。",
+              "status": "not_reported"
+            },
+            {
+              "name": "校准数据域选择与混合域校准",
+              "setup": "LLaDA-8B-Instruct；分别用 GSM8K、Minerva-Math、ACE-Code 单域校准，以及 GSM8K+Minerva-Math+ACE-Code 混合域校准；默认阈值与最大阈值均为 0.9。",
+              "result": "单域中 Minerva-Math 平均 NFE 最低（68.6）、加速比最高（x3.73），ACE-Code 平均准确率最高（48.1）；混合域在最大阈值 0.90 下平均准确率 48.0，但平均 NFE 升至 71.7、加速比降至 x3.57。",
+              "conclusion": "校准可跨基准迁移，但并非域匹配越好或数据越混合越好；校准数据的统计质量与分布对齐更重要。",
+              "status": "reported"
+            },
+            {
+              "name": "跨提示格式与跨域/跨语言迁移",
+              "setup": "把零样本轨迹校准的阈值表直接用于 3-shot MATH500；并在 IFEval、ARC-Challenge、XSum、MGSM-Chinese 上用 Minerva-Math 或 ACE-Code 校准数据、不做任务或语言特定重校准。",
+              "result": "3-shot MATH500 上 TELL 保持比固定 APD 更好的速度—质量权衡；跨域表中 TELL 在四个基准上 NFE 均低于固定 APD (0.90)，任务指标大体可比（例如 IFEval 指令级准确率 67.03 vs 66.79，ARC-Challenge 84.56 vs 84.64，XSum R-1 29.88 vs 29.93，MGSM-Chinese EM 68.00 vs 67.60）。",
+              "conclusion": "单一校准源可以跨任务和语言迁移，但这是论文在特定基准和校准源下的观察，不是普遍保证。",
+              "status": "reported"
+            },
+            {
+              "name": "推理配置与模型变体迁移（生成长度、块大小、提示格式、INT8 量化、GRPO 微调）",
+              "setup": "论文在 §5.4 概述并指向附录 E.2。",
+              "result": "材料正文称同一校准表在这些推理时变化下仍有效，但“substantial model modifications, such as GRPO fine-tuning, may require recalibration”；附录 E.2 的具体数字在材料中被截断，无法核对。",
+              "conclusion": "正文给出了定性结论，但缺少可核对的详细结果；GRPO 微调后可能需要重校准是论文明确提示的边界。",
+              "status": "missing_material"
+            },
+            {
+              "name": "与 SOAR、Dynamic-dLLM 的即插即用集成",
+              "setup": "把 TELL 集成到 SOAR（用词元特定阈值替换全局 APD 阈值）和 Dynamic-dLLM（离线校准与在线自适应阈值结合）。",
+              "result": "正文称两种集成只需最小改动并改善准确率—效率权衡；详细结果在附录 B.2 和 B.3，材料中被截断。",
+              "conclusion": "正文给出定性支持，但具体数字不可核对。",
+              "status": "missing_material"
+            },
+            {
+              "name": "解码路径可视化（单例）",
+              "setup": "同一示例上比较固定阈值 APD 与 TELL 的解码路径。",
+              "result": "TELL 把低置信单步提交从 12 次降到 2 次（-83%），总解码步数从 18 降到 8（-56%）。",
+              "conclusion": "该示例直观展示了 TELL 减少低置信单步等待的机制，但只是单例可视化，不能替代统计结论。",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的主线是“校准数据量”和“一致性目标 ρ”。数据量从 100 到 5,000 时，准确率大体稳定而 NFE 缓慢下降，说明 TELL 的收益不依赖大量轨迹，但更多数据能覆盖更多词元、改善阈值估计。ρ 的消融显示存在明确的取舍：ρ=0.990 更激进、更快但准确率下降；ρ=1.0 更保守却没有准确率回报；ρ=0.995 是论文选定的平衡点。校准数据域的分析说明“域匹配”不是唯一决定因素：Minerva-Math 单域在 LLaDA 上平均效率最好，混合域反而增加 NFE；而 Dream 上论文报告混合域校准更有利，提示置信度分布可能依赖骨干模型。解码行为分析还报告 TELL 在 GSM8K 上约 86% 的候选预测使用了校准阈值，说明它不是对全局阈值的微小修正。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限与边界（材料中明确出现的）",
+          "items": [
+            "ρ 是离线去噪轨迹上的经验校准标准，不是对后续加速解码轨迹的保证（§4.1）。",
+            "稀有词元或阈值处样本不足时依赖默认阈值回退，支撑约束 N_min、A_min 固定为 200 和 100，未做调参（§5.3）。",
+            "校准数据选择影响结果：LLaDA 上 Minerva-Math 单域最好，Dream 上混合域更有利；混合域不一定优于单域（附录 A）。",
+            "Dream-7B-Base 上 TELL 在 GSM8K 相对标准解码有明显准确率下降，论文归因于更激进的并行提交（附录 B.1）。",
+            "substantial model modifications, such as GRPO fine-tuning, may require recalibration（§5.4）。",
+            "Jot 因官方实现未公开而未纳入比较（§5.1）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "不同词元的置信度—最终一致性关系存在系统性差异；在相同置信度（如 c≈0.70）下不同词元的最终一致性率不同（Finding 3）。",
+            "固定全局阈值无法同时校准所有词元；低置信但稳定的词元很少被提前并行提交（Finding 1、2）。",
+            "TELL 用离线去噪轨迹为每个词元估计阈值，推理时只做词元级查表，不需要额外训练、神经组件或模型前向（§4）。",
+            "在 LLaDA-8B-Instruct 上，TELL 在最大阈值 0.80 和 0.90 下均比固定 APD 降低平均 NFE 并保持可比平均准确率；墙钟 TPS 和加速比也更高（表 1、表 2）。",
+            "在 Dream-7B-Base 上，TELL 在可比 NFE/加速比下通常取得更好的速度—质量权衡，但 GSM8K 相对标准解码有准确率下降（附录 B.1）。",
+            "校准阈值可跨提示格式、跨域和跨语言迁移；校准数据量从 100 到 5,000 时准确率大体稳定、NFE 缓慢下降（§5.3、§5.4）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型与设置：LLaDA-8B-Instruct 零样本；Dream-7B-Base 在 HumanEval 零样本、数学基准 3 样本；最大生成长度 256、块大小 32；所有方法关闭 KV-cache。",
+            "校准数据：LLaDA 主结果用 Minerva-Math 训练集 5,000 条轨迹；Dream 用混合域校准；ρ=0.995；N_min=200、A_min=100。",
+            "比较对象：主要与固定阈值 APD 在相同最大阈值设置下比较；跨方法比较时需注意 OSDT 等更激进方法以准确率换速度。",
+            "迁移结论：跨域/跨语言结果是在论文选定的四个基准和两个校准源下观察到的；推理配置迁移的详细结果在材料中被截断。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "N_min 与 A_min 的敏感度没有消融，无法判断支撑约束取其他值时的表现。",
+            "附录 E.2 的推理配置迁移细节、附录 B.2/B.3 的 SOAR 与 Dynamic-dLLM 集成数字在材料中被截断，无法核对。",
+            "Dream-7B-Base 的完整主表在附录 B.1，材料中可见表 A3，但正文主表只展示 LLaDA；跨模型结论的强度需结合附录完整结果判断。",
+            "论文没有报告与 Jot 的比较（官方实现未公开），也没有给出校准轨迹生成成本与推理节省之间的端到端核算。",
+            "ρ 的经验校准标准不保证加速后轨迹的最终一致性；在更激进阈值或更强模型修改（如 GRPO 微调）下的行为需要重校准验证。",
+            "与其他同方向工作的系统比较：需与其他篇的证据对照后再比较，本篇材料不足以给出统一排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "TELL 的启示是：在扩散语言模型的并行解码里，置信度不是跨词元同义的量；用离线轨迹为每个词元校准一个阈值，可以在不增加模型计算的前提下把“低置信但稳定”的词元提前提交，从而改善速度—质量权衡——但收益依赖校准数据、目标一致性 ρ 和模型/推理配置，且论文明确提示模型大幅修改后可能需要重校准。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.2 表 1 及正文第 2 段",
+      "quote": "at a maximum threshold of 0.90, TELL reduces the average NFE from 94.7 to 68.6 while achieving an average accuracy of 48.0, compared with 47.7 for fixed-threshold APD",
+      "supports": "TELL 在 LLaDA-8B-Instruct 最大阈值 0.90 下降低平均 NFE 并保持可比平均准确率的主结果。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.2 表 2",
+      "quote": "TELL achieves higher TPS and wall-clock speedup than fixed-threshold APD across all three benchmarks.",
+      "supports": "NFE 下降转化为实际墙钟吞吐提升。"
+    },
+    {
+      "id": "S3",
+      "locator": "附录 B.1 表 A3 及正文",
+      "quote": "TELL at a maximum threshold of 0.90 achieves an average accuracy of 55.6 with 105.4 NFE, while fixed-threshold APD at 0.85 achieves a comparable accuracy of 55.5 with 121.5 NFE",
+      "supports": "Dream-7B-Base 上 TELL 在可比准确率下降低 NFE 的速度—质量权衡结论。"
+    },
+    {
+      "id": "S4",
+      "locator": "§3 Finding 3 及图 4",
+      "quote": "Even at the same confidence level, such as $c\\approx 0.70$ , different tokens exhibit noticeably different final-consistency rates.",
+      "supports": "不同词元在相同置信度下最终一致性率不同，固定全局阈值无法统一校准。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3 Finding 2 及图 3",
+      "quote": "At step 0, although confidences are relatively low, 11/32 tokens are already consistent with the final-step result.",
+      "supports": "低置信词元存在早期停止行为，固定阈值过于保守。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.1 公式与说明",
+      "quote": "We choose the lowest threshold that satisfies a target empirical final-consistency level $\\rho$",
+      "supports": "TELL 的阈值选择规则：在满足目标经验最终一致性 ρ 的前提下取最低阈值。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.1 末段",
+      "quote": "Importantly, $\\rho$ is an empirical calibration criterion defined on offline denoising traces rather than a guarantee on the subsequent accelerated decoding trajectory.",
+      "supports": "ρ 是离线经验标准而非对加速后轨迹的保证，构成结论的适用边界。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.3 表 3 及正文",
+      "quote": "even 100 trajectories achieve comparable average accuracy to fixed-threshold APD while substantially reducing NFE",
+      "supports": "校准数据量消融：少量轨迹即可获得收益，更多数据主要改善效率。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.3 表 4 及正文",
+      "quote": "A relaxed target of $\\rho=0.990$ yields higher speedup but reduces accuracy, while a stricter target of $\\rho=1.0$ provides no further accuracy gain and reduces speedup.",
+      "supports": "ρ 消融显示准确率—效率取舍，ρ=0.995 是论文观察到的平衡点。"
+    },
+    {
+      "id": "S10",
+      "locator": "附录 A.2 表 A2 及正文",
+      "quote": "mixed-domain calibration does not consistently outperform single-domain calibration",
+      "supports": "混合域校准不一定优于单域校准，校准数据质量与分布对齐更重要。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.4 推理配置迁移段",
+      "quote": "substantial model modifications, such as GRPO fine-tuning, may require recalibration",
+      "supports": "模型大幅修改后可能需要重校准，是论文明确提示的适用边界。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.4 解码路径可视化段",
+      "quote": "TELL reduces low confidence single-token steps from 12 to 2 ( $-83\\%$ ) and total decoding steps from 18 to 8 ( $-56\\%$ ).",
+      "supports": "单例解码路径显示 TELL 减少低置信单步等待的机制。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.1 Setup 校准数据与实现",
+      "quote": "We use the Minerva-Math (Lewkowycz et al., 2022) training set for calibration.",
+      "supports": "主实验校准数据来源，是结果成立的条件之一。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.1 Setup 基线与评价",
+      "quote": "Jot (Kohut et al., 2026) is not included in our comparison because its official implementation was not publicly available during our experimental period.",
+      "supports": "比较范围限制：Jot 未纳入比较。"
+    }
+  ],
+  "limits": [
+    "ρ 是离线去噪轨迹上的经验校准标准，不是对后续加速解码轨迹的保证（§4.1）。",
+    "稀有词元或阈值处样本不足时回退默认阈值；N_min=200、A_min=100 固定使用，未做调参消融（§5.3）。",
+    "校准数据选择影响结果：LLaDA 上 Minerva-Math 单域最好，Dream 上混合域更有利；混合域不一定优于单域（附录 A）。",
+    "Dream-7B-Base 上 TELL 在 GSM8K 相对标准解码有明显准确率下降，论文归因于更激进的并行提交（附录 B.1）。",
+    "substantial model modifications, such as GRPO fine-tuning, may require recalibration（§5.4）。",
+    "Jot 因官方实现未公开而未纳入比较（§5.1）。"
+  ],
+  "suggestedValidation": [
+    "在开启 KV-cache 的配置下复现 TELL 与固定 APD 的 NFE/吞吐对比，因为主实验为隔离解码策略关闭了 KV-cache。",
+    "对 N_min 与 A_min 做系统消融，检验支撑约束对稀有词元阈值稳定性和整体速度—质量权衡的影响。",
+    "在更多 DLM 骨干（不同预训练数据、训练目标或去噪调度）上验证校准数据域选择规律，检验“Dream 更受益于混合域”是否普遍。",
+    "在 GRPO 微调或其他大幅模型修改后重新校准，量化不重校准与重校准的差距。",
+    "对 ρ 做更细粒度扫描并报告多次运行的方差，确认 0.995 的平衡点是否稳健。",
+    "补充与 Jot 等未纳入方法的比较，并在相同 NFE 或相同加速比下做更严格的匹配评估。",
+    "核算离线校准轨迹生成成本与在线推理节省的端到端收益，判断 TELL 在部署场景中的净收益。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.41959.txt",
+    "materialChars": 91678,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 18416,
+      "completion_tokens": 9618,
+      "total_tokens": 28034
+    },
+    "generatedAt": "2026-12-29T02:55:00.536Z"
+  }
+}

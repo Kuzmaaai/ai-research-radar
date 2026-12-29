@@ -1,0 +1,492 @@
+{
+  "paperId": "arxiv-2612.41967",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T02:48:44.679Z",
+  "deck": "这项工作改了什么：ReFrame 用类型化帧重绑定在专家权重与 KV 缓存间动态共享 GPU 内存，提升 MoE 服务吞吐。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "在 GPU 内存受限的 MoE 大模型服务中，专家权重与 KV 缓存争夺同一块显存。现有系统通常把显存静态划分为专家池和 KV 池，但每个 token 只激活一部分专家，驻留专家占用的显存可能大量闲置，而 KV 缓存却因容量不足让请求排队等待。论文的问题签名正是：专家权重和 KV 状态竞争容量，而多数现有系统静态划分这块内存。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文属于 Agentic AI / LLM 基础设施方向，任务场景是 MoE 模型的服务运行时（serving runtime）。它值得读的地方在于：不是简单地把专家换出到 CPU，而是让同一块物理显存可以在专家权重和 KV 缓存之间双向借用与归还，同时保留两者各自的原生张量视图和块视图。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "为什么这个问题重要",
+          "text": "论文用 Qwen3-235B-A22B 做实验，BF16 权重约 437.90 GiB，超过四张 A100 80-GB 的聚合显存。在这种权重放不下的部署里，专家驻留和 KV 容量如何共享同一预算，直接决定长上下文和并发请求能否被接纳。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分两类：一类改进专家供给，通过缓存、预取和 CPU–GPU 调度把不常用专家换出到 CPU 再按需加载；另一类改进 KV 分配与复用。论文指出，这些方法仍使用分离且固定的内存池，无法随需求变化自适应。eLLM 等工作统一了运行时张量与 KV 缓存的物理内存管理，但论文聚焦的 MoE 服务系统仍把 GPU 内存分成专家和 KV 的固定池。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "专家供给类：MoE-Infinity 缓存和预取专家，Fiddler 选择 CPU 执行或 GPU 权重传输，FluxMoE 对专家分页；它们改善专家供给，但 KV 需求变化时仍受固定池限制。",
+            "KV 分配类：PagedAttention 分配 KV 块，vAttention 分离虚拟连续性与物理分配，CachedAttention 跨轮保留 KV；它们改善 KV 分配与复用，但不解决专家驻留占用的显存无法转给 KV 的问题。",
+            "跨类型共享类：eLLM 通过虚拟张量共享运行时与 KV 存储，Oneiros 复用参数存储；论文认为在 MoE 场景中，临时从专家转给 KV 的容量必须能安全生成可用 KV 块，且接纳收益要与专家重载和 displaced work 权衡。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有 MoE 服务系统把专家权重和 KV 缓存放在分离的固定内存池里，无法在 KV 压力出现时临时借用闲置的专家显存，也无法在借用后安全归还并恢复专家驻留。"
+        },
+        {
+          "type": "p",
+          "text": "ReFrame 的改动逻辑是：把专家权重和 KV 缓存背后的物理帧放进一个共享 arena，但保留各自的原生逻辑视图；通过类型化帧重绑定（typed frame rebinding）和所有权转移协议，让物理帧在专家与 KV 之间安全切换；再用有界、请求隔离的借用策略决定何时借、借多少、谁能用、何时还。它借力的点是现有服务框架的原生 KV 块接口和专家张量视图，不修改活跃请求的 block table。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文没有去改路由或模型结构，而是改内存所有权这一层：专家权重可重建，所以其物理帧可以临时借给 KV；KV 状态承载活跃请求，所以其帧在引用释放前保持 pinned。这样既能让闲置专家显存变成可用 KV 容量，又不破坏原生执行路径。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文的适用前提是专家权重可从主机后备内存重建，且 KV 块通过原生块接口访问。原型使用单一 decoder KV group、禁用 prefix caching、eager execution 和按 rank 串行化引擎入口；这些配置在材料中明确列出，结论不应直接外推到其他执行模式。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "ReFrame 是一个服务运行时，核心是把 GPU 显存划成一个共享物理帧 arena，让专家权重和 KV 缓存各自保留原生逻辑视图，但物理帧可以在两者之间重新绑定。输入是请求到达后的 KV 块需求、专家驻留状态和当前空闲/可借用帧；输出是请求可用的原生 KV 块，以及借用结束后归还并重建的专家驻留。"
+        },
+        {
+          "type": "table",
+          "caption": "方法输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "类型化帧重绑定",
+              "共享物理帧 arena、专家张量视图、KV 块视图",
+              "可在专家与 KV 之间安全切换所有权的物理帧"
+            ],
+            [
+              "借用策略",
+              "请求的 KV 块需求 d_i(t)、空闲块、就绪 KV 帧、租约映射",
+              "为触发请求预留的 KV 块和借用帧"
+            ],
+            [
+              "归还与恢复",
+              "KV 引用释放、主机后备内存",
+              "重新物化为专家驻留的物理帧"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "建立共享物理帧 arena 与原生视图",
+              "text": "把 GPU 内存划成 N 个大小为 F 字节的物理帧，专家权重仍以 kernel 兼容张量访问，KV 缓存仍以带块标识和 block table 的原生块访问。物理帧在专家、KV、空闲、传输中四种状态间构成对 arena 的划分。"
+            },
+            {
+              "title": "触发借用并选择最小可行前缀",
+              "text": "当原生分配失败且分配器可见压力达到 1,000 ms、最多六个解码请求时触发借用。控制器在固定分配快照下，从候选帧前缀中选最小的 k*，使假设这些帧就绪并租给请求 i 后，请求 i 的可用 KV 块数不少于其需求 d_i(t)。"
+            },
+            {
+              "title": "执行所有权转移并发布就绪帧",
+              "text": "对需要转换的专家帧，先静默源使用者、撤销其发布，再物化目标用途，最后发布有效 generation。传输中的帧对双方都不可访问；KV 帧在原生写入和 token 状态填充完成前不能被依赖的 attention 读取。"
+            },
+            {
+              "title": "按请求隔离和私有优先分配",
+              "text": "借用容量通过租约映射 λ_t 限定给触发请求 i；其他请求不能使用租给 i 的帧。分配时优先使用请求私有块，再使用共享块，以保留共享池给其他请求。"
+            },
+            {
+              "title": "释放引用后归还并恢复专家驻留",
+              "text": "借用持续到请求释放最后一个活跃 KV 引用；之后帧可退休并通过类型化帧重绑定归还，从主机后备内存重建专家驻留，完成双向共享循环。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "E(t)+K(t)+U(t)+T(t)=N",
+          "plain": "白话解释：共享 arena 有 N 个物理帧，任一时刻它们分别处于专家所有 E、KV 所有 K、空闲 U、传输中 T 四种状态，四者互斥且穷尽，所以总数恒为 N。"
+        },
+        {
+          "type": "formula",
+          "expression": "k* = min{ k ∈ {1,…,r} : |Â_i(C_k,t)| ≥ d_i(t) }, r ∈ {0,1,2}",
+          "plain": "白话解释：请求 i 需要 d_i(t) 个额外 KV 块；控制器在候选帧前缀 C_k 中找最小的 k*，使得假设这些帧就绪并租给 i 后，请求 i 的可用块数 Â_i 达到需求。r 受剩余借用额度和候选数限制；找不到可行前缀就拒绝借用。"
+        },
+        {
+          "type": "formula",
+          "expression": "s_used = max(0, d - p), s_remaining = s - max(0, d - p)",
+          "plain": "白话解释：在固定状态下，请求有 p 个私有块和 s 个共享块，需求为 d。私有优先分配先用私有块，只有 d 超过 p 时才用共享块，因此共享块消耗量是 max(0,d-p)，剩余共享块是 s 减去这个消耗量。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个长请求触发借用",
+          "text": "假设请求 i 在长上下文 prefill 时需要 d_i(t) 个额外 KV 块，但原生分配失败且压力持续到 1,000 ms。控制器查看候选帧前缀：r 最多为 2，假设前 1 个候选帧就绪并租给 i 后可用块仍不足，前 2 个候选帧就绪后可用块达到需求，于是选 k*=2。这 2 个帧若原属专家，就经过静默、撤销发布、物化为 KV、发布新 generation 四步；租约把它们限定给请求 i。分配时若请求 i 有私有块，先用私有块，再动共享块。请求结束、最后一个 KV 引用释放后，这 2 个帧被归还，并从主机后备内存重建专家驻留。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在四张 NVIDIA A100 80-GB GPU 上进行，TP=4、EP=4，主模型是 Qwen3-235B-A22B-Instruct-2507，BF16 权重约 437.90 GiB。基线包括 vLLM 0.11、vLLM 0.29、SGLang 0.5.17，均使用 40-GiB/GPU CPU offload；还比较了 Oneiros 和 MoE-Infinity。两个混合工作负载各含 16 个长 GovReport 提示（12,153–12,224 tokens）和 20 个短 WildChat 提示（256–2,040 tokens），共 36 个请求，每个请求贪心生成 128 tokens。"
+        },
+        {
+          "type": "table",
+          "caption": "完整系统结果（秒，越低越好；每行完成 36 个请求和 4,608 个输出 token）",
+          "headers": [
+            "系统",
+            "混合负载 1 完成时间",
+            "混合负载 1 TTFT p95",
+            "混合负载 1 TPOT p95",
+            "混合负载 2 完成时间",
+            "混合负载 2 TTFT p95",
+            "混合负载 2 TPOT p95"
+          ],
+          "rows": [
+            [
+              "vLLM 0.11",
+              "16,360.30",
+              "14,701.27",
+              "65.91",
+              "16,091.94",
+              "14,453.61",
+              "64.29"
+            ],
+            [
+              "vLLM 0.29",
+              "3,533.38",
+              "2,352.61",
+              "9.69",
+              "3,423.16",
+              "2,236.21",
+              "9.23"
+            ],
+            [
+              "SGLang 0.5.17",
+              "3,768.73",
+              "2,494.81",
+              "4.40",
+              "3,678.66",
+              "2,416.27",
+              "4.30"
+            ],
+            [
+              "Oneiros",
+              "13,156.71",
+              "9,933.88",
+              "21.50",
+              "12,118.22",
+              "9,126.46",
+              "20.25"
+            ],
+            [
+              "MoE-Infinity",
+              "19,223.58",
+              "6,057.97",
+              "96.83",
+              "22,188.08",
+              "7,494.04",
+              "108.36"
+            ],
+            [
+              "ReFrame",
+              "1,281.42",
+              "578.75",
+              "2.93",
+              "1,247.78",
+              "434.12",
+              "3.19"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文报告，在两个源不相交的混合负载上，ReFrame 相对 vLLM 0.29 和 SGLang 0.5.17 的完成时间几何平均加速分别为 2.75× 和 2.94×；TTFT p95 加速分别为 4.58× 和 4.90×，TPOT p95 加速分别为 3.09× 和 1.42×。独立匹配批次比较中，ReFrame 相对同一 vLLM 0.29 配置的完成时间加速为 2.74×；在 vLLM 0.29 的 2,048-token 批次预算下，完成时间加速为 3.15×。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "这两条证据分别支持完整系统相对 vLLM 0.29 和 SGLang 0.5.17 的几何平均完成时间加速，以及独立匹配批次比较的 2.74× 结果。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些加速是在四张 A100 80-GB、TP=4/EP=4、Qwen3-235B-A22B、两个源不相交混合负载、每个系统单次运行、每个请求固定生成 128 tokens 的条件下得到的。论文明确说，请求分布刻画的是单次运行内的请求行为，不是独立系统重复之间的变异性。基线都使用 CPU offload；ReFrame 原型使用 eager execution、禁用 prefix caching 和单一 decoder KV group。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "Static ReFrame（固定 KV 池）",
+              "setup": "与 ReFrame 相同配置，但 KV 池固定，不进行专家–KV 借用。",
+              "result": "在混合负载 1 上，按最低配对长请求 TTFT 比选出的内部配对中，ReFrame 相对 Static ReFrame 降低长请求 TTFT 12.78%，并改善 TPOT p95 和完成时间；但全部四对 ReFrame/Static ReFrame 中，长请求 TTFT 平均改善 1.24%，整条 trace 的 TPOT p95 回退 2.29%。",
+              "conclusion": "借用机制在选定配对中有效，但收益对配对选择和指标敏感，TPOT 可能出现回退。",
+              "status": "reported"
+            },
+            {
+              "name": "同配置 ReFrame 关闭重绑定",
+              "setup": "与 ReFrame 相同配置，但关闭 rebinding。",
+              "result": "按最低配对长请求 TTFT 比选出的内部配对中，ReFrame 相对该控制降低长请求 TTFT 12.17%，并改善 TPOT p95 和完成时间。",
+              "conclusion": "重绑定本身对选定配对的长请求 TTFT 有贡献。",
+              "status": "reported"
+            },
+            {
+              "name": "起始分区 K94/K95/K96 比较",
+              "setup": "在每 rank 1,974 帧的固定物理 arena 中比较 K94、K95、K96 三种静态分区，并从 K96 初始化 ReFrame。",
+              "result": "ReFrame 的 TTFT p95 和完成时间低于 K96；TPOT p95 在 trace A 上更低、在 trace B 上更高。",
+              "conclusion": "ReFrame 在固定物理内存预算内降低 TTFT 并加速 trace 完成，但 TPOT 表现依赖工作负载。",
+              "status": "reported"
+            },
+            {
+              "name": "短请求低压力工作负载",
+              "setup": "36 个 WildChat 短请求，每 15 秒到达，借用不活跃。",
+              "result": "ReFrame 相对 vLLM 0.11、vLLM 0.29、SGLang 0.5.17 的配对完成时间加速分别为 3.35×、1.54×、1.28×。",
+              "conclusion": "优势不限于混合长请求 trace，也延伸到短请求工作负载。",
+              "status": "reported"
+            },
+            {
+              "name": "256-token 生成长度扩展",
+              "setup": "把固定输出长度从 128 改为 256，保留 36 个提示和原到达计划。",
+              "result": "材料明确说，保留的手稿快照不包含该条件下完整合格的三系统比较，因此没有得出输出长度缩放结论。",
+              "conclusion": "该条件下没有可用的完整比较结果，不能判断生成长度扩展的影响。",
+              "status": "missing_material"
+            },
+            {
+              "name": "更广泛 MoE 架构与持续服务负载",
+              "setup": "论文结论提出未来工作将扩展到更广泛 MoE 架构和可变生成长度的持续服务负载。",
+              "result": "材料未报告这些实验。",
+              "conclusion": "当前材料没有覆盖这些设定，不能据此判断泛化性。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "消融分析的关键点是：论文的内部配对是按最低配对长请求 TTFT 比从四次重复中事后选出的，作者自己提醒“在一个指标上选择并不估计典型增益”。全部四对 ReFrame/Static ReFrame 的平均长请求 TTFT 只改善 1.24%，而整条 trace 的 TPOT p95 回退 2.29%。这说明借用机制对 TTFT 和完成时间有可观察收益，但 TPOT 可能因专家重载和 prefill 干扰而变差。K94/K95/K96 比较进一步显示，ReFrame 的 TPOT 优势依赖工作负载：trace A 更低，trace B 更高。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "原型使用单一 decoder KV group、禁用 prefix caching、eager execution 和按 rank 串行化引擎入口。",
+            "每个源在每个系统上只做单次运行，请求分布刻画的是单次运行内行为，不是独立系统重复之间的变异性。",
+            "内部配对按最低配对长请求 TTFT 比事后选择，作者明确说这不估计典型增益。",
+            "256-token 生成长度条件下没有完整合格的三系统比较，因此没有输出长度缩放结论。",
+            "未来工作才扩展到更广泛 MoE 架构和可变生成长度的持续服务负载。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张",
+          "items": [
+            "在 GPU 内存受限的 MoE 服务中，专家权重和 KV 缓存可以通过共享物理帧 arena 动态共享，同时保留原生张量视图和 KV 块视图。",
+            "类型化帧重绑定配合所有权转移协议，可以安全地在专家与 KV 之间双向切换物理帧，并保证活跃 KV 引用阻止其帧被退休。",
+            "有界、请求隔离、私有优先的借用策略可以在 KV 压力出现时借用专家帧，并在引用释放后归还和恢复专家驻留。",
+            "在 Qwen3-235B-A22B、四张 A100 80-GB、两个混合负载上，ReFrame 相对 vLLM 0.29 和 SGLang 0.5.17 的几何平均完成时间加速分别为 2.75× 和 2.94×。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型权重超过聚合 GPU 容量，需要 CPU offload；实验使用 BF16 Qwen3-235B-A22B，约 437.90 GiB。",
+            "硬件为四张 A100 80-GB，TP=4、EP=4。",
+            "工作负载是两个源不相交的混合负载，每个 36 个请求，固定生成 128 tokens，长请求占输入 token 的约 95%。",
+            "基线使用 CPU offload；ReFrame 原型使用 eager execution、禁用 prefix caching、单一 decoder KV group。",
+            "加速数字来自每个系统单次运行和事后选定的内部配对，不能直接当作跨重复的典型增益。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "TPOT 在内部配对和 K94/K95/K96 比较中表现出工作负载依赖的回退或改善，论文没有给出统一解释。",
+            "256-token 生成长度条件缺少完整合格的三系统比较，输出长度缩放影响未知。",
+            "更广泛 MoE 架构和可变生成长度的持续服务负载被列为未来工作，当前材料未报告。",
+            "论文没有报告跨独立系统重复的方差；请求分布只刻画单次运行内行为。",
+            "借用策略中专家重载成本、主机内存压力和请求级延迟目标的联合优化被列为未来工作。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "ReFrame 的贡献不是简单换出专家，而是把专家权重和 KV 缓存的物理帧所有权做成可安全借还的共享资源；在权重放不下的 MoE 服务里，这能显著降低完成时间和 TTFT，但 TPOT 收益依赖工作负载和配对选择。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 1 段",
+      "quote": "the complete system achieves geometric mean speedups of 2.75 over vLLM 0.29 and 2.94x over SGLang 0.5.17 in trace completion time",
+      "supports": "完整系统相对 vLLM 0.29 和 SGLang 0.5.17 的几何平均完成时间加速分别为 2.75× 和 2.94×。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第 1 段",
+      "quote": "An independent matched-batch comparison with vLLM 0.29 yields 2.74x",
+      "supports": "独立匹配批次比较中，ReFrame 相对 vLLM 0.29 的完成时间加速为 2.74×。"
+    },
+    {
+      "id": "S3",
+      "locator": "§3.1 第 2 段",
+      "quote": "we carve out a shared GPU memory arena",
+      "supports": "ReFrame 把 GPU 内存划成共享物理帧 arena，作为专家与 KV 共享的基础。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.1 第 3 段",
+      "quote": "ReFrame triggers borrowing after native allocation fails and allocator-visible pressure reaches 1,000 ms, with at most six decoding requests",
+      "supports": "借用触发条件是原生分配失败且分配器可见压力达到 1,000 ms，最多六个解码请求。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.4 第 2 段",
+      "quote": "across all four ReFrame/Static ReFrame pairs, long-request TTFT improves by 1.24% while whole-trace TPOT p95 regresses by 2.29%",
+      "supports": "全部四对 ReFrame/Static ReFrame 中，长请求 TTFT 平均改善 1.24%，但整条 trace 的 TPOT p95 回退 2.29%。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.4 第 2 段",
+      "quote": "ReFrame has lower TTFT p95 and completion than K96, with TPOT p95 lower on A and higher on B",
+      "supports": "K94/K95/K96 比较中，ReFrame 的 TPOT p95 在 trace A 更低、trace B 更高，表现依赖工作负载。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.1 第 2 段",
+      "quote": "We use BF16 weights, whose approximately 437.90-GiB footprint exceeds aggregate GPU capacity",
+      "supports": "实验模型权重约 437.90 GiB，超过四张 A100 80-GB 的聚合显存，是结论成立的重要条件。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.1 第 4 段",
+      "quote": "All systems run on four NVIDIA A100 80-GB GPUs, with tensor parallelism (TP=4) and expert parallelism (EP=4)",
+      "supports": "实验硬件为四张 A100 80-GB，TP=4、EP=4。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.1 第 6 段",
+      "quote": "Because each source is evaluated with a single run per system in the three-system comparison, the reported request distributions characterize within-run request behavior rather than variability across independent system repetitions",
+      "supports": "每个源在每个系统上只做单次运行，请求分布不刻画跨独立系统重复的变异性。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.4 第 2 段",
+      "quote": "Selection on one metric does not estimate a typical gain",
+      "supports": "内部配对按单一指标事后选择，不能估计典型增益。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.2 第 4 段",
+      "quote": "The prototype uses a single decoder KV group, disabled prefix caching, eager execution, and serialized per-rank engine entry",
+      "supports": "原型使用单一 decoder KV group、禁用 prefix caching、eager execution 和按 rank 串行化引擎入口，是适用边界。"
+    },
+    {
+      "id": "S12",
+      "locator": "§6 结论",
+      "quote": "Future work will extend ReFrame to broader MoE architectures and sustained serving workloads with variable generation lengths",
+      "supports": "更广泛 MoE 架构和可变生成长度的持续服务负载是未来工作，当前材料未报告。"
+    }
+  ],
+  "limits": [
+    "原型使用单一 decoder KV group、禁用 prefix caching、eager execution 和按 rank 串行化引擎入口。",
+    "每个源在每个系统上只做单次运行，请求分布刻画的是单次运行内行为，不是独立系统重复之间的变异性。",
+    "内部配对按最低配对长请求 TTFT 比事后选择，作者明确说这不估计典型增益。",
+    "256-token 生成长度条件下没有完整合格的三系统比较，因此没有输出长度缩放结论。",
+    "未来工作才扩展到更广泛 MoE 架构和可变生成长度的持续服务负载。"
+  ],
+  "suggestedValidation": [
+    "在更多独立系统重复上测量完成时间、TTFT 和 TPOT 的方差，验证单次运行结论的稳定性。",
+    "在启用 prefix caching、CUDA graphs 或多 decoder KV group 的配置下复现借用与归还机制，检查原生执行路径兼容性。",
+    "在可变生成长度和持续服务负载下验证专家重载成本与 KV 借用收益的权衡。",
+    "在更多 MoE 架构和不同专家激活稀疏度下测试类型化帧重绑定与借用策略的泛化性。",
+    "对内部配对采用预注册或全量报告方式，避免事后按单一指标选择带来的乐观偏差。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 2,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.41967.txt",
+    "materialChars": 89313,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 41223,
+      "completion_tokens": 13131,
+      "total_tokens": 54354
+    },
+    "generatedAt": "2026-12-29T02:48:44.679Z"
+  }
+}

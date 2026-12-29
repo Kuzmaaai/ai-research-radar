@@ -1,0 +1,663 @@
+{
+  "paperId": "arxiv-2612.41969",
+  "mode": "single",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T02:47:00.191Z",
+  "deck": "核心主张：DyCoPart用动态身体部位路由与有向因果协调整流器，兼顾细粒度局部动作与全身协调。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "文本到动作（Text-to-Motion, T2M）生成的目标是：给定一句自然语言描述，合成一段既符合语义、又物理合理的人体动作序列。这件事的难点在于模型要同时处理三件事：时空动态、细粒度的身体部位协调、以及物理合理性约束。论文指出，现有方法在这三者之间往往顾此失彼——整体式（holistic）模型能维持全身协调，但容易丢失细粒度的局部关节动作；而基于固定部位划分的模型虽然能刻画局部细节，却因为部位划分是预先固定的，难以捕捉随动作变化的身体协调关系。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它没有停留在“整体 vs 分部位”的二选一，而是把“关节到部位的分配”本身变成可学习的、随动作状态变化的动态过程，并在此基础上显式建模部位之间的有向时序信息流。换句话说，它试图回答一个更细的问题：当局部部位的动作变得不可靠时，模型能否借助其他部位的历史状态来“纠偏”，从而恢复全身一致性。"
+        },
+        {
+          "type": "p",
+          "text": "从应用角度看，T2M 是虚拟人、动画制作、机器人动作规划等方向的基础能力。论文在 HumanML3D 和 KIT-ML 两个标准基准上做了验证，并额外提出了针对肢体细节和全身协调的评估协议，这使得它的主张可以被更细粒度地检验，而不只是看传统的整体指标。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于 Agentic AI 方向下的 arXiv cs.AI 任务线，具体落在“文本到动作生成”这一子领域。它要完成的任务设定是：输入一段自然语言描述（text prompt）和一个扩散时间步（diffusion timestep），输出一段与文本语义一致、物理合理、全身协调的人体动作序列。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "自然语言动作描述 + 扩散时间步（在扩散去噪框架下逐步生成）"
+            ],
+            [
+              "输出",
+              "人体动作序列（含位置、旋转、速度等运动描述符，以及根节点与脚部接触通道）"
+            ],
+            [
+              "成功标准（整体）",
+              "R-Precision、FID、MM-Dist、Diversity、Multimodality 等标准 T2M 指标"
+            ],
+            [
+              "成功标准（协调）",
+              "TC、SC 以及 Penetrate、Float、Skate Ratio、BLV 等物理合理性指标"
+            ],
+            [
+              "成功标准（部位级）",
+              "KFID、NPSS、JerkGap 等针对六个解剖区域的局部动态指标"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "需要说明的是，论文的成功标准不是单一指标，而是三层：整体质量（文本-动作对齐与动作真实性）、协调质量（部位间时序与空间一致性、物理伪影）、部位级质量（局部动态分布、频率结构、抖动能量一致性）。这种分层评估本身就是论文的一个贡献点，因为它让“细粒度局部动作”和“全身协调”这两个常被混在一起讨论的目标可以被分开度量。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法大致卡在两个地方。第一类是整体式模型：它们直接生成完整动作序列，全局序列建模能力强，但论文指出其整体表示往往忽略细粒度的局部关节动作和局部运动语义，导致肢体细节建模不足。第二类是分部位模型：它们按语义身体区域显式分解动作表示，能改善局部肢体生成，但部位划分是预先固定的（predefined），无法根据当前动作状态重新分配关节归属。"
+        },
+        {
+          "type": "p",
+          "text": "更关键的是，论文强调即使已有工作探索了跨部位通信和局部到全局的融合，这些机制在“如何建模历史部位状态与当前部位状态之间的时序有向依赖”上仍有差异。也就是说，当局部部位动态变得不可靠时，如何维持自适应且非对称的协调，仍是一个未充分解决的问题，尤其是对于部位间强耦合的复杂动作。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "整体式方法（如 MDM、MotionDiffuse、MLD、T2M-GPT、MoMask 等）：全局序列建模强，但整体表示常忽略细粒度局部关节动作与局部运动语义，限制肢体细节建模。",
+            "固定分部位方法（如 ParCo 的多部位生成器通信、LGTM 的注意力全身优化器、AttT2M 与 HiSTF Mamba 的部位建模与融合）：能提供更显式的局部表示，但采用预定义语义部位，不提供随动作状态变化的关节到部位重分配。",
+            "骨架感知/部位引导方法（如 MoGenTS 的关节量化、SALAD 的骨架感知潜扩散、Light-T2M 的局部建模+Mamba、ParTY 的预定义手臂/腿部流）：与本文最接近，但论文指出 DyCoPart 的区别在于学习帧相关的关节到部位分配，并在全序列扩散去噪器内应用条件化、门控的前一帧消息。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有 T2M 方法要么用整体表示牺牲局部细节，要么用固定部位划分牺牲动作自适应的协调；缺少一种能随动作状态动态重分配关节归属、并显式建模部位间有向时序依赖的机制。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改的环节是“关节到身体部位的分配方式”以及“部位之间的信息传递方向”。为什么改这里而不是别处？因为论文的观察是：整体式模型的瓶颈在于局部细节被全局表示淹没，而固定分部位模型的瓶颈在于部位划分与动作状态脱节。如果只是加强局部生成器或增加融合模块，部位划分本身仍然是静态的，协调机制仍然难以适应动作变化。因此，把“分配”变成动态的、把“协调”变成有向且条件化的，是从根上同时回应两个缺口的做法。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "DyCoPart 的核心思路是：先用轻量图模块编码关节级运动学依赖，再在解剖先验引导下把关节“软路由”到六个动态部位槽位，得到既保留局部动态又携带动作相关协调信息的部位 token；然后用共享的空间部位状态空间模型（Part-SSM）在动态部位空间里建模全身空间结构；最后用有向因果协调整流器（DCCR）在部位槽位之间传播时间上因果的跨部位消息，使全身一致性可以从损坏或错位的局部动态中恢复。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：解剖先验（锚点集 + 距离衰减）保证动态路由不会退化成无意义的分配；软路由保留非零概率质量，维持跨部位协调；DCCR 的因子化有向边打分避免了对所有有序部位对做 MLP 展开的内存与计算开销；训练时的反事实部位扰动（掩码、冻结、噪声注入）让模型学会从剩余可靠部位补偿。代价：引入了额外的路由、图传播、DCCR 与扰动训练开销（论文在附录 D.4 讨论计算开销，但正文未给出具体数字）；DCCR 的“因果”仅指前一帧源索引，并不构成完整模型的时序因果性。适用边界：论文在 HumanML3D 与 KIT-ML 上验证，材料未报告其他数据集或跨骨架泛化结果；训练扰动仅在训练时启用，标准推理时关闭。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "DyCoPart 是一个动态协调的部位感知框架，嵌入在扩散去噪器中。给定文本提示和扩散时间步，它处理文本条件化的噪声动作，经过堆叠层，每层包含动态部位学习（Dynamic Part Learning）、部位状态空间模型（Part-SSMs）、有向因果协调整流器（DCCR）和时序状态空间模型（Temporal SSMs）。下面按输入到输出拆解。"
+        },
+        {
+          "type": "table",
+          "caption": "方法输入与输出",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "整体",
+              "文本提示 + 扩散时间步 + 噪声动作序列 X ∈ R^{B×T×D}",
+              "去噪后的动作序列"
+            ],
+            [
+              "动态部位学习",
+              "关节局部描述符（相对位置、旋转、局部速度）+ 根节点状态",
+              "六个动态部位 token（经软路由聚合）"
+            ],
+            [
+              "Part-SSM",
+              "部位 token（六个槽位折叠进 batch 维，共享参数）",
+              "沿潜特征轴扫描后的部位表示"
+            ],
+            [
+              "DCCR",
+              "当前帧部位 token + 前一帧部位 token + 全身条件 + 运动相位",
+              "经有向门控消息修正的部位 token"
+            ],
+            [
+              "映射回关节",
+              "DCCR 修正后的部位 token + 当前块的路由权重",
+              "非根关节特征与 12 维运动描述符"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤 1：运动学关系学习",
+              "text": "对每个非根关节构造局部描述符 u_{t,j}（相对位置、旋转、局部速度），用两层 GELU 投影到图潜空间，并注入根节点上下文 r_t。然后沿骨架图做两层图卷积，聚合邻居信息，得到融合局部运动线索、全局根上下文和骨架拓扑的关节表示 h_{t,j}。"
+            },
+            {
+              "title": "步骤 2：解剖先验引导的动态路由",
+              "text": "基于 h_{t,j} 预测运动条件化的路由 logits e_{t,j}（每个关节对六个部位槽位的打分）。同时定义解剖先验：每个部位 p 有锚点集 A_p，先验 logit b_{j,p} = -α·d_G(j, A_p) + c_p + Δb_{j,p}，经 softmax 得到先验权重 π_{j,p}。最终分配权重 m_{t,j,p} 由先验权重与运动条件 logits 的乘积归一化得到。"
+            },
+            {
+              "title": "步骤 3：动态部位建模与扫描轴",
+              "text": "用分配权重把关节特征聚合为部位 token z_{t,p} = Σ_j m_{t,j,p} h_{t,j}。投影到 D_p=128 维、插入扩散步 token、做动态卷积后，六个槽位折叠进 batch 维并共享 SSM 参数，沿潜特征轴（1 到 128）做单向扫描，而不是沿部位索引或运动帧扫描。"
+            },
+            {
+              "title": "步骤 4：DCCR 有向因果协调",
+              "text": "把每个部位 token 视为图节点，源节点取前一帧状态 z̄_{t,s}=z_{t-1,s}，目标节点取当前帧状态。用因子化 query-key 打分计算有向边 logit，加上全身条件调制 Ψ_c 和运动相位调制 Ψ_p；屏蔽自环后对源维度做 softmax 得到有向邻接矩阵 A_{t,s,r}。再用值投影聚合向量消息 m_{t,r}，经目标特定门控 g_{t,r} 和事件增益 (1+ηε_t) 注入残差更新。"
+            },
+            {
+              "title": "步骤 5：映射回关节并融合",
+              "text": "每个 DCCR 修正后的 token 投影到 64 维特征 r_{t,p}，复用当前块的路由权重重建非根关节特征 ĥ_{t,j} = Σ_p m_{t,j,p} r_{t,p}，再经共享仿射解码器映射到 12 维位置/旋转/速度描述符。根节点与脚部接触通道单独组装，运动格式表示投影到骨干宽度后与全身通路融合。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "m_{t,j,p} = π_{j,p}·exp(e_{t,j,p}) / Σ_{p'} π_{j,p'}·exp(e_{t,j,p'})",
+          "plain": "白话解释：m_{t,j,p} 是第 t 帧关节 j 分配给部位 p 的权重。分子是“解剖先验权重 π 乘以运动条件打分 e 的指数”，分母对所有部位求和做归一化。π 让关节倾向于解剖上匹配的部位，e 让分配随当前动作状态变化，两者相乘再归一化，既保持语义一致又允许动态调整。"
+        },
+        {
+          "type": "formula",
+          "expression": "e_{t,s,r} = q(z̄_{t,s})ᵀ k(z_{t,r}) / √d_z + Ψ_c(c_t)_{s,r} + Ψ_p(p_t)_{s,r}",
+          "plain": "白话解释：e_{t,s,r} 是“前一帧源部位 s 对当前帧目标部位 r”的有向兼容性打分。第一项是源（前一帧）与目标（当前帧）的内容兼容度，第二项是全身条件 c_t 对这条边的调制，第三项是运动相位 p_t 对这条边的调制。因子化写法让每个槽位只投影一次，再通过点积形成成对 logit，避免对所有有序对展开 MLP。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一句“一个人先蹲下再站起来挥手”",
+          "text": "假设输入文本是“一个人先蹲下再站起来挥手”。在某一帧，模型先为每个非根关节构造局部描述符并做图卷积，得到关节表示。路由阶段：腿部关节的运动条件打分较高地指向 R_Leg/L_Leg，手臂关节指向 R_Arm/L_Arm，但由于是软路由，腿部关节对 Backbone 仍有非零权重。聚合后得到六个部位 token。Part-SSM 沿 128 维潜特征轴扫描，建模部位内部的空间结构。DCCR 阶段：当前帧手臂部位 token 作为目标，前一帧腿部与根节点部位 token 作为源；有向边打分结合全身条件与运动相位（例如脚部接触变化的事件指示 ε_t 会放大消息注入），门控决定注入强度。如果当前帧手臂局部特征因噪声不可靠，来自前一帧根节点/腿部的消息可以补偿，使挥手动作与身体重心变化保持协调。最后部位 token 映射回关节，与全身通路融合，输出该帧动作。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在 HumanML3D 和 KIT-ML 两个标准基准上进行，采用标准 T2M 协议评估整体质量（R-Precision、FID、MM-Dist、Diversity、Multimodality），并用 TC、SC 及 Penetrate、Float、Skate Ratio、BLV 评估协调与物理合理性，用 KFID、NPSS、JerkGap 评估部位级局部动态。每次评估运行 20 次，报告均值与 95% 置信区间。"
+        },
+        {
+          "type": "table",
+          "caption": "HumanML3D 整体指标对比（Table 1 摘录，均值±95% CI）",
+          "headers": [
+            "方法",
+            "R Top 1 ↑",
+            "R Top 3 ↑",
+            "FID ↓",
+            "MM Dist ↓",
+            "Diversity →",
+            "MModality ↑"
+          ],
+          "rows": [
+            [
+              "MoMask",
+              "0.521±.002",
+              "0.807±.002",
+              "0.045±.002",
+              "2.958±.008",
+              "–",
+              "1.241±.040"
+            ],
+            [
+              "ParCo",
+              "0.515±.003",
+              "0.801±.002",
+              "0.109±.005",
+              "2.927±.008",
+              "9.576±.088",
+              "1.382±.060"
+            ],
+            [
+              "T2M Mamba",
+              "0.506±.002",
+              "0.793±.002",
+              "0.068±.004",
+              "3.034±.007",
+              "9.497±.010",
+              "2.310±.065"
+            ],
+            [
+              "DyCoPart (Ours)",
+              "0.565±.002",
+              "0.848±.002",
+              "0.041±.001",
+              "2.682±.006",
+              "9.661±.078",
+              "2.529±.044"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "HumanML3D 协调与物理指标对比（Table 2 摘录）",
+          "headers": [
+            "方法",
+            "TC ↑",
+            "SC ↑",
+            "Penetrate (cm) ↓",
+            "Float (cm) ↓",
+            "Skate (%) ↓",
+            "BLV (cm²) ↓"
+          ],
+          "rows": [
+            [
+              "Real",
+              "0.671±.0001",
+              "0.784±.0001",
+              "0.007±.0011",
+              "1.571±.0104",
+              "2.562±.0840",
+              "0.000±.0000"
+            ],
+            [
+              "MoMask",
+              "0.598±.0001",
+              "0.754±.0004",
+              "0.102±.0072",
+              "3.241±.0251",
+              "4.547±.0948",
+              "28.377±.8755"
+            ],
+            [
+              "T2M-GPT",
+              "0.607±.0001",
+              "0.731±.0004",
+              "0.098±.0069",
+              "3.011±.0289",
+              "4.781±.0981",
+              "30.427±.8610"
+            ],
+            [
+              "DyCoPart (Ours)",
+              "0.623±.0002",
+              "0.777±.0004",
+              "0.064±.0065",
+              "2.984±.0242",
+              "2.657±.0805",
+              "18.003±.4033"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：在 HumanML3D 整体指标上，DyCoPart 的 R Top 1 为 0.565、R Top 3 为 0.848、FID 为 0.041、MM Dist 为 2.682，在表 1 所列方法中均为最优；Diversity 为 9.661，接近真实动作的 9.503。在协调指标上，TC 0.623、SC 0.777 为生成方法中最佳，SC 接近真实动作的 0.784；Skate 2.657% 与 BLV 18.003 cm² 也优于 MoMask 与 T2M-GPT。论文报告称，相比最强先前结果，Skate 降低 41.6%、BLV 降低 36.6%。在 KIT-ML 上，DyCoPart 的 R Top 1 为 0.438、R Top 3 为 0.797、FID 为 0.185、MM Dist 为 2.719，但 MModality 0.962 低于部分基线。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，表 1 的对比是完整方法之间的对比，论文自己说明这同时反映了骨干网络与训练设置的差异，不能把全部增益归因于所提模块；模块的增量贡献要看表 4 的内部骨干对照。第二，论文明确表示这些结果“place DyCoPart among competitive methods without establishing uniform superiority”——例如在 HumanML3D 上 ParTY 与 Light-T2M 的 FID 更低，SALAD 对齐更强，MoGenTS 在两个基准上 FID 更低。第三，协调与部位级指标是论文新提出的评估协议（TC/SC 受 ParTY 启发，物理指标遵循 Shape My Moves），其定义与实现细节在附录，跨论文比较需谨慎。第四，所有评估运行 20 次并报告 95% 置信区间，比较时应看区间是否重叠。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持整体指标表 1 中 DyCoPart 的数值；S2 支持协调指标表 2 中 DyCoPart 的数值与论文报告的 Skate/BLV 降幅；S3 支持论文关于“竞争性方法而非全面优越”的自我限定。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "关键模块消融：Baseline（无部位建模与协调模块）",
+              "setup": "文本条件扩散模型 + 两个 Spatial–Temporal Mamba 块，不含所提部位建模与协调模块",
+              "result": "R Top 3 0.832，FID 0.085，TC 0.603，SC 0.742",
+              "conclusion": "作为内部对照基线，用于衡量各模块的增量贡献",
+              "status": "reported"
+            },
+            {
+              "name": "关键模块消融：Base+FP（固定部位建模）",
+              "setup": "在基线上加入固定部位建模（FP）",
+              "result": "R Top 3 0.835，FID 0.069，TC 0.433，SC 0.591",
+              "conclusion": "FP 改善动作保真度（FID 下降），但显著削弱部位间协调（TC/SC 下降）",
+              "status": "reported"
+            },
+            {
+              "name": "关键模块消融：Base+DPL（动态部位学习）",
+              "setup": "在基线上加入动态部位学习（DPL）",
+              "result": "R Top 3 0.844，FID 0.058，TC 0.614，SC 0.769",
+              "conclusion": "DPL 同时改善局部动作质量与协调，优于 FP",
+              "status": "reported"
+            },
+            {
+              "name": "关键模块消融：Base+FP+DCCR",
+              "setup": "固定部位建模 + 有向因果协调整流器",
+              "result": "R Top 3 0.841，FID 0.052，TC 0.607，SC 0.762",
+              "conclusion": "在 FP 基础上加 DCCR 进一步改善保真度与全身一致性，但仍不及 DPL 组合",
+              "status": "reported"
+            },
+            {
+              "name": "关键模块消融：DyCoPart（完整模型）",
+              "setup": "DPL + DCCR + 完整框架",
+              "result": "R Top 3 0.848，FID 0.041，TC 0.623，SC 0.777",
+              "conclusion": "完整模型在四项指标上均为最佳",
+              "status": "reported"
+            },
+            {
+              "name": "层数消融（DyCoPart depth）",
+              "setup": "1 至 5 层 DyCoPart 层",
+              "result": "2 层最佳：R Top 1 0.565、R Top 3 0.848、FID 0.041、MM Dist 2.682；3–5 层未进一步提升",
+              "conclusion": "采用 2 层作为最终配置，层数增加不带来进一步改善",
+              "status": "reported"
+            },
+            {
+              "name": "匹配路由与时间连接对照（Appendix C.9）",
+              "setup": "匹配特征处理下，比较动态路由 vs 仅先验 vs 序列条件静态软路由；DCCR 内比较前一帧源 vs 同帧源 vs 局部双向",
+              "result": "正文报告：动态路由在动作保真度与协调上优于两种静态软路由；前一帧源优于同帧与局部双向替代方案",
+              "conclusion": "支持动态分配规则与前一帧有向连接的设计选择；详细数值在附录 C.9",
+              "status": "reported"
+            },
+            {
+              "name": "受控部位扰动实验（Appendix C.10）",
+              "setup": "对部位施加损坏，比较完整模型与单独训练的 DPL 参考",
+              "result": "正文报告：完整模型在每种测试的部位损坏下都保持更好的动作质量与协调",
+              "conclusion": "支持训练扰动带来的协调鲁棒性；详细数值在附录 C.10",
+              "status": "reported"
+            },
+            {
+              "name": "邻接正则项消融（时序变化、入边熵、互惠边惩罚）",
+              "setup": "论文说明这些正则项在所有报告实验中均未启用，名义系数 0.05、0.02、0.02 未生效",
+              "result": "材料未报告启用这些正则项后的结果",
+              "conclusion": "无法从材料判断这些正则项是否有益；论文明确不将任何结果归因于它们",
+              "status": "not_reported"
+            },
+            {
+              "name": "跨骨干迁移实验（MDM）",
+              "setup": "在 MDM 骨干上做迁移实验（Appendix C.5）",
+              "result": "正文仅提及附录 C.5 有报告，未给出具体数值",
+              "conclusion": "现有材料不足以判断迁移效果的具体数值",
+              "status": "missing_material"
+            },
+            {
+              "name": "条件可靠性与敏感性实验（Appendix C.11）",
+              "setup": "噪声水平可靠性与条件敏感性实验",
+              "result": "正文仅提及附录 C.11 考察所学条件的有用性与局限，未给出具体数值",
+              "conclusion": "现有材料不足以判断条件可靠性的具体结论",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的核心信息是“固定部位划分会伤害协调”。Base+FP 把 FID 从 0.085 降到 0.069，但 TC 从 0.603 掉到 0.433、SC 从 0.742 掉到 0.591，说明固定划分确实能提升局部保真度，却以全身协调为代价。DPL 则同时把 FID 降到 0.058、TC 提到 0.614、SC 提到 0.769，支持“动态路由兼顾局部与协调”的主张。DCCR 在 FP 之上把 FID 进一步降到 0.052、TC/SC 提到 0.607/0.762，说明有向协调机制本身有增量价值。完整模型四项最佳。层数消融显示 2 层是饱和点，更多层不带来收益。需要提醒的是，论文自己指出原始 FP 与 DPL 在特征处理与路由上都不同，因此隔离分配规则的对照要看附录 C.9 的匹配控制，而不是只看表 4。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料中可定位的表述）",
+          "items": [
+            "论文明确说明“因果”一词仅指前一帧源索引，不表示已识别的物理因果关系，也不构成完整模型的时序因果去噪器（§3.1、§3.3）。",
+            "论文明确说明表 1 的完整方法对比同时反映骨干与训练设置差异，不能据此建立全面优越性（§4.2）。",
+            "论文明确说明邻接正则项（时序变化、入边熵、互惠边惩罚）在所有报告实验中未启用，不将任何结果归因于它们（Appendix A）。",
+            "论文明确说明训练扰动（掩码、冻结、噪声注入）仅在训练时启用，标准推理时关闭（§3.3）。",
+            "论文明确说明补偿损失只鼓励其他槽位响应，并不单独规定纠正方向（§3.3、Appendix A）。",
+            "材料中 Appendix E 标题为“Limitations and Future Work”，但正文内容被截断，现有材料无法读取其具体自述局限。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "动态部位学习（DPL）通过运动条件化软路由 + 解剖先验，把关节动态分配到六个部位槽位，在内部骨干对照中同时改善局部动作质量与协调（表 4：Base+DPL 的 FID 0.058、TC 0.614、SC 0.769，优于 Base+FP 的 0.069/0.433/0.591）。",
+            "有向因果协调整流器（DCCR）用前一帧源部位到当前帧目标部位的有向门控消息，在 FP 基础上进一步改善保真度与协调（表 4：Base+FP+DCCR 的 FID 0.052、TC 0.607、SC 0.762）。",
+            "完整模型在 HumanML3D 上取得表 1 所列方法中最佳的 R Top 1/2/3、FID、MM Dist，在表 2 协调指标上取得生成方法中最佳的 TC、SC、Penetrate、Float、Skate、BLV。",
+            "论文报告相比最强先前结果，Skate 降低 41.6%、BLV 降低 36.6%。",
+            "两层 DyCoPart 层是最佳深度配置，增加层数不带来进一步改善。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "结论基于 HumanML3D 与 KIT-ML 两个基准、标准 T2M 协议，每次评估 20 次并报告 95% 置信区间。",
+            "模块增量贡献的结论来自内部骨干对照（表 4），而非完整方法之间的跨论文对比；论文明确后者同时反映骨干与训练设置差异。",
+            "协调与部位级指标是论文提出的评估协议（TC/SC 受 ParTY 启发，物理指标遵循 Shape My Moves），其结论依赖该协议的定义与实现。",
+            "DCCR 的“因果”仅指前一帧源索引，不构成完整模型的时序因果性；训练扰动仅在训练时启用。",
+            "邻接正则项未启用，因此结论不依赖这些正则项。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "论文明确表示结果“place DyCoPart among competitive methods without establishing uniform superiority”：ParTY 与 Light-T2M 在 HumanML3D 上 FID 更低，SALAD 对齐更强，MoGenTS 在两个基准上 FID 更低。",
+            "KIT-ML 上 DyCoPart 的 MModality 为 0.962，低于部分基线（如 AttT2M 2.281、MLD 2.192），多模态性并非全面领先。",
+            "Appendix E“Limitations and Future Work”内容在现有材料中被截断，无法读取论文自述的具体局限与未来工作。",
+            "Appendix C.5（MDM 跨骨干迁移）、C.11（条件可靠性与敏感性）、C.12（人工评分）的具体数值在现有材料中未给出，无法核对。",
+            "计算开销（Appendix D.4）的具体数字在现有材料中未给出。",
+            "材料未报告其他数据集、跨骨架泛化或实时推理场景的验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "DyCoPart 的价值不在于宣称全面超越，而在于用“动态关节路由 + 有向门控跨部位消息”把 T2M 中长期被混在一起讨论的局部细节与全身协调拆开建模，并在内部对照中证明固定部位划分会以协调为代价换取保真度——这一诊断本身比单个指标更有迁移价值。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 表 1（HumanML3D 部分）",
+      "quote": "DyCoPart (Ours) | 0.565±.002 | 0.761±.002 | 0.848±.002 | 0.041±.001 | 2.682±.006 | 9.661±.078 | 2.529±.044",
+      "supports": "主结果中 HumanML3D 整体指标的具体数值：R Top 1/2/3、FID、MM Dist、Diversity、MModality。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 表 2（协调评估）",
+      "quote": "DyCoPart (Ours) | $\\textbf{0.623}^{\\pm.0002}$ | $\\textbf{0.777}^{\\pm.0004}$ | $\\textbf{0.064}^{\\pm.0065}$ | $\\textbf{2.984}^{\\pm.0242}$ | $\\textbf{2.657}^{\\pm.0805}$ | $\\textbf{18.003}^{\\pm.4033}$",
+      "supports": "主结果中协调与物理指标的具体数值：TC、SC、Penetrate、Float、Skate、BLV。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 Holistic evaluation and gain attribution 段",
+      "quote": "These results place DyCoPart among competitive methods without establishing uniform superiority.",
+      "supports": "论文对自身结果的限定：竞争性方法而非全面优越，且完整方法对比反映骨干与训练设置差异。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.2 Coordination evaluation 段",
+      "quote": "Compared with the strongest prior results, DyCoPart improves coherence while reducing skating by 41.6% and BLV by 36.6%",
+      "supports": "论文报告的 Skate 与 BLV 相对最强先前结果的降幅。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 表 4(a) 关键模块消融",
+      "quote": "Base+FP | 0.835 | 0.069 | 0.433 | 0.591",
+      "supports": "固定部位建模（FP）改善 FID 但显著削弱 TC/SC 协调的消融观察。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.3 表 4(a) 关键模块消融",
+      "quote": "Base+DPL | 0.844 | 0.058 | 0.614 | 0.769",
+      "supports": "动态部位学习（DPL）同时改善保真度与协调的消融观察。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.3 表 4(a) 关键模块消融",
+      "quote": "DyCoPart (Ours) | 0.848 | 0.041 | 0.623 | 0.777",
+      "supports": "完整模型在四项消融指标上均为最佳。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.3 表 4(b) 层数消融",
+      "quote": "The two-layer setting achieves the best overall results, with the highest R Top 1 and R Top 3, as well as the lowest FID and MM Dist.",
+      "supports": "两层为最佳深度配置，增加层数不带来进一步改善。"
+    },
+    {
+      "id": "S9",
+      "locator": "§3.1 Overview 段末",
+      "quote": "The temporal lag specifies the sources of cross-part messages within an offline full-sequence denoiser; it does not make the complete model temporally causal.",
+      "supports": "论文对“因果”一词的限定：仅指前一帧源索引，不构成完整模型的时序因果性。"
+    },
+    {
+      "id": "S10",
+      "locator": "§3.3 Training perturbations and active objective 段",
+      "quote": "Importantly, all three perturbations are training-only operations and are disabled during standard inference.",
+      "supports": "训练扰动仅在训练时启用，标准推理时关闭。"
+    },
+    {
+      "id": "S11",
+      "locator": "Appendix A Active Training Objectives",
+      "quote": "Temporal-variation, incoming-entropy, and reciprocal-edge penalties were not enabled and did not participate in optimization for any reported experiment.",
+      "supports": "邻接正则项在所有报告实验中未启用，不将结果归因于它们。"
+    },
+    {
+      "id": "S12",
+      "locator": "§1 Introduction 第 2 段",
+      "quote": "predefined semantic part representations do not explicitly provide motion-conditioned joint-to-part reassignment",
+      "supports": "问题缺口：预定义语义部位表示不提供运动条件化的关节到部位重分配。"
+    },
+    {
+      "id": "S13",
+      "locator": "§2.1 Whole-body text-to-motion generation 段末",
+      "quote": "However, their holistic representations often overlook fine local articulations and localized motion semantics, limiting detailed limb modeling.",
+      "supports": "整体式方法的局限：忽略细粒度局部关节动作与局部运动语义。"
+    },
+    {
+      "id": "S14",
+      "locator": "§3.2 Dynamic Part Learning 开头",
+      "quote": "Instead of using a fixed hard partition of joints, we predefine six coarse dynamic-part slots",
+      "supports": "方法核心：用六个粗粒度动态部位槽位替代固定硬划分。"
+    },
+    {
+      "id": "S15",
+      "locator": "§3.3 Directed Causal Coordination Rectifier 开头",
+      "quote": "The term “causal in its name refers only to previous-frame source indexing; it does not denote identified physical causation or a causal full-sequence denoiser.",
+      "supports": "DCCR 中“因果”的限定含义。"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.2 Holistic evaluation and gain attribution 段",
+      "quote": "The internal-backbone comparison shows that the proposed modules improve both alignment and motion fidelity.",
+      "supports": "内部骨干对照支持所提模块的增量贡献，区别于完整方法对比。"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.2 Part-level evaluation 段",
+      "quote": "DyCoPart achieves the best scores across all displayed parts and metrics.",
+      "supports": "部位级评估中 DyCoPart 在展示的部位与指标上均为最佳。"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.2 表 1（KIT-ML 部分）",
+      "quote": "DyCoPart (Ours) | 0.438±.008 | 0.667±.007 | 0.797±.005 | 0.185±.007 | 2.719±.016 | 11.073±.187 | 0.962±.034",
+      "supports": "KIT-ML 上 DyCoPart 的整体指标数值，包括 MModality 0.962。"
+    }
+  ],
+  "limits": [
+    "论文明确说明“因果”仅指前一帧源索引，不表示已识别的物理因果关系，也不构成完整模型的时序因果去噪器（§3.1、§3.3）。",
+    "论文明确说明完整方法对比同时反映骨干与训练设置差异，不能据此建立全面优越性（§4.2）。",
+    "论文明确说明邻接正则项（时序变化、入边熵、互惠边惩罚）在所有报告实验中未启用，不将任何结果归因于它们（Appendix A）。",
+    "论文明确说明训练扰动仅在训练时启用，标准推理时关闭（§3.3）。",
+    "论文明确说明补偿损失只鼓励其他槽位响应，并不单独规定纠正方向（§3.3、Appendix A）。",
+    "材料中 Appendix E 标题为“Limitations and Future Work”，但正文内容被截断，现有材料无法读取其具体自述局限。"
+  ],
+  "suggestedValidation": [
+    "在现有材料未给出的附录 C.5（MDM 跨骨干迁移）上核对具体数值，验证动态路由与 DCCR 是否在不同骨干上仍带来增量收益。",
+    "核对附录 C.11 的条件可靠性与敏感性实验，验证全身条件与运动相位代理（根节点/接触通道）在噪声水平变化下是否稳定。",
+    "在 HumanML3D 与 KIT-ML 之外的数据集或不同骨架拓扑上复现，检验动态路由与解剖先验的泛化边界。",
+    "启用被论文关闭的邻接正则项（时序变化、入边熵、互惠边惩罚）做对照实验，判断它们是否带来额外收益或代价。",
+    "测量并报告推理时的计算开销（附录 D.4 的具体数字），评估动态路由与 DCCR 在实时或资源受限场景下的可行性。",
+    "对 TC/SC 与部位级指标（KFID、NPSS、JerkGap）做跨实现一致性检验，确认这些新评估协议在不同代码库下的可比性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.41969.txt",
+    "materialChars": 113573,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 17489,
+      "completion_tokens": 9511,
+      "total_tokens": 27000
+    },
+    "generatedAt": "2026-12-29T02:47:00.191Z"
+  }
+}

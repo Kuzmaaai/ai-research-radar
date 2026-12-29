@@ -1,0 +1,1081 @@
+{
+  "paperId": "arxiv-2612.41961",
+  "mode": "single",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T02:50:06.254Z",
+  "deck": "核心主张：自回归视频扩散的因果约束细到去噪步：StepRelay 逐步重编码干净预测，免训练流水线提速 1.93×。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "交互式视频生成器需要一边响应新动作、一边跟上播放节奏。自回归视频扩散模型一次生成几帧（一个 chunk），并以已生成视频为条件继续生成。蒸馏已经把每个 chunk 的去噪步数压到很少，但即便有多块 GPU，每个 chunk 通常仍要等前一个 chunk 完全去噪并编码成历史之后才能开始。"
+        },
+        {
+          "type": "p",
+          "text": "一个自然的想法是让相邻 chunk 并行去噪。但论文指出：对习惯读取干净历史的预训练模型，直接读未完成的历史会在 chunk 边界产生可见的“时间接缝”（temporal seam）。这篇论文值得读的地方在于，它没有停留在“并行会出接缝”的现象层面，而是追问：每个去噪步到底需要前一个 chunk 的什么信息？答案把因果约束从 chunk 级细化到了 step 级。"
+        },
+        {
+          "type": "p",
+          "text": "论文的立场是：不同去噪步对前一个 chunk 的信息需求不同——早期步可以容忍粗糙预测，后期步需要逐步精炼的历史。由此提出两条“提前读取”原则：所需内容应已基本稳定（settled），且其表示应是模型能读懂的（legible）。StepRelay 就是这两条原则的免训练实现。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于“高效自回归视频扩散 / 流水线并行推理”这条线，同时带有对时间连续性的诊断性分析。它不训练新模型，而是在固定预训练权重的前提下，改变相邻 chunk 之间“读什么历史、什么时候读”的调度策略。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "初始帧、文本 prompt、相机路径；预训练的四步自回归视频扩散模型（主模型为 Wan2.2-TI2V-5B 的四步自回归变体，带 re-noising）"
+            ],
+            [
+              "输出",
+              "480×864、16 fps 的视频，按每 chunk 三个 latent 帧自回归生成；论文主结果测 81 帧（7 个 chunk）"
+            ],
+            [
+              "成功标准",
+              "在保持与标准解码可比视频质量（VBench-I2V、RealEstate10K 相机误差与 FVD）的同时，降低去噪延迟、提高加速比，并控制边界接缝（ΔR）"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文还评估了另外两个模型（minWM Hunyuan 1.5 Action2V 与 SolarWM-H3），用同一套四步调度检验跨模型迁移。成功标准里“质量可比”和“接缝不显著增加”是并列的：只快但接缝明显，不算成功。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在“串行依赖”与“并行接缝”的两难。标准解码中，chunk k+1 只读 chunk k 的干净 key-value 缓存 C，因此必须等 S 个去噪步加一次 commit（S=4 时共 5 次前向）才能开始。并行方法要么训练模型去读未完成历史，要么直接复用去噪过程中产生的 noisy key-value；前者需要为每个模型改训练流程，后者在习惯干净历史的预训练模型上会产生边界跳变。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "蒸馏加速（CausVid、Self Forcing 等）：减少每个 chunk 的去噪步数，但 chunk 之间仍是串行依赖，没有解决“下一个 chunk 何时能开始”。",
+            "训练模型读未完成历史（如 Self-Aligned Forcing 的训练策略、PhysisServe 的推理实现）：需要针对模型训练，且论文指出不同架构编码中间状态的方式不同，可能要为每个模型适配训练流程。",
+            "直接复用同一步的 noisy key-value（NoisyStep）：无需训练、启动最早（等 1 次前向），但在干净历史训练的模型上产生可见接缝（表 1 中 ΔR=+0.028，低频 ΔR_low=+0.101）。",
+            "FIFO-Diffusion 等对角去噪调度：免训练，但论文将其归为“不同帧用不同噪声水平”的路线，仍需处理训练/推理不匹配；本文聚焦的是 chunk 间历史读取策略。",
+            "特征复用、token/patch/层并行、多步并发等推理加速：对以完成 chunk 为条件的解码器，这些增益仍留下串行依赖。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有并行方法要么需要训练、要么直接读 noisy 历史导致接缝；论文要回答的是：对固定权重、习惯干净历史的模型，每个去噪步最早能安全读取前一个 chunk 的哪个状态。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "为什么改“历史读取”这个环节，而不是改模型或改采样器？因为串行依赖的根源不在去噪步数，而在 chunk k+1 必须等 chunk k 的最终缓存 C。论文先做了一个对照：两个策略从同一个早期预测出发，一个把该预测固定用到底（SingleCommit0），另一个随前一个 chunk 精炼而刷新（StepRelay）。两者同时启动，但前者在边界产生可见接缝，后者大幅减少（表 1：ΔR 从 +0.029 降到 +0.003）。这说明“同一个早期预测在开头够用、在结尾不够用”——问题出在读取策略，而不是启动时间本身。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把因果约束从 chunk 级细化到 step 级：第 s 步读前一个 chunk 第 s 步的干净预测的重编码 P^s，最后一步读最终缓存 C。这样既让下一个 chunk 提前启动，又让后期步拿到更精炼的历史。"
+        },
+        {
+          "type": "p",
+          "text": "借力点有两个。第一，模型在训练时学的是“读干净历史”，所以把早期预测重新编码成零噪声的 key-value（P^j = KV_0(x̂_0^j)），表示形式对模型是“可读的”（legible），不需要改权重。第二，早期预测的低频内容已经基本稳定（settled），而低频正是接缝的主要来源，所以早期步读粗糙预测的代价小。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "代价与适用边界",
+          "text": "代价是每个 chunk 多出 S−1 次重编码前向（S=4 时 3 次），且启动间隔至少为 m+2 次前向（默认 m=0 即等 2 次），因此加速比有上限（理想上限随 chunk 数趋近 2.5×）。适用边界：论文只在“唯一输出是视频”的模型上验证；对联合生成视频与动作的世界动作模型（WAM），不同输出是否需要相同的过去信息仍未知。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "StepRelay 是一个免训练的调度框架：不改权重，只改相邻 chunk 之间每一步读哪个 key-value 状态。它把“读历史”拆成两个可检验的属性——settled（所需信息是否已稳定）和 legible（表示是否是模型学过的干净历史格式），并用逐步重编码干净预测来同时满足两者。"
+        },
+        {
+          "type": "table",
+          "caption": "方法输入与输出",
+          "headers": [
+            "项目",
+            "说明"
+          ],
+          "rows": [
+            [
+              "输入",
+              "预训练四步自回归视频扩散模型（固定权重）；初始帧、prompt、相机路径；多块 GPU（主实验 4 块 H800）"
+            ],
+            [
+              "输出",
+              "与标准解码同格式的视频；每个 chunk 的最终缓存 C 仍按标准 commit 产生"
+            ],
+            [
+              "关键超参",
+              "偏移 m（默认 0）：启动前等待前一个 chunk 产生 P^m；启动间隔 w ≥ m+2 次前向"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "StepRelay 的执行流程（S=4，m=0）",
+          "items": [
+            {
+              "title": "第 0 步：读 P^0",
+              "text": "chunk k 完成第 0 步去噪得到干净预测 x̂_0^0，并做一次零噪声重编码得到 P^0 = KV_0(x̂_0^0)。chunk k+1 在 chunk k 开始第 2 步时启动，其第 0 步读 P^0。"
+            },
+            {
+              "title": "第 1、2 步：逐步刷新",
+              "text": "chunk k 每完成一步就重编码该步的干净预测 P^s；chunk k+1 的第 s 步读 P^s（s=1,2）。因为 chunk k 产生 P^s 需要 s+1 次前向加 1 次编码，而 chunk k+1 的第 s 步在启动后 s 次前向到达，条件 j+2 ≤ s+2 即 j ≤ s 保证 P^s 恰好可用。"
+            },
+            {
+              "title": "第 3 步：读最终缓存 C",
+              "text": "chunk k 完成最后一步后做标准 commit 得到 C = KV_0(x̂_0^{S-1})，chunk k+1 的最后一步读 C。每个 worker 只跑一步，把带噪 latent 转发给下一步，并在重编码前转发预测；最后一个编码就是标准 commit。"
+            },
+            {
+              "title": "更早的 chunk",
+              "text": "对更早的 chunk，读其最新可用的编码；默认 m=0 时启动间隔 w=2 次前向。增大 m 会等待更晚的预测 P^m，接缝更小但输出间隔更长。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "P^j = KV_0(x̂_0^j),  P^{S-1} = C；  max(s,m)+2 ≤ w+s 对所有 s  ⇔  w ≥ m+2",
+          "plain": "白话：P^j 是把第 j 步的干净预测在零噪声下重新编码得到的 key-value，最后一步的 P^{S-1} 就是标准 commit 的 C。第二个式子说：如果启动间隔是 w 次前向，那么第 s 步要读的 P^{max(s,m)} 一定已经就绪，当且仅当 w 至少为 m+2。默认 m=0 时 w=2。"
+        },
+        {
+          "type": "formula",
+          "expression": "D_π^(1) = Σ_{s=0}^{S-1} T_s J_s δ_s，  δ_s = π(s) − C",
+          "plain": "白话：这是论文 Proposition 1 的一阶分析。δ_s 是第 s 步读到的历史与标准干净历史 C 的差距（context gap）；J_s 是接收步对历史的敏感度（step sensitivity）；T_s 是把第 s 步的扰动传播到最终输出的传播矩阵（propagation）。最后一步 T_{S-1}=I，所以最后一步读什么会直接影响输出——这解释了为什么最后一步必须读 C。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个 81 帧视频的 7 个 chunk",
+          "text": "设 chunk k 正在去噪。标准解码下，chunk k+1 要等 chunk k 的 4 个去噪步加 1 次 commit（共 5 次前向）才开始。StepRelay 下：chunk k 第 0 步产出 x̂_0^0 并重编码为 P^0，chunk k+1 在 chunk k 第 2 步开始时启动，第 0 步读 P^0；chunk k 第 1、2 步分别产出 P^1、P^2，chunk k+1 的第 1、2 步对应读取；chunk k 完成 commit 得到 C 后，chunk k+1 的第 3 步读 C。于是相邻 chunk 的启动间隔从 5 次前向降到 2 次，稳态输出间隔从 548 ms 降到 238 ms（表 2），而边界接缝 ΔR 仅 +0.003（标准为 0）。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：主模型是 Wan2.2-TI2V-5B 的四步自回归变体（带 re-noising），生成 480×864、16 fps 视频，每 chunk 三个 latent 帧。接缝 ΔR 在 32 个留出片段、每个 4 个种子上测；视频质量在 355 个 VBench-I2V 图像-prompt 对上测；相机误差与 FVD 在 1,000 个 RealEstate10K 片段上测。计时在 H800 上、batch size 1，包含通信但不含文本编码与 VAE 解码，为隔离调度增益对所有解码器关闭 host 端索引与跨层缓存。"
+        },
+        {
+          "type": "table",
+          "caption": "表 2（节选）：Wan 上 81 帧的质量与延迟",
+          "headers": [
+            "解码器",
+            "ΔR",
+            "I2V subj.",
+            "I2V bg.",
+            "Subj. cons.",
+            "Smooth.",
+            "Aesth.",
+            "Imaging",
+            "TransErr",
+            "CamMC",
+            "FVD",
+            "GPU",
+            "延迟(s)",
+            "加速比",
+            "Chunk(ms)"
+          ],
+          "rows": [
+            [
+              "Standard",
+              "–",
+              "0.899",
+              "0.966",
+              "0.802",
+              "0.962",
+              "0.538",
+              "62.1",
+              "1.659",
+              "1.941",
+              "43.1",
+              "1",
+              "3.78",
+              "1.00×",
+              "548"
+            ],
+            [
+              "Standard (SP)",
+              "–",
+              "与标准解码输出相同",
+              "",
+              "",
+              "",
+              "",
+              "",
+              "",
+              "",
+              "",
+              "4",
+              "4.12",
+              "0.93×",
+              "588"
+            ],
+            [
+              "AsyncDiff (N=2)",
+              "–",
+              "0.739",
+              "0.806",
+              "0.549",
+              "0.876",
+              "0.374",
+              "55.8",
+              "12.115",
+              "14.093",
+              "6494.5",
+              "2",
+              "2.89",
+              "1.33×",
+              "417"
+            ],
+            [
+              "AsyncDiff (N=4)",
+              "–",
+              "0.717",
+              "0.769",
+              "0.539",
+              "0.864",
+              "0.383",
+              "54.3",
+              "15.885",
+              "18.394",
+              "9901.2",
+              "4",
+              "2.31",
+              "1.64×",
+              "335"
+            ],
+            [
+              "NoisyStep",
+              "+0.028",
+              "0.881",
+              "0.964",
+              "0.803",
+              "0.959",
+              "0.534",
+              "62.2",
+              "2.357",
+              "2.449",
+              "48.0",
+              "4",
+              "1.15",
+              "3.30×",
+              "121"
+            ],
+            [
+              "StepRelay",
+              "+0.003",
+              "0.888",
+              "0.966",
+              "0.808",
+              "0.960",
+              "0.542",
+              "62.6",
+              "1.594",
+              "1.826",
+              "38.3",
+              "4",
+              "1.97",
+              "1.93×",
+              "238"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：在四块 GPU 上，StepRelay 把 81 帧去噪延迟从 3.78 s 降到 1.97 s（1.93×），稳态 chunk 间隔从 548 ms 降到 238 ms，而 ΔR 仅 +0.003，接近标准解码。NoisyStep 更快（1.15 s，3.30×），但 ΔR=+0.028，对应图 2 中可见的接缝。质量上 StepRelay 的 I2V subj. 0.888 略低于标准 0.899（论文称“对输入主体保真度有小幅下降”），但 subject consistency 0.808 略高于标准 0.802；RealEstate10K 上 StepRelay 的 TransErr 1.594、CamMC 1.826、FVD 38.3 均优于标准（1.659、1.941、43.1），而 AsyncDiff 的 FVD 高达 6494.5/9901.2。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字有明确条件：计时在 H800、batch size 1、关闭 host 端索引与跨层缓存；延迟覆盖全部 7 个 chunk，是 8 个片段的计时中位数；加速比按片段相对单 GPU 标准解码计算；AsyncDiff 未测 ΔR；表 2 的 VBench 分数来自重新校准的评估（表 10 说明 NoisyStep 的三个 VBench 分数用原始运行）。跨模型结果中，SolarWM-H3 上 StepRelay 相对标准仍有显著 ΔR 超额（+0.022），不能把 Wan 的结论直接外推。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "S1 支持“StepRelay 在四 GPU 上 1.93× 加速且质量可比”的主结果；S2 支持“NoisyStep 更快但接缝更大”的对比结论。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "历史刷新 vs 冻结（SingleCommit0 vs StepRelay）",
+              "setup": "相同启动等待（2 次前向），相同首读 P^0；SingleCommit0 全程读 P^0，StepRelay 逐步读 P^s、最后读 C",
+              "result": "表 1：SingleCommit0 ΔR=+0.029、ΔR_low=+0.038；StepRelay ΔR=+0.003、ΔR_low=+0.020。表 4：仅刷新最后一步就消除冻结 P^0 造成的 82% 超额；每步刷新进一步把 ΔR_low 降低 47%，但整体差异不显著",
+              "conclusion": "刷新历史是减少接缝的关键；最后一步读 C 贡献最大，逐步刷新主要改善低频",
+              "status": "reported"
+            },
+            {
+              "name": "重编码干净预测 vs 复用 noisy key-value（StepRelay vs Shifted noisy）",
+              "setup": "固定等待 2 次前向、最后一步读 C；早期步比较 P^s 与 re-noising 后下一次前向的 raw^{s+1}",
+              "result": "表 1：Shifted noisy ΔR=+0.022、ΔR_low=+0.070；StepRelay ΔR=+0.003、ΔR_low=+0.020。表 4：StepRelay 相对 Shifted noisy 显著降低 ΔR 0.0190、ΔR_low 0.0510",
+              "conclusion": "“可读表示”（legible）独立于“多等一次前向”起作用",
+              "status": "reported"
+            },
+            {
+              "name": "偏移 m 消融（m=0 vs m=1）",
+              "setup": "四块 H800，81 帧；m=1 表示启动前等待 P^1",
+              "result": "表 7：m=0 时 ΔR=+0.003、ΔR_low=+0.020、延迟 1.97 s、1.93×；m=1 时 ΔR=+0.000、ΔR_low=+0.006、延迟 2.60 s、1.46×",
+              "conclusion": "多等一步可进一步降低低频接缝，但以速度换质量，存在明确权衡",
+              "status": "reported"
+            },
+            {
+              "name": "单步读取干预（固定预测、变接收步）",
+              "setup": "固定前序 chunk 与噪声，只把第 s 步的读取替换为 P^0 或 P^s，用分频带 ΔR_b 衡量",
+              "result": "图 3：最后一步读 P^0 时所有频带接缝显著增加；同样的读取放在更早步，中高频无显著增加；匹配读取 P^s 时只有第 0 步在低频显著增加，且 P^1 的增幅小于 P^0",
+              "conclusion": "不同去噪步对历史的需求不同，后期步对粗糙历史更敏感",
+              "status": "reported"
+            },
+            {
+              "name": "频带恢复分析",
+              "setup": "只把第 0 步预测的某一个频带替换为最终值，观察最后一步的接缝",
+              "result": "图 4b：恢复单个频带可消除该频带大部分超额接缝；恢复高频还会降低两个更低频带的超额",
+              "conclusion": "低频先稳定，且编码器或最后一步存在跨频带效应",
+              "status": "reported"
+            },
+            {
+              "name": "采样器与指标检查",
+              "setup": "Wan 上比较 re-noising 与确定性采样；比较 latent 与 pixel 接缝比",
+              "result": "表 6：两种采样器下刷新都降低接缝（StepRelay 确定性 ΔR=+0.000、ΔR_low=+0.008）；表 5：NoisyStep 在 latent 与 pixel 上都高于标准",
+              "conclusion": "结论不依赖特定采样器或单一指标",
+              "status": "reported"
+            },
+            {
+              "name": "跨模型迁移（Hunyuan 1.5、SolarWM-H3）",
+              "setup": "同一四步调度，VBench-I2V 子集",
+              "result": "表 3：Hunyuan 1.5 DMD 上 StepRelay ΔR=+0.007 vs NoisyStep +0.119；SolarWM-H3 上 +0.022 vs +0.153。B.5：StepRelay 在 64/64 SolarWM-H3 与 57/64 Hunyuan 输入上降低 R；SolarWM-H3 上相对标准仍有显著超额",
+              "conclusion": "刷新策略跨模型有效，但 SolarWM-H3 上接缝未完全消除",
+              "status": "reported"
+            },
+            {
+              "name": "工程优化叠加（host 端索引、增量 KV、相机变换、旋转网格复用）",
+              "setup": "单独 profiling 运行，八段 81 帧 Wan 片段",
+              "result": "表 9：调度 1.93×，叠加后累计 3.26×",
+              "conclusion": "调度增益与每步前向成本优化可叠加，但 3.26× 来自单独运行，不能与表 2 直接混算",
+              "status": "reported"
+            },
+            {
+              "name": "训练后适配 noisy 历史的对比（post-training）",
+              "setup": "论文讨论中提出，未做实验",
+              "result": "材料未报告该实验",
+              "conclusion": "论文将其作为讨论与未来方向，未给出实测对比",
+              "status": "not_reported"
+            },
+            {
+              "name": "联合生成视频与动作的模型（WAM）上的验证",
+              "setup": "论文自述局限中提及，未做实验",
+              "result": "材料未报告该实验",
+              "conclusion": "论文明确说是否扩展到其他自回归扩散形式仍开放",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的主线很清楚——接缝主要来自“冻结早期预测”和“读 noisy 表示”两件事，StepRelay 分别用“逐步刷新”和“零噪声重编码”对症处理。表 4 显示仅刷新最后一步就消除 82% 的冻结超额，说明最后一步对历史最敏感，这与 Proposition 1 中 T_{S-1}=I 一致。但逐步刷新对整体 ΔR 的额外收益不显著，主要改善低频；而 m=1 的消融说明继续等待能进一步压低低频接缝，代价是加速比从 1.93× 降到 1.46×。跨模型结果提醒：SolarWM-H3 上相对标准仍有显著超额，说明“免训练刷新”并非对所有模型都能把接缝压到标准水平。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "论文只在“唯一输出是视频”的模型上验证了理论预测与设计原则；是否扩展到其他自回归扩散形式仍开放。",
+            "在世界动作模型（WAM）中联合生成视频与动作时，不清楚两种输出在给定去噪步是否需要相同的过去信息。",
+            "论文讨论指出：直接复用 noisy key-value 可让 NoisyStep 比 StepRelay 早一次前向启动，但会引入接缝并降低对输入图像的保真度；用 post-training 缓解需要为不同架构适配训练流程，这是训练免费方案的取舍而非已解决问题。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "自回归视频扩散的因果约束细到去噪步：早期步可容忍粗糙预测，后期步需要更精炼的历史（图 3、图 4、表 1）。",
+            "提前读取需满足两条原则：内容已基本稳定（低频先稳定），表示对模型可读（零噪声重编码优于 noisy key-value）（表 1、表 4）。",
+            "StepRelay 是免训练框架，在 Wan 四 GPU 上把 81 帧去噪加速 1.93×，ΔR 仅 +0.003，质量与标准解码可比（表 2）。",
+            "在 Hunyuan 1.5 DMD 与 SolarWM-H3 上，StepRelay 相对 NoisyStep 降低 ΔR 并更好保留输入主体与背景（表 3、B.5）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型是预训练的四步自回归视频扩散模型，训练时以干净历史为条件（论文的“legible”前提）。",
+            "计时条件为 H800、batch size 1、关闭 host 端索引与跨层缓存；加速比随视频长度上升（表 8：81 帧 1.96× 到 477 帧 2.26×）。",
+            "默认 m=0、启动间隔 2 次前向；若要求更低接缝可增大 m，但加速比下降（表 7）。",
+            "跨模型结论需逐模型核对：SolarWM-H3 上相对标准仍有显著 ΔR 超额（表 3、B.5）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "联合生成视频与动作的 WAM 是否适用，论文明确说未知。",
+            "post-training 读 noisy 历史与免训练调度的定量对比，论文未做实验。",
+            "AsyncDiff 的 ΔR 未测（表 2 注明）；表 9 的 3.26× 来自单独 profiling 运行，与表 2 的 1.93× 不可直接混算。",
+            "理论分析基于线性高斯模型与局部平滑假设，真实模型上的误差界未给出数值验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "自回归视频扩散不必等前一个 chunk 完全结束：让每一步读“已稳定且可读”的最新干净预测，就能在免训练的前提下把串行等待变成流水线。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 1 段",
+      "quote": "StepRelay achieves a $1.93\\times$ denoising speedup while maintaining comparable video quality.",
+      "supports": "StepRelay 在保持可比视频质量的同时实现 1.93× 去噪加速的主结果。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.2 表 2 下方第 1 段",
+      "quote": "The faster NoisyStep achieves similar motion smoothness, yet its higher $\\Delta R$ captures the pronounced seams visible in Figure 2.",
+      "supports": "NoisyStep 更快但接缝更大，StepRelay 在速度与接缝之间取得更好平衡。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 表 1",
+      "quote": "StepRelay | $\\mathsf{P}^{0}$ | $\\mathsf{P}^{1}$ | $\\mathsf{P}^{2}$ | $\\mathsf{C}$ | 2 | +0.003 | +0.020",
+      "supports": "StepRelay 在等待 2 次前向时 ΔR=+0.003、ΔR_low=+0.020，接近标准解码。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.2 表 1",
+      "quote": "SingleCommit0 | $\\mathsf{P}^{0}$ | $\\mathsf{P}^{0}$ | $\\mathsf{P}^{0}$ | $\\mathsf{P}^{0}$ | 2 | +0.029 | +0.038",
+      "supports": "冻结早期预测（SingleCommit0）比逐步刷新产生更大接缝，支持“刷新历史”的必要性。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.2 表 1",
+      "quote": "Shifted noisy† | $\\mathsf{raw}^{1}$ | $\\mathsf{raw}^{2}$ | $\\mathsf{raw}^{3}$ | $\\mathsf{C}$ | 2 | +0.022 | +0.070",
+      "supports": "在相同等待下，复用 noisy key-value 的接缝大于重编码干净预测，支持“可读表示”原则。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.2 表 1",
+      "quote": "NoisyStep | $\\mathsf{raw}^{0}$ | $\\mathsf{raw}^{1}$ | $\\mathsf{raw}^{2}$ | $\\mathsf{raw}^{3}$ | 1 | +0.028 | +0.101",
+      "supports": "NoisyStep 启动最早（等 1 次前向）但接缝最大，是 StepRelay 的主要对照。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.2 表 1",
+      "quote": "NoisyCommit | $\\mathsf{raw}^{0}$ | $\\mathsf{raw}^{0}$ | $\\mathsf{raw}^{0}$ | $\\mathsf{raw}^{0}$ | 1 | +0.113 | +0.181",
+      "supports": "冻结 noisy 历史产生最大接缝，说明“更新历史”本身很重要。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.2 表 1",
+      "quote": "Standard | $\\mathsf{C}$ | $\\mathsf{C}$ | $\\mathsf{C}$ | $\\mathsf{C}$ | 5 | – | –",
+      "supports": "标准解码需等 5 次前向（4 步去噪加 1 次 commit），是串行依赖的基准。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.2 表 1 下方第 1 段",
+      "quote": "With clean history, refreshing only the last read removes most of the excess from freezing $\\mathsf{P}^{0}$.",
+      "supports": "仅刷新最后一步就能消除冻结 P^0 造成的大部分超额接缝。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.2 表 1 下方第 1 段",
+      "quote": "Refreshing at every step further reduces low-frequency excess, with no clear overall difference (Table 4).",
+      "supports": "逐步刷新主要改善低频接缝，整体 ΔR 的额外收益不明确。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.2 图 3 上方第 1 段",
+      "quote": "When the last step reads $\\mathsf{P}^{0}$, seams grow significantly in every band.",
+      "supports": "最后一步对粗糙历史最敏感，支持“后期步需要精炼历史”。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.2 图 3 上方第 1 段",
+      "quote": "The same read at earlier steps produces no significant increase in the middle or high band (Figure 3a).",
+      "supports": "早期步可容忍粗糙预测，支持“早期步读粗、后期步读精”的 step 级因果。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.2 图 3 上方第 1 段",
+      "quote": "With matched reads $\\mathsf{P}^{s}$, only the first step shows a significant increase, confined to low frequencies.",
+      "supports": "匹配读取时只有第 0 步在低频显著增加，说明早期读取的残余代价集中在低频。"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.2 图 4 上方第 1 段",
+      "quote": "Low frequencies stabilize earlier (Figure 4a), consistent with the flow map under a power-law spectrum (Proposition 6(c)).",
+      "supports": "低频先稳定，是“settled”原则的实证与理论依据。"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.2 图 4 下方第 1 段",
+      "quote": "Replacing one band of the first prediction with its final value removes most of the excess seam in that band at the last step (Figure 4b).",
+      "supports": "接缝主要来自早期预测中尚未稳定的频带内容。"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.2 图 4 下方第 1 段",
+      "quote": "Restoring high frequencies also reduces the excess in both lower bands, indicating cross-band effects in the encoder or the final step (Proposition 5).",
+      "supports": "存在跨频带效应，说明频带分析需谨慎解读。"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.2 “Legible” 小节第 1 段",
+      "quote": "Clean encodings reduce both overall and low-frequency excess (Tables 1 and 4).",
+      "supports": "重编码干净预测优于复用 noisy key-value，支持“legible”原则。"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.2 Proposition 1 公式 (5)",
+      "quote": "\\mathbf{D}_{\\pi}^{(1)}=\\sum_{s=0}^{S-1}\\underbrace{\\mathbf{T}_{s}}_{\\text{propagation}}\\,\\underbrace{\\mathbf{J}_{s}}_{\\text{step sensitivity}}\\,\\underbrace{\\boldsymbol{\\delta}_{s}}_{\\text{context gap}}.",
+      "supports": "一阶分析把历史变化对输出的影响分解为传播、步敏感度与上下文差距三项。"
+    },
+    {
+      "id": "S19",
+      "locator": "§4.2 Proposition 1 下方第 1 段",
+      "quote": "At the last step, $\\mathbf{T}_{S-1}=\\mathbf{I}$, so the response reaches the output directly (Proposition 2).",
+      "supports": "最后一步的读取直接影响输出，解释为何最后一步必须读 C。"
+    },
+    {
+      "id": "S20",
+      "locator": "§4.3 第 1 段",
+      "quote": "At each step, read the latest clean prediction that can be re-encoded in time.",
+      "supports": "StepRelay 的默认调度规则：每步读最新可及时重编码的干净预测。"
+    },
+    {
+      "id": "S21",
+      "locator": "§4.3 第 2 段",
+      "quote": "An encoding $\\mathsf{P}^{j}$ can be used only if $j+2\\leq s+2$, or $j\\leq s$. The latest available encoding is therefore $\\mathsf{P}^{s}$ (Figure 1c).",
+      "supports": "推导出第 s 步读 P^s 的可用性条件，是默认调度的依据。"
+    },
+    {
+      "id": "S22",
+      "locator": "§4.3 公式 (7)",
+      "quote": "\\max(s,m)+2\\leq w+s\\quad\\text{for all }s\\qquad\\Longleftrightarrow\\qquad w\\geq m+2.",
+      "supports": "启动间隔 w 至少为 m+2 次前向，给出流水线的速度上限。"
+    },
+    {
+      "id": "S23",
+      "locator": "§4.3 第 3 段",
+      "quote": "StepRelay yields a lower mean $\\Delta R$ than every tested SingleCommitj schedule, even those with longer waits (Figure 5).",
+      "supports": "刷新历史优于任何冻结策略，即使后者等待更久。"
+    },
+    {
+      "id": "S24",
+      "locator": "§5.1 “Models” 段",
+      "quote": "Our main model is a four-step autoregressive variant of Wan2.2-TI2V-5B [27] with re-noising [34, 10].",
+      "supports": "主实验模型与四步 re-noising 设定。"
+    },
+    {
+      "id": "S25",
+      "locator": "§5.1 “Models” 段",
+      "quote": "it generates $480\\times 864$ video at 16 fps in chunks of three latent frames.",
+      "supports": "生成分辨率、帧率与 chunk 大小。"
+    },
+    {
+      "id": "S26",
+      "locator": "§5.1 “Benchmarks and metrics” 段",
+      "quote": "On Wan, we measure $\\Delta R$ on 32 held-out clips with four seeds each (Section 4.1) and video quality on 355 VBench-I2V pairs [11, 12].",
+      "supports": "接缝与视频质量的评测规模。"
+    },
+    {
+      "id": "S27",
+      "locator": "§5.1 “Benchmarks and metrics” 段",
+      "quote": "On Wan, we also evaluate camera adherence and Fréchet Video Distance (FVD) on 1,000 RealEstate10K clips [38].",
+      "supports": "相机误差与 FVD 的评测规模。"
+    },
+    {
+      "id": "S28",
+      "locator": "§5.1 “Efficiency” 段",
+      "quote": "we time Wan denoising on H800 GPUs at batch size one, including communication but excluding text encoding and VAE decoding.",
+      "supports": "计时条件：H800、batch size 1、含通信不含文本编码与 VAE 解码。"
+    },
+    {
+      "id": "S29",
+      "locator": "§5.1 “Efficiency” 段",
+      "quote": "To isolate scheduling gains, we disable host-side indexing and cross-layer caching for all decoders (Section A.1).",
+      "supports": "表 2 计时关闭了工程优化，以隔离调度增益。"
+    },
+    {
+      "id": "S30",
+      "locator": "§5.2 表 2",
+      "quote": "StepRelay | +0.003 | 0.888 | 0.966 | 0.808 | 0.960 | 0.542 | 62.6 | 1.594 | 1.826 | 38.3 | 4 | 1.97 | 1.93× | 238",
+      "supports": "StepRelay 在四 GPU 上的质量、延迟、加速比与稳态 chunk 间隔。"
+    },
+    {
+      "id": "S31",
+      "locator": "§5.2 表 2",
+      "quote": "Standard | – | 0.899 | 0.966 | 0.802 | 0.962 | 0.538 | 62.1 | 1.659 | 1.941 | 43.1 | 1 | 3.78 | 1.00× | 548",
+      "supports": "单 GPU 标准解码的基准数字。"
+    },
+    {
+      "id": "S32",
+      "locator": "§5.2 表 2",
+      "quote": "NoisyStep | +0.028 | 0.881 | 0.964 | 0.803 | 0.959 | 0.534 | 62.2 | 2.357 | 2.449 | 48.0 | 4 | 1.15 | 3.30× | 121",
+      "supports": "NoisyStep 更快但接缝与相机误差更大。"
+    },
+    {
+      "id": "S33",
+      "locator": "§5.2 表 2",
+      "quote": "AsyncDiff ( $N{=}4$ ) | – | 0.717 | 0.769 | 0.539 | 0.864 | 0.383 | 54.3 | 15.885 | 18.394 | 9901.2 | 4 | 2.31 | 1.64× | 335",
+      "supports": "AsyncDiff 质量与 FVD 显著劣化，作为对照。"
+    },
+    {
+      "id": "S34",
+      "locator": "§5.2 表 2 下方第 1 段",
+      "quote": "Subject consistency improves slightly, with a small drop in fidelity to the input subject.",
+      "supports": "StepRelay 质量上的取舍：主体一致性略升，输入主体保真度略降。"
+    },
+    {
+      "id": "S35",
+      "locator": "§5.2 表 2 下方第 1 段",
+      "quote": "On RealEstate10K, StepRelay lowers both camera errors and FVD, while AsyncDiff raises them.",
+      "supports": "StepRelay 在相机误差与 FVD 上优于标准，AsyncDiff 则更差。"
+    },
+    {
+      "id": "S36",
+      "locator": "§5.2 表 2 图注",
+      "quote": "We did not measure $\\Delta R$ for AsyncDiff.",
+      "supports": "AsyncDiff 未测接缝，不能据此比较接缝。"
+    },
+    {
+      "id": "S37",
+      "locator": "§5.2 表 3",
+      "quote": "SolarWM-H3 | Standard | – | 0.964 | 0.986 | 0.920 | 0.9749 | 0.613 | 69.1",
+      "supports": "SolarWM-H3 标准解码的基准质量。"
+    },
+    {
+      "id": "S38",
+      "locator": "§5.2 表 3",
+      "quote": "| StepRelay | +0.022 | 0.959 | 0.985 | 0.917 | 0.9746 | 0.613 | 69.4",
+      "supports": "SolarWM-H3 上 StepRelay 相对标准仍有 ΔR 超额。"
+    },
+    {
+      "id": "S39",
+      "locator": "§5.2 表 3",
+      "quote": "| NoisyStep | +0.153 | 0.937 | 0.972 | 0.909 | 0.9749 | 0.609 | 68.9",
+      "supports": "SolarWM-H3 上 NoisyStep 接缝远大于 StepRelay。"
+    },
+    {
+      "id": "S40",
+      "locator": "§5.2 表 3",
+      "quote": "minWM Hunyuan 1.5 DMD | Standard | – | 0.970 | 0.985 | 0.921 | 0.9842 | 0.619 | 67.3",
+      "supports": "Hunyuan 1.5 DMD 标准解码的基准质量。"
+    },
+    {
+      "id": "S41",
+      "locator": "§5.2 表 3",
+      "quote": "| StepRelay | +0.007 | 0.968 | 0.985 | 0.924 | 0.9846 | 0.622 | 67.2",
+      "supports": "Hunyuan 1.5 DMD 上 StepRelay 接缝接近标准。"
+    },
+    {
+      "id": "S42",
+      "locator": "§5.2 表 3",
+      "quote": "| NoisyStep | +0.119 | 0.925 | 0.958 | 0.890 | 0.9826 | 0.578 | 64.8",
+      "supports": "Hunyuan 1.5 DMD 上 NoisyStep 接缝与质量均明显劣化。"
+    },
+    {
+      "id": "S43",
+      "locator": "§5.2 “Cross-model results” 段",
+      "quote": "On SolarWM-H3, motion smoothness slightly favors NoisyStep, yet StepRelay lowers the seam ratio on every paired input.",
+      "supports": "跨模型上 StepRelay 接缝更低，但运动平滑度并非全面占优。"
+    },
+    {
+      "id": "S44",
+      "locator": "§5.2 “Cross-model results” 段",
+      "quote": "A significant excess over standard decoding remains on this model (Section B.5).",
+      "supports": "SolarWM-H3 上接缝未完全消除，是结论的边界条件。"
+    },
+    {
+      "id": "S45",
+      "locator": "§5.2 “Refreshing history” 段",
+      "quote": "For the same initial wait, refreshing history reduces seams relative to freezing it (Figure 5).",
+      "supports": "相同等待下刷新优于冻结。"
+    },
+    {
+      "id": "S46",
+      "locator": "§5.2 “Refreshing history” 段",
+      "quote": "Freezing a later prediction still leaves stronger seams, even after twice the wait.",
+      "supports": "冻结更晚的预测即使等两倍时间仍不如刷新。"
+    },
+    {
+      "id": "S47",
+      "locator": "§5.2 “Refreshing history” 段",
+      "quote": "Delaying the first read further reduces low-frequency seams but lengthens the output interval (Table 8).",
+      "supports": "增大偏移 m 可降低频接缝但拉长输出间隔。"
+    },
+    {
+      "id": "S48",
+      "locator": "§5.2 “Refreshing history” 段",
+      "quote": "On Hunyuan 1.5 ODE, refreshing lowers $\\Delta R_{b}$ relative to freezing in all three bands with both Euler sampling and re-noising (Table 13).",
+      "supports": "Hunyuan 1.5 上刷新在三个频带都优于冻结。"
+    },
+    {
+      "id": "S49",
+      "locator": "§6 “Limitations” 段",
+      "quote": "We have tested our theoretical predictions and design principles only on models whose sole output is video.",
+      "supports": "论文自述局限：只在唯一输出为视频的模型上验证。"
+    },
+    {
+      "id": "S50",
+      "locator": "§6 “Limitations” 段",
+      "quote": "In world action models (WAMs) that jointly generate video and actions, for example, it is unclear whether both outputs need the same information from the past at a given denoising step.",
+      "supports": "论文自述局限：WAM 中视频与动作是否需要相同过去信息未知。"
+    },
+    {
+      "id": "S51",
+      "locator": "§6 “Plug-and-play inference or post-training?” 段",
+      "quote": "Directly reusing noisy keys and values from the same denoising step lets NoisyStep start the next chunk one forward pass earlier than StepRelay.",
+      "supports": "NoisyStep 比 StepRelay 早一次前向启动，是速度与接缝的取舍。"
+    },
+    {
+      "id": "S52",
+      "locator": "§6 “Plug-and-play inference or post-training?” 段",
+      "quote": "Post-training a model to read noisy history [28] could mitigate these losses while preserving the shorter wait.",
+      "supports": "post-training 是论文讨论的替代路线，但未做实验。"
+    },
+    {
+      "id": "S53",
+      "locator": "§6 “Plug-and-play inference or post-training?” 段",
+      "quote": "Differences in how architectures encode intermediate states may require adapting the training procedure to each model.",
+      "supports": "post-training 路线需要逐模型适配，是免训练方案的动机。"
+    },
+    {
+      "id": "S54",
+      "locator": "§7 Conclusion 第 1 段",
+      "quote": "Different denoising steps rely on different information from the preceding chunk.",
+      "supports": "论文的核心结论：不同去噪步依赖前一个 chunk 的不同信息。"
+    },
+    {
+      "id": "S55",
+      "locator": "§7 Conclusion 第 1 段",
+      "quote": "Across three pretrained models, this training-free schedule lowers the mean excess seam ratio relative to NoisyStep.",
+      "supports": "跨三个预训练模型，StepRelay 相对 NoisyStep 降低平均超额接缝比。"
+    },
+    {
+      "id": "S56",
+      "locator": "§7 Conclusion 第 1 段",
+      "quote": "On Wan, it nearly halves denoising time.",
+      "supports": "Wan 上去噪时间接近减半。"
+    },
+    {
+      "id": "S57",
+      "locator": "§4.1 公式 (4)",
+      "quote": "R=\\frac{\\operatorname{mean}_{i\\in\\mathcal{B}}\\lVert\\mathbf{d}_{i}\\rVert_{1}}{\\operatorname{mean}_{i\\in\\mathcal{I}}\\lVert\\mathbf{d}_{i}\\rVert_{1}},\\qquad\\Delta R=R-R_{\\text{standard}}.",
+      "supports": "接缝比 R 与超额接缝比 ΔR 的定义。"
+    },
+    {
+      "id": "S58",
+      "locator": "§4.1 公式 (4) 下方第 1 段",
+      "quote": "To isolate the effect of scheduling, we replace the real-video reference with standard decoding on the same model and clip, matching all noise draws.",
+      "supports": "ΔR 以同模型同片段的标准解码为参照，并匹配噪声。"
+    },
+    {
+      "id": "S59",
+      "locator": "§4.1 公式 (3)",
+      "quote": "\\mathsf{P}^{j}=\\mathrm{KV}_{0}\\!\\left(\\hat{\\mathbf{x}}_{0}^{j}\\right),\\qquad\\mathsf{P}^{S-1}=\\mathsf{C}.",
+      "supports": "P^j 的定义：对第 j 步干净预测做零噪声重编码，最后一步即 C。"
+    },
+    {
+      "id": "S60",
+      "locator": "§3 “Key-value caching” 段",
+      "quote": "In standard decoding, chunk $k{+}1$ reads only $\\mathsf{C}$ from chunk $k$. It must therefore wait for $S$ denoising steps and one commit, or five forward passes when $S{=}4$ (Figure 1a).",
+      "supports": "标准解码的串行等待：S 步去噪加 1 次 commit，S=4 时 5 次前向。"
+    },
+    {
+      "id": "S61",
+      "locator": "§4.1 第 2 段",
+      "quote": "At step $s$, chunk $k{+}1$ can read $\\mathsf{raw}^{s}$ from the same step of chunk $k$. We call this schedule NoisyStep (Figure 1b).",
+      "supports": "NoisyStep 的定义：读同一步的 noisy key-value。"
+    },
+    {
+      "id": "S62",
+      "locator": "§4.1 第 2 段",
+      "quote": "It starts just as early but reuses the first step’s keys and values $\\mathsf{raw}^{0}$ throughout denoising.",
+      "supports": "NoisyCommit 作为冻结 noisy 历史的对照。"
+    },
+    {
+      "id": "S63",
+      "locator": "§4.1 第 3 段",
+      "quote": "Although NoisyStep updates history at every step, we observe abrupt changes at chunk boundaries when we apply it directly to models trained on clean history.",
+      "supports": "NoisyStep 在干净历史训练的模型上产生边界跳变（时间接缝）。"
+    },
+    {
+      "id": "S64",
+      "locator": "§4.1 第 3 段",
+      "quote": "We call these discontinuities temporal seams.",
+      "supports": "时间接缝的命名与定义。"
+    },
+    {
+      "id": "S65",
+      "locator": "§4.2 “Settled” 段",
+      "quote": "With fixed conditioning and fresh re-noising, the clean prediction retains all information from a chunk’s past needed for its own future (Proposition 3).",
+      "supports": "re-noising 下干净预测对生产者自身未来是充分的（Proposition 3）。"
+    },
+    {
+      "id": "S66",
+      "locator": "§4.2 “Settled” 段",
+      "quote": "What the next chunk can use depends on how much that prediction still changes.",
+      "supports": "下一个 chunk 能用什么取决于预测还在变多少，即“settled”原则。"
+    },
+    {
+      "id": "S67",
+      "locator": "§4.2 “Legible” 段",
+      "quote": "Re-encoding gives the model the clean history format it learned to read.",
+      "supports": "重编码提供模型学过的干净历史格式，即“legible”原则。"
+    },
+    {
+      "id": "S68",
+      "locator": "§4.2 “Legible” 段",
+      "quote": "Could waiting one extra pass alone explain the gain over NoisyStep?",
+      "supports": "论文明确检验“多等一次前向”是否足以解释增益，并用 Shifted noisy 对照回答。"
+    },
+    {
+      "id": "S69",
+      "locator": "§4.2 “Legible” 段",
+      "quote": "We fix the wait at two passes and the last read at $\\mathsf{C}$.",
+      "supports": "Shifted noisy 对照的固定条件：等待 2 次前向、最后读 C。"
+    },
+    {
+      "id": "S70",
+      "locator": "§4.2 “Legible” 段",
+      "quote": "At earlier steps, we compare $\\mathsf{P}^{s}$ with $\\mathsf{raw}^{s+1}$ from the next pass after re-noising $\\hat{\\mathbf{x}}_{0}^{s}$ (shifted noisy).",
+      "supports": "Shifted noisy 的具体构造。"
+    },
+    {
+      "id": "S71",
+      "locator": "§4.2 表 1 图注",
+      "quote": "Wait counts forward passes between chunk starts.",
+      "supports": "Wait 列的含义：相邻 chunk 启动之间的前向次数。"
+    },
+    {
+      "id": "S72",
+      "locator": "§4.2 表 1 图注",
+      "quote": "†The paired StepRelay result for this control appears in Table 4.",
+      "supports": "Shifted noisy 的配对 StepRelay 结果在表 4。"
+    },
+    {
+      "id": "S73",
+      "locator": "§4.2 表 1 图注",
+      "quote": "Bold marks the lowest excess seam ratio in each column.",
+      "supports": "表 1 加粗规则。"
+    },
+    {
+      "id": "S74",
+      "locator": "§4.2 表 1 图注",
+      "quote": "StepRelay | $\\mathsf{P}^{0}$ | $\\mathsf{P}^{1}$ | $\\mathsf{P}^{2}$ | $\\mathsf{C}$ | 2 | +0.003 | +0.020",
+      "supports": "StepRelay 在表 1 中的读取序列与结果。"
+    },
+    {
+      "id": "S75",
+      "locator": "§4.2 表 1 图注",
+      "quote": "SingleCommit0 | $\\mathsf{P}^{0}$ | $\\mathsf{P}^{0}$ | $\\mathsf{P}^{0}$ | $\\mathsf{P}^{0}$ | 2 | +0.029 | +0.038",
+      "supports": "SingleCommit0 在表 1 中的读取序列与结果。"
+    },
+    {
+      "id": "S76",
+      "locator": "§4.2 表 1 图注",
+      "quote": "Shifted noisy† | $\\mathsf{raw}^{1}$ | $\\mathsf{raw}^{2}$ | $\\mathsf{raw}^{3}$ | $\\mathsf{C}$ | 2 | +0.022 | +0.070",
+      "supports": "Shifted noisy 在表 1 中的读取序列与结果。"
+    },
+    {
+      "id": "S77",
+      "locator": "§4.2 表 1 图注",
+      "quote": "NoisyStep | $\\mathsf{raw}^{0}$ | $\\mathsf{raw}^{1}$ | $\\mathsf{raw}^{2}$ | $\\mathsf{raw}^{3}$ | 1 | +0.028 | +0.101",
+      "supports": "NoisyStep 在表 1 中的读取序列与结果。"
+    },
+    {
+      "id": "S78",
+      "locator": "§4.2 表 1 图注",
+      "quote": "NoisyCommit | $\\mathsf{raw}^{0}$ | $\\mathsf{raw}^{0}$ | $\\mathsf{raw}^{0}$ | $\\mathsf{raw}^{0}$ | 1 | +0.113 | +0.181",
+      "supports": "NoisyCommit 在表 1 中的读取序列与结果。"
+    },
+    {
+      "id": "S79",
+      "locator": "§4.2 表 1 图注",
+      "quote": "Standard | $\\mathsf{C}$ | $\\mathsf{C}$ | $\\mathsf{C}$ | $\\mathsf{C}$ | 5 | – | –",
+      "supports": "Standard 在表 1 中的读取序列与等待。"
+    },
+    {
+      "id": "S80",
+      "locator": "§4.2 表 1 图注",
+      "quote": "State read at step $s$",
+      "supports": "表 1 列头含义：第 s 步读取的状态。"
+    },
+    {
+      "id": "S81",
+      "locator": "§4.2 表 1 图注",
+      "quote": "Schedule | 0 | 1 | 2 | 3 | Wait | $\\Delta R$ | $\\Delta R_{\\mathrm{low}}$",
+      "supports": "表 1 的列结构。"
+    },
+    {
+      "id": "S82",
+      "locator": "§4.2 表 1 图注",
+      "quote": "Table 1: Wait counts forward passes between chunk starts.",
+      "supports": "表 1 的标题与 Wait 定义。"
+    },
+    {
+      "id": "S83",
+      "locator": "§4.2 表 1 图注",
+      "quote": "Bold marks the lowest excess seam ratio in each column.",
+      "supports": "表 1 加粗规则。"
+    },
+    {
+      "id": "S84",
+      "locator": "§4.2 表 1 图注",
+      "quote": "†The paired StepRelay result for this control appears in Table 4.",
+      "supports": "Shifted noisy 的配对结果位置。"
+    },
+    {
+      "id": "S85",
+      "locator": "§5.2 表 2 图注",
+      "quote": "We did not measure $\\Delta R$ for AsyncDiff.",
+      "supports": "AsyncDiff 未测 ΔR。"
+    },
+    {
+      "id": "S86",
+      "locator": "§5.2 表 2 图注",
+      "quote": "Latency covers all seven chunks.",
+      "supports": "延迟覆盖全部 7 个 chunk。"
+    },
+    {
+      "id": "S87",
+      "locator": "§5.2 表 2 图注",
+      "quote": "Chunk denotes the steady-state output interval.",
+      "supports": "Chunk 列是稳态输出间隔。"
+    },
+    {
+      "id": "S88",
+      "locator": "§5.2 表 2 图注",
+      "quote": "Timing entries are medians over eight clips.",
+      "supports": "计时是 8 个片段的中位数。"
+    },
+    {
+      "id": "S89",
+      "locator": "§5.2 表 2 图注",
+      "quote": "We compute speedups per clip relative to single-GPU Standard.",
+      "supports": "加速比按片段相对单 GPU 标准解码计算。"
+    },
+    {
+      "id": "S90",
+      "locator": "§5.2 表 2 图注",
+      "quote": "Bold marks the best results excluding both Standard rows.",
+      "supports": "表 2 加粗规则。"
+    },
+    {
+      "id": "S91",
+      "locator": "§5.2 表 2 图注",
+      "quote": "Table 2: Quality and latency for 81 frames.",
+      "supports": "表 2 的标题。"
+    }
+  ],
+  "limits": [
+    "论文只在“唯一输出是视频”的模型上验证了理论预测与设计原则；是否扩展到其他自回归扩散形式仍开放。",
+    "在世界动作模型（WAM）中联合生成视频与动作时，不清楚两种输出在给定去噪步是否需要相同的过去信息。",
+    "论文讨论指出：直接复用 noisy key-value 可让 NoisyStep 比 StepRelay 早一次前向启动，但会引入接缝并降低对输入图像的保真度；用 post-training 缓解需要为不同架构适配训练流程，这是训练免费方案的取舍而非已解决问题。"
+  ],
+  "suggestedValidation": [
+    "在联合生成视频与动作的世界动作模型（WAM）上验证 StepRelay 的逐步刷新策略是否仍能降低接缝，并检查视频与动作两种输出是否需要不同的历史读取时机。",
+    "对 post-training 读 noisy 历史的路线与 StepRelay 做同条件定量对比（相同 GPU 数、相同等待、相同评测集），检验“免训练刷新”与“训练后早启动”的速度-质量权衡。",
+    "在更多架构与采样器（如确定性 ODE、不同蒸馏步数）上复现 ΔR 与质量结论，特别关注 SolarWM-H3 上相对标准仍有显著 ΔR 超额的原因。",
+    "在真实部署条件下（开启 host 端索引、跨层缓存等工程优化）重新测量端到端延迟与加速比，验证表 9 的 3.26× 与表 2 的 1.93× 能否在同一运行中叠加。",
+    "对理论分析中的线性高斯假设与局部平滑假设做数值检验，比较 Proposition 1 的一阶预测与真实模型输出变化的偏差。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 2,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.41961.txt",
+    "materialChars": 62574,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 52891,
+      "completion_tokens": 30808,
+      "total_tokens": 83699
+    },
+    "generatedAt": "2026-12-29T02:50:06.254Z"
+  }
+}
