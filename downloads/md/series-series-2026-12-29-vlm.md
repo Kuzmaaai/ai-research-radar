@@ -1,636 +1,501 @@
-# VLM 输出与内部状态：终答、排序与生成增益的归因
+# VLM 如何用显式结构承载视觉推理、几何与动作
 
 > 同方向串讲 · SERIES
 
-**共同问题：**三篇论文共同面对一个归因问题：VLM 或以其为组件的流水线给出的表面输出（终答、质量分数、生成模态）是否真实反映了模型内部或生成内容所携带的信息。论文 A 追问终答正确是否掩盖错误的中间视觉决策；论文 B 追问冻结 VLM 的文本打分方向是否忽略了其视觉特征已编码的质量差异；论文 C 追问合成音频带来的识别增益是否超过合成时已注入的 VLM 预测标签。三者都把“表面指标成立”与“信息真正来源”拆开，用受控对照检验表面输出背后的实际贡献。
+**共同问题：**本期五篇论文共同面对一个表征层面的问题：视觉语言模型（VLM）及其相关视觉系统在跨视角、跨时间或跨动作步骤时，往往把本应显式建模的结构（世界状态、几何变换、视觉构造、3D 接触点、凝视目的）压缩进隐式特征或权重，导致画外动态停滞、视角相关几何被抹平、数学构造不可控、空间扰动下退化或凝视序列难以解释。各篇分别从可执行 4D 场景程序、SO(3) 类型化多视图特征、可执行绘图代码、代码化机器人操作和凝视序列目的推断切入，试图把“该显式交给结构或代码的部分”从隐式表征中分离出来。
 
-**包含论文（3 篇）：**
+**包含论文（5 篇）：**
 
-1. **论文 A：What Do Correct Answers Reveal About Multi-Hop Visual Reasoning? A Controlled Benchmark with Verifiable Intermediate States** — VLM · arXiv cs.CV
-2. **论文 B：Can Frozen Vision-Language Models Improve Their Own Image Quality Rankings?** — VLM · arXiv cs.CV
-3. **论文 C：Does Synthesized Audio Help Action Recognition Beyond Its Predicted Label?** — VLM · arXiv cs.CV
+1. **论文 A：Evo4D: Agentic Evolution of Seen & Unseen 4D Worlds for Video Generation** — VLM · arXiv cs.CV
+2. **论文 B：Beyond Invariance: Learning Typed Multiview Representations** — VLM · arXiv cs.CV
+3. **论文 C：CodePlot-CoT-R1: Reinforced Mathematical Visual Reasoning By Thinking with Code-Driven Images** — VLM · arXiv cs.CV
+4. **论文 D：PodeRUA: Pointing and Coding Turn Small VLMs into Robot-Use Agents** — VLM · arXiv cs.RO
+5. **论文 E：Inferring Purpose from Visual Gaze** — VLM · arXiv cs.CV
 
 ---
 
 ## 比较速览
 
-| 比较维度 | 论文 A｜What Do Correct Answers Reveal About Multi-Hop Visual Reasoning? A Controlled Benchmark with Verifiable Intermediate States | 论文 B｜Can Frozen Vision-Language Models Improve Their Own Image Quality Rankings? | 论文 C｜Does Synthesized Audio Help Action Recognition Beyond Its Predicted Label? |
-| --- | --- | --- | --- |
-| 任务与设定 | 多跳视觉推理评测：给定照片、Python 函数截图或数字电路图，模型输出最终答案并报告指定中间值；基准共 5,877 题，留出 1,050 题评测五个模型。 | 无参考图像质量评估：给定冻结图像编码器与文本编码器及 16 个正/负质量提示词对，用校准后的单位方向给新图像打分，使排序与人类 MOS 更一致；覆盖五个数据库、八个编码器。 | 人类动作识别中的生成先验归因：在 NTU RGB+D 60 上为每个无声片段合成音频，训练 RGB+音频识别器，并用无波形预测标签嵌入等控制判断音频分支的贡献来源；不评估可执行机器人动作或闭环控制。 |
-| 关键改动与机制 | 用可执行有向无环图同时做问题构造与核验：构造时删条件重放确认每个观测必要且答案唯一，评测时把回复中的中间值与图中操作传递的值逐项比对；程序与电路在固定图像上改变计算深度。 | 不改模型、不加标签，只改比较伙伴：按“同一源照片+同一失真类型”分组，用文本分数在组内选最高分与最低分版本，取视觉特征差跨场景汇总为更新向量 m，令 v=U(t+m) 作为新打分方向。 | 把生成内容与生成条件拆成可比较的输入源：保持视觉编码器、两个头、门控、融合规则、损失与超参不变，只把音频特征替换为 VLM 预测标签的可学习嵌入（PCE-pred），并设音频置零、标签平滑、真值标签上界等对照。 |
-| 实验协议与证据 | 五个模型各答 1,050 道留出题（250 照片、400 Python、400 电路），汇总 5,250 条原始图像回复；4,406 条终答正确中 372 条（8.4%）含明确中间错误，185 条（4.2%）未解决；Python 与电路全状态准确率分别为 92.8% 与 79.3%。 | 在 TID2013 的 600 个组上校准一次，同一方向用于五个数据库；八个编码器五库平均 SRCC 从 0.671 提到 0.746，PLCC 从 0.678 提到 0.762；40 个编码器-数据库组合中 36 个提升 SRCC；随机翻转特征差符号后平均增益消失（0.670）。 | NTU RGB+D 60 的 X-Sub 与 X-View 两个协议，McNemar 精确检验；Full 在 X-Sub 为 95.78%、X-View 为 98.18%，PCE-pred 为 95.89% 与 98.23%，差异不显著（p=0.43 与 0.66）；Audio-zero 显著下降（p=6.7×10^-8 与 3.3×10^-6）；RGB+LS 与 Full 无显著差异（p=0.79 与 0.39）。 |
-| 成立条件与局限 | 结论要求模型被要求报告指定中间值且评测能拿到回复或保存轨迹；Luna 与 Haiku 只暴露可见回复，不能跨证据设置排全状态准确率名次；即使报告值全对也无法判断模型是否真正依赖这些值；照片域深度比较不是匹配比较。 | 有效前提是目标属性在组内变化而非主要跨场景变化；混合场景去掉 56.7% 的平均 SRCC 增益；SC2（ViT-L/14）相对 Q-Debias 的平均 SRCC 优势为 0.006，95% 区间 [-0.008, 0.022] 包含零，且在三个真实失真数据库上落后；SUN 与鞋子属性跨任务迁移下降。 | 控制实验为单种子、全局批大小 128，与第 4 节批大小 224 的跨组数字不可直接比较；不显著不等于等价性证明；控制只匹配 Top-1 标签，不匹配生成器完整条件；控制设定下未重跑纯 RGB 基线；结论限于一个基准、一个 VLM、一个视频到音频模型和一个融合架构。 |
-| 不能说明什么 | 不能证明模型真的依赖了所报告的中间值；不能分离电路冲突多于 Python 是误读门还是更容易隐藏早期错误；不能把照片域深度结果当作匹配比较；不能判断各构造组件（可执行图、必要性检查）的逐项贡献。 | 总分数范围增大不保证排序改善；理论保证依赖独立高斯噪声假设，相关噪声可导致校准偏差；不能自动判断某属性是否适合固定场景分组；材料未提供逐编码器的组件级消融。 | 不能证明音频没有信息，只表示未检测到声学内容的准确率优势；不能说明真实音频在同一设定下的表现（NTU RGB+D 无记录音频）；不能识别具体机制，只能给出与结果一致的解释；不能做策略级机器人学习验证。 |
+| 比较维度 | 论文 A｜Evo4D: Agentic Evolution of Seen & Unseen 4D Worlds for Video Generation | 论文 B｜Beyond Invariance: Learning Typed Multiview Representations | 论文 C｜CodePlot-CoT-R1: Reinforced Mathematical Visual Reasoning By Thinking with Code-Driven Images | 论文 D｜PodeRUA: Pointing and Coding Turn Small VLMs into Robot-Use Agents | 论文 E｜Inferring Purpose from Visual Gaze |
+| --- | --- | --- | --- | --- | --- |
+| 任务与设定 | 相机可控视频生成：给定首帧、可选文本提示和 K 条相机轨迹，生成 K 段视频，要求画外事件在相机看不到时继续演化，且 K>1 时各视角描绘同一世界；配套提出 GloMo-Bench（62 个单视角场景、40 个四相机场景）。 | 多视图表征学习：在冻结 DINOv3 上学习按 SO(3) 表示类型变换的稠密特征，推理时仅需单张 RGB 图像，无需位姿或深度；下游评估点对应、语义分割、表面法向和主曲率各向异性。 | 数学视觉推理：给定数学题（纯文本或带图），模型交错输出自然语言推理与可执行 Python 绘图代码，外部渲染后回灌图像再继续推导；构建 Math-VR（89,075 道唯一题，评测用 2,500 道英文题）。 | 机器人操作智能体：给定任务指令和多视角 RGB/深度，2B VLM 每轮写一个 Python cell，预测 2D 像素位置与 3D 偏移并调用 9 个 harness 原语；覆盖 LIBERO、LIBERO-PRO、RoboDojo 共 82 个任务及真机三任务。 | 主动视觉与人类凝视行为分析：汇总 209 名被试、2,430 次 3D 视空间任务试验（SD、VS、BC）的眼动、头动和手动数据，从短凝视序列推断算法目的并归入 4 类凝视行为。 |
+| 关键改动与机制 | 把世界状态从视频生成器中拿出，表示为 Blender 中可执行的 4D 场景程序：编码智能体完成可见场景重建、空间扩展和时间演化（脚本动画加 MuJoCo 刚体仿真），独立评论家智能体按评分细则审计并触发闭环修订，虚拟相机渲染代理视频后由现成视频编辑模型翻译为逼真视频。 | 在冻结 DINOv3 上挂三个独立 LoRA 适配器和投影器，把特征分为不变标量 A、等变向量 B^(1) 和等变张量 B^(2)；不变分支用稠密对应监督加预训练相似度保持，等变分支用 Procrustes 旋转恢复监督加真值旋转下的特征残差。 | 把视觉思维表示为可执行绘图代码而非像素图像；两阶段训练：先用 MatplotCode 转换的代码-图像对做监督微调，再用 Decoupled Group Relative Policy Optimization（D-GRPO）对推理 token 与代码 token 分别施加梯度权重、KL 系数和奖励（代码侧含 VLM 评判的图形质量奖励）。 | 把动作写成代码：VLM 只预测 2D 位置和 3D 偏移，harness 用解析几何反投影和 IK 完成运动控制；代码引擎从离线仿真 rollout 生成多轮训练数据；小词表、8-bit 量化和代码模板投机解码把每轮延迟从 1.17 s 降到 0.22 s。 | 不训练预测模型，而是对大规模 3D 主动观察数据做模式发现和目的推断：为反复出现的短凝视序列赋予算法目的（如解决对齐退化、计算运动恢复结构），用实例数和十种替代解释的排除来支撑，并提出一个概念性多环路控制网络。 |
+| 实验协议与证据 | 在 STEVO-Bench 相机可控子集（85 个任务）和 GloMo-Bench 上评估，所有模型 off-the-shelf 不微调、每场景单样本、禁用最终视频审计和种子重试；报告 STEVO-Bench Success 45.9%、GloMo-Bench 单视角 Overall 86.5%、多视角 Overall 92%，并做空间扩展、时间扩展、评论家、代理粒度等消融。 | 在 ScanNet++ 上训练（219 个训练场景、10 个验证场景），下游用冻结表征评估；报告 NAVI Multiview 点对应误差 0.0705（DINOv3 为 0.0853）、NYUv2 前景语义 AP 0.604（DINOv3 为 0.582）、法向平均角误差 16.44°（DINOv3 为 16.54°），并做分离 LoRA、目标组合、特征分量等消融。 | 在 Math-VR 英文 2,500 题上贪心解码、GPT-4.1 自动评分；报告整体 AC 从监督模型 22.1% 到 CodePlot-CoT-R1 的 26.3%，纯文本子集比基座高 25.8 个百分点；消融显示 Uniform GRPO 的 AC 为 18.9%、渲染失败率 4.0%，完整 D-GRPO 渲染失败率 0.1%。 | 按 LIBERO、LIBERO-PRO、RoboDojo 官方协议在单 RTX A6000、贪心解码下评估；报告 LIBERO 90.2%、LIBERO-PRO 58.7%、RoboDojo 30.08%、真机三任务平均 84.4%；消融显示去掉 3D 偏移后 RoboDojo SR 从 30.08% 降到 11.58%，去掉代码历史降到 16.83%。 | 三类任务共 209 名被试、2,430 次试验，在受控实验室空间采集；报告 SD 中 86 例对齐退化解决、901 例固定注视移动、2,367 次抓取无同时注视等实例统计，并逐一讨论十种替代解释；未定义量化预测精度指标，控制网络未做组件消融。 |
+| 成立条件与局限 | 需要预先给定提示和完整相机轨迹，离线运行，每段视频端到端平均约 20 分钟，依赖专有基础模型；程序化表达力有限，非刚性连续现象（毛细吸水、融化、软体变形、流体）只能用脚本或着色器近似；单视角 GloMo-Bench 上 Realism 84.2 低于 Seedance 2.5 单独的 90.2。 | 训练需要标定相机位姿和可靠深度导出的对应，监督限于共视且深度可靠的表面；等变性是学出来的而非架构保证，跨域到 NAVI 时 B^(2) 对齐余弦仅 0.568；不处理动态或非刚性场景，不建模镜面高光等视角依赖外观；与 MVFM 的对比不是同输入同计算量条件。 | 结论基于 Math-VR 英文 2,500 题、贪心解码和自动评分管线（AC 与人工 Cohen's κ=0.75）；模型为 32B，与闭源大模型不是同规模对比；代码直接指定坐标，可能不严格满足共线、等距等几何约束；MatplotCode 在复杂图上可能失真；与 Gemini-2.5-Pro 的 64.7 仍有明显差距。 | 需要深度图和相机标定（真机深度由立体匹配计算，腕部相机无深度），每个基准训练一个 LoRA，任务簇由人工划分并编写代码引擎；真机实验在固定工作空间盒、限速 8cm/s、人工监督下进行；LIBERO 原始分布上 90.2% 低于 π0.5 的 96.9% 和 VPP2 的 98.8%；未覆盖可变形和移动操作。 | 结论基于三类特定 3D 视空间任务和特定被试群体，不能直接推广到所有视觉行为；目的推断是定性的、事后的，作者明确说无法证明；数据量相对于估计超过 3.4×10^10 种观看配置极小；三个实验使用不同眼动设备，跨实验只能定性比较；控制网络是概念性脚手架，未做组件消融。 |
+| 不能说明什么 | 不能说明 Evo4D 在实时流式交互或未给定完整相机轨迹的场景下有效；不能说明程序化 4D 场景能第一性原理模拟非刚性连续现象；不能说明最终视频审计和种子重试的定量收益（论文明确在所有定量评估中禁用该步骤）。 | 不能说明类型化特征在无标定数据、天空等缺几何区域、动态或非刚性场景中有效；不能说明等变性对未见旋转的泛化边界；不能说明与多视图联合推理方法在同输入同计算量下的公平比较结果。 | 不能说明代码驱动视觉思维在更大模型规模或非数学图领域的效果；不能说明生成的图严格满足几何约束；不能说明在线 VLM 图形质量奖励的噪声对训练的影响程度；不能说明与同规模闭源模型的对比。 | 不能说明 PodeRUA 对深度噪声、相机标定误差和像素定位误差的敏感性边界；不能说明 9 个 harness 原语各自的边际贡献；不能说明任务聚类粒度对代码引擎收益的影响；不能说明在可变形物体和移动操作上的表现。 | 不能说明所推断的凝视算法目的是被证明的；不能说明控制网络各环路对解释数据的必要性；不能说明凝视行为如何组合完成完整任务；不能说明自动推断方法与人工编码的一致性。 |
 
 ## 证据边界
 
-三篇论文是同一 VLM 方向下的并行方案，分别处理多跳推理核验、图像质量排序校准与生成先验归因，没有证据表明存在继承或引用关系。各论文的数据集、指标、预算与比较协议不同（论文 A 为 5,250 条回复的准确率与全状态准确率，论文 B 为五库平均 SRCC/PLCC，论文 C 为 NTU RGB+D 两个协议的 Top-1 与 McNemar 检验），因此不排统一榜、不给出跨论文名次或综合评分。文中数字仅用于说明各论文自身的机制差异与成立条件，不能跨论文直接比较。
+本串讲仅依据用户消息提供的论文元数据、全文材料与单篇阅读稿。五篇论文属于同一 VLM 大方向下的并行方案，分别面向视频生成、多视图表征、数学视觉推理、机器人操作和凝视行为分析；没有证据表明它们之间存在继承或引用关系，不应画继承箭头。各篇的数据集、指标、预算和比较协议不同（例如 Evo4D 在 STEVO-Bench/GloMo-Bench 上评估、Beyond Invariance 在 ScanNet++/NAVI/NYUv2/ABC 上评估、CodePlot-CoT-R1 在 Math-VR 上评估、PodeRUA 在 LIBERO/LIBERO-PRO/RoboDojo 与真机上评估、Inferring Purpose from Visual Gaze 基于 209 名被试的实验室数据），因此不排统一榜、不给综合评分或名次。文中出现的数字均来自对应论文的材料或阅读稿，仅用于说明各篇在自身条件下的机制差异与证据边界，不构成跨论文的横向比较结论。
 
 - 继承箭头：不绘制（没有证据支持继承/引用关系）
 - 排名政策：不排统一榜；不同协议、数据集与预算下的数字不直接横向比较。
 
 ---
 
-## 论文 A｜What Do Correct Answers Reveal About Multi-Hop Visual Reasoning? A Controlled Benchmark with Verifiable Intermediate States
+## 论文 A｜Evo4D: Agentic Evolution of Seen & Unseen 4D Worlds for Video Generation
 
-> **本篇主线：**正确答案可能掩盖中间错误：用可执行图验证多跳视觉推理的中间状态。
+> **本篇主线：**Evo4D用可执行4D场景程序与独立评审闭环，让镜头外的世界继续演化。
 
-- 方向：VLM
+- 方向：VLM / Agentic AI
 - 任务：VLM · arXiv cs.CV
-- 原文链接：https://arxiv.org/abs/2612.43540v1
+- 原文链接：https://arxiv.org/abs/2612.45392v1
 
 ### 01 背景：这篇论文在回答什么现实问题
 
 *信息底线：背景*
 
-多跳视觉推理要求模型在图像上做一连串选择或计算，最后给出一个答案。现实中的评测通常只看最终答案对不对，但论文开篇就给出一个反例：模型在找“离滑板 A 与最远自行车中点最近的物体”时，把最远自行车选成了 E（正确是 D），却仍然给出了正确答案 B，因为 B 同时是这两个错误中点中较近的那个。也就是说，两条不同的视觉决策序列可以通向同一个答案。
+相机可控视频生成器常被当作“世界模拟器”使用：给定首帧、文本提示和相机轨迹，模型合成一段看似真实的视频。但物理世界并不因镜头转开而停止。论文指出，当前这类生成器一旦相机离开，画面外的物体或正在进行的动作就会停滞，等镜头回来或换一个视角再看时，场景状态要么冻结、要么前后矛盾。
 
-这篇论文值得读的地方在于，它没有停留在“最终答案准确率”上，而是追问：模型答对时，中间状态有多少是错的？它把问题、参考解和模型回答放在同一张可执行图上，使得中间值可以被逐项核对，并且能在固定图像上改变计算深度，观察“答对”与“过程正确”之间的差距如何随深度变化。
+这篇论文值得读的地方在于，它没有继续在视频生成器内部加记忆模块，而是把“世界状态”从观测中拆出来：用一个可执行的4D场景程序（Blender中的Python脚本）显式表示世界，让所有相机观察同一个持续演化的4D世界。这直接对应一个现实需求——多视角、长时程、镜头外事件仍需连贯的视频生成，以及由此衍生的机器人学习等数据稀缺场景。
 
-论文的出发点是：如果一张照片里只有一辆自行车，问“最远的那辆”只是多了一步，并没有真正要求比较；如果去掉某个条件后答案仍然唯一，这个条件就不是必要的。因此，一个受控的多跳基准需要同时满足两件事：每个条件对答案都是必要的，并且中间状态可以被验证。
+> **证据：**[证据 S1] [证据 S2] 支持“镜头外动态停滞是当前相机可控生成器的核心失败模式”这一背景判断。
 
 ### 02 方向与任务：它属于哪条线，具体要完成什么
 
 *信息底线：方向/任务*
 
-这篇工作属于 VLM 的多跳视觉推理评测线，具体任务是构建一个带可验证中间状态的受控基准，并评估模型在给出最终答案时，其报告的中间值是否与参考计算一致。它覆盖三个视觉域：照片上的空间选择与运动排序、Python 函数截图上的返回值预测、数字电路图上的寄存器更新。
+它属于“相机可控视频生成 / 世界模型”这条线，具体任务是：给定首帧 $I_0$、可选文本提示 $c$ 和 $K$ 条目标相机轨迹 $\mathcal{P}^k$，生成 $K$ 段视频 $V^k$，要求镜头外事件继续演化，且当 $K>1$ 时所有视频在每一帧描绘同一个相互一致的世界。
+
+*任务输入、输出与成功标准*
+
+| 要素 | 内容 |
+| --- | --- |
+| 输入 | 首帧 $I_0$；可选文本提示 $c$（缺省为“The scene evolves naturally from the moment the photo was taken.”）；$K$ 条相机轨迹 $\mathcal{P}^k$ |
+| 输出 | $K$ 段视频 $V^k$，每段对应一条轨迹，帧数 $N$ |
+| 成功标准 | 镜头外事件持续演化；多视角下同一帧描绘同一世界；相机轨迹被忠实跟随；画面真实感 |
+| 评测基准 | STEVO-Bench（相机可控子集85/225任务）与作者新提出的 GloMo-Bench（62单视角+40四相机场景） |
+
+论文强调这个输入三元组 $(I_0,c,\{\mathcal{P}^k\})$ 是相机可控视频生成器和镜头外基准的标准接口，因此方法不依赖任务特定训练，而是用现成模型编排。
+
+> **证据：**[证据 S3] 支持任务接口与成功标准的描述。
+
+### 03 问题与前作缺口：现有做法卡在哪
+
+*信息底线：问题与前作缺口*
+
+论文把失败追溯到状态表示：现有模型被动缓存过去观测，而不是建模一个底层世界。标准视频模型只用可见帧token表示世界，存在与演化都绑定在屏幕上；外部记忆（检索过去帧、3D几何缓存）只记录已见内容，回来时恢复静态几何，却不推进镜头外动态；近期补救仍绑定隐变量或固定视角。
+
+**既有路线及其局限**
+
+- 无记忆自回归生成器（LingBot-World、SolarWM-H3）：只依赖可见帧token，镜头外动态停滞。
+- 3D点云/几何缓存（GEN3C）：把过去帧提升为点云做新视角重投影，只恢复已见静态几何，不推进镜头外动态。
+- 固定虚拟相机合成镜头外区域（LiveWorld）：依赖固定监视视角，物体离开其视野后失效。
+- 后训练因果生成器传播KV缓存（ReMind）：把镜头外传播纠缠在生成器内部，重访时幻觉出不一致状态。
+- 基准缺口：STEVO-Bench等主要测单相机下的原地物理变化，全局运动与多相机一致性未被测试。
+
+> **缺口一句话**
+>
+> 现有方法把场景状态与过去观测混为一谈，只能“回忆”已见内容，无法让镜头外的3D世界随时间与视角继续演化。
+
+> **证据：**[证据 S4] [证据 S5] 支持“观测绑定表示无法推进镜头外动态”的缺口判断。
+
+### 04 解决思路：为什么改这个环节，而不是别的
+
+*信息底线：解决思路*
+
+论文选择改“状态表示”这个环节，而不是在视频生成器里加更强的记忆或训练多视角生成器。理由很直接：只要状态仍由可见帧或隐变量承载，镜头外演化就没有载体；而一旦世界被写成可执行程序，物体身份、支撑关系、物理动态就与相机可见性解耦，任何相机都只是从这个共享世界取景。
+
+> **改动逻辑**
+>
+> 把世界从“观测缓存”换成“可执行4D场景程序”：程序代码编码持久物体身份、结构支撑和物理动态，独立于相机可见性推进；视频模型只负责把程序渲染的代理视频翻译成照片级画面。
+
+> **借力点与代价**
+>
+> 借力点：全部使用现成模型（编码代理、感知先验、MuJoCo物理、Blender渲染、Seedance 2.5编辑），无需任务特定训练；多视角一致性由共享4D状态自然保证。代价：离线运行，需要预先给定完整相机轨迹；每场景需一次代理合成会话，延迟与成本高于单次生成；程序化几何只能近似首帧外观。
+
+> **适用边界**
+>
+> 方法依赖“世界可被程序化脚本+刚体物理近似”的假设；非刚体连续现象（毛细吸水、融化、软体变形、流体）只能用程序脚本或着色器参数近似。视频编辑模型也不会逐字复现代理视频，可能引入时序漂移。
+
+> **证据：**[证据 S6] [证据 S7] 支持“显式4D程序状态解耦观测”的解决思路及其代价。
+
+### 05 具体方法：从输入到输出怎么做
+
+*信息底线：具体方法*
+
+Evo4D把输入 $(I_0,c,\{\mathcal{P}^k\})$ 映射到视频 $\{V^k\}$ 的过程分解为四个算子：构建 $\mathcal{B}$、空间扩展 $\mathcal{S}$、时间扩展 $\mathcal{T}$、渲染 $\mathcal{R}$。前三个由编码代理在Blender中写成Python程序，第四个先渲染代理视频再由现成视频编辑模型翻译。
+
+*输入输出与四个算子*
+
+| 算子 | 输入 | 输出 | 由谁实现 |
+| --- | --- | --- | --- |
+| $\mathcal{B}$ 构建 | $I_0,c$ | 可见3D场景 $\mathcal{W}_0$ | 编码代理（可选Pi3X深度/相机/支撑面 + SAM 3掩码提升为3D框） |
+| $\mathcal{S}$ 空间扩展 | $\mathcal{W}_0,c,\{\mathcal{P}^k\}$ | 补全未见区域的 $\mathcal{W}_0^+$ | 编码代理 |
+| $\mathcal{T}$ 时间扩展 | $\mathcal{W}_0^+,c$ | 随时间演化的 $\mathcal{W}_{1:N}$ | 编码代理（关键帧/约束 + MuJoCo刚体物理） |
+| $\mathcal{R}$ 渲染 | $\mathcal{W}_{1:N},\{\mathcal{P}^k\},I_0$ | 视频 $\{V^k\}$ | Blender Cycles路径追踪代理 + Seedance 2.5编辑 |
+
+**公式**
+
+```text
+$\mathcal{W}_0=\mathcal{B}(I_0,c),\quad \mathcal{W}_0^+=\mathcal{S}(\mathcal{W}_0,c,\{\mathcal{P}^k\}),\quad \mathcal{W}_{1:N}=\mathcal{T}(\mathcal{W}_0^+,c),\quad \{V^k\}=\mathcal{R}(\mathcal{W}_{1:N},\{\mathcal{P}^k\},I_0)$
+```
+
+**白话：**白话解释：先用首帧和提示搭出第0帧的可见3D场景；再沿目标相机轨迹把首帧看不到的区域补全；然后让这个场景按提示或首帧暗示的过程随时间演化；最后沿每条相机轨迹把演化后的4D场景渲染成代理视频并翻译成最终视频。
+
+**从输入到输出的操作步骤**
+
+1. **构建可见场景 $\mathcal{B}$**：编码代理校准虚拟相机对齐 $I_0$，重建可见物体、表面（位置、尺寸、朝向、颜色）和光照；提示 $c$ 指出哪些可见实体需要可动部件，$c$ 与 $I_0$ 冲突时以 $I_0$ 为准。可选从单目深度、相机内外参、支撑面、实例掩码提升的3D框初始化。
+2. **空间扩展 $\mathcal{S}$**：沿 $\{\mathcal{P}^k\}$ 补全首帧之外的环境结构、提示中提到的镜头外物体、被截断实体的遮挡部分；要求每条轨迹上的每个视角都看到完整合理环境且相机不与几何碰撞。因为动态常穿越新揭示区域，$\mathcal{S}$ 先于 $\mathcal{T}$。
+3. **时间扩展 $\mathcal{T}$**：编写运动程序让场景从 $\mathcal{W}_0^+$ 演化到 $\mathcal{W}_{1:N}$，同时保持 $t=0$ 锚定。有提示则实现提示事件，否则推断首帧暗示的进行中过程。主动运动用关键帧、驱动器和约束编写；被动动力学（下落、滚动、滑动、释放物体）交给物理引擎，脚本主体作为碰撞感知跟随者沿目标路径运动。
+4. **独立评审闭环**：评审代理在隔离上下文中先根据输入写场景特定评分表（最多5条可从渲染验证的空间/时间断言），再在每个阶段用独立渲染和测量对照场景无关要求与评分表，给出PASS/FAIL和具体修改指令；FAIL触发编码代理每阶段最多一次修订。
+5. **渲染与翻译 $\mathcal{R}$**：沿每条轨迹路径追踪 $\mathcal{W}_{1:N}$ 得到保留几何、相机运动和事件时序的代理视频；现成视频编辑模型以 $I_0$ 为外观参考、以相机感知的视频描述为条件翻译成最终视频。全局运动实体用单色3D包围盒代理，把解剖结构和自然步态交给视频模型。多视角时把 $K$ 个代理拼成 $2\times2$ 网格一次编辑再拆回。
+
+> **贯穿例子：加油枪插入油箱**
+>
+> STEVO-Bench任务 gas_pump_nozzle_trigger：首帧是读数为0.00/0.00 gal的加油机，提示要求“在泵显示屏离开视野时，一只手把油枪插入汽车油箱口并扣动扳机加油”，相机先略微后拉、向右平移90°再返回。编码代理先搭出加油站岛、停着的车、人、油枪和软管；评审发现前景软管离相机太远，代理把它移到约0.75 m处后通过。运动程序把插入（3.6–4.6 s）和扣扳机（4.9–5.3 s）严格安排在显示屏不可见的2.29–8.54 s窗口内，之后持续加油；评审用逐帧可见性投影和固定相机特写确认通过。Seedance 2.5把代理视频翻译成最终视频，结束时读数约2.23/0.68 gal（代理为2.28/0.65 gal），仅最快变化的末位数字有轻微漂移。
+
+> **证据：**[证据 S8] [证据 S9] [证据 S10] 支持四算子公式、评审闭环和贯穿例子的具体细节。
+
+### 06 主结果：整体取得了什么，在什么条件下
+
+*信息底线：主结果*
+
+实验设置：在STEVO-Bench的相机可控子集（85/225任务）和GloMo-Bench（62单视角场景、40四相机场景）上评测；基线覆盖五种记忆范式（LingBot-World、SolarWM-H3、GEN3C、LiveWorld、ReMind），所有方法接收相同输入并按其原生控制格式运行；Evo4D用Claude Opus 5.5中等推理强度、Blender 5.2、MuJoCo、Seedance 2.5编辑模式，全部现成模型不微调，单样本无重试。
+
+*主结果（数字均来自材料表3、表4、表5）*
+
+| 基准/设置 | 指标 | Evo4D | 最强基线 | 说明 |
+| --- | --- | --- | --- | --- |
+| STEVO-Bench | Success | 45.9% | 8.2%（LingBot-World） | Control/Physics/State evol.三者同时成立 |
+| STEVO-Bench | State evol. | 51.8% | 12.9%（LiveWorld） | 镜头外进展 |
+| STEVO-Bench | Realism | 71.3 | 79.7（Seedance 2.5单独） | 首帧参考72.4 |
+| GloMo-Bench单视角 | Overall | 86.5% | 45.8%（LingBot-World） | Control与Memory均值 |
+| GloMo-Bench单视角 | Cam pass | 91.9% | 75.8%（LiveWorld） | 相机轨迹跟随 |
+| GloMo-Bench多视角 | Overall | 92% | 41%（LiveWorld） | Oracle 95% |
+| GloMo-Bench多视角 | Multiview | 87% | 49%（LiveWorld） | Oracle 99% |
+| GloMo-Bench多视角 | MV-Reg | 96% | 62%（LiveWorld） | 四视角联合配准 |
+| GloMo-Bench多视角 | Pairs | 73% | 16%（LiveWorld） | 回到初始视角时跨视角一致 |
+
+数字解读：在STEVO-Bench上，没有基线State evol.超过12.9%、Success超过8.2%，Evo4D把Success提到45.9%，Realism与首帧参考基本持平（71.3 vs 72.4）。在单视角GloMo-Bench上，Evo4D在所有Control和Memory指标上领先，Overall从最高45.8%提到86.5%，Realism与最佳基线相差2.0分以内。多视角上，Evo4D达到92% Overall和87% Multiview，接近Oracle的95%和99%，剩余差距主要来自编辑漂移（Frames和Pairs）。
+
+> **读数字前先看条件**
+>
+> 这些数字是在单样本、无最终视频审计、无种子重试的协议下取得的；STEVO-Bench只用了85个相机可控任务，其中47个无提示任务使用默认提示；GloMo-Bench的VLM评判使用Gemini 3.8 Flash，多视角部分指标依赖VGGT-Ω估计的相机位姿；Evo4D依赖专有模型（Claude Opus 5.5、Seedance 2.5），端到端平均约20分钟/视频。
+
+> **证据：**[证据 S11] [证据 S12] [证据 S13] 支持主结果数字与实验条件。
+
+### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
+
+*信息底线：消融/分析结论*
+
+- **去掉时间扩展 $\mathcal{T}$** ｜ 状态：已报告
+  - 设置：25个STEVO-Bench任务+25个单视角GloMo-Bench场景子集
+  - 结果：STEVO-Bench State evol. 56%→4%，Success 52%→4%；GloMo-Bench Cam pass 88%→68%，Overall 85.5%→69.3%
+  - 判断：静态场景把运动留给视频模型时，编辑模式紧贴静态代理，镜头外演化几乎消失
+- **去掉空间扩展 $\mathcal{S}$** ｜ 状态：已报告
+  - 设置：同上子集
+  - 结果：STEVO-Bench Success 52%→40%；GloMo-Bench Cam pass 88%→76%，Overall 85.5%→72.7%
+  - 判断：几何在首帧边界被截断，视频模型需幻觉未见区域和目的地
+- **去掉独立评审** ｜ 状态：已报告
+  - 设置：同上子集
+  - 结果：STEVO-Bench Success 52%→36%；GloMo-Bench Overall 85.5%→68.9%；运行时间约1.6倍
+  - 判断：新鲜上下文审计能抓住自验证漏掉的错误
+- **去掉整个框架脚手架（原始代理）** ｜ 状态：已报告
+  - 设置：仅给任务输入和简短目标提示，无技能、评审、感知先验、盒代理
+  - 结果：GloMo-Bench Overall 85.5%→51.9%；STEVO-Bench Success 52%→36%
+  - 判断：仅有Blender/Python工具不够，脚手架本身贡献显著
+- **代理粒度（无/单盒/部件盒/完整绑定）** ｜ 状态：已报告
+  - 设置：4个正面多视角GloMo-Bench场景，盲 pairwise VLM 评判33个特写片段
+  - 结果：单盒代理总体胜率77%，部件盒56%，完整绑定38%，无代理29%；无代理时目标实体仅在54%投票中可见
+  - 判断：单盒在真实感与时空控制间取得最佳平衡；完整绑定把玩具外观和僵硬步态带入视频
+- **代理模型与推理强度** ｜ 状态：已报告
+  - 设置：Opus 5.5 medium/high/xhigh 与 Sonnet 5.5 high
+  - 结果：Opus medium→high：STEVO Success 52%→56%，运行时间2.4倍；xhigh：GloMo Overall 85.5%→92.2%，运行时间5.5倍；Sonnet 5.5 high：STEVO Success 40%
+  - 判断：更强代理和更高推理强度有收益但成本上升，默认选medium
+- **联合网格编辑 vs 逐视角编辑** ｜ 状态：已报告
+  - 设置：GloMo-Bench plaza场景，同一组四个盒代理
+  - 结果：逐视角编辑Overall 91% vs 联合90%，但Multiview 53% vs 83%，Pairs 17% vs 61%，Frames 58% vs 87%
+  - 判断：联合编辑对跨视角一致性至关重要
+- **最终视频审计与种子重试** ｜ 状态：未报告
+  - 设置：所有定量评测中禁用
+  - 结果：材料未给出启用后的定量结果
+  - 判断：该组件在定量评测中未启用，无法从材料判断其定量贡献
+
+分析段落：消融显示三个算子各司其职——$\mathcal{T}$ 负责镜头外演化，$\mathcal{S}$ 负责未见区域几何，评审负责纠错；去掉任何一个都显著掉分。代理粒度实验揭示一个关键取舍：视频编辑模型会忠实继承代理的局部运动学，因此完整绑定反而把僵硬步态带入视频，而单盒代理把全局轨迹控制与局部解剖解耦，真实感最高。联合网格编辑说明多视角一致性不仅来自共享4D状态，也来自视频模型一次调用中耦合的合成选择。
+
+**论文自述局限（附录G）**
+
+- 程序化4D场景程序只能近似首帧的几何、材质和光照，照片级外观留给下游视频模型。
+- 场景动态受限于代理能用关键帧、约束和刚体模拟编写的内容；非刚体连续现象（毛细吸水、融化、软体变形、流体）只能用程序脚本或着色器参数近似。
+- 视频编辑模型不逐字复现代理视频：盒代理可能引入时序漂移，快速变化的细节（如加油机末位数字）可能转移不准。
+- 评审只能触发代码级修订或请求换种子重新生成，不能直接修复合成视频。
+- Evo4D是离线流水线，需要预先给定提示和完整相机轨迹，不能实时响应流式用户动作；依赖专有基础模型，延迟和成本高于单次生成器。
+
+> **证据：**[证据 S14] [证据 S15] [证据 S16] 支持消融结果与论文自述局限。
+
+### 08 带条件的总结：能带走什么，不能带走什么
+
+*信息底线：带条件总结*
+
+**论文主张（限定在材料证据内）**
+
+- 把世界表示为可执行4D场景程序、与相机观测解耦，可以让镜头外事件持续演化并保持多视角一致。
+- 在STEVO-Bench和GloMo-Bench上，Evo4D用现成模型取得优于五种基线的结果：STEVO Success 45.9%，GloMo单视角Overall 86.5%，多视角Overall 92%。
+- 独立评审闭环、空间/时间扩展、单盒代理和联合网格编辑各自对结果有可测量的贡献。
+- GloMo-Bench填补了全局运动与多相机一致性评测的空白。
+
+**结论成立的条件**
+
+- 输入是首帧+提示+预先给定的完整相机轨迹，离线运行。
+- 场景动态可被程序化脚本和刚体物理合理近似。
+- 使用现成的强编码代理（Claude Opus 5.5）和视频编辑模型（Seedance 2.5），单样本无重试。
+- 评测使用VLM评判和VGGT-Ω相机估计，多视角指标依赖这些工具的可靠性。
+
+**仍不确定或未覆盖的部分**
+
+- 最终视频审计与种子重试在定量评测中禁用，其定量贡献未报告。
+- 机器人多视角数据增强只是概念验证，未评估合成视频是否改善下游策略训练。
+- 非刚体连续物理（流体、融化、软体）的建模精度未系统评测。
+- 与同方向其他工作的比较需与其他篇的证据对照后再比较。
+
+> **带走一句话**
+>
+> 当视频生成器只缓存“看到的”，镜头外就会停滞；Evo4D把世界写成可执行程序，让相机只是取景器——代价是离线、依赖强代理与视频编辑模型，且物理表达仍限于程序化近似。
+
+### 证据与限制
+
+关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
+
+- **[S1]** 摘要第1段 — “Once objects or ongoing actions leave the view, off-screen dynamics stall, breaking consistency across time and cameras.” 支持：镜头外动态停滞是当前生成器的核心失败模式
+- **[S2]** §1 Introduction 第1段 — “Yet the physical world evolves independently of the cameras observing it.” 支持：物理世界独立于相机演化，这是论文的现实动机
+- **[S3]** §3 Method 第1段 — “Events must continue evolving while out of view, and for $K{>}1$ all videos must depict one mutually consistent world at every frame $t$.” 支持：任务成功标准：镜头外演化与多视角一致
+- **[S4]** §1 Introduction 第2段 — “Prior methods fail because they conflate scene state with past observations.” 支持：缺口根源：状态与观测混淆
+- **[S5]** §1 Introduction 第2段 — “Observation-bound representations can recall past observations, yet cannot evolve an unseen 3D world across time and viewpoints.” 支持：观测绑定表示无法推进镜头外3D世界
+- **[S6]** §1 Introduction 第3段 — “Unlike pixel or point caches that record past views, program code encodes persistent object identities, structural support, and physical dynamics that advance regardless of camera visibility.” 支持：解决思路：可执行程序状态与相机可见性解耦
+- **[S7]** §5.1 Implementation — “All models are used off the shelf without fine-tuning.” 支持：方法依赖现成模型、无需任务特定训练
+- **[S8]** §3.1 公式(1) — “$\displaystyle\mathcal{W}_{0}$ | $\displaystyle=\mathcal{B}(I_{0},c),$” 支持：四算子公式中的构建算子
+- **[S9]** §3.4 Closed loop — “A FAIL verdict triggers a closed-loop correction: the coding agent revises the scene or motion program at most once per stage before proceeding.” 支持：评审闭环的修订机制
+- **[S10]** Appendix D Case 1 — “Insertion (3.6–4.6 s) and squeeze (4.9–5.3 s) stay strictly inside the out-of-view window (frames 56–206, 2.29–8.54 s).” 支持：贯穿例子中事件严格安排在镜头外窗口
+- **[S11]** §1 Introduction 第4段 — “raising STEVO-Bench task success from 8.2% to 45.9%, and GloMo-Bench Overall score from 45.8% to 86.5% (single-view) and 41% to 92% (multi-view)” 支持：主结果核心数字
+- **[S12]** §5.1 Setup 第1段 — “we use the camera-controlled subset (85 of 225 tasks) and official judges” 支持：STEVO-Bench评测子集条件
+- **[S13]** §5.1 Implementation — “we disable the final-video audit and seed retries, reporting the first generated sample.” 支持：定量评测的单样本无重试协议
+- **[S14]** §5.4 Table 6 — “removing the critic drops STEVO-Bench task success from 52% to 36% (Tab. 6)” 支持：独立评审的消融贡献
+- **[S15]** §5.4 Proxy granularity — “The single-box proxy wins 77% of realism comparisons (vs. 29–56% for alternatives)” 支持：代理粒度消融结论
+- **[S16]** Appendix G Limitations — “Evo4D is an offline controllable 4D scene-synthesis pipeline rather than an online interactive world model” 支持：论文自述的离线运行局限
+
+**论文自述局限**
+
+- 程序化4D场景程序只能近似首帧的几何、材质和光照，照片级外观留给下游视频模型。
+- 场景动态受限于代理能用关键帧、约束和刚体模拟编写的内容；非刚体连续现象（毛细吸水、融化、软体变形、流体）只能用程序脚本或着色器参数近似。
+- 视频编辑模型不逐字复现代理视频：盒代理可能引入时序漂移，快速变化的细节可能转移不准。
+- 评审只能触发代码级修订或请求换种子重新生成，不能直接修复合成视频。
+- Evo4D是离线流水线，需要预先给定提示和完整相机轨迹，不能实时响应流式用户动作；依赖专有基础模型，延迟和成本高于单次生成器。
+
+**建议后续验证**
+
+- 在启用最终视频审计与种子重试的条件下复测STEVO-Bench和GloMo-Bench，量化该组件的贡献。
+- 用人工评判校准VLM评判（Gemini 3.8 Flash）与VGGT-Ω相机估计的可靠性，尤其是多视角指标。
+- 在非刚体连续物理任务（流体、融化、软体）上系统评测程序化近似的精度边界。
+- 验证机器人多视角合成视频是否真正改善下游策略训练（如视觉运动模仿学习或VLA模型）。
+- 在更多场景和不同编码代理/视频编辑模型组合上检验结论的泛化性，并报告成本-质量曲线。
+
+
+#### 论文图表
+
+> 下列图表以外部图片 URL 外链引用（发布前请确认图床 / 对象存储可公开访问）；出处见每张图下方链接。
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45392/fig-01.png)
+
+*图 1：Figure 2 : Overview of Evo4D. A coding agent builds the visible scene from the first frame ( $\mathcal{B}$ ), extends it to unseen regions ( $\mathcal{S}$ ), and evolves its dynamics over time ( $\mathcal{T}$ ), updating a shared 4D Blender program $\mathcal{W}$ . Render ( $\mathcal{R}$ ) films $\mathcal{W}$ along the camera path into a proxy video that a video editing model translates into the final video. A critic authors a rubric from the inputs, audits each stage, and triggers revisions (dashed arrows). Here, the toy train advances from T1 to T3 (teal while unseen) before the camera returns (dashed boxes); $\mathcal{B}$ and the proxy show geometry (left) and materials (right). ｜ 出处：https://arxiv.org/html/2612.45392v1/agent4d_method.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45392/fig-02.png)
+
+*图 2：Figure 3 : Qualitative comparison in the single-view setting. All methods share identical inputs; each clip is shown during camera departure and upon return, with dashed boxes highlighting key regions. Left (STEVO-Bench): after panning away from a paper strip in blue liquid, only Evo4D shows the liquid wicking up the strip upon return. Right (GloMo-Bench): the camera trucks left to the crate, right to the bench, and back while a cat and a dog walk to the flower stall; LingBot-World duplicates the bench and drops the dog, LiveWorld relocates the florist and fails to advance the cat, whereas Evo4D delivers both animals to the stall. ｜ 出处：https://arxiv.org/html/2612.45392v1/qual_single_view.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45392/fig-03.jpg)
+
+*图 3：Figure 4 : End-to-end walkthrough of Evo4D on STEVO-Bench gas_pump_nozzle_trigger . Given the input image, prompt, and camera trajectory (a), the coding agent builds the static scene; the critic rejects the initial static scene due to foreground hose depth error and passes the revised scene (b). Temporal review confirms that nozzle insertion and trigger actuation occur strictly while the display is out of view and that the counter advances thereafter (c). Seedance 2.5 translates the proxy into the final video (d), ending at $2.23 / 0.68 gal (proxy: $2.28 / 0.65 gal; Appendix G ). Figure 5 details the rubric and critic audit reports. ｜ 出处：https://arxiv.org/html/2612.45392v1/figure/run/photo.jpg*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45392/fig-04.jpg)
+
+*图 4：Figure 6 : Second end-to-end walkthrough of Evo4D on STEVO-Bench paper_towel_wicking . Given the input image, default prompt, and camera trajectory (a), the coding agent constructs the static scene; initial spatial audit catches both a detached clamp grip and a misaligned notebook, passing after revision (b). Temporal audit confirms square-root-of-time capillary rise with all other objects stationary (c). Seedance 2.5 translates the proxy into the final video (d), where the blue wet front rises roughly one fifth of the strip’s height by camera return. Figure 7 details the rubric and critic audit reports. ｜ 出处：https://arxiv.org/html/2612.45392v1/figure/run/pt_photo.jpg*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45392/fig-05.png)
+
+*图 5：Figure 8 : Multi-view rendering. A single evolved 4D state is filmed along $K{=}4$ synchronized trajectories (left: pan A, truck B, orbit C, crane D, with camera frustums and the positions of moving objects at 7 s). Tiling the four proxy videos into a $2{\times}2$ grid enables a single video-model call to synthesize appearance- and timing-consistent views before splitting them back (GloMo-Bench’s plaza, Seedance 2.5). For an intuitive view of the 4D geometry, the proxy videos shown here render the moving cat and dog as full models; in the actual multi-view editing, each moving object is rendered as a box proxy in its base color ( Sec. E.3 ). ｜ 出处：https://arxiv.org/html/2612.45392v1/agent4d_multiview.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45392/fig-06.jpg)
+
+*图 6：Figure 9 : Joint grid vs . per-view editing on GloMo-Bench’s plaza at the home hold (frame 207 of 261), where all four cameras return to the initial viewpoint (views A–D from top left). Joint grid editing maintains a single consistent scene across all four views (with the dog still en route to the stall), whereas independent per-view editing from the same proxies diverges across views in object presence, layout (an extra bench in C), and camera alignment (drift in D). Oracle: Blender renders. ｜ 出处：https://arxiv.org/html/2612.45392v1/figure/joint_vs_seq/hold_one_call.jpg*
+
+---
+
+## 论文 B｜Beyond Invariance: Learning Typed Multiview Representations
+
+> **本篇主线：**把多视角特征按SO(3)表示类型拆成不变与等变分量，兼顾对应与几何。
+
+- 方向：VLM
+- 任务：VLM · arXiv cs.CV
+- 原文链接：https://arxiv.org/abs/2612.45388v1
+
+### 01 背景：这篇论文在回答什么现实问题
+
+*信息底线：背景*
+
+视觉基础模型（如DINO系列）在大量视觉任务上提供了强表征，但它们处理的是2D图像，而每张图只是同一3D场景的一个视角。当这些模型被用于视频理解、目标跟踪和世界模型时，一个关键问题浮现：同一场景在不同视角下的特征应当如何关联？论文指出，理想的多视角表征需要同时满足两个性质：编码几何信息，以及跨视角保持一致。
+
+近期多视角方法主要通过强制对应特征在不同视角下保持不变来提升跨视角一致性，也就是学习视角不变表征。但论文观察到，这种做法会压制视角相关的几何信息：实验显示，现有多视角方法虽然改善了点对应，却在表面法向预测等几何敏感任务上比原始DINO表征更差。这构成了本文的核心动机——不是所有视觉属性都应当不变，语义和内在属性（如物体身份、反照率）天然视角不变，而几何量（如相机空间法向、朝向、重力方向）在3D旋转下会可预测地变换。
+
+这篇论文值得读的地方在于，它把“多视角一致性”从单一的“不变性”扩展为按变换规律分类的“类型化表征”，并用SO(3)表示论给出统一框架。它试图回答一个更精细的问题：哪些特征应该不变，哪些应该等变，以及如何从预训练2D基础模型中同时学到这两类特征。
+
+### 02 方向与任务：它属于哪条线，具体要完成什么
+
+*信息底线：方向/任务*
+
+本文属于“视觉基础模型的多视角表征学习”这条线，具体任务是在预训练2D基础模型（DINOv3）之上，学习一组按SO(3)变换规律分类的稠密特征：不变标量特征A、等变向量特征B^(1)和等变张量特征B^(2)。训练时使用带位姿和深度的RGB-D图像对，推理时只需单张RGB图像，不需要相机位姿或深度。
 
 *任务设定：输入、输出与成功标准*
 
 | 维度 | 内容 |
 | --- | --- |
-| 输入 | 带标记的照片、Python 函数截图、数字电路图，以及一个多跳问题 |
-| 输出 | 最终答案，以及（在可检查时）中间状态值，如选中的物体、函数返回值、寄存器字 |
-| 成功标准 | 最终答案正确（FA）；以及所有规定的中间值都被证据支持（FSA） |
-| 失败类型 | 最终答案错误/缺失/截断记为 W；答案正确但中间值矛盾记为 E；答案正确但中间值缺失或歧义记为 U |
-| 深度定义 | 问题被表示为有向无环图，输入深度为 0，操作节点深度为 1 加父节点最大深度，答案节点深度为参考深度 |
+| 训练输入 | ScanNet++的RGB-D图像对，已知相机位姿与深度；通过深度反投影和重投影构造对应点，每对采样N=128个对应 |
+| 推理输入 | 单张RGB图像（无需位姿、深度或多视角上下文） |
+| 输出 | 稠密特征图：A（m0个不变标量通道）、B^(1)（m1个3维向量副本）、B^(2)（m2个5维张量副本），总维度d=m0+3m1+5m2 |
+| 成功标准 | 跨视角点对应误差降低、跨视角语义分割AP提升、表面法向预测误差降低且跨视角一致、主曲率各向异性预测改善 |
 
-基准共 5,877 道题，其中 1,050 道为留出评测题。留出集包含 250 道照片题（106 张照片）和每个计算域各 400 道题；每个计算域有 100 个程序或电路，每个在深度 3 到 6 各出一道题，同一系列内图像固定。
+论文在四个下游任务上评估：跨视角点对应（NAVI）、跨视角语义分割（NYUv2和NAVI）、表面法向估计（NAVI）、主曲率各向异性估计（ABC）。这些任务共同检验三件事：不变特征是否学到跨视角一致性、几何信息是否被保留、以及显式分离不变与等变分量是否带来收益。
 
 ### 03 问题与前作缺口：现有做法卡在哪
 
 *信息底线：问题与前作缺口*
 
-现有做法卡在三个地方。第一，多跳问题里的某些条件可能对答案并不必要：论文在 CLEVR 和 GQA-Sub 上做条件删除实验，发现大量编辑后答案不变。第二，即使条件必要，检查最后一个对象也常常无法发现前面的选择错误：在串行 CLEVR 程序上做单对象替换，检查最后一个对象只能检测 28.0% 的保持答案的替换，即使每题选最有信息的位置也最多 47.7%。第三，支持性问题或步骤评分方法要么只测孤立操作，要么依赖语义相似度，不能核对模型在单次回答中实际报告的值。
+现有做法卡在一个关键取舍上：多视角方法（如MVFM、3DCorrEnhance）通过强制特征跨视角不变来提升对应一致性，但论文的实验表明这会压制视角相关的几何信息，导致表面法向等几何任务性能下降。另一方面，等变表示学习方法（如Steerable CNNs、Tensor Field Networks）在架构层面强制等变性，但任意3D视角变化在2D图像上并不诱导固定变换（因为投影和遮挡），使得直接在图像表征中学习等变很困难。
 
 **前作/既有路线及其局限**
 
-- CLEVR、GQA 等组合式 VQA 基准：把问题描述为场景上的程序，但论文的条件删除实验显示，去掉最后一个属性过滤或关系后，大量问题的答案保持不变（GQA-Sub 上 10,296 次编辑中 4,228 次保留答案），说明问题未必真正要求该操作。
-- 支持性问题与步骤一致性方法（如 GQA-Sub、SQuINT、TRACE 等）：测试单个操作的预测是否与组合问题的答案一致，但论文指出，即使完美定位最终物体，也无法区分前面两个被替换的对象。
-- 多跳空间基准与视觉推理追踪器（MultihopSpatial、Visual Reasoning Tracer）：增加空间定位或要求定位中间物体，但论文的例子显示，定位最终球体仍无法区分圆柱和立方体。
-- 程序生成与执行方法（VisProg、ViperGPT）：生成并执行程序来解视觉任务，论文借用其思路，执行生成问题的图来获得参考值，用于核对单次回答。
-- 步骤评分方法（Math-Shepherd、MPBench、CRYSTAL）：学习给数学步骤打分、判断单步或按语义相似度与顺序评分，但论文要核对的是回答中报告的具体值，而不是步骤的语义相似度。
+- 视角不变多视角方法（MVFM、3DCorrEnhance）：强制对应特征跨视角不变，改善点对应，但压制视角相关几何信息，表面法向等任务性能下降
+- 几何感知多视角方法（Poincar3、DINOcular、FiT3D、SnD、DDMS、DUNE）：通过自监督或几何先验引入几何信息，但不显式区分不变与旋转等变特征
+- 架构等变方法（Steerable CNNs、Tensor Field Networks、3D Steerable CNNs）：在架构层面强制等变，但任意3D视角变化不诱导2D图像的固定变换，难以直接用于图像表征
+- 等变对比学习与图像到球面投影（Equivariant Contrastive Learning、Image to Sphere）：结合不变与等变或投影到球面处理SO(3)，但未从预训练视觉基础模型直接学习类型化特征
 
 > **缺口一句话**
 >
-> 现有基准和评测要么无法保证每个条件对答案必要，要么只检查最终答案或孤立步骤，缺少一个能在同一可执行图上验证中间状态、并在固定图像上控制计算深度的受控评测。
+> 现有多视角方法把“一致性”等同于“不变性”，压制了视角相关的几何信息；而等变方法又难以直接作用于2D图像表征——缺少一个从预训练基础模型出发、显式区分不变与旋转等变特征的统一框架。
 
 ### 04 解决思路：为什么改这个环节，而不是别的
 
 *信息底线：解决思路*
 
-论文选择改“评测的构造与核对环节”，而不是改模型或改提示。理由来自问题签名本身：两条视觉决策序列可以通向同一个答案，所以只看最终答案无法判断模型走了哪条路。要检测中间错误，必须知道参考计算中每一步应该产生什么值，并且这些值在模型回答中可被观察到。
-
-具体做法是：用同一张可执行有向无环图同时生成问题和参考状态；在构造阶段删除条件并重跑，检验答案是否仍然唯一；在评测阶段把模型回答中报告的值与图中操作之间传递的值逐项比对。对于程序和电路，还可以在固定图像上改变嵌套深度或更新次数，从而把“深度”作为受控变量。
+论文的改动逻辑是：不把所有特征都压成不变，而是按它们在3D旋转下的变换规律分类。语义和内在属性对应SO(3)的平凡表示（不变），几何量对应非平凡表示（等变）。具体来说，用Wigner D矩阵描述每类特征的变换规律：ℓ=0是旋转不变标量，ℓ=1是3D向量（v→Rv），ℓ=2是5维对称无迹张量（Q→RQR^T）。这样，多视角一致性不再是“所有特征都相同”，而是“每类特征按自己的规律变换”。
 
 > **改动逻辑**
 >
-> 把“答案对不对”拆成“答案对不对”和“中间状态是否被证据支持”两个分数，并用同一张图保证两者可比。这样，最终准确率与全状态准确率之间的差距就直接度量了“答对但过程有错或无法验证”的比例。
+> 为什么改“特征类型”这个环节而不是别处？因为问题的根源在于把不同变换规律的属性混在一起用同一种不变性约束。把特征空间按SO(3)不可约表示分解后，不变分支用对应监督学跨视角一致，等变分支用旋转监督学可预测变换，两者互不干扰。这比在架构层面强制等变更灵活（因为2D图像上的视角变化不诱导固定变换），也比纯不变方法保留了几何信息。
 
 > **借力点、代价与适用边界**
 >
-> 借力点：程序与电路可以由同一份源描述渲染并计算输出，因此参考值可靠且可复现；照片则通过标记物体中心并用同一坐标计算距离和关系。代价：中间状态的可检查性依赖模型是否在回答或保存的推理轨迹中报告这些值；闭源接口只暴露最终回复时，很多中间值无法验证，会被记为 U。适用边界：该方法检查的是“报告出来的值”是否与参考一致，不能证明模型内部真的依赖了这些值；论文也明确说，即使所有报告值都正确，也无法判断模型是否使用了它们。
+> 借力点：复用冻结的DINOv3骨干，只加轻量LoRA适配器和MLP投影器，训练成本可控；推理时只需单张RGB图像。代价：训练需要标定相机位姿和深度导出的对应点，监督仅限于共可见且有可靠深度的表面；等变性是学出来的而非架构保证的，可能限制对未见旋转的泛化；不建模视角相关外观（如镜面反射）。适用边界：不适用于未标定数据、天空等缺乏可靠几何的区域，也不显式处理动态或非刚性场景。
 
 ### 05 具体方法：从输入到输出怎么做
 
 *信息底线：具体方法*
 
-方法的核心是把每道题表示成一张有向无环图，并在构造和评测两个阶段复用这张图。构造阶段用它检验条件的必要性；评测阶段用它生成参考中间值，并与模型回答逐项比对。下面按输入到输出说明。
+方法的核心是在冻结的DINOv3骨干上挂三个独立的LoRA适配器和MLP投影器，分别产出不变标量特征A、等变向量特征B^(1)和等变张量特征B^(2)。训练时用深度和相机位姿构造对应点和相对旋转，对A施加稠密对应监督加语义相似性正则，对B^(1)和B^(2)施加基于Procrustes的旋转恢复监督加直接特征对齐，再加四个几何正则器。推理时每个视角独立处理，只需单张RGB图像。
 
-*输入与输出*
+*输入输出与特征构成*
 
-| 阶段 | 输入 | 输出/产物 |
-| --- | --- | --- |
-| 构造 | 照片标记、程序源码、电路图 | 有向无环图、参考状态序列、必要性检验结果 |
-| 评测 | 模型对问题的回答（及保存的推理轨迹） | 最终答案标签 W/F，中间状态标签 V/E/U |
-| 深度控制 | 同一程序或电路图像 | 深度 3 到 6 的配对问题 |
-
-**操作步骤**
-
-1. **构建可执行图**：把问题表示为有向无环图：输入节点指向标记位置、程序参数或电路信号；每个操作节点记录它传给后继的值。输入深度为 0，操作节点深度为 1 加父节点最大深度，答案节点深度即参考深度。
-2. **检验条件必要性**：对程序和电路，选择对同一初始状态的两个观测。要求两个观测的交集唯一确定初始状态，并且每个观测单独都不能确定答案。对照片，则通过删除条件并重跑程序，检查答案是否仍然唯一。
-3. **生成参考中间值**：执行图，记录每个操作传给后继的值：照片中是选中的物体身份和运动约束，Python 中是函数返回值和隐藏位，电路中是寄存器字。这些值构成每道题的检查清单。
-4. **核对模型回答**：从可见回复和保存的推理轨迹中提取模型报告的值。若最终答案错误、缺失、格式错误或截断，记为 W；若答案正确但至少一个采用的值与参考矛盾，记为 E；若所有规定值都被证据支持，记为 V；否则记为 U。
-5. **计算分数**：用同一分母 N 计算最终准确率 FA 和全状态准确率 FSA，并分别报告 E/F 和 U/F，以区分“观察到错误”和“证据不足”。
-
-**公式**
-
-```text
-$d(v)=1+\max_{u\in P(v)}d(u)$
-```
-
-**白话：**白话解释：一个操作节点的深度等于它所有父节点中最大深度加 1。输入节点深度为 0。答案节点的深度就是参考深度。这个定义把“计算需要多少层”变成可比较的数字。
-
-**公式**
-
-```text
-$|C_{1}\cap C_{2}|=1,\qquad|\{f(s):s\in C_{i}\}|>1\quad(i=1,2).$
-```
-
-**白话：**白话解释：C_i 是与第 i 个观测相容的所有初始状态集合，f 把初始状态映射到答案。第一个条件要求两个观测合起来唯一确定初始状态；第二个条件要求每个观测单独都不能确定答案。这样两个观测对确定答案都是必要的。
-
-**公式**
-
-```text
-$\mathrm{FA}=\frac{F}{N},\qquad\mathrm{FSA}=\frac{V}{N},\qquad\mathrm{FA}-\mathrm{FSA}=\frac{E+U}{N}.$
-```
-
-**白话：**白话解释：F 是最终答案正确的次数（V+E+U），N 是全部尝试次数，V 是所有中间值都被证据支持的次数。FA 是最终准确率，FSA 是全状态准确率，两者之差就是“答对但中间有矛盾或无法验证”的比例。
-
-> **贯穿例子：电路中的错误寄存器值仍给出正确答案**
->
-> 图 1 的电路有两个观测，分别约束同一个三位寄存器。两个观测合起来唯一确定初始字为 111。按参考计算，第一次更新得到 110，第二次更新得到 010，第三次更新得到最终答案 011。但模型在回答中把第二次更新写成 101；从 101 出发，第三次更新同样得到 011。于是最终答案正确，中间值却与参考矛盾，记为 E。如果模型只给出最终字 011，没有报告中间值，则记为 U，因为 011 本身无法区分 010 和 101。这个例子说明：检查初始状态和最终答案还不够，错误可能发生在两者之间。
-
-### 06 主结果：整体取得了什么，在什么条件下
-
-*信息底线：主结果*
-
-实验在 1,050 道留出题上评估五个模型，每个模型对每道题回答一次，共 5,250 条原始图像回答。最终答案从可见回复评分；中间状态从回复和保存的推理轨迹中检查。GPT-6 Luna 和 Claude Haiku 5.5 的闭源接口只暴露回复，其余模型在保存轨迹时使用轨迹。
-
-*主结果：各域最终答案与中间状态（原始图像，5,250 条回答）*
-
-| 域 | 尝试数 | W | F | V | E | U | FA | FSA | E/F | U/F |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 照片 | 1,250 | 629 | 621 | 408 | 105 | 108 | 49.7 | 32.6 | 16.9 | 17.4 |
-| Python | 2,000 | 60 | 1,940 | 1,856 | 54 | 30 | 97.0 | 92.8 | 2.8 | 1.5 |
-| 电路 | 2,000 | 155 | 1,845 | 1,585 | 213 | 47 | 92.3 | 79.3 | 11.5 | 2.5 |
-| 合计 | 5,250 | 844 | 4,406 | 3,849 | 372 | 185 | 83.9 | 73.3 | 8.4 | 4.2 |
-
-在 4,406 条最终答案正确的回答中，3,849 条通过所有检查，372 条（8.4%）包含明确的中间值矛盾，185 条（4.2%）至少有一个值无法确定。明确错误占最终准确率（83.9%）与全状态准确率（73.3%）之间差距的三分之二。两个计算域的最终准确率都超过 90%，Python 比电路高 4.75 个百分点；在全状态评估下差距扩大到 13.55 个百分点，主要来自明确错误：Python 正确回答中矛盾率为 2.8%，电路为 11.5%。
-
-在计算域中，267 条正确回答包含明确矛盾。其中 102 条的初始状态错误，1 条初始状态无法确定；其余 164 条（61.4%）的初始状态和最终答案都正确，错误发生在中间的函数调用（43 例）或寄存器更新（121 例）。只检查两端会漏掉每个证据组中超过一半的矛盾。
-
-深度分析显示：在固定图像上，从深度 3 到 6，两个计算域的最终准确率都下降 4.6 个百分点，但全状态准确率在 Python 下降 9.8 个百分点、在电路下降 12.2 个百分点。最终与全状态准确率之间的差距在 Python 从 2.0 扩大到 7.2 个百分点（配对增加 5.2，95% 区间 [3.0,7.4]），在电路从 9.0 扩大到 16.6 个百分点（增加 7.6，[3.6,11.6]）。
-
-> **读数字前先看条件**
->
-> 这些数字来自五个模型各一次回答、原始图像、特定推理努力设置；中间状态的可检查性取决于接口是否暴露推理轨迹。论文明确说，不同证据来源下的全状态准确率不可直接跨模型排名。此外，深度增加时问题本身的操作也可能变化，因此“差距随深度扩大”是问题层面的观察，不等于每个操作错误率上升。
-
-> **证据：**[证据 S1] [证据 S2] [证据 S3] 支持主结果中的核心数字：4,406 条正确回答中 372 条（8.4%）有明确中间错误；Python 和电路最终准确率超过 90%，全状态准确率分别为 92.8% 和 79.3%；深度从 3 到 6 时差距分别扩大 5.2 和 7.6 个百分点。
-
-### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
-
-*信息底线：消融/分析结论*
-
-- **计算深度（固定图像，深度 3 到 6）** ｜ 状态：已报告
-  - 设置：同一程序或电路图像，深度 3 到 6 各 100 题，五个模型，配对比较
-  - 结果：最终准确率两域均下降 4.6 个百分点；全状态准确率 Python 下降 9.8、电路下降 12.2；FA-FSA 差距 Python 增加 5.2（[3.0,7.4]），电路增加 7.6（[3.6,11.6]）
-  - 判断：深度增加时，最终答案与中间状态验证之间的差距扩大；明确矛盾是主要来源
-- **视觉呈现方式（原始/纸张/屏幕）** ｜ 状态：已报告
-  - 设置：同一问题和答案，渲染为模拟纸张和屏幕，共 8,000 条额外回答
-  - 结果：电路最终准确率从 92.3% 降到纸张 62.1%、屏幕 84.8%；Python 从截图到纸张的损失从深度 3 的 16.0 个百分点扩大到深度 6 的 35.4 个百分点，配对增加 19.4（[13.4,25.4]）
-  - 判断：视觉呈现显著影响最终准确率，且纸张损失随深度扩大；屏幕损失变化较小（1.8，[-1.2,4.8]）
-- **推理努力设置（GPT-6 Luna Low vs Max）** ｜ 状态：已报告
-  - 设置：同一 1,050 道原始题和 1,600 道渲染题，配对比较 Low 与 Max
-  - 结果：原始图像上最终准确率从 26.1% 升到 88.8%，全状态准确率从 16.1% 升到 71.2%；Max 答对而 Low 答错的 683 题中，537 题通过所有状态检查，15 题有矛盾，131 题证据不足
-  - 判断：提高推理努力大幅提升最终和全状态准确率，但仍有部分正确回答无法验证中间状态
-- **证据来源（仅回复 vs 回复加保存轨迹）** ｜ 状态：已报告
-  - 设置：按接口分组：Luna Max 和 Haiku Max 仅回复；GLM、DeepSeek、Qwen 使用回复加保存轨迹
-  - 结果：仅回复组 2,100 条回答中 E/F=9.9%、U/F=9.0%；回复加轨迹组 3,150 条中 E/F=7.4%、U/F=0.7%
-  - 判断：轨迹能减少无法确定的比例并暴露更多矛盾，但两组覆盖不同模型，差异不能单独归因于轨迹
-- **条件必要性检验（删除条件后答案是否唯一）** ｜ 状态：已报告
-  - 设置：在 CLEVR、CoGenT、GQA-Sub 上删除最后一个属性过滤或关系并重跑
-  - 结果：GQA-Sub 10,296 次编辑中 4,228 次保留答案；CLEVR 149,947 次可编辑中 70,005 次同集合、6,519 次新集合但答案不变
-  - 判断：现有基准中大量条件对答案并非必要，支持论文构造受控问题的动机
-- **单对象替换下的检查位置覆盖** ｜ 状态：已报告
-  - 设置：在 13,434 个串行 CLEVR 程序上做单对象替换并重放后缀
-  - 结果：90,165 次保持答案的替换中，检查最后一个对象只检测 28.0%，每题选最有信息位置最多 47.7%；6,000 题需要检查每个选择位置
-  - 判断：只检查最终对象不足以发现早期选择错误，需要按题确定检查位置
-- **模型内部是否依赖报告值** ｜ 状态：未报告
-  - 设置：论文讨论部分指出，即使所有报告值正确，也无法判断模型是否使用了这些值
-  - 结果：材料未报告针对该问题的实验
-  - 判断：这是方法边界，不是可消融组件；论文明确将其列为无法判断的事项
-- **错误初始状态的重放分析（区分误读与隐藏错误）** ｜ 状态：未报告
-  - 设置：论文讨论部分提出需要重放模型实际报告的错误的初始状态，并比较更新结果
-  - 结果：材料未报告该实验
-  - 判断：论文将其列为后续需要的工作，当前结果不能区分电路矛盾更多是因为误读门还是因为早期错误更容易被隐藏
-
-这些分析说明：深度和视觉呈现会显著影响最终准确率，但中间状态验证揭示了最终准确率看不到的差距；证据来源会影响可验证性，因此跨接口比较全状态准确率需要谨慎。条件必要性检验和替换分析则支持了基准构造的动机：现有问题中大量条件并非必要，且只检查最终对象会漏掉早期错误。
-
-**论文自述局限**
-
-- 中间状态的可检查性取决于接口：闭源接口只暴露回复时，很多中间值无法验证，会被记为 U；论文因此避免跨证据设置按全状态准确率排名模型。
-- 即使所有报告值都正确，也无法判断模型是否真的依赖了这些值；解释可能省略影响答案的线索。
-- 重放无法发现标注与答案键共享的错误。
-- 模拟视图同时改变了多个视觉因素，区间反映的是按来源抽样、每个输入和配置只运行一次的不确定性。
-- 深度增加时问题本身的操作可能变化，问题层面的差距扩大不一定意味着每个操作错误率上升；参考图也可能高估求解器所需的工作量。
-- 照片域的深度比较不是匹配比较，因为不同深度涉及不同任务，且深度 6 只有 13 道题。
-
-### 08 带条件的总结：能带走什么，不能带走什么
-
-*信息底线：带条件总结*
-
-**论文主张（限定在材料证据内）**
-
-- 在 5,250 条原始图像回答中，4,406 条最终答案正确，其中 372 条（8.4%）包含明确的中间值矛盾，185 条（4.2%）至少有一个值无法确定。
-- Python 和电路的最终准确率都超过 90%，但全状态准确率分别为 92.8% 和 79.3%，差距主要来自明确矛盾。
-- 在计算域 267 条有明确矛盾的正确回答中，164 条（61.4%）的初始状态和最终答案都正确，错误发生在中间步骤。
-- 在固定图像上，深度从 3 到 6 时，最终与全状态准确率的差距在 Python 扩大 5.2 个百分点、在电路扩大 7.6 个百分点。
-- 现有基准中大量条件对答案并非必要；只检查最终对象最多检测 47.7% 的保持答案的单对象替换。
-
-**结论成立的条件**
-
-- 结论基于五个模型各一次回答、特定推理努力设置和原始图像；渲染视图和 Low/Max 比较是额外分析。
-- 中间状态验证依赖模型在回复或保存轨迹中报告的值；仅回复接口下无法验证的值被记为 U，而不是错误。
-- 深度比较在程序和电路上使用固定图像，但问题中的操作可以变化；照片域的深度比较不是匹配比较。
-- 条件必要性检验和替换分析是在 CLEVR、CoGenT、GQA-Sub 等外部基准上做的，用于支持基准构造动机，不是对本基准模型的直接消融。
-
-**仍不确定或未覆盖的部分**
-
-- 模型内部是否真的依赖其报告的中间值，论文明确说无法判断。
-- 电路矛盾多于 Python 是因为误读门更多，还是因为早期错误更容易被隐藏，论文说需要重放模型实际报告的错误初始状态来区分，材料未报告该实验。
-- 不同证据来源（仅回复 vs 回复加轨迹）覆盖不同模型，差异不能单独归因于轨迹。
-- 模拟视图同时改变多个视觉因素，无法分离单一因素的影响。
-- 照片域深度 6 只有 13 道题，深度趋势的统计稳定性有限。
-
-> **带走一句话**
->
-> 最终答案正确不等于多跳视觉推理正确：在可执行图上核对中间状态，才能看到“答对但过程有错”的比例，而且这个比例随计算深度增加而扩大。
-
-### 证据与限制
-
-关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
-
-- **[S1]** 摘要 — “Of 4,406 responses with correct answers on the original images, 372 (8.4%) contain an explicit intermediate error.” 支持：主结果中正确回答里明确中间错误的比例为 8.4%。
-- **[S2]** 摘要 — “Final accuracy exceeds 90% on both Python and circuits. Requiring evidence for every specified intermediate value yields full-state accuracies of 92.8% and 79.3%, respectively.” 支持：两个计算域最终准确率超过 90%，全状态准确率分别为 92.8% 和 79.3%。
-- **[S3]** 摘要 — “In both domains, the gap between final and full-state accuracy grows as questions about the same image become deeper.” 支持：深度增加时最终与全状态准确率差距扩大。
-- **[S4]** §I Introduction 第 1 段 — “In one response to this question, a model chose bicycle E. The farthest bicycle was D. Yet the model gave the correct answer, B, and correctly located it in the photograph.” 支持：背景中的反例：错误中间选择仍可给出正确答案。
-- **[S5]** §II-A 第 2 段 — “On GQA-Sub, 4,228 of 10,296 edits preserve the answer.” 支持：现有基准中大量条件对答案并非必要。
-- **[S6]** §II-B 第 2 段 — “Checking the last object detects only 28.0% of the substitutions. Even if we choose the single most informative position separately for each question, we detect at most 47.7%.” 支持：只检查最终对象不足以发现早期选择错误。
-- **[S7]** §III-A 公式 (1) — “$d(v)=1+\max_{u\in P(v)}d(u).$” 支持：参考深度的定义。
-- **[S8]** §III-C 公式 (2) — “$|C_{1}\cap C_{2}|=1,\qquad|\{f(s):s\in C_{i}\}|>1\quad(i=1,2).$” 支持：两个观测对确定初始状态和答案的必要性条件。
-- **[S9]** §IV-B 公式 (3) — “$\mathrm{FA}=\frac{F}{N},\qquad\mathrm{FSA}=\frac{V}{N},\qquad\mathrm{FA}-\mathrm{FSA}=\frac{E+U}{N}.$” 支持：最终准确率、全状态准确率及其差距的定义。
-- **[S10]** §V 表 IV — “Pooled | 5,250 | 844 | 4,406 | 3,849 | 372 | 185 | 83.9 | 73.3 | 8.4 | 4.2” 支持：主结果汇总表：5,250 条回答中 4,406 条正确，372 条矛盾，185 条无法确定。
-- **[S11]** §V-B 第 3 段 — “In the remaining 164 (61.4%), both endpoints are correct. The error lies in a function call in 43 cases and a register update in 121 (Table S14).” 支持：多数明确矛盾发生在初始状态和最终答案都正确的中间步骤。
-- **[S12]** §V-C 第 2 段 — “In Python the gap between the two scores grows from 2.0 to 7.2 points, a paired increase of 5.2 points (95% interval $[3.0,7.4]$ ).” 支持：Python 深度 3 到 6 的差距扩大 5.2 个百分点。
-- **[S13]** §V-C 第 2 段 — “In circuits the gap grows from 9.0 to 16.6 points, an increase of 7.6 points ( $[3.6,11.6]$ ).” 支持：电路深度 3 到 6 的差距扩大 7.6 个百分点。
-- **[S14]** §V-D 第 1 段 — “On circuits, final accuracy falls from 92.3% on the original diagrams to 62.1% on paper and 84.8% on screens (Table S18a).” 支持：视觉呈现方式对电路最终准确率的影响。
-- **[S15]** §V-D 第 2 段 — “The drop in Python final accuracy from screenshot to paper grows from 16.0 points at depth three to 35.4 at depth six (Fig. 4).” 支持：Python 纸张呈现的准确率损失随深度扩大。
-- **[S16]** §VI Discussion 第 5 段 — “We therefore avoid ranking models by full-state accuracy across evidence settings.” 支持：论文自述局限：不同证据来源下不应按全状态准确率排名模型。
-- **[S17]** §VI Discussion 第 5 段 — “Even when every reported value is correct, we cannot tell whether the model relied on it.” 支持：论文自述局限：无法判断模型是否真的依赖报告值。
-- **[S18]** §VI Discussion 第 6 段 — “Replay cannot catch errors shared by an annotation and its answer key.” 支持：论文自述局限：重放无法发现标注与答案键共享的错误。
-- **[S19]** §VI Discussion 第 4 段 — “To separate these effects, we would need to replay the wrong starts that models actually reported and compare the resulting updates with their responses.” 支持：论文指出区分电路矛盾来源需要后续重放实验，材料未报告该实验。
-- **[S20]** §VI Discussion 第 3 段 — “A widening gap at the question level need not imply a higher error rate per operation.” 支持：论文自述局限：问题层面的差距扩大不等于每个操作错误率上升。
-- **[S21]** §V-C 第 4 段 — “Only 13 questions reach depth six. We therefore report the spatial results by depth without treating them as a matched comparison.” 支持：照片域深度比较不是匹配比较，深度 6 题量少。
-- **[S22]** §V-A 第 1 段 — “Explicit errors account for two thirds of the gap between final accuracy (83.9%) and full-state accuracy (73.3%).” 支持：明确错误占最终与全状态准确率差距的三分之二。
-- **[S23]** §V-A 第 2 段 — “Conflicts occur in 2.8% of correct Python responses and 11.5% of correct circuit responses.” 支持：Python 与电路正确回答中的矛盾率差异。
-- **[S24]** §V-B 第 1 段 — “At least one alternative produces the reference answer on 197 of 400 circuit questions and just 16 of 400 Python questions.” 支持：电路问题更容易存在另一个初始状态给出相同答案。
-- **[S25]** §V-B 第 2 段 — “Of the 475 correct circuit answers, 34 (7.2%) come with a wrong starting word. In Python the corresponding count is 2 of 495 (0.4%).” 支持：深度 3 时电路正确回答中错误初始状态的比例高于 Python。
-- **[S26]** §V-C 第 3 段 — “All 23 Python conflicts at depth six occur on images for which the same model passed every check at depth three.” 支持：同一模型在同一图像上可以浅层全对、深层出现中间矛盾。
-- **[S27]** §V-D 第 3 段 — “A possible explanation is that deeper questions ask for a different final operation.” 支持：深度变化可能伴随最终操作变化，是解释差距扩大的一个可能因素。
-- **[S28]** §V-D 第 2 段 — “Well-formed but incorrect answers rise from 28 to 150 on paper and from 2 to 27 on the original screenshots.” 支持：纸张呈现下格式正确但答案错误的回答增加。
-- **[S29]** §V 表 III — “Pooled | – | 49.7 | 97.0 | 92.3 | 83.9” 支持：五个模型汇总的最终准确率：照片 49.7、Python 97.0、电路 92.3、总体 83.9。
-- **[S30]** §V 表 III — “GPT-6 Luna | Max. | 63.6 | 95.8 | 97.5 | 88.8” 支持：单个模型在三个域的最终准确率示例。
-- **[S31]** §V 表 III — “Qwen3.5-4B | Max. | 41.6 | 93.3 | 79.8 | 75.8” 支持：小模型在三个域的最终准确率示例。
-- **[S32]** §V 表 IV — “Photo | 1,250 | 629 | 621 | 408 | 105 | 108 | 49.7 | 32.6 | 16.9 | 17.4” 支持：照片域最终准确率 49.7、全状态准确率 32.6，矛盾与无法确定比例接近。
-- **[S33]** §V 表 IV — “Python | 2,000 | 60 | 1,940 | 1,856 | 54 | 30 | 97.0 | 92.8 | 2.8 | 1.5” 支持：Python 域最终准确率 97.0、全状态准确率 92.8。
-- **[S34]** §V 表 IV — “Circuit | 2,000 | 155 | 1,845 | 1,585 | 213 | 47 | 92.3 | 79.3 | 11.5 | 2.5” 支持：电路域最终准确率 92.3、全状态准确率 79.3。
-- **[S35]** §V-A 第 2 段 — “Final accuracy exceeds 90% in both computational domains, with Python ahead of circuits by 4.75 percentage points. The difference grows to 13.55 points under full-state evaluation.” 支持：Python 与电路最终准确率差 4.75 个百分点，全状态评估下扩大到 13.55 个百分点。
-- **[S36]** §V-C 第 1 段 — “From depth three to six, final accuracy falls by exactly 4.6 percentage points in both computational domains on fixed images (Fig. 3).” 支持：固定图像上深度 3 到 6 最终准确率两域均下降 4.6 个百分点。
-- **[S37]** §V-C 第 1 段 — “Full-state accuracy falls by 9.8 points in Python and 12.2 in circuits.” 支持：深度 3 到 6 全状态准确率下降幅度。
-- **[S38]** §V-C 第 2 段 — “Among 500 responses per depth, conflicts rise from 2 to 23 and unresolved cases from 8 to 13.” 支持：Python 深度 3 到 6 矛盾与无法确定数量的变化。
-- **[S39]** §V-C 第 2 段 — “Conflicts account for 5.0 points of this increase and unresolved values for 2.6 (Table S17).” 支持：电路差距扩大中矛盾与无法确定各自的贡献。
-- **[S40]** §V-C 第 3 段 — “In circuits, this holds for 50 of 59 conflicts (Fig. S2).” 支持：电路深度 6 的矛盾多数发生在同一模型深度 3 全对的图像上。
-- **[S41]** §V-D 第 2 段 — “We observe this pattern in all three program families, with an overall increase of 19.4 points ( $[13.4,25.4]$ ).” 支持：Python 纸张损失随深度扩大的总体配对增加 19.4 个百分点。
-- **[S42]** §V-D 第 2 段 — “For simulated screens, the gap widens by 1.8 points ( $[-1.2,4.8]$ ).” 支持：屏幕呈现下差距扩大不显著。
-- **[S43]** §V-D 第 3 段 — “Even in this comparison the gap between screenshots and paper grows by 12.0 points ( $[5.8,18.2]$ , Supplement G).” 支持：控制最终操作相同后，纸张损失仍随深度扩大 12.0 个百分点。
-- **[S44]** §V-A 第 3 段 — “GPT-6 Luna accounts for 101 of the 108 unresolved responses (Table S16a).” 支持：照片域无法确定主要来自仅暴露回复的模型。
-- **[S45]** §V-B 第 3 段 — “Checking only the endpoints would miss more than half the conflicts in each evidence group.” 支持：只检查初始和最终状态会漏掉多数中间矛盾。
-- **[S46]** §V-B 第 3 段 — “For Luna and Haiku, we see this pattern in 77 of 144 cases from the replies alone.” 支持：仅回复接口下也能观察到端点正确但中间矛盾的模式。
-- **[S47]** §V-B 第 3 段 — “For the other three models, we find it in 87 of 123 cases using replies and any saved traces (Supplement F.2).” 支持：使用回复加轨迹的模型中也观察到该模式。
-- **[S48]** §VI Discussion 第 1 段 — “An operation can matter to the answer even when the answer fails to identify its result.” 支持：操作对答案重要，但答案本身不能识别该操作的结果。
-- **[S49]** §VI Discussion 第 2 段 — “Although 6,000 of the programs in Sec. 2.2 require every selection to be checked, 441 admit no answer-preserving substitution at all (Table S7).” 支持：需要检查的位置因题而异，部分题不存在保持答案的替换。
-- **[S50]** §VI Discussion 第 4 段 — “Longer questions also give a response more opportunities to fail a check.” 支持：更长的问题给回答更多失败检查的机会，是差距扩大的一个解释。
-- **[S51]** §VI Discussion 第 4 段 — “The reference graph itself can overstate the work a solver needs.” 支持：参考图可能高估求解器所需工作量。
-- **[S52]** §VI Discussion 第 5 段 — “All 796 correct native replies from Qwen3.5-4B contain only a final line.” 支持：部分模型的正确回复只含最终行，中间状态需依赖保存轨迹。
-- **[S53]** §VI Discussion 第 5 段 — “Saved traces verify every required value in 727 cases and reveal conflicts in 62 (Table S15).” 支持：保存轨迹可以验证或揭示仅回复无法检查的中间状态。
-- **[S54]** §VI Discussion 第 6 段 — “The simulated views vary several visual factors together.” 支持：模拟视图同时改变多个视觉因素，无法分离单一因素。
-- **[S55]** §VI Discussion 第 6 段 — “Intervals reflect sampling across sources with one run per input and configuration.” 支持：区间反映按来源抽样、每个输入和配置只运行一次的不确定性。
-- **[S56]** §VII Conclusion — “Across programs and circuits, more than half of the observed conflicts among correct answers occur between a correct start and a correct finish.” 支持：结论：多数明确矛盾发生在正确的初始状态和正确的最终答案之间。
-- **[S57]** §VII Conclusion — “On the same images, deeper questions widen the gap between getting the answer right and supporting it with correct intermediate values.” 支持：结论：同一图像上更深的问题扩大最终答案与中间状态支持之间的差距。
-- **[S58]** §III-D 第 1 段 — “Each of 100 programs and 100 circuits supplies one question at each depth from three to six.” 支持：留出集深度设计：每个程序或电路在深度 3 到 6 各出一题。
-- **[S59]** §III-D 第 1 段 — “The evaluation set contains 250 questions on 106 photographs and 400 questions in each computational domain (Table II).” 支持：留出集规模：照片 250 题，每个计算域 400 题。
-- **[S60]** §V 第 1 段 — “We pool 5,250 responses on the original (native) images.” 支持：主结果基于 5,250 条原始图像回答。
-- **[S61]** §V 第 1 段 — “Each model answers each question once per view.” 支持：每个模型对每道题每个视图回答一次。
-- **[S62]** §IV-A 第 2 段 — “The closed-source interfaces for GPT-6 Luna and Claude Haiku 5.5 exposed only replies.” 支持：部分闭源接口只暴露回复，影响中间状态可检查性。
-- **[S63]** §IV-A 第 3 段 — “We accept explicit corrections and values uniquely implied by later steps.” 支持：评分规则接受显式修正和后续步骤唯一蕴含的值。
-- **[S64]** §IV-B 第 1 段 — “We count an incorrect, missing, malformed or truncated final answer as W.” 支持：最终答案错误、缺失、格式错误或截断记为 W。
-- **[S65]** §IV-B 第 1 段 — “A response with at least one adopted value that contradicts the reference receives E.” 支持：答案正确但至少一个采用值与参考矛盾记为 E。
-- **[S66]** §IV-B 第 1 段 — “If the evidence supports every required value, it receives V.” 支持：所有规定值都被证据支持记为 V。
-- **[S67]** §IV-B 第 1 段 — “Otherwise, one or more values are missing or ambiguous and we assign U (Supplement E.2).” 支持：值缺失或歧义且无矛盾记为 U。
-- **[S68]** §III-C 第 1 段 — “Identifying a unique start is insufficient.” 支持：仅唯一确定初始状态还不够，还需每个观测单独不能确定答案。
-- **[S69]** §III-C 第 3 段 — “Every tested bypass changes the answer on the 1,500 eligible Python questions and all 2,000 circuit questions.” 支持：绕过单个操作会改变答案，支持操作对答案的必要性。
-- **[S70]** §III-C 第 3 段 — “At finer granularity, 177 questions contain unused assignments.” 支持：更细粒度下存在未使用的赋值，说明操作必要性需按粒度判断。
-- **[S71]** §III-C 第 4 段 — “For each of the 2,000 schedules, every shallower candidate disagrees with the reference on at least one of the eight starts (Supplement B).” 支持：电路深度下界：更浅的候选调度在至少一个初始状态上与参考不同。
-- **[S72]** §III-C 第 4 段 — “This bound concerns the function over all starts. Two starting words can still yield the same output on an individual question.” 支持：深度下界是关于所有初始状态的函数，单个问题上仍可能两个初始字给出相同输出。
-- **[S73]** §III-B 第 1 段 — “We mark object centers on COCO images [14] and use the same coordinates to compute distances and spatial relations.” 支持：照片域使用标记中心坐标计算距离和空间关系。
-- **[S74]** §III-B 第 2 段 — “We adapt return-value prediction [15] to screenshots of functions that share two hidden bits.” 支持：Python 域使用共享两个隐藏位的函数截图做返回值预测。
-- **[S75]** §III-B 第 3 段 — “Here two measurements constrain a three-bit register.” 支持：电路域用两个观测约束三位寄存器。
-- **[S76]** §III-A 第 2 段 — “In all three domains, we represent a question as a directed acyclic graph.” 支持：三个域的问题都表示为有向无环图。
-- **[S77]** §III-A 第 2 段 — “Executing the graph records the value each operation passes to its successors.” 支持：执行图记录每个操作传给后继的值，作为参考中间状态。
-- **[S78]** §III-A 第 2 段 — “The depth of the answer node is the reference depth.” 支持：答案节点深度即参考深度。
-- **[S79]** §III-A 第 2 段 — “A solver using a different algorithm may take fewer steps.” 支持：参考深度不等于求解器实际所需步数。
-- **[S80]** §III-A 第 1 段 — “A program or circuit lets us change the computation while keeping its visual description intact.” 支持：程序和电路允许在保持视觉描述不变的情况下改变计算。
-- **[S81]** §III-A 第 1 段 — “We use photographs to study object selection in real scenes and the two computational domains to compare depths on matched images.” 支持：照片用于研究真实场景中的物体选择，计算域用于匹配图像上的深度比较。
-- **[S82]** §III-C 第 2 段 — “All 5,877 graphs reproduce their answer keys.” 支持：所有 5,877 张图都能复现答案键。
-- **[S83]** §IV-A 第 1 段 — “For the circuit in Fig. 1, we check the starting word and the first two updates.” 支持：电路检查初始字和前两次更新，第三次更新给出最终答案。
-- **[S84]** §IV-A 第 1 段 — “We can thus check a register value without prescribing how to evaluate the gates.” 支持：检查寄存器值不规定如何评估门，允许不同求解算法。
-- **[S85]** §IV-A 第 2 段 — “We take the intersection of the fields specified for all configurations and views before inspecting any reported values.” 支持：检查清单在查看回答前确定，避免事后选择。
-- **[S86]** §IV-A 第 2 段 — “At depth five, 57 of the 100 Python questions require four intermediate values because two calls feed a common operation.” 支持：分支影响检查清单长度。
-- **[S87]** §IV-A 第 3 段 — “We score final answers from visible replies alone.” 支持：最终答案仅从可见回复评分。
-- **[S88]** §IV-A 第 3 段 — “For intermediate values, we examine the reply and any saved reasoning trace.” 支持：中间值从回复和保存的推理轨迹检查。
-- **[S89]** §IV-A 第 3 段 — “GPT-6.3 Astra reviewed the saved traces.” 支持：保存轨迹由 GPT-6.3 Astra 审查。
-- **[S90]** §IV-A 第 3 段 — “We manually checked ambiguous cases and audited a stratified sample of correct answers (Supplement E.2).” 支持：歧义案例人工检查，正确回答做分层抽样审计。
-- **[S91]** §IV-A 第 3 段 — “In Fig. 1, the final word 011 alone cannot distinguish 010 from 101.” 支持：最终字本身无法区分两个中间值。
-- **[S92]** §IV-B 第 2 段 — “We report $E/F$ and $U/F$ separately.” 支持：分别报告矛盾率和无法确定率。
-- **[S93]** §IV-B 第 2 段 — “Only the former counts correct answers with an observed error.” 支持：只有 E/F 计入观察到错误的正确回答。
-- **[S94]** §IV-B 第 2 段 — “The latter measures how often the available record leaves the computation unresolved.” 支持：U/F 度量可用记录留下未解决计算的比例。
-- **[S95]** §V 第 1 段 — “We use one setting per model (Table III) and compare two effort settings of GPT-6 Luna separately in Supplement H.” 支持：主比较每个模型一个设置，Luna 的两个努力设置单独比较。
-- **[S96]** §V 第 1 段 — “For paired comparisons we average differences across models within each source image and bootstrap over sources (Supplement E.1).” 支持：配对比较按来源图像平均模型差异并对来源自助抽样。
-- **[S97]** §V-A 第 1 段 — “Of 4,406 correct answers, 3,849 pass every check, 372 contain a conflicting value and 185 leave at least one value unresolved (Table IV).” 支持：正确回答的三种结果分布。
-- **[S98]** §V-A 第 2 段 — “Unresolved values are less common in both domains (1.5% and 2.5%, respectively).” 支持：两个计算域无法确定率较低。
-- **[S99]** §V-A 第 3 段 — “On photographs, conflicts and unresolved values occur about equally often.” 支持：照片域矛盾与无法确定比例接近。
-- **[S100]** §V-A 第 3 段 — “Only its visible reply was available, so a correct answer without further evidence leaves the earlier selections unverified.” 支持：仅回复接口下，正确回答缺少进一步证据时早期选择无法验证。
-- **[S101]** §V-B 第 1 段 — “Could the model start from the wrong register word, carry out every update correctly and still give the right answer?” 支持：提出错误初始状态仍给出正确答案的可能性。
-- **[S102]** §V-B 第 1 段 — “In the circuit of Fig. 1, for example, three other starting words also end in 011 (Table S3).” 支持：图 1 电路中有三个其他初始字也以 011 结束。
-- **[S103]** §V-B 第 2 段 — “At depth three both domains require exactly one intermediate value, the starting state.” 支持：深度 3 时两个计算域只要求一个中间值，即初始状态。
-- **[S104]** §V-B 第 2 段 — “The difference is already visible when the two checklists have the same length (Table S13).” 支持：在检查清单长度相同时，电路与 Python 的初始状态错误差异已可见。
-- **[S105]** §V-B 第 3 段 — “Across all depths, 267 correct Python and circuit answers contain an explicit conflict.” 支持：计算域所有深度共有 267 条正确回答含明确矛盾。
-- **[S106]** §V-B 第 3 段 — “The starting state is wrong in 102 responses and unresolved in one.” 支持：267 条矛盾中 102 条初始状态错误，1 条无法确定。
-- **[S107]** §V-C 第 2 段 — “Conflicts rise from 2 to 23 and unresolved cases from 8 to 13.” 支持：Python 深度 3 到 6 矛盾从 2 升到 23，无法确定从 8 升到 13。
-- **[S108]** §V-C 第 3 段 — “In circuits, this holds for 50 of 59 conflicts (Fig. S2).” 支持：电路深度 6 的 59 个矛盾中 50 个发生在深度 3 全对的图像上。
-- **[S109]** §V-C 第 3 段 — “A model can thus solve one question about an image in full and give a correct answer with an intermediate error on a deeper question.” 支持：同一模型可在同一图像上浅层全对、深层出现中间错误。
-- **[S110]** §V-C 第 3 段 — “The paired questions share an image but can involve different operations.” 支持：配对问题共享图像但可能涉及不同操作。
-- **[S111]** §V-C 第 4 段 — “At depth five, 26 of 73 correct answers contain a conflict (Table S13).” 支持：照片域深度 5 时 73 条正确回答中 26 条含矛盾。
-- **[S112]** §V-D 第 1 段 — “We render the programs and circuits on simulated paper and screens, keeping the questions and answers fixed.” 支持：渲染实验保持问题和答案固定。
-- **[S113]** §V-D 第 1 段 — “This gives 8,000 additional responses.” 支持：渲染实验增加 8,000 条回答。
-- **[S114]** §V-D 第 1 段 — “For each Python program, the same screenshot and paper rendering serve all four depths.” 支持：每个 Python 程序的同一截图和纸张渲染用于所有四个深度。
-- **[S115]** §V-D 第 3 段 — “At depths four and six the last function and its public argument are identical within each program.” 支持：深度 4 和 6 的最终函数及公开参数在程序内相同。
-- **[S116]** §VI Discussion 第 1 段 — “In Fig. 1, bypassing the second update sends 110 to the last update and gives the wrong answer, 010.” 支持：绕过第二次更新会给出错误答案 010。
-- **[S117]** §VI Discussion 第 1 段 — “Substituting 101 instead gives the correct 011.” 支持：用 101 替代 010 仍给出正确 011。
-- **[S118]** §VI Discussion 第 2 段 — “A useful place to check a visual decision is just before two alternatives become indistinguishable.” 支持：检查视觉决策的有用位置是两个替代方案变得不可区分之前。
-- **[S119]** §VI Discussion 第 2 段 — “The need for a check depends on the particular scene.” 支持：检查需求取决于具体场景。
-- **[S120]** §VI Discussion 第 3 段 — “Why do we observe more conflicts in circuits than in Python?” 支持：提出电路矛盾多于 Python 的原因问题。
-- **[S121]** §VI Discussion 第 3 段 — “Models may misread gates more often than code, but a circuit can also hide an early mistake more easily.” 支持：两种可能解释：误读门更多，或电路更容易隐藏早期错误。
-- **[S122]** §VI Discussion 第 3 段 — “More circuit questions admit another start with the same answer (Sec. 5.2).” 支持：更多电路问题存在另一个初始状态给出相同答案。
-- **[S123]** §VI Discussion 第 4 段 — “For example, a solver can apply the inverse transformation to the anchor alone and rank the original points by distance.” 支持：求解器可以用不同算法减少步骤，参考图可能高估工作量。
-- **[S124]** §VI Discussion 第 4 段 — “In our analysis of AlgoPuzzleVQA [17], some prescribed moves leave the queried sum unchanged (Supplements A and C).” 支持：外部基准中某些规定移动不改变查询和，支持参考图可能高估工作量的观点。
-- **[S125]** §VI Discussion 第 5 段 — “What we can check depends on the interface.” 支持：可检查性取决于接口。
-- **[S126]** §VI Discussion 第 5 段 — “Explanations can omit cues that influenced an answer [18], and the effect of changing a reasoning step varies across tasks [19].” 支持：解释可能省略影响答案的线索，改变推理步骤的效果因任务而异。
-- **[S127]** §VI Discussion 第 6 段 — “Replay cannot catch errors shared by an annotation and its answer key.” 支持：重放无法发现标注与答案键共享的错误。
-- **[S128]** §VI Discussion 第 6 段 — “The simulated views vary several visual factors together.” 支持：模拟视图同时改变多个视觉因素。
-- **[S129]** §VI Discussion 第 6 段 — “Intervals reflect sampling across sources with one run per input and configuration.” 支持：区间反映按来源抽样、每个输入和配置只运行一次。
-- **[S130]** §VII Conclusion — “A correct answer tells us least about an earlier decision when several choices lead to the same result.” 支持：结论：多个选择通向同一结果时，正确答案对早期决策提供的信息最少。
-- **[S131]** §VII Conclusion — “In the opening example, the decisive evidence was the identity of the bicycle, even though the question asked for a different object.” 支持：开篇例子中决定性证据是自行车的身份，尽管问题问的是另一个物体。
-- **[S132]** §VII Conclusion — “Across programs and circuits, more than half of the observed conflicts among correct answers occur between a correct start and a correct finish.” 支持：结论：计算域多数明确矛盾发生在正确初始状态和正确最终答案之间。
-- **[S133]** §VII Conclusion — “On the same images, deeper questions widen the gap between getting the answer right and supporting it with correct intermediate values.” 支持：结论：同一图像上更深的问题扩大最终答案与中间状态支持之间的差距。
-- **[S134]** §V 表 III — “GLM-5.3 Flash | High | 40.0 | 99.3 | 96.0 | 83.9” 支持：GLM 模型在三个域的最终准确率。
-- **[S135]** §V 表 III — “DeepSeek-V4.1 Flash | Low | 46.0 | 99.3 | 92.0 | 83.8” 支持：DeepSeek 模型在三个域的最终准确率。
-- **[S136]** §V 表 III — “Claude Haiku 5.5 | Max. | 57.2 | 97.5 | 96.0 | 87.3” 支持：Claude Haiku 模型在三个域的最终准确率。
-- **[S137]** §V 表 IV — “Pooled | 5,250 | 844 | 4,406 | 3,849 | 372 | 185 | 83.9 | 73.3 | 8.4 | 4.2” 支持：汇总结果：最终准确率 83.9，全状态准确率 73.3，矛盾率 8.4，无法确定率 4.2。
-- **[S138]** §V-A 第 1 段 — “Explicit errors account for two thirds of the gap between final accuracy (83.9%) and full-state accuracy (73.3%).” 支持：明确错误占最终与全状态准确率差距的三分之二。
-- **[S139]** §V-A 第 2 段 — “The difference grows to 13.55 points under full-state evaluation.” 支持：全状态评估下 Python 与电路差距扩大到 13.55 个百分点。
-- **[S140]** §V-A 第 2 段 — “Most of this separation comes from explicit errors.” 支持：差距主要来自明确错误。
-- **[S141]** §V-B 第 2 段 — “Of the 475 correct circuit answers, 34 (7.2%) come with a wrong starting word.” 支持：深度 3 电路正确回答中 34/475 初始字错误。
-- **[S142]** §V-B 第 2 段 — “In Python the corresponding count is 2 of 495 (0.4%).” 支持：深度 3 Python 正确回答中 2/495 初始字错误。
-- **[S143]** §V-C 第 2 段 — “In circuits the gap grows from 9.0 to 16.6 points, an increase of 7.6 points ( $[3.6,11.6]$ ).” 支持：电路差距从 9.0 扩大到 16.6，增加 7.6 个百分点。
-- **[S144]** §V-C 第 2 段 — “Conflicts account for 5.0 points of this increase and unresolved values for 2.6 (Table S17).” 支持：电路差距扩大中矛盾贡献 5.0 个百分点，无法确定贡献 2.6 个百分点。
-- **[S145]** §V-D 第 2 段 — “The drop in Python final accuracy from screenshot to paper grows from 16.0 points at depth three to 35.4 at depth six (Fig. 4).” 支持：Python 纸张损失从深度 3 的 16.0 扩大到深度 6 的 35.4 个百分点。
-- **[S146]** §V-D 第 2 段 — “We observe this pattern in all three program families, with an overall increase of 19.4 points ( $[13.4,25.4]$ ).” 支持：三个程序族都观察到该模式，总体增加 19.4 个百分点。
-- **[S147]** §V-D 第 2 段 — “Well-formed but incorrect answers rise from 28 to 150 on paper and from 2 to 27 on the original screenshots.” 支持：纸张上格式正确但错误的回答从 28 升到 150，原始截图上从 2 升到 27。
-- **[S148]** §V-D 第 3 段 — “Even in this comparison the gap between screenshots and paper grows by 12.0 points ( $[5.8,18.2]$ , Supplement G).” 支持：控制最终操作相同后，截图与纸张差距仍扩大 12.0 个百分点。
-- **[S149]** §V-D 第 2 段 — “For simulated screens, the gap widens by 1.8 points ( $[-1.2,4.8]$ ).” 支持：屏幕呈现下差距扩大 1.8 个百分点，区间跨零。
-- **[S150]** §V-A 第 3 段 — “GPT-6 Luna accounts for 101 of the 108 unresolved responses (Table S16a).” 支持：照片域 108 条无法确定中 101 条来自 GPT-6 Luna。
-
-**论文自述局限**
-
-- 中间状态的可检查性取决于接口：闭源接口只暴露回复时，很多中间值无法验证，会被记为 U；论文因此避免跨证据设置按全状态准确率排名模型。
-- 即使所有报告值都正确，也无法判断模型是否真的依赖了这些值；解释可能省略影响答案的线索。
-- 重放无法发现标注与答案键共享的错误。
-- 模拟视图同时改变了多个视觉因素，区间反映的是按来源抽样、每个输入和配置只运行一次的不确定性。
-- 深度增加时问题本身的操作可能变化，问题层面的差距扩大不一定意味着每个操作错误率上升；参考图也可能高估求解器所需的工作量。
-- 照片域的深度比较不是匹配比较，因为不同深度涉及不同任务，且深度 6 只有 13 道题。
-
-**建议后续验证**
-
-- 在更多模型和更多接口（尤其是暴露完整推理轨迹的接口）上重复中间状态验证，检验 8.4% 矛盾率和深度趋势是否稳定。
-- 重放模型实际报告的错误初始状态，比较其后续更新与回答，以区分电路矛盾更多是因为误读门还是因为早期错误更容易被隐藏。
-- 设计实验检验模型是否真的依赖其报告的中间值，例如在保持最终答案不变的情况下扰动中间值，观察回答是否变化。
-- 在视频和工具使用等新领域验证“在两个替代方案变得不可区分之前检查”的原则是否适用。
-- 对模拟视图做单因素控制实验，分离纸张、屏幕、倾斜等视觉因素对准确率损失的各自贡献。
-- 在照片域增加深度 6 的题量，或设计匹配的深度比较，以检验空间推理的深度趋势。
-
----
-
-## 论文 B｜Can Frozen Vision-Language Models Improve Their Own Image Quality Rankings?
-
-> **本篇主线：**冻结VLM用同场景同失真分组自比较，无训练校准质量排序方向。
-
-- 方向：VLM
-- 任务：VLM · arXiv cs.CV
-- 原文链接：https://arxiv.org/abs/2612.43536v1
-
-### 01 背景：这篇论文在回答什么现实问题
-
-*信息底线：背景*
-
-无参考图像质量评估（IQA）要在没有原始清晰参考图的条件下预测人类评分。冻结的视觉-语言模型（VLM）可以零样本做这件事：把照片与“对焦清晰的照片”“模糊的照片”这类提示词对比，用文本方向与视觉特征的投影得到质量分数。问题在于，这个分数未必反映模型视觉特征里已经存在的质量差异。论文开篇给出一个具体现象：图1a中栏杆在图像A里更锐利，观看者给A更高评分，模型却给B更高分。
-
-这个现象有两种解释：模型没有捕捉到锐度差异，或者视觉特征捕捉到了但文本分数没有反映出来。如果是后者，纠正排序所需的信息其实已经在模型内部。但直接拿模型自己的预测去纠正，又有强化同一错误的风险。论文要回答的问题是：冻结模型能否仅靠自己的比较，在没有人类评分、没有原始参考图的条件下，找回初始分数忽略的质量信息？
-
-这篇论文值得读的地方在于它把“自校准”做成了一个可分析、可证伪的机制：不训练、不改编码器，只改一个评分方向向量；同时用理论分析区分“分数范围被放大”和“质量信息被恢复”，并用分组与配对干预实验说明什么条件下校准有效、什么条件下失效。
-
-### 02 方向与任务：它属于哪条线，具体要完成什么
-
-*信息底线：方向/任务*
-
-它属于“冻结视觉-语言模型做无参考IQA”这条线：图像和文本编码器都保持冻结，不训练、不用人类评分、不用原始参考图，只利用模型自身的文本分数和视觉特征来改进质量排序。
-
-*任务设定：输入、输出与成功标准*
-
-| 要素 | 内容 |
+| 项目 | 说明 |
 | --- | --- |
-| 输入 | 一张待评图像x；一组预定义的正/负质量提示词对（论文用N=16对）；一组用于校准的图像分组（同场景、同失真类型的不同失真程度版本） |
-| 输出 | 一个校准后的单位评分方向v，以及新图像的质量分数Q(x)=v^T f(x) |
-| 成功标准 | 与人类平均意见分（MOS）的Spearman秩相关（SRCC）和Pearson相关（PLCC）在五个数据库上平均提升；校准一次后对新图像独立打分 |
-| 约束 | 编码器冻结；无训练；无人类评分；无原始参考图；无提示词学习 |
+| 输入（训练） | 两张RGB-D视图，已知相机位姿；N=128个深度一致对应点 |
+| 输入（推理） | 单张RGB图像，无需位姿或深度 |
+| 输出特征 | F_i = A_i ⊕ B_i^(1) ⊕ B_i^(2)，总维度d = m0 + 3m1 + 5m2 |
+| 实现配置 | m0=m1=m2=384；LoRA秩16；特征图32×32；图像512×512 |
 
-论文在五个数据库上评估：CSIQ和KADID-10k含合成失真，LIVE Challenge、KonIQ-10k和SPAQ含真实失真。校准在TID2013的600个分组上做一次，同一个v用于五个数据库。八个编码器共享同一套16对提示词。
+**从输入到输出的操作步骤**
 
-### 03 问题与前作缺口：现有做法卡在哪
-
-*信息底线：问题与前作缺口*
-
-现有路线各有卡点。视觉嵌入可以沿线性方向编码序数属性，取属性两端的样本相减就能估计排序轴；但对图像质量来说，如何识别“两端样本”本身就是难点。QualiCLIP在训练时利用已知失真等级，QDA依赖原始参考图建立排序。论文问：能否同时摆脱这两类信息？
-
-**前作/既有路线及其局限**
-
-- RankIQA、QualiCLIP：训练时使用已知失真等级，需要失真等级标签或训练过程。
-- QDA：用与原始参考图的相似度给同一照片的多个版本排序，需要原始参考图。
-- CLIP-IQA、ZEN-IQA、MA-CLIP等冻结VLM方法：直接用文本分数或属性聚合打分，分数可能忽略视觉特征中已有的质量差异。
-- 自训练/测试时适应：用模型自身预测改进性能，但有强化自身错误的风险；论文指出IQA中两张图的分数差可以在模型仍排错时被拉大。
-- 直接让模型在图像集合中选最高分和最低分：对场景的偏好会干扰选择，把场景内容与失真混在一起。
-
-> **缺口一句话**
->
-> 冻结VLM的文本分数可能漏掉视觉特征里已有的质量信息，而现有方法要么需要失真等级或原始参考图，要么直接信任自身预测而可能强化错误；缺少一种不依赖外部标签、又能控制场景混淆的自校准方法。
-
-### 04 解决思路：为什么改这个环节，而不是别的
-
-*信息底线：解决思路*
-
-论文选择改“评分方向”这个环节，而不是改编码器、加训练或换提示词。理由是：初始分数T(x)=t^T f(x)只用了视觉特征在文本方向t上的一个投影；两张图特征差中垂直于t的分量被分数完全忽略，但可能携带质量信息。如果能从模型自己的比较中估计出这个垂直分量，就可以旋转t，而不动任何特征。
-
-关键取舍是“保持场景内容不变”：只在同一张照片、同一失真类型的不同失真程度版本之间比较，让模型自己选出组内最高分和最低分。这样场景内容在组内抵消，比较只反映失真程度；同时不需要失真等级标签，也不需要原始参考图。代价是必须事先有按场景和失真类型组织的分组，且分组方式本身成为方法的一部分。
-
-> **改动逻辑**
->
-> 文本分数只负责“选谁和谁比、谁高谁低”，选完之后分数就被丢弃；真正用来更新方向的是被选两张图的完整视觉特征差。这样即使模型排错了一些对，跨场景汇总时反复出现的质量线索仍可能相互加强，而场景特有的变化相互抵消。
-
-> **借力点、代价与适用边界**
->
-> 借力点：视觉嵌入的线性可排序性，以及同场景分组对场景混淆的控制。代价：需要预先分组；更新方向可能转得过大（论文用平行分量限制旋转，并测试了减半更新）；分组假设“质量变化沿同一方向”在跨场景或属性主要随场景变化时可能不成立。适用边界：论文在IQA上验证，并初步测试了场景属性、鞋子属性和计数任务，其中SUN属性、鞋子属性等出现下降。
-
-### 05 具体方法：从输入到输出怎么做
-
-*信息底线：具体方法*
-
-SC2（self-calibration by comparison）分三步：先用提示词对构造文本评分方向t；再在每个同场景同失真类型的分组里用文本分数选出最高分和最低分两张图；最后汇总所有组的视觉特征差，得到更新向量m，把t旋转为v，用v给新图像打分。整个过程编码器冻结，校准一次后新图像独立打分。
-
-*输入输出一览*
-
-| 阶段 | 输入 | 输出 |
-| --- | --- | --- |
-| 构造文本方向 | N=16对正/负质量提示词 | 单位方向t |
-| 选择比较对 | 每个分组内所有图像的文本分数T(x) | 组内最高分图x_c^H和最低分图x_c^L |
-| 校准方向 | 所有组的视觉特征差d_c | 更新向量m，校准方向v=U(t+m) |
-| 测试打分 | 新图像x的视觉特征f(x) | Q(x)=v^T f(x) |
-
-**操作步骤**
-
-1. **构造文本评分方向**：对每对提示词(p_j^+, p_j^-)，取单位文本嵌入之差并归一化，再对N对求和后归一化，得到t。每对等权。
-2. **按场景和失真类型分组并选端点**：把同一张照片、同一失真类型的不同失真程度版本放在一组；用T(x)=t^T f(x)在组内选最高分和最低分两张图。选择只依赖组内相对顺序，分数不需要跨场景可比。
-3. **汇总视觉特征差**：对每组计算d_c=f(x_c^H)-f(x_c^L)，按总特征距离S=sum_c ||d_c||归一化后求和，得到m。方向一致时||m||接近1，相互抵消时变小。
-4. **旋转评分方向并打分**：令v=U(t+m)，用Q(x)=v^T f(x)给新图像打分。t的平行分量保留在m中，用来限制垂直分量能把t转多远。
+1. **特征提取与类型化投影**：冻结DINOv3 ViT-S/16骨干，三个独立LoRA适配器（分别对应ℓ=0,1,2）修改所有注意力块的query和value投影。每个分支拼接第2、5、8、11块的384维patch特征（共1536维），经独立MLP投影器输出：A为m0个标量通道，B^(1)为m1个3维向量副本，B^(2)为m2个5维张量副本。
+2. **不变分支监督（A）**：用稠密对应监督：对每个对应点计算源特征与目标网格所有位置的余弦相似度，经空间softmax得到预测目标位置（期望坐标），用Huber损失监督。同时用冻结DINOv3参考特征做语义正则：约束A的成对相似度矩阵与参考特征的相似度矩阵一致，防止对应监督破坏预训练语义结构。
+3. **等变分支监督（B^(1)、B^(2)）**：两条互补目标：一是旋转恢复——从所有对应点的等变特征估计相对旋转（B^(1)用Kabsch算法解Procrustes问题，B^(2)在SO(3)上最大化tr(C^(2)^T D^(2)(R))），用1-cosθ监督估计旋转与真值旋转的角误差；二是直接特征对齐——用真值相对旋转R_ji，约束对应点特征满足f_j ≈ D^(ℓ)(R_ji) f_i。
+4. **几何正则与联合优化**：对每个等变分支加四个正则器：副本间去相关、空间方向各向同性、零均值、边缘感知平滑。总损失为L = λ0 L_A + λ1 L_B^(1) + λ2 L_B^(2)，联合优化三个分支。
 
 **公式**
 
 ```text
-t = U( sum_j U(e(p_j^+) - e(p_j^-)) ),  m = (1/S) sum_c d_c,  v = U(t + m),  Q(x) = v^T f(x)
+f_j,k^(ℓ)(p) ≈ D^(ℓ)(R_ji) f_i,k^(ℓ)(p)
 ```
 
-**白话：**白话解释：t是提示词对给出的初始质量方向；d_c是每组最高分图与最低分图的视觉特征差；S是所有组特征差长度之和，用来让方向一致时m大、相互抵消时m小；v是t加上m后归一化的新方向；Q(x)是新图像特征在v上的投影，即校准后的质量分数。
+**白话：**白话解释：同一个3D点p在视角i和视角j的特征，应当按相对旋转R_ji = R_j^T R_i 对应的Wigner D矩阵变换。ℓ=0时D^(0)=I，退化为传统的不变性；ℓ=1时D^(1)(R)=R，向量随旋转转动；ℓ=2时D^(2)(R)是5维张量表示。这就是“类型化”的含义——每类特征有自己的变换规律。
 
-> **贯穿例子：图1a的桥栏杆**
+> **贯穿例子：同一书架在两个视角下的特征**
 >
-> ViT-L/14初始用文本分数给两张桥栏杆照片打分，把更模糊的B排在更清晰的A前面。SC2在TID2013的600个分组上校准一次，得到新方向v；用同一套视觉特征重新打分后，A排在B前面，与观看者一致。校准没有用A、B这两张图，也没有用人类评分或原始参考图。
+> 假设一个书架从视角1（θ=0°）和视角2（θ=79.9°）被拍摄。对于书架上的同一个3D点p：不变分支A在两个视角下应给出几乎相同的特征（因为书架的身份和材质不随视角变），所以可以直接用余弦相似度做跨视角匹配；向量分支B^(1)在视角2中会随相机旋转而转动，如果直接把两个视角的B^(1)拿来比会不一致，但用D^(1)(R_12)把视角2的特征旋转到视角1的坐标系后，两者应当对齐（论文图6的PCA可视化显示，旋转对齐后书架后方墙面的颜色变得一致）；张量分支B^(2)同理，用D^(2)(R_12)对齐后颜色也趋于一致。这就是为什么推理时做跨视角匹配要用A，而做几何预测时要把B^(1)、B^(2)与骨干特征拼接。
 
 ### 06 主结果：整体取得了什么，在什么条件下
 
 *信息底线：主结果*
 
-实验设置：八个编码器（CLIP RN50、ViT-L/14、OpenCLIP、SigLIP、SigLIP 2、PE-Core、EVA-02、MobileCLIP2）共享16对提示词；在TID2013的600个分组上校准一次，同一个v用于CSIQ、KADID-10k、LIVE Challenge、KonIQ-10k、SPAQ五个数据库；图像短边上限448像素，取全图和四个象限共五个视图的平均嵌入。
+实验在ScanNet++上训练（219个训练场景、10个验证场景），在四个下游任务上评估。基线包括预训练DINOv3和MVFM（pose-free与DINOv3变体）。除非特别说明，评估使用冻结表征：对应和语义任务用不变特征A，几何任务用多层骨干特征拼接等变特征B^(1)和B^(2)。
 
-*表1：八个编码器在五个数据库上的平均SRCC/PLCC（来自材料表1）*
+*主结果汇总（数字均来自材料表1–表4）*
 
-| 评分方向 | CSIQ | KADID | LIVE-C | KonIQ | SPAQ | Mean |
-| --- | --- | --- | --- | --- | --- | --- |
-| Text alone | 0.655 / 0.665 | 0.607 / 0.606 | 0.700 / 0.701 | 0.655 / 0.690 | 0.737 / 0.726 | 0.671 / 0.678 |
-| Text + random signs | 0.656 / 0.665 | 0.606 / 0.605 | 0.699 / 0.701 | 0.653 / 0.688 | 0.736 / 0.725 | 0.670 / 0.677 |
-| Visual update alone | 0.765 / 0.817 | 0.650 / 0.650 | 0.614 / 0.655 | 0.600 / 0.635 | 0.782 / 0.781 | 0.682 / 0.707 |
-| Text + visual update (SC2) | 0.783 / 0.818 | 0.685 / 0.681 | 0.731 / 0.753 | 0.709 / 0.743 | 0.821 / 0.816 | 0.746 / 0.762 |
+| 任务/指标 | Ours | DINOv3 | MVFM (pose-free) | MVFM-DINOv3 (posed) |
+| --- | --- | --- | --- | --- |
+| NAVI Multiview 对应误差↓ | 0.0705 | 0.0853 | 0.0716 | 0.0867 |
+| NAVI Wild 对应误差↓ | 0.0979 | 0.1108 | 0.1244 | 0.1086 |
+| NYUv2 Foreground AP↑ | 0.604 | 0.582 | 0.524 | 0.547 |
+| NYUv2 All-40 AP↑ | 0.592 | 0.575 | 0.522 | 0.540 |
+| NAVI Multiview AP↑ | 0.895 | 0.883 | 0.722 | 0.861 |
+| NAVI Wild AP↑ | 0.907 | 0.893 | 0.752 | 0.878 |
+| NAVI 法向平均角误差↓ | 16.44 (DINOv3+B1+B2) | 16.54 | 18.07 | — |
+| NAVI 跨视角法向一致性↓ | 17.93 (DINOv3+B1+B2) | 18.73 | 20.12 | — |
+| ABC 张量ℓ2误差↓ | 0.318 (DINOv3+B2) | 0.321 | 0.330 | 0.335 |
+| ABC 主轴角误差↓ | 26.54 (DINOv3+B2) | 27.12 | 27.16 | 29.06 |
 
-数字解读：SC2把八个编码器的五数据库平均SRCC从0.671提到0.746，PLCC从0.678提到0.762。单独用视觉更新m在LIVE Challenge和KonIQ-10k上不如初始文本分数，但t+m的组合超过两者，说明平行分量和垂直分量互补。随机翻转特征差符号后平均增益消失（0.670/0.677），说明增益来自特征差的方向而非分数范围放大。论文报告SC2在40个编码器-数据库组合中的36个提升SRCC。
+数字解读：在点对应上，不变特征A把NAVI Multiview误差从DINOv3的0.0853降到0.0705，Wild从0.1108降到0.0979，且在大基线（Δθ≥30°）上保持一致优势。在语义分割上，A在四个设置上都取得最高AP，说明提升跨视角一致性没有牺牲预训练语义信息。在几何任务上，DINOv3拼接B^(1)+B^(2)后法向平均角误差从16.54°降到16.44°，跨视角一致性从18.73°降到17.93°；拼接B^(2)后ABC张量误差从0.321降到0.318，主轴误差从27.12°降到26.54°。值得注意的是，MVFM在法向任务上比DINOv3更差（18.07° vs 16.54°），印证了纯不变性压制几何信息的论点。
 
-与现有方法比较（表2）：在表2列出的配置中，SC2（ViT-L/14）取得最高的五数据库平均SRCC/PLCC（0.791/0.806）。它在两个合成数据库上SRCC领先Q-Debias，但在三个真实数据库上落后；去掉任一合成数据库会反转两者的平均SRCC顺序。QDA（RN50）平均SRCC为0.759，高于SC2（RN50）的0.749；QDA（ViT-L/14）为0.558，低于SC2（ViT-L/14）。
-
-> **证据：**[证据 S1] [证据 S2] [证据 S3] 表1支持“SC2平均提升且组合优于单独分量”；正文支持“36/40提升”和“随机符号消除增益”；表2支持“SC2（ViT-L/14）在所列配置中平均最高，但与Q-Debias在合成/真实数据库上各有胜负”。
+> **证据：**[证据 S1] [证据 S2] [证据 S3] 表1支持不变特征A在点对应上优于DINOv3和MVFM；表2支持A在语义分割上保持并提升AP；表3支持等变特征拼接后法向误差和跨视角一致性均改善。
 
 > **读数字前先看条件**
 >
-> 平均提升不等于每个编码器-数据库都提升：论文报告40个组合中36个SRCC提升，ViT-L/14和EVA-02在LIVE Challenge、KonIQ-10k上SRCC下降。表2的“最高平均”依赖五个数据库等权平均，去掉任一合成数据库会改变与Q-Debias的顺序。校准在TID2013上做一次，测试数据库与校准数据库不同，但分组方式依赖同场景同失真类型。
+> 这些结果有几个条件需要记住：(1) 训练需要ScanNet++的标定相机位姿和深度对应，推理虽只需单张RGB，但训练监督依赖几何标注；(2) 几何任务中Ours是把等变特征与冻结DINOv3骨干特征拼接后训练DPT探针，不是单独用等变特征；(3) MVFM在法向任务上可联合处理四视图，而Ours每张图独立处理；(4) 表3中LoRA DINOv3+B^(1)+B^(2)的法向误差（16.70°）略高于DINOv3+B^(1)+B^(2)（16.44°），说明适配骨干不一定在所有指标上更好；(5) 表4中Ours的ABC张量误差0.318仅比DINOv3的0.321略好，提升幅度有限。
 
 ### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
 
 *信息底线：消融/分析结论*
 
-- **随机翻转特征差符号（Text + random signs）** ｜ 状态：已报告
-  - 设置：对SC2选出的每对特征差以1/2概率独立翻转符号
-  - 结果：平均SRCC/PLCC为0.670/0.677，与Text alone的0.671/0.678基本持平
-  - 判断：增益来自特征差的方向一致性，而非分数范围放大
-- **单独视觉更新m vs 组合t+m** ｜ 状态：已报告
-  - 设置：比较Visual update alone与Text + visual update
-  - 结果：m单独在LIVE-C和KonIQ上低于t，但t+m在五个数据库上均最高
-  - 判断：平行分量与垂直分量互补，组合优于任一单独分量
-- **分组方式：同场景 vs 混合场景** ｜ 状态：已报告
-  - 设置：保持文本分数不变，把每组五张图从同一场景改为来自不同场景
-  - 结果：混合场景去掉56.7%的平均SRCC增益（0.703 vs 0.746）
-  - 判断：保持场景内容不变是校准有效的主要因素
-- **排序线索：文本分数 vs 已知失真等级 vs 参考图相似度** ｜ 状态：已报告
-  - 设置：同场景分组下，分别用文本分数、已知失真等级、与原始参考图的相似度选端点
-  - 结果：三者平均SRCC分别为0.746、0.744、0.743，相差在0.003以内
-  - 判断：在控制场景后，提供失真顺序帮助很小；模型自身分数足以选端点
-- **校准场景数量：4个场景 vs 25个场景** ｜ 状态：已报告
-  - 设置：按场景和失真类型分组，只用4个场景（480张图）与全部25个场景（3000张图）比较
-  - 结果：4个场景恢复90.7%的平均增益（0.739 vs 0.746），并超过25个场景随机分组的0.713
-  - 判断：分组正确时少量场景即可获得大部分增益
-- **每组配对数：1对端点 vs 全部10对协方差** ｜ 状态：已报告
-  - 设置：SC2用组内最高最低分一对；协方差规则用全部10对特征差按分数差加权
-  - 结果：从4组起两者平均SRCC差小于0.002；1-2组时协方差领先
-  - 判断：端点配对在组数足够时与全配对效果相当
-- **更新幅度：λ=1 vs λ=0.5** ｜ 状态：已报告
-  - 设置：在U(t+λm)中把λ从1减到0.5
-  - 结果：λ=0.5时40个测试全部提升，但平均SRCC/PLCC为0.741/0.754，低于λ=1的0.746/0.762
-  - 判断：减小旋转可避免个别下降但牺牲平均增益
-- **跨场景交换配对（选择前/选择后）** ｜ 状态：已报告
-  - 设置：在同一失真类型内跨场景交换更失真图像（选择前）或交换低分图像（选择后）
-  - 结果：选择前交换在相邻失真等级损失0.056、极端等级损失0.012；选择后交换只改变更新范数，QDA-SC2不变
-  - 判断：比较伙伴通过影响端点选择起作用，相邻等级更敏感
-- **提示词数量：4/8/16/32对** ｜ 状态：已报告
-  - 设置：每类取1、2、4、8对提示词，重新计算t并重选端点
-  - 结果：4对时SC2平均SRCC已高于初始16对；16对平均最高
-  - 判断：校准缩小了提示词数量带来的差距，但默认16对最好
-- **象限视图：全图 vs 五视图** ｜ 状态：已报告
-  - 设置：校准和测试分别用全图或全图加四个象限
-  - 结果：全图校准增益0.073，五视图0.075；象限主要改善测试表示
-  - 判断：校准增益对视图数量不敏感
-- **跨任务迁移：场景属性、鞋子属性、计数** ｜ 状态：已报告
-  - 设置：把同一更新规则用于Transient Attributes、SUN、WhittleSearch、UT-Zappos50K、CountBench、CARPK、FSC147
-  - 结果：Transient Attributes 8/8提升；SUN 0/8提升（0.244→0.213）；鞋子属性多数下降；CountBench 7/8提升；FSC147类内2/8提升
-  - 判断：当属性主要随场景变化时，保持场景不变会移除信号本身
-- **相关噪声下的偏差分析** ｜ 状态：已报告
-  - 设置：理论分析中把各向同性噪声换成共同协方差Σ
-  - 结果：等质量时条件均值Rk不必平行于t，归一化后偏差可能保留
-  - 判断：相关特征变化可使残差在无质量差异时偏向场景变化方向
-- **校准系数λ的完整扫描（除0.5和1外的取值）** ｜ 状态：材料缺失
-  - 设置：材料只报告λ=0.5和λ=1
-  - 结果：材料未提供其他λ值的结果
-  - 判断：无法判断最优λ是否在两者之间
-- **不同提示词措辞的独立消融** ｜ 状态：未报告
-  - 设置：论文测试了三个公开提示词池和4/8/16/32对子集，但每个规模只测一组
-  - 结果：论文自述差异同时反映数量和措辞
-  - 判断：无法单独分离措辞效应
+- **共享LoRA vs 分离LoRA** ｜ 状态：已报告
+  - 设置：表5：冻结DINOv3、共享LoRA、分离LoRA三种配置，在NYUv2 FG AP、NAVI法向MAE、ABC张量误差上比较
+  - 结果：分离LoRA的NYUv2 AP为0.604，共享LoRA为0.538，冻结DINOv3为0.582；法向误差分别为16.44°、16.43°、16.54°；张量误差分别为0.318、0.319、0.321
+  - 判断：分离LoRA主要提升不变特征质量（语义检索），几何预测基本不变；表10在匹配可训练参数预算下（8,410,368参数）分离LoRA仍优于共享LoRA（Wild对应0.0979 vs 0.1352，NYUv2 AP 0.604 vs 0.531），说明收益不能仅归因于参数量增加
+- **不变目标消融（L_corr vs L_sim）** ｜ 状态：已报告
+  - 设置：表11：相同A流容量（1,919,232参数），比较仅L_sim、仅L_corr、L_corr+0.75L_sim
+  - 结果：仅L_sim：Wild对应0.1105，NYUv2 AP 0.582；仅L_corr：对应0.1072，AP降至0.465；组合：对应0.0979，AP 0.604
+  - 判断：对应监督单独使用会破坏语义判别，相似性正则单独使用几乎无变化，两者互补才能同时改善定位和语义
+- **特征分量消融（A、B^(1)、B^(2)各自贡献）** ｜ 状态：已报告
+  - 设置：表8：在冻结DINOv3上分别拼接A、B^(1)、B^(2)及其组合，评估NYUv2 AP、NAVI法向MAE、ABC张量/主轴误差
+  - 结果：拼接A：AP 0.596，法向16.39°，张量0.316；拼接B^(1)：AP降至0.542，法向16.44°；拼接B^(2)：AP降至0.507，法向16.44°，张量0.318；全部拼接：AP 0.504，法向16.30°，主轴26.36°
+  - 判断：A提升语义检索，B^(1)/B^(2)在无位姿匹配中反而降低AP（因为编码了位姿相关几何），但几何任务中各分量互补；全部拼接取得最低法向误差和主轴误差
+- **B^(2) vs 加宽B^(1)（控制几何特征维度）** ｜ 状态：已报告
+  - 设置：表9：B^(1)(384) 1152通道、B^(1)(1024) 3072通道、B^(1)(384)+B^(2)(384) 3072通道，均拼接冻结DINOv3
+  - 结果：跨视角法向一致性：18.29°、18.17°、17.93°；180°滚转误差：30.81°、30.99°、30.32°；单视角法向误差：16.44°、16.43°、16.44°
+  - 判断：在相同几何输出维度下，加入B^(2)比单纯加宽B^(1)更能改善跨视角一致性和滚转鲁棒性，单视角精度基本不变；但两模型表征训练参数量不同（因多了B^(2)分支），论文承认这一点
+- **学习到的旋转等变性定量评估** ｜ 状态：已报告
+  - 设置：表6：在ScanNet++和NAVI上，比较未旋转与用真值旋转对齐后的特征余弦相似度
+  - 结果：ScanNet++：B^(1)从0.312升至0.973，B^(2)从0.128升至0.936；≥120°极端角下B^(1)从-0.061升至0.972，B^(2)从0.125升至0.931；NAVI：B^(1)从0.770升至0.817，B^(2)从0.448升至0.568
+  - 判断：特征确实按预设SO(3)规律变换而非保持不变；在ScanNet++上对齐效果强，在NAVI跨域上较弱但仍为正
+- **四个几何正则器各自的消融** ｜ 状态：未报告
+  - 设置：材料§4.3和App. E.3给出了去相关、各向同性、零均值、边缘平滑四个正则器的定义和权重（表14），但未提供逐个移除的消融实验
+  - 结果：材料未报告单独移除各正则器的结果
+  - 判断：无法判断每个正则器各自的贡献；论文只报告了它们与等变目标组合后的整体效果
+- **Procrustes旋转恢复损失 vs 直接特征对齐损失各自的消融** ｜ 状态：未报告
+  - 设置：材料§4.2给出L_rot和L_res两个目标及组合权重（表14中均为1.00），但未提供单独使用其中一个的消融
+  - 结果：材料未报告单独移除L_rot或L_res的结果
+  - 判断：无法判断两个等变监督目标各自的必要性；论文只报告了组合后的效果
+- **ℓ=2张量旋转求解器的近似误差分析** ｜ 状态：未报告
+  - 设置：材料App. E.2描述了512个Super-Fibonacci采样加6步Newton精化的近似求解和隐式微分，但未提供求解器精度或不同采样数/精化步数的消融
+  - 结果：材料未报告求解器精度分析
+  - 判断：无法判断近似求解对训练的影响程度
 
-分析段落：消融的主线很清楚——增益来自特征差的方向一致性（随机符号消除增益），场景分组比失真顺序重要得多（混合场景去掉56.7%增益，而三种排序线索相差不到0.003），端点配对在组数足够时与全配对相当。代价方面：更新幅度过大时个别编码器-数据库下降（λ=1时36/40提升，λ=0.5时40/40但平均更低）；跨场景交换配对在相邻失真等级损失更大；跨任务迁移显示当属性主要随场景变化时，保持场景不变反而移除信号。理论分析还指出，相关噪声可在等质量时产生偏差，且小样本场景估计的协方差方向跨场景迁移性差（同半0.980，另一半0.297）。
+分析段落：消融结果勾勒出一条清晰的因果链。第一，不变分支的收益来自对应监督与语义正则的互补——只用对应监督会把NYUv2 AP从0.582打到0.465，加上相似性正则后回到0.604，说明“学跨视角一致”和“保住预训练语义”需要同时约束。第二，等变分支的价值体现在几何任务上，但它的代价也明确：把未旋转的B^(1)/B^(2)直接拼进无位姿匹配会拉低AP（0.582→0.479），这恰好印证了论文的核心论点——等变特征编码了位姿相关几何，不应与不变特征混用于无位姿匹配。第三，B^(2)的收益不能完全用“更多通道”解释：在相同3072几何通道下，B^(1)+B^(2)的跨视角一致性（17.93°）优于加宽B^(1)（18.17°），但论文也承认两者表征训练参数量不同。第四，分离LoRA的收益在匹配参数预算后依然存在，说明分支独立适配减少了不变与等变目标之间的干扰。
 
-**论文自述局限（材料中明确提到的）**
+**论文自述局限（§6 Limitations）**
 
-- 保持场景不变会掩盖其他属性的变化；对主要随场景变化的属性，这一限制会移除信号本身（第7、8节）。
-- 质量方向可能随内容和失真类型变化；跨场景排序改进不一定成立（第4.2节）。
-- 相关噪声可在等质量时使残差偏向场景变化方向（附录A.4）。
-- 从少量场景估计的协方差方向跨场景迁移性差（附录G.4）。
-- 提示词子集测试每个规模只测一组，差异同时反映数量和措辞（附录B）。
-- 跨场景交换的相邻等级损失在KADIS上复现，但小MOS差距不必然预测大损失（附录G.3）。
+- 训练需要标定相机位姿和深度导出的对应，监督仅限于共可见且有可靠深度的表面
+- 不适用于未标定数据或缺乏可靠几何的区域（如天空）
+- 不显式处理动态或非刚性场景
+- 等变性是学出来的而非架构保证的，可能限制对未见旋转的泛化
+- 不建模视角相关外观（如镜面反射），留待未来扩展
 
 ### 08 带条件的总结：能带走什么，不能带走什么
 
@@ -638,299 +503,284 @@ t = U( sum_j U(e(p_j^+) - e(p_j^-)) ),  m = (1/S) sum_c d_c,  v = U(t + m),  Q(x
 
 **论文主张（限定在材料证据内）**
 
-- 冻结VLM可以用自身文本分数选出同场景同失真类型的最高/最低分图像，用其视觉特征差校准评分方向，无需训练、人类评分或原始参考图。
-- SC2在五个数据库上把八个编码器的平均SRCC从0.671提到0.746，PLCC从0.678提到0.762；40个编码器-数据库组合中36个SRCC提升。
-- 在表2所列配置中，SC2（ViT-L/14）取得最高的五数据库平均SRCC/PLCC（0.791/0.806），但在三个真实失真数据库上SRCC落后Q-Debias。
-- 保持场景内容不变比提供失真顺序更重要：混合场景去掉56.7%的平均增益，而文本分数、已知失真等级、参考图相似度三种排序线索的平均SRCC相差在0.003以内。
-- 随机翻转特征差符号会消除平均增益，说明增益来自方向一致性而非分数范围放大。
+- 把多视角特征按SO(3)表示类型拆分为不变标量A、等变向量B^(1)和等变张量B^(2)，比纯不变方法更能兼顾跨视角一致性与几何理解
+- 不变特征A在NAVI点对应和NYUv2/NAVI语义分割上优于DINOv3和MVFM基线（表1、表2）
+- 等变特征B^(1)+B^(2)拼接冻结DINOv3后，在NAVI法向预测和跨视角一致性上优于DINOv3和MVFM（表3）；B^(2)在ABC主曲率各向异性上带来小幅改善（表4）
+- 特征确实按预设旋转规律变换：用真值旋转对齐后余弦相似度大幅提升（表6），且该行为在ScanNet++上强、在NAVI跨域上较弱但仍为正
+- 分离LoRA适配器在匹配参数预算下仍优于共享LoRA，收益主要来自不变特征质量（表5、表10）
+- 不变目标中对应监督与语义相似性正则互补，缺一不可（表11）
 
 **结论成立的条件**
 
-- 校准分组按同一照片、同一失真类型组织；分组方式错误（混合场景）会大幅削弱增益。
-- 质量变化在组内沿一个相对一致的方向；当属性主要随场景变化时（如SUN属性），同一限制会移除信号。
-- 校准数据与测试数据来自不同数据库时平均增益成立，但个别编码器在真实失真数据库上可能下降。
-- 更新幅度适中；λ=1时平均更高但并非全部提升，λ=0.5时全部提升但平均更低。
-- 比较伙伴在相邻失真等级时更敏感；跨场景交换配对在相邻等级损失更大。
+- 训练依赖ScanNet++的标定相机位姿和深度对应；推理虽只需单张RGB，但训练监督的适用范围限于共可见且有可靠深度的表面
+- 几何任务的收益来自把等变特征与冻结DINOv3骨干特征拼接后训练探针，而非单独使用等变特征（表7显示A+B^(1)+B^(2)单独使用反而低于冻结骨干）
+- 等变性是学习得到的而非架构保证的，跨域（NAVI）对齐效果明显弱于训练域（ScanNet++）
+- B^(2)相对加宽B^(1)的优势在控制几何输出维度后仍存在，但两模型表征训练参数量不同，论文未完全排除这一因素
+- 所有下游评估使用冻结表征，探针独立训练；MVFM在部分任务上可联合处理多视图而Ours每图独立
 
 **仍不确定或未覆盖的部分**
 
-- 材料未报告λ在0.5与1之间的完整扫描，无法判断最优更新幅度。
-- 提示词措辞与数量的效应未分离（每个规模只测一组）。
-- 跨任务迁移中SUN属性、鞋子属性下降的机制只做了相关性分析（场景内评分变化与增益的Spearman相关），未给出因果解释。
-- 理论分析假设各向同性高斯噪声和跨组共享质量方向；真实特征的相关噪声和方向变化对校准的影响只有部分诊断。
-- 与同方向其他工作的系统比较需与其他篇的证据对照后再比较；本篇材料只提供表2所列基线的结果。
+- 四个几何正则器各自的贡献未做消融（not_reported）
+- L_rot与L_res两个等变监督目标各自的必要性未做消融（not_reported）
+- ℓ=2旋转求解器的近似精度及其对训练的影响未报告（not_reported）
+- 动态/非刚性场景、镜面反射等视角相关外观未覆盖
+- 跨域泛化（如NAVI）的等变对齐效果较弱，原因和改善方向未深入分析
+- 与同方向其他工作的系统比较需与其他篇的证据对照后再进行，本篇材料不足以给出统一排名
 
 > **带走一句话**
 >
-> 冻结VLM的文本分数可以只用来“选比较对象”，真正的质量信息可以从被选图像的视觉特征差中汇总出来；但前提是分组控制住了场景内容，且要控制旋转幅度——分组错了，信号会被场景偏好淹没。
+> 多视角表征的“一致性”不等于“不变性”：把特征按SO(3)变换规律分成不变与等变两类分别监督，可以在提升跨视角对应的同时保住几何信息——代价是训练需要位姿和深度，且等变性是学出来的而非保证的。
 
 ### 证据与限制
 
 关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
 
-- **[S1]** §5.2 表1 — “Text + visual update (SC2) | $\mathbf{0.783}$ / $\mathbf{0.818}$ | $\mathbf{0.685}$ / $\mathbf{0.681}$ | $\mathbf{0.731}$ / $\mathbf{0.753}$ | $\mathbf{0.709}$ / $\mathbf{0.743}$ | $\mathbf{0.821}$ / $\mathbf{0.816}$ | $\mathbf{0.746}$ / $\mathbf{0.762}$” 支持：SC2在五个数据库上的平均SRCC/PLCC为0.746/0.762，高于Text alone的0.671/0.678
-- **[S2]** §5.2 第2段 — “SC2 improves mean SRCC for all eight encoders and raises SRCC in $36$ of $40$ encoder–database pairs (Fig. B.1).” 支持：八个编码器平均提升，40个组合中36个SRCC提升
-- **[S3]** §5.2 第2段 — “The order matters: randomizing the signs of the same feature differences removes the mean gain.” 支持：随机翻转特征差符号消除平均增益，说明增益来自方向一致性
-- **[S4]** §5.3 第1段 — “Among the configurations in Table 2, SC2 with ViT-L/14 has the highest five-database means.” 支持：SC2（ViT-L/14）在表2所列配置中五数据库平均最高
-- **[S5]** §5.3 第1段 — “It leads Q-Debias (Chen et al., 2026) in SRCC on both synthetic databases but trails it on all three authentic ones.” 支持：SC2与Q-Debias在合成/真实数据库上各有胜负
-- **[S6]** §6.1 第2段 — “Drawing the five images from different scenes instead of one removes $56.7\%$ of the mean SRCC gain over the initial score (Table 3).” 支持：混合场景去掉56.7%的平均SRCC增益
-- **[S7]** §6.1 第2段 — “Selecting the two endpoints by text score, known severity or similarity to the pristine image gives mean SRCCs within $0.003$ of one another.” 支持：控制场景后，三种排序线索的平均SRCC相差在0.003以内
-- **[S8]** §6.2 第1段 — “With just four scenes, such groups recover $90.7\%$ of the mean gain from all $25$ and outperform random grouping with all $25$ (Table E.3).” 支持：4个场景恢复90.7%的平均增益，并超过25个场景随机分组
-- **[S9]** §6.2 第2段 — “From four groups on, mean SRCC differs by less than $0.002$ (Table E.4).” 支持：从4组起端点配对与全配对协方差规则的平均SRCC差小于0.002
-- **[S10]** §6.3 第2段 — “Mean SRCC falls for SC2 but stays unchanged for QDA-SC2, whose prototypes depend only on the two means.” 支持：选择后交换低分图像只改变SC2的更新范数，不改变QDA-SC2
-- **[S11]** §6.4 第2段 — “With the default update, swapping partners costs $0.056$ in mean SRCC at adjacent levels and $0.012$ at the extremes.” 支持：跨场景交换配对在相邻失真等级损失0.056，极端等级损失0.012
-- **[S12]** §7 表4 — “On FSC147, all eight encoders improve on pooled pairs, but only two improve within classes.” 支持：跨任务迁移中，FSC147类内只有2/8编码器提升
-- **[S13]** §7 第2段 — “For every encoder, calibration raises mAP on unseen cameras but lowers it on SUN.” 支持：SUN属性上校准使mAP下降，说明保持场景不变会移除信号
-- **[S14]** §4.1 第2段 — “Since $S>0$ whenever the scoring direction changes, any rotation by SC2 strictly increases the total score range, even on pure noise.” 支持：SC2在纯噪声上也会严格增大总分数范围，范围放大不等于排序改进
-- **[S15]** §4.2 Proposition 4.1 — “Even if the model misranks some pairs, the expected residual points along $\mathbf{P}\mathbf{u}$ when quality varies within groups.” 支持：理论分析：组内质量有变化时，期望残差指向质量方向的正交分量
-- **[S16]** §5.2 第3段 — “Yet for both encoders, SRCC rises on SPAQ and falls on LIVE Challenge and KonIQ-10k.” 支持：ViT-L/14和EVA-02在真实失真数据库上SRCC下降
-- **[S17]** 附录C 第4段 — “At $\lambda=0.5$, both correlations improve over text in all $40$ tests. At $\lambda=1$, SRCC improves in $36$ and PLCC in $37$, but their means are higher ( $0.746/0.762$ vs. $0.741/0.754$ ).” 支持：λ=0.5时40个测试全部提升但平均更低；λ=1时平均更高但并非全部提升
-- **[S18]** 附录G.4 第2段 — “The mean cosine with $\widehat{\boldsymbol{\Sigma}}_{\mathrm{scene}}\mathbf{t}$ is $0.980$ for the same half but $0.297$ for the other half” 支持：从少量场景估计的协方差方向跨场景迁移性差
-- **[S19]** §5.1 第2段 — “We calibrate each encoder once on all $600$ groups and use the same $\mathbf{v}$ on five databases.” 支持：校准一次，同一个v用于五个数据库
-- **[S20]** §5.2 第2段 — “Even with four prompt pairs, SC2 achieves higher mean SRCC than the initial score with all $16$ (Fig. B.2).” 支持：4对提示词时SC2平均SRCC已高于初始16对
+- **[S1]** §5.1 表1 — “Ours (MVT: $A$ ) | 0.0705 | 0.0802 | 0.0979 | 0.1081” 支持：不变特征A在NAVI Multiview和Wild上的对应误差低于DINOv3（0.0853/0.1108）和MVFM基线
+- **[S2]** §5.2 表2 — “Ours (MVT: $A$ ) | 0.604 | 0.592 | 0.895 | 0.907” 支持：不变特征A在NYUv2和NAVI跨视角语义分割上取得最高AP
+- **[S3]** §5.3 表3 — “Ours (DINOv3 $+B^{(1)}+B^{(2)}$ ) | 16.44 | 11.69 | 48.3 | 77.1 | 86.1 | 17.93 | 30.32” 支持：等变特征拼接冻结DINOv3后法向平均角误差16.44°、跨视角一致性17.93°，优于DINOv3（16.54°/18.73°）和MVFM（18.07°/20.12°）
+- **[S4]** §5.4 表4 — “Ours (DINOv3 $+B^{(2)}$ ) | 0.318 | 26.54 | 0.098 | 0.853” 支持：B^(2)在ABC主曲率各向异性上把张量误差从0.321降到0.318、主轴误差从27.12°降到26.54°
+- **[S5]** §6 表5 — “Ours (separate LoRA) | 0.604 | 16.44 | 0.318” 支持：分离LoRA在NYUv2 AP上优于共享LoRA（0.538）和冻结DINOv3（0.582），几何指标基本不变
+- **[S6]** App. C.1 表10 — “Separate, 3 adapters, $r=16$ | 8,410,368 | 0.0979 | 0.604” 支持：在匹配可训练参数预算（8,410,368）下，分离LoRA仍优于共享LoRA（对应0.1352、AP 0.531）
+- **[S7]** App. C.2 表11 — “$\mathcal{L}_{\mathrm{corr}}$ only | 0.1072 | 0.465” 支持：仅用对应监督会把NYUv2 AP从0.582降到0.465，说明语义相似性正则的必要性
+- **[S8]** App. B.2 表8 — “DINOv3 $+B^{(1)}+B^{(2)}$ | 0.479 | 16.44 | 0.326 | 26.93” 支持：未旋转的等变特征拼入无位姿匹配会拉低NYUv2 AP（0.582→0.479），印证等变特征编码位姿相关几何
+- **[S9]** App. B.2 表9 — “$B^{(1)}(384)+B^{(2)}(384)$ | 3072 | 16.44 | 17.93 | 30.32” 支持：在相同3072几何通道下，B^(1)+B^(2)的跨视角一致性（17.93°）优于加宽B^(1)（18.17°）
+- **[S10]** App. B.1 表6 — “ScanNet++ (all) | 0.312 | 0.973 | 0.128 | 0.936” 支持：用真值旋转对齐后B^(1)/B^(2)余弦相似度大幅提升，证明特征按预设SO(3)规律变换
+- **[S11]** §6 Limitations — “Our method requires calibrated camera poses and depth-derived correspondences during training, restricting supervision to co-visible surfaces with reliable depth.” 支持：论文自述训练依赖标定位姿和深度对应，监督限于共可见且有可靠深度的表面
+- **[S12]** §6 Limitations — “Moreover, equivariance is learned rather than guaranteed, potentially limiting generalisation to unseen rotations.” 支持：论文自述等变性是学出来的而非保证的，可能限制对未见旋转的泛化
+- **[S13]** §1 Introduction — “However, enforcing view-invariance alone can suppress important geometric information.” 支持：论文核心动机：纯不变性会压制几何信息
+- **[S14]** §3.1 公式(4) — “$f_{j,k}^{(\ell)}(p)\approx D^{(\ell)}(R_{ji})f_{i,k}^{(\ell)}(p),$” 支持：类型化特征的核心变换规律：对应特征按相对旋转的Wigner D矩阵变换
+- **[S15]** §5 表3 图注 — “Augmenting frozen DINOv3 with our typed features improves normal accuracy and cross-view consistency over DINOv3 and MVFM, despite processing each image independently.” 支持：几何任务收益来自等变特征与冻结DINOv3拼接，且每图独立处理
+- **[S16]** App. B.2 表7 — “$A+B^{(1)}+B^{(2)}$ | 17.62 | 0.342 | 28.02” 支持：单独使用学习特征A+B^(1)+B^(2)反而低于冻结DINOv3（16.54/0.321/27.12），说明学习特征是补充而非替代
 
 **论文自述局限**
 
-- 保持场景不变会掩盖其他属性的变化；对主要随场景变化的属性，这一限制会移除信号本身（第7、8节）。
-- 质量方向可能随内容和失真类型变化，跨场景排序改进不一定成立（第4.2节）。
-- 相关噪声可在等质量时使残差偏向场景变化方向（附录A.4）。
-- 从少量场景估计的协方差方向跨场景迁移性差（附录G.4）。
-- 提示词子集测试每个规模只测一组，差异同时反映数量和措辞（附录B）。
-- 跨场景交换的相邻等级损失在KADIS上复现，但小MOS差距不必然预测大损失（附录G.3）。
+- 训练需要标定相机位姿和深度导出的对应，监督仅限于共可见且有可靠深度的表面
+- 不适用于未标定数据或缺乏可靠几何的区域（如天空）
+- 不显式处理动态或非刚性场景
+- 等变性是学出来的而非架构保证的，可能限制对未见旋转的泛化
+- 不建模视角相关外观（如镜面反射），留待未来扩展
 
 **建议后续验证**
 
-- 在更多编码器和更多数据库上验证SC2的平均增益与个别下降是否稳定，尤其是真实失真数据库。
-- 系统扫描更新系数λ（0到1之间）和更新范数h，确认最优旋转幅度是否随编码器变化。
-- 在提示词措辞固定、只改变数量的条件下重复提示词消融，分离数量与措辞效应。
-- 在质量方向随场景或失真类型变化的设定下测试SC2，检验理论假设的边界。
-- 在更多非IQA属性任务上验证“保持什么不变取决于要排序什么”这一结论。
-- 与同方向其他冻结VLM校准方法在相同分组和相同特征上做对照，需与其他篇的证据对照后再比较。
+- 在无标定位姿或仅有稀疏深度的数据上验证类型化表征的可用性，检验训练监督依赖是否构成实际瓶颈
+- 在动态或非刚性场景（如人体动作、形变物体）上测试等变特征是否仍然有效
+- 对四个几何正则器（去相关、各向同性、零均值、边缘平滑）做逐个移除的消融，确认各自贡献
+- 对L_rot和L_res两个等变监督目标分别做消融，确认旋转恢复监督与直接对齐监督各自的必要性
+- 在更多未见旋转角度（尤其是大角度和跨域）上系统评估等变泛化误差，并分析NAVI跨域对齐较弱的原因
+- 与同方向其他多视角表征工作在同一协议下对照，需收集其他篇的证据后再比较
 
 
 #### 论文图表
 
 > 下列图表以外部图片 URL 外链引用（发布前请确认图床 / 对象存储可公开访问）；出处见每张图下方链接。
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.43536/fig-01.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45388/fig-01.png)
 
-*图 1：Figure 1: A single calibration enables independent scoring of new images. (a) Pooling $600$ feature differences from TID2013 ( Ponomarenko et al., 2015 ) corrects ViT-L/14’s ranking of A and B, two images of a new scene in KADID-10k ( Lin et al., 2019 ) . (b) Calibration improves mean Spearman rank correlation (SRCC) across five databases for all eight encoders. ｜ 出处：https://arxiv.org/html/2612.43536v1/fig-t1-4.png*
+*图 1：Figure 3 : Overview of our multiview training setup. Given two RGB-D views with known camera poses, we extract dense features using a shared frozen DINOv3 backbone with three separate LoRA adapters and MLP projectors, producing invariant scalar features ( $A$ ) and equivariant vector ( $B^{(1)}$ ) and tensor ( $B^{(2)}$ ) features, visualised using PCA. Depth and camera poses provide 3D correspondences and relative rotations to supervise invariance for $A$ and the prescribed $\mathrm{SO}(3)$ transformation laws for $B^{(1)}$ and $B^{(2)}$ . At inference time, each view is processed independently from a single RGB image; we do not require camera pose or depth. ｜ 出处：https://arxiv.org/html/2612.45388v1/overview_2.png*
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.43536/fig-02.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45388/fig-02.png)
 
-*图 2：Figure 2: Text scores select the pairs. Visual feature differences can change the ranking. (a) SigLIP ( Zhai et al., 2023 ) ranks each row by $T(x)=\mathbf{t}^{\top}\mathbf{f}(x)$ . Each row shows one scene and distortion type from TID2013 ( Ponomarenko et al., 2015 ) . (b) We pool the feature differences (gray arrows) across $600$ groups. (c) The angle shows the rotation measured for SigLIP. Only the component $\mathbf{r}$ of $\mathbf{m}$ perpendicular to $\mathbf{t}$ turns the scoring direction. (d) The calibrated unit vector $\mathbf{v}$ scores each new image independently. ｜ 出处：https://arxiv.org/html/2612.43536v1/fig-b5.png*
+*图 2：Figure 4 : Qualitative camera-space surface normals on NAVI. Predictions on held-out Multiview ( top ) and Wild ( bottom ) objects, with zoomed-in insets. Top (red box): On the fire engine, DINOv3 [ 28 ] and MVFM [ 25 ] blur the cab roof step and recessed deck, whereas ours (LoRA DINOv3 $+B^{(1)}+B^{(2)}$ ) preserves their distinct orientations and sharp boundary. Bottom (orange box): On the tractor’s exhaust stack, ours better captures the cylindrical normal variation, which DINOv3 and MVFM fail to recover accurately. ｜ 出处：https://arxiv.org/html/2612.45388v1/figs/exp/normals/fire_mv_rgb.png*
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.43536/fig-03.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45388/fig-03.png)
 
-*图 3：Figure 5: Pairs that are easier to rank by distortion level can yield lower SRCC after calibration. (a) SigLIP favors the sharper image within each TID2013 scene but the island across scenes. (b) Agreement is the fraction of pairs in which the image at the lower distortion level scores at least as high before calibration. (c) We fix each encoder’s rotation angle. Of the two circled settings, the within-scene pairs yield higher mean SRCC for every encoder. Curves average ten runs and eight encoders, with five databases in (c). ｜ 出处：https://arxiv.org/html/2612.43536v1/fig-t1-1.png*
+*图 3：Figure 5 : Evaluation of $\mathrm{SO}(3)$ equivariance on held-out ScanNet++ scenes. We measure mean per-copy $\ell_{2}$ distance on our features $\hat{B}_{1}\equiv\bar{B}^{(1)}$ and $\hat{B}_{2}\equiv\bar{B}^{(2)}$ . Unrotated feature distances grow significantly with relative camera rotation $\theta$ , whereas Wigner-aligned errors remain low and nearly flat up to $180^{\circ}$ (shaded bands denote interquartile range). ｜ 出处：https://arxiv.org/html/2612.45388v1/figs/exp/equivariance/val_equiv_angle.png*
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.43536/fig-04.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45388/fig-04.png)
 
-*图 4：Figure D.1: Orthogonal directions can give correlated scores. Each point represents one KADID-10k pair. We plot the initial margin $\mathbf{t}^{\top}\Delta\mathbf{f}$ against the margin correction $\mathbf{r}^{\top}\Delta\mathbf{f}/(1+\beta)$ (Eq. ( 9 )). The initial order agrees with viewers to the right of the dashed line, the calibrated order above the solid line. Color denotes the absolute gap in mean opinion scores (MOS). ｜ 出处：https://arxiv.org/html/2612.43536v1/fig-all_encoders.png*
+*图 4：Figure 6 : PCA visualisation of learned typed features across a wide camera rotation. We visualise features from two views of a held-out ScanNet++ validation scene separated by a $79.9^{\circ}$ camera rotation, using a shared PCA basis for each feature type. The invariant scalar branch $A$ consistently represents 3D scene structures across viewpoints, assigning similar green colours to the shelving unit and stacked boxes despite their shift towards the right edge of View 2. In contrast, the vector $B^{(1)}$ and tensor $B^{(2)}$ features vary with camera orientation. After transforming the View 2 features into the coordinate frame of View 1 using $D^{(1)}(R_{12})$ and $D^{(2)}(R_{12})$ , respectively, their colours become more consistent across views. For example, the wall behind the shelving unit becomes coral-coloured in $B^{(1)}$ and yellow in $B^{(2)}$ , matching its appearance in the corresponding View 1 feature maps. ｜ 出处：https://arxiv.org/html/2612.45388v1/figs/exp/pca/3e928_r1_rgb.png*
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.43536/fig-05.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45388/fig-05.png)
 
-*图 5：Figure D.2: Calibration corrects more errors than it introduces. Each point is a KADID-10k pair whose order reverses in Fig. D.1 b. Arrows point to the image with the higher MOS or model score. Calibration favors the milder distortion in both examples, but viewers prefer it only in (a). ｜ 出处：https://arxiv.org/html/2612.43536v1/fig-I03_19_04.png*
+*图 5：Figure 7 : Qualitative cross-view semantic segmentation. Given a single query click ( $\star$ ) in View 1, we compare its feature with features in View 2 and visualise the resulting dense cosine similarity heatmaps on NYUv2 ( top , query: bed ) and NAVI Wild ( bottom , query: tractor ). DINOv3 spills similarity onto surrounding bedroom walls, while pose-free MVFM exhibits background clutter under illumination and surface changes. Our invariant branch $A$ isolates the queried object cleanly across wide viewpoint and background shifts. ｜ 出处：https://arxiv.org/html/2612.45388v1/figs/exp/semantics/nyu_bed_query.png*
 
-![（Uncaptioned image）](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.43536/fig-06.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45388/fig-06.png)
 
-*图 6：Table F.3: Swapping the lower-ranked images across scenes after selection. In the SigLIP example from Fig. 5 a, we exchange the two images on the right and keep the original winners (boxed). Reranking makes the blurrier island beat the sharper wall (red arrow). Gaps $g=1$ and $g=4$ compare adjacent and extreme distortion levels. Bold marks the best mean SRCC ( $\uparrow$ ) per row over ten runs, eight encoders and five databases. ｜ 出处：https://arxiv.org/html/2612.43536v1/fig-t16-1.png*
+*图 6：Figure 8 : Qualitative principal curvature prediction on ABC. Top: shaded CAD input and scalar curvature anisotropy $\alpha\in[0,1]$ (dark = flat/umbilic, bright = anisotropic). Bottom: ground-truth $\ell=2$ tensor colour map (left) and 3D principal curvature streamlines (orange $d_{1}$ , cyan $d_{2}$ ) on held-out CAD model. DINOv3 bleeds false anisotropy onto the umbilic top cap and MVFM washes out the upper cavity rim with twisted streamlines, whereas our representation (LoRA DINOv3 $+B^{(2)}$ ) keeps flat/umbilic surfaces dark and traces clean orthogonal streamlines along the cylindrical cavity. ｜ 出处：https://arxiv.org/html/2612.45388v1/figs/exp/curvature/abc2549_alpha_input.png*
 
 ---
 
-## 论文 C｜Does Synthesized Audio Help Action Recognition Beyond Its Predicted Label?
+## 论文 C｜CodePlot-CoT-R1: Reinforced Mathematical Visual Reasoning By Thinking with Code-Driven Images
 
-> **本篇主线：**合成音频的识别增益可被其预测标签直接替代，归因需对照控制。
+> **本篇主线：**用可执行绘图代码做视觉思维，并以解耦GRPO教模型何时画、怎么画。
 
-- 方向：VLM / VLA
+- 方向：VLM / LLM 基础
 - 任务：VLM · arXiv cs.CV
-- 原文链接：https://arxiv.org/abs/2612.43522v1
+- 原文链接：https://arxiv.org/abs/2612.45386v1
 
 ### 01 背景：这篇论文在回答什么现实问题
 
 *信息底线：背景*
 
-预训练生成模型正越来越多地被用来支持机器人学习：生成想象出的视觉计划、增广观测、合成缺失模态。一个常见的报告方式是“加了生成数据后下游指标变好了”，但论文指出，下游增益本身并不能说明生成流水线中到底是哪个组件带来了好处。生成信号可能通过其内容传递有用结构，也可能只是传递了条件输入里已经给出的语义信息，还可能只是改变了学习器的正则化效果。
+数学解题经常需要“画出来”：几何题添辅助线、函数题画图像、多情形题分别构造图形。论文指出，当前视觉语言模型（VLM）在数学上主要依赖纯文本推理链，无法直接检查这些视觉构造；而直接在像素空间生成图像又难以精确控制几何关系。这导致模型在需要视觉辅助的题目上给出冗长、低效甚至错误的文本解法。
 
-这篇论文把上述归因问题放进一个受控的人类动作识别场景来研究。它选择 NTU RGB+D 60 这个没有音频通道的固定视角基准，用一条质量门控的生成流水线为每个片段合成音频，然后问一个很具体的问题：合成音频带来的识别提升，是否超过了直接把生成器预测的动作标签喂给识别器？论文的结论是一个带配对统计检验的负结果：在评估设定下，没有检测到合成音频相对无波形预测标签控制的显著优势。
+论文值得读的地方在于，它没有把“视觉思维”等同于“生成像素图”，而是把视觉构造改写为可执行的绘图代码，并让模型在继续推导前先观察渲染出的图。围绕这一范式，论文同时给出了数据与基准（Math-VR）、图像到代码转换器（MatplotCode）、监督微调流程，以及针对“推理文本+绘图代码”交错轨迹的强化学习算法 D-GRPO。
 
-这篇论文值得读的地方在于它把“性能增益”“模态依赖”“内容归因”三件事拆开：前两者可以同时成立而第三者不成立，而论文展示的正是这种情形。它同时发布 NTU60-AUDIO 数据集，并提出一套用于评估生成训练信号的控制协议，以及面向机器人学习的适配建议。
+从问题签名看，这篇工作瞄准的是一个具体缺口：数学推理中的视觉构造需要精确的结构信息（长度、形状、角度、空间位置），而不是纹理细节。论文据此论证，结构化代码比原始像素更适合作为数学视觉思维的载体。
 
 ### 02 方向与任务：它属于哪条线，具体要完成什么
 
 *信息底线：方向/任务*
 
-从方向上看，这篇论文属于视觉-语言模型（VLM）与机器人学习交叉下的“生成先验评估”这条线：不是提出一个新的识别器或新的生成模型，而是设计对照实验来检验生成信号在多大程度上提供了超出其语义条件的预测价值。任务本身是受控的人类动作识别，论文明确说明这里的“action”指人类活动类别，不评估可执行的机器人动作或闭环控制。
+这篇论文属于“VLM 数学视觉推理 / thinking with images”这条线，具体任务是：给定一道数学题（纯文本或带图），模型在推理过程中按需生成可执行的 Python 绘图代码，外部解释器渲染成图后回灌给模型，模型观察图像再继续推导，最终输出答案。
 
 *任务设定：输入、输出与成功标准*
 
-| 要素 | 内容 |
+| 维度 | 设定 |
 | --- | --- |
-| 输入 | NTU RGB+D 60 的 RGB 视频片段（16 帧、224×224），以及为其合成的音频波形（或控制变体中的替代特征） |
-| 输出 | 60 类人类动作的类别预测（Top-1 准确率） |
-| 成功标准 | 在 X-Sub 与 X-View 两个协议上的 Top-1 准确率，并用 McNemar 精确检验比较配对逐样本预测 |
-| 核心比较 | 完整 RGB+音频模型 vs. 无波形的预测标签嵌入控制（PCE-pred），以及正则化控制（RGB+LS）与上界控制（PCE-oracle） |
+| 输入 | 数学题 q，可为纯文本或带数学图（Math-VR 中 29% 纯文本、71% 多模态） |
+| 中间输出 | 交错的自然语言推理与可执行绘图代码；代码经外部渲染为图像并回灌 |
+| 最终输出 | 最终答案（开放题为主，基准中已过滤证明题与多数选择题） |
+| 成功标准 | Answer Correctness（AC，严格二值）与 Process Score（PS，按评分点加权给分） |
+| 评测基准 | Math-VR 基准 2,500 道英文题（1,000 纯文本 + 1,500 多模态） |
 
-论文的贡献有三项：一个由两个协议上的配对统计检验支持的负结果；发布 NTU60-AUDIO 数据集；提出一套简短的控制协议（条件匹配、条件内打乱、正则化匹配、oracle 上界，配配对检验）以及面向机器人学习的适配建议。
+论文强调，Math-VR 与以往多模态数学基准的区别在于：无论输入是文本还是图像，解题过程都要求主动生成和操作多模态推理内容（如添辅助线、画函数图），而不是只解析给定图像。
 
 ### 03 问题与前作缺口：现有做法卡在哪
 
 *信息底线：问题与前作缺口*
 
-现有做法卡在归因上。论文在相关工作里指出，生成先验用于机器人学习时，不同方法展示的是不同种类的好处：规划结构、观测多样性、目标域覆盖。但这些方法通常只报告下游增益，没有区分增益来自生成内容本身，还是来自生成时使用的语义条件。在感知任务里，文本到图像扩散模型生成的图像已被用来训练识别器，自动流水线也被用来生成和筛选领域特定合成数据集，但同样缺少“生成内容相对其条件标签是否还有额外价值”的对照。
-
-另一方面，音频-视觉动作识别在自然有声的场景（第一人称、野外视频）里确实受益于音频，但 NTU RGB+D 这类固定视角室内基准是按 RGB、深度、骨架设计的，本身没有音频。视频到音频模型现在能为无声视频合成语义和时间上合理的音效，学习到的质量指标也让大规模筛选变得可行。这恰好使得“合成音频是否超出其语义条件带来识别增益”成为一个可检验的问题。论文还提醒，深度网络会利用最省力预测标签的信号，加一个模态并不保证网络按预期使用它，小幅度准确率提升也可能仅来自标签平滑这类正则化。
+现有做法大致卡在三处。第一，多数多模态数学模型只“理解给定图像”，推理过程仍是纯文本，不会主动画图。第二，尝试“thinking with image”的方法直接在像素空间生成或编辑图像，但数学图需要严格几何精度，像素生成难以控制。第三，基于智能体加代码工具的方法虽然能保证执行精确，但高度依赖规划器能力，且往往需要额外输入（例如 Visual Sketchpad 需要原图的 matplotlib 代码才能加辅助线）。
 
 **既有路线及其局限**
 
-- 生成先验用于机器人学习（如文本条件视频计划转动作、观测增广）：报告下游增益，但不识别流水线中哪个组件提供好处。
-- 合成图像训练识别器、自动生成领域特定合成数据集：展示覆盖与多样性收益，但未与“直接提供条件语义”的对照比较。
-- 有声场景的音频-视觉动作识别：音频与视觉自然共存，结论不能直接迁移到无声基准上的合成音频。
-- 多模态训练中的捷径与正则化现象：提示增益可能来自正则化而非内容，但缺少在生成信号场景下的系统对照。
+- 纯文本 CoT 的 VLM：只能读图，不能在解题中构造新图；论文称这类模型在 Math-VR 上 AC 普遍偏低。
+- 像素级 Visual CoT / 统一生成模型：直接生成或编辑图像，几何关系不可控；论文在 Bagel 上的对照显示直接图像生成提升有限。
+- 智能体+代码工具：执行精确但依赖零样本规划器，常需额外信息（如原图代码），限制复杂场景应用。
+- 现有 RL 方法（GRPO 及其变体）：对推理文本与绘图代码一视同仁地做统一 token 监督，论文指出这会造成优化错配。
 
 > **缺口一句话**
 >
-> 现有工作能证明“加了生成信号后指标变好、去掉会掉”，但没有证明“生成信号的内容本身”比它生成时所依赖的语义标签多提供了什么——这正是本文要补的归因缺口。
+> 数学视觉推理缺少一个既精确可控、又能让模型自主决定“何时画、怎么画”的范式与训练方法：像素生成不够准，纯文本不会画，统一 GRPO 又会把推理和代码混在一起优化。
 
 ### 04 解决思路：为什么改这个环节，而不是别的
 
 *信息底线：解决思路*
 
-论文选择改“评估环节”而不是改生成模型或识别器。理由在于：如果增益可能来自条件语义、内容或正则化三种来源，那么最直接的检验是固定识别器、融合方式、损失和所有超参数，只替换音频特征 $ mathbf{f}_{aud}$ 的来源。具体做法是构造一个无波形的预测标签嵌入控制（PCE-pred）：把合成时视觉-语言模型给出的 Top-1 预测标签 $ hat{c}$ 直接嵌入成与音频特征同维的向量，其余一切不变。如果完整音频模型并不比这个控制更好，那么就没有依据把增益归因于声学内容。
+论文选择改“视觉思维的表示形式”这个环节：不生成像素，而是生成可执行绘图代码。理由是数学图的核心信息是结构（形状、坐标、角度），代码能显式定义这些参数，且代码是文本，天然适配大语言模型，绕开了像素空间的分布建模。模型输出代码后由外部解释器渲染，再把图回灌，形成“提出—可视化—验证”的闭环。
 
 > **改动逻辑**
 >
-> 关键不是“再加一个更强的模型”，而是“把生成信号替换成它条件里已经有的语义标签，看性能是否还在”。这个控制把“内容贡献”和“条件语义贡献”分离开：若控制追平完整模型，说明音频分支带来的准确率也能由一个完全不接收音频的模型获得。
+> 把“生成一张精确数学图”这个难问题，翻译成“写一段结构化代码”这个语言建模问题，借用模型已有的编码能力；同时用渲染回灌保证模型看到的是可验证的视觉证据，而不是想象出来的图。
+
+但仅有监督微调不够：论文观察到监督模型会机械模仿训练样例的绘图习惯，即使题目不需要画图也照画，且静态模仿限制探索。因此第二阶段引入 D-GRPO，把推理文本和绘图代码的梯度权重、KL 约束和奖励监督解耦：推理侧鼓励探索，代码侧用更强 KL 保持可执行性，并用图质量奖励单独监督代码。
 
 > **借力点、代价与适用边界**
 >
-> 借力点：合成流水线里视觉-语言模型已经为每个片段产出了预测标签 $ hat{c}$，把它存为合成元数据即可构造控制，不需要新数据，只需一次额外训练。代价：控制只匹配 Top-1 标签，不匹配生成器的完整条件（视频与生成描述），因此它检验的是“波形相对这个标签表示的额外预测收益”，而不是隔离每一个条件组件的贡献；此外控制运行使用单一种子、较小全局批大小，与主实验的数字不能跨组比较。适用边界：该比较适用于“生成信号以策略也能直接获得的语义为条件”的场景；论文对机器人策略的适配只是提议，未经策略级验证。
+> 借力点：代码的结构化与可执行性，以及本地 Python 渲染的低开销（论文称每图不到一秒）。代价：需要构建图像到代码的训练数据（MatplotCode），且代码 token 占比高，需要专门的重加权与 KL 设计。适用边界：论文自述 MatplotCode 在复杂图上可能复现不准，模型直接指定点坐标，可能不严格满足共线、等距等几何约束。
 
 ### 05 具体方法：从输入到输出怎么做
 
 *信息底线：具体方法*
 
-方法分两部分：先为 NTU RGB+D 60 的每个片段合成一条音频，构成 NTU60-AUDIO；再训练一个带残差 logit 融合的 RGB+音频识别器，并用预测标签控制检验音频内容的额外价值。
+方法分两阶段：Stage I 用 MatplotCode 生成代码驱动 CoT 数据并做监督微调，得到 CodePlot-CoT；Stage II 用 D-GRPO 做强化学习，得到 CodePlot-CoT-R1。基座为 Qwen-2.5-VL-32B。
 
-*输入输出一览*
+*输入输出与关键组件*
 
-| 阶段 | 输入 | 输出 |
-| --- | --- | --- |
-| 音频合成 | 8 帧均匀采样视频 + 含 NTU60 类名的提示词 | 动作描述、Top-k 标签（含 Top-1 标签 $ hat{c}$）、单声道 44.1 kHz 波形 |
-| 质量门控 | 波形 + 视频 | 三项质量分数与是否通过阈值；未通过则重生成 |
-| 识别器训练 | 16 帧 224×224 RGB 片段 + 32 kHz 音频的 128-bin log-mel 谱 | 60 类动作 logits |
-| 控制实验 | 仅替换 $ mathbf{f}_{aud}$ 的来源（波形 / 标签嵌入 / 零） | 配对准确率与 McNemar 检验 |
+| 组件 | 作用 |
+| --- | --- |
+| Math-VR | 双语数据集与基准：89,075 道唯一题，86,575 训练 / 2,500 评测（每语言） |
+| MatplotCode | 图像到代码转换器，用于批量生成监督微调所需的代码-图像对 |
+| CodePlot-CoT | 监督微调后的模型，能交错生成推理与绘图代码 |
+| D-GRPO | 解耦组相对策略优化，分别处理推理 token 与代码 token |
+| 图质量奖励 | 用 Qwen-2.5-VL-32B 作为 VLM 裁判，按一致性、完整性、可读性三项二值标准打分 |
 
-**操作步骤**
+**从输入到输出的操作步骤**
 
-1. **提示驱动的视频到音频合成**：Qwen3-VL-8B-Instruct 接收 8 帧均匀采样画面和提示词，提示词要求给出简短动作描述与合理伴随音效（如撞击、脚步、咳嗽），并包含 NTU60 类名列表以限制标签漂移；模型同时返回 Top-k 标签。MMAudio 以视频和生成文本为条件，生成单声道 44.1 kHz 波形。视觉-语言模型的 Top-1 标签记为 $ hat{c}$，按片段存为合成元数据。
-2. **多指标质量门控与重生成**：每条波形按三项指标打分：生产质量（Audiobox-Aesthetics 的 PQ 轴）、感知干净度（PAM，基于 CLAP 的指标）、音视频同步（Synchformer 的零偏移概率）。每项阈值取分层 10% 子集（5,661 个片段）上的第 5 百分位。未全部通过的片段最多重生成三次；最终数据集中 4.75% 的片段仍至少有一项低于阈值。
-3. **残差 logit 融合识别器**：视觉编码器 $E_{rgb}$ 为带时序移位模块的 X3D 骨干（沿用 EPAM-Net）；音频重采样到 32 kHz 后转为 128-bin log-mel 谱（10 ms 帧移），由从头训练的 MobileNetV3-Large 编码器 $E_{aud}$ 编码。两个头分别输出 logits，门控网络预测一个跨类共享的标量权重 $g$，最终 logits 为 RGB logits 加上 $g$ 倍的音频 logits。门控初始化为 $g approx 0$，使模型从纯 RGB 识别器起步。
-4. **训练目标与门控退火**：损失由主分类损失、RGB 头交叉熵、音频头交叉熵和门控正则项组成；主损失与 RGB 头使用 Mixup 目标 $ tilde{y}$，音频头使用真实标签 $y$。门控目标 $ mu$ 从 0.05 线性退火到 0.15。两个编码器从头用 SGD 训练（学习率 0.05、权重衰减 $3 times 10^{-4}$、余弦调度、60 轮），输入为 16 帧 224×224 片段。模型共 2.68M 参数，纯 RGB 的 EPAM-Net 为 2.01M。
-5. **预测标签控制**：所有控制变体保持 $E_{rgb}$、两个头、门控、融合规则、损失和全部训练超参数与完整模型一致，只改变 $ mathbf{f}_{aud}$ 的来源：PCE-pred 用可学习的 60 向量嵌入表查 $ hat{c}$（训练与测试时相同，测试时不使用真实标签）；PCE-oracle 用真实标签 $y$（仅作上界，不可部署）；RGB+LS 在训练和测试时给音频分支输入零，并在交叉熵项使用标签平滑（$ epsilon=0.05$）。
-
-**公式**
-
-```text
-$g= sigma big(G([ mathbf{f}_{rgb}; mathbf{f}_{aud}]) big), qquad mathbf{l}_{final}= mathbf{l}_{rgb}+g , mathbf{l}_{aud}.$
-```
-
-**白话：**白话解释：门控网络 $G$ 把 RGB 特征和音频特征拼接后映射成一个标量，经 sigmoid 得到 0 到 1 之间的权重 $g$；最终分类 logits 等于 RGB logits 加上 $g$ 倍的音频 logits。$g$ 初始接近 0，所以模型一开始就是纯 RGB 识别器，音频分支的贡献由训练逐步学出来。
+1. **步骤 1：数据构建**：从 90 万道中学数学题中筛选解答含数学图的题目，用 Qwen-2.5-VL-72B 过滤无关图像、GPT-4.1 过滤逻辑残缺题，翻译得到 89,075 道唯一题（178,150 双语实例）。
+2. **步骤 2：图像到代码转换**：在 ImgCode-8.6M 过滤后的高质量子集上训练 MatplotCode（基于 Qwen-2.5-VL-32B-Instruct），为每张图生成多个候选 Python 代码，再用 GPT-4.1 选出最准确的代码。
+3. **步骤 3：监督微调**：先做图像到代码训练（1 epoch 仅更新 ViT 与 projector，再 2 epoch 全参微调，学习率 2e-5，batch 512），再在 Math-VR 上微调 5,000 步（学习率 3e-5，batch 256），损失只算在推理文本和代码上，不算渲染图像。
+4. **步骤 4：D-GRPO 强化学习**：从 CodePlot-CoT 初始化，在 12,035 道去重题上训练 1,000 步；每题采样 G=8 条轨迹，温度 1.2，最多 2 张渲染图；推理与代码分别计算奖励和组归一化优势，代码侧用更强 KL。
+5. **步骤 5：推理与评测**：评测时贪心解码；模型按需输出代码，外部渲染后回灌，继续推导，最终答案由 GPT-4.1 按 AC 与 PS 评分。
 
 **公式**
 
 ```text
-$ mathcal{L}= mathcal{L}_{main}( mathbf{l}_{final}, tilde{y})+ alpha_{rgb} , mathcal{L}_{CE}( mathbf{l}_{rgb}, tilde{y})+ alpha_{aud} , mathcal{L}_{CE}( mathbf{l}_{aud},y)+ beta ,(g- mu)^{2},$
+$\tilde{A}_{i,t}=\begin{cases}\min\!\left(w_{\max},\;\dfrac{w_{\mathrm{reas}}}{f_{i}^{\mathrm{reas}}}\right)\hat{A}_{i}^{\mathrm{reas}},&t\in\mathcal{T}_{i}^{\mathrm{reas}},\\[8.0pt]\min\!\left(w_{\max},\;\dfrac{1-w_{\mathrm{reas}}}{f_{i}^{\mathrm{code}}}\right)\hat{A}_{i}^{\mathrm{code}},&t\in\mathcal{T}_{i}^{\mathrm{code}},\end{cases}$
 ```
 
-**白话：**白话解释：总损失由四项组成——融合 logits 对 Mixup 目标的主损失、RGB 头对 Mixup 目标的交叉熵、音频头对真实标签的交叉熵，以及把门控 $g$ 拉向退火目标 $ mu$ 的平方正则项。$ tilde{y}$ 是 Mixup 后的软标签，$ mu$ 从 0.05 线性退火到 0.15，防止门控一开始就关掉音频分支。
+**白话：**白话解释：$f_i^{\mathrm{reas}}$ 和 $f_i^{\mathrm{code}}$ 是第 i 条轨迹中推理 token 与代码 token 各自占的比例；$w_{\mathrm{reas}}$ 是给推理的目标权重预算（论文用 0.8），$1-w_{\mathrm{reas}}$ 给代码；$w_{\max}$ 是单 token 乘子上限（论文用 3.0）。整体意思是：按目标预算重新分配两类 token 的优势，避免代码 token 多就主导更新。
 
-> **贯穿例子：一个“咳嗽/打喷嚏”片段**
+**公式**
+
+```text
+$R_{\mathrm{code}}(q,y_{i})=(1-\alpha_{\mathrm{fig}})\,R_{\mathrm{reas}}(q,y_{i})+\alpha_{\mathrm{fig}}\,\bar{r}_{\mathrm{fig}}(q,\mathcal{I}_{i}),$
+```
+
+**白话：**白话解释：代码侧奖励由数学结果奖励 $R_{\mathrm{reas}}$ 和平均图质量 $\bar{r}_{\mathrm{fig}}$ 加权组成，$\alpha_{\mathrm{fig}}$ 控制图质量权重（论文用 0.3）。图质量奖励只路由给代码 token，不干扰推理 token。
+
+> **贯穿例子：等腰三角形多情形题**
 >
-> 取一个 NTU60 的 sneeze/cough 片段。Qwen3-VL 看 8 帧后给出描述和 Top-1 标签 $ hat{c}$=sneeze/cough；MMAudio 据此生成含咳嗽声的波形；质量门控检查三项指标，若同步分数低于阈值则重生成。训练时，识别器看到 RGB 片段和这条音频的 log-mel 谱，门控 $g$ 逐渐从约 0 学到约 0.1 量级，音频 logits 以 $g$ 倍加到 RGB logits 上。控制实验里，PCE-pred 把这条波形整个换成 $ hat{c}$ 的嵌入向量，其余不变；如果它的准确率与完整模型无显著差异，就说明这条音频带来的识别收益可以由“知道 $ hat{c}$”直接获得。论文的逐类分析显示，sneeze/cough 是去掉音频后掉点最多的类别（+2.5 pp），但这与“音频只是传递了 $ hat{c}$”并不矛盾。
+> 论文图 1 给出一个等腰三角形例子，要求考虑三种不同几何情形。纯文本推理和直接图像生成都失败；CodePlot-CoT 用代码构造图形并找到正确面积。在 Math-VR 的另一个例子中，CodePlot-CoT-R1 先在文本里规划多情形几何配置，再分别构造锐角和钝角图以避免漏解，并用更短的绘图代码和更深的推理完成解答。
 
 ### 06 主结果：整体取得了什么，在什么条件下
 
 *信息底线：主结果*
 
-实验在 NTU RGB+D 60 的 X-Sub 与 X-View 两个协议上进行，比较配对逐样本预测，使用 McNemar 精确检验并报告不一致计数 $b/c$。主实验（§4）的完整模型在 X-Sub 上 95.54%、X-View 上 97.88%，相对复现的纯 RGB 基线 EPAM-Net（94.89%、97.82%）在 X-Sub 上有显著提升（$p=4.9 times 10^{-5}$），X-View 差异可忽略。测试时去掉音频（Audio-zero、Gate-zero）或跨片段打乱音频都会显著掉点，而类内打乱不显著。这些证据确立了性能增益与模态依赖。
+主实验在 Math-VR 基准的 2,500 道英文题上进行，报告 Answer Correctness（AC）与 Process Score（PS）。表 III 汇总了闭源模型、百亿以上开源模型和百亿以下开源模型的成绩。
 
-*预测标签控制结果（Table 3，seed 0；$ Delta$ 与 $p$ 相对同一次运行的 Full）*
+*Math-VR 主结果（节选，数字来自表 III）*
 
-| 变体 | 测试用真值 | X-Sub Top-1 | X-Sub $ Delta$ | X-Sub $p$ | X-View Top-1 | X-View $ Delta$ | X-View $p$ |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Full | 否 | 95.78 | — | — | 98.18 | — | — |
-| Audio-zero | 否 | 95.46 | $-$0.32 | $6.7 times 10^{-8}$ | 98.01 | $-$0.17 | $3.3 times 10^{-6}$ |
-| PCE-pred | 否 | 95.89 | $+$0.12 | 0.43 | 98.23 | $+$0.05 | 0.66 |
-| RGB+LS | 否 | 95.82 | $+$0.04 | 0.79 | 98.09 | $-$0.09 | 0.39 |
-| PCE-oracle | 是 | 99.22 | $+$3.45 | $2.0 times 10^{-117}$ | 99.70 | $+$1.53 | $1.2 times 10^{-57}$ |
+| 模型 | Text AC | Multimodal AC | Overall AC | Overall PS |
+| --- | --- | --- | --- | --- |
+| Qwen-2.5-VL-32B（基座） | 10.6 | 9.6 | 10.0 | 33.7 |
+| CodePlot-CoT（SFT） | 31.6 | 15.8 | 22.1 | 47.0 |
+| CodePlot-CoT-R1（D-GRPO） | 36.4 | 19.6 | 26.3 | 50.8 |
+| GPT-4.1 | 26.6 | 25.6 | 26.0 | 53.9 |
+| Gemini-2.5-Pro | 58.7 | 68.7 | 64.7 | 80.8 |
 
-读这张表有四个要点。第一，音频分支不是惰性的：Full 再次显著优于 Audio-zero（$p=6.7 times 10^{-8}$ 与 $3.3 times 10^{-6}$），复现了 §4。第二，无波形的标签嵌入与音频打平：PCE-pred 在 X-Sub 上 95.89% 对 95.78%，X-View 上 98.23% 对 98.18%，差异均不显著（$p=0.43$ 与 $0.66$），不一致对平衡（254/273 与 162/171），点估计还略偏向控制。第三，仅靠正则化也相当：RGB+LS 与 Full 无显著差异（$p=0.79$ 与 $0.39$）。第四，完美类别先验会带来大得多的提升：PCE-oracle 达到 99.22% 与 99.70%，说明融合通路能利用干净的类别信号，而完整模型停留在含噪预测标签的水平，远低于这个上界。
+数字解读：CodePlot-CoT-R1 相对 32B 基座，整体 AC 从 10.0 升到 26.3（+16.3），纯文本子集 AC 从 10.6 升到 36.4（+25.8 个百分点，与摘要一致）。相对监督模型 CodePlot-CoT，整体 AC 从 22.1 升到 26.3，说明 D-GRPO 在监督之上还有增益。论文还指出 CodePlot-CoT-R1 整体 AC 超过 GPT-4.1（26.3 vs 26.0），但 Gemini-2.5-Pro 仍以 64.7 领先。
+
+> **证据：**[证据 S1] [证据 S2] 支持主结果数字：整体 AC 22.1→26.3，纯文本子集相对基座 +25.8 个百分点。
 
 > **读数字前先看条件**
 >
-> 控制运行使用 seed 0 和全局批大小 128（4 GPU×32），而 §4 主实验使用全局批大小 224（7×32）；两组数字不能跨组比较，只能各自组内比较。控制运行中 Full 为 95.78%/98.18%，接近原实验的 95.54%/97.88%，所有变体共享同一设置，因此配对比较内部有效。此外，不显著不等于等价：论文明确说单种子下未检测到优势，不能据此断言音频不含信息。
-
-> **证据：**[证据 S1] [证据 S2] [证据 S3] S1 支持“完整模型相对纯 RGB 基线在 X-Sub 上有显著提升”；S2 支持“去掉音频会显著掉点，即存在模态依赖”；S3 支持“无波形预测标签控制与完整音频模型无显著差异，且点估计略偏向控制”。
+> 这些数字是在 Math-VR 英文 2,500 题、贪心解码、GPT-4.1 自动评分下得到的；AC 是严格二值匹配，PS 依赖评分点权重。论文也报告了自动评分与人工的相关性（AC 的 Cohen’s κ=0.75，PS 的 Pearson r=0.72），但不同基准、不同解码设置下的数字不能直接横比。
 
 ### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
 
 *信息底线：消融/分析结论*
 
-- **质量门控重生成（w/o QC 对比）** ｜ 状态：已报告
-  - 设置：训练用单次合成、无质量感知重生成的音频，与完整质量门控流水线对比
-  - 结果：w/o QC 为 95.45%（X-Sub）/97.73%（X-View），完整模型为 95.54%/97.88%
-  - 判断：音频质量对准确率有影响，但幅度很小；论文未报告该差异的显著性检验
-- **测试时音频消融（Audio-zero、Gate-zero）** ｜ 状态：已报告
-  - 设置：测试时将音频输入置零，或强制门控 $g$ 为零
-  - 结果：X-Sub 掉 0.32/0.26 pp（$p=4.6 times 10^{-8}$/$8.9 times 10^{-7}$），X-View 掉 0.16/0.18 pp（$p=1.1 times 10^{-4}$/$2.0 times 10^{-6}$）
-  - 判断：模型预测依赖音频输入，确立模态依赖
-- **音频打乱（Audio-shuffle 与 Class-shuffle）** ｜ 状态：已报告
-  - 设置：跨全部片段打乱音频，或仅在每个真实类别内打乱音频
-  - 结果：跨类打乱显著掉点（X-Sub $-$0.25 pp，$p=3.8 times 10^{-5}$；X-View $-$0.19 pp，$p=1.1 times 10^{-5}$）；类内打乱不显著（$+$0.10 pp，$p=0.081$；$+$0.05 pp，$p=0.19$）
-  - 判断：类别层面的音频结构重要，但未检测到实例级对齐的贡献
-- **预测标签控制（PCE-pred）** ｜ 状态：已报告
-  - 设置：用 $ hat{c}$ 的可学习嵌入替换音频特征，其余不变
-  - 结果：95.89%/98.23% 对 Full 的 95.78%/98.18%，$p=0.43$ 与 $0.66$
-  - 判断：未检测到合成音频相对预测标签表示的额外准确率优势
-- **正则化控制（RGB+LS）** ｜ 状态：已报告
-  - 设置：音频分支输入零，交叉熵使用标签平滑 $ epsilon=0.05$
-  - 结果：95.82%/98.09%，与 Full 无显著差异（$p=0.79$ 与 $0.39$）
-  - 判断：仅靠正则化即可达到与完整音频模型相当的准确率
-- **Oracle 上界（PCE-oracle）** ｜ 状态：已报告
-  - 设置：用真实标签 $y$ 的嵌入替换音频特征，测试时使用真值
-  - 结果：99.22%/99.70%，显著高于 Full（$p=2.0 times 10^{-117}$ 与 $1.2 times 10^{-57}$）
-  - 判断：融合通路能利用干净类别信号；完整模型远低于该上界，说明瓶颈在预测标签的噪声而非通路
-- **按预测标签 $ hat{c}$ 分组的条件内打乱** ｜ 状态：未报告
-  - 设置：在共享同一预测标签 $ hat{c}$ 的片段组内打乱音频
-  - 结果：论文明确说明未运行该实验
-  - 判断：该控制被列为建议协议的一部分，但本文未做
-- **控制设定下的纯 RGB 基线** ｜ 状态：未报告
-  - 设置：在控制运行的批大小与种子设置下重跑纯 RGB 基线
-  - 结果：论文明确说明未重跑，因此无法量化标签平滑相对纯 RGB 基线的提升
-  - 判断：RGB+LS 的增益幅度无法与纯 RGB 基线直接比较
-- **多随机种子方差** ｜ 状态：未报告
-  - 设置：在多个种子上重复控制实验并报告均值与标准差
-  - 结果：论文自述控制实验仅用单一种子，尚未测量种子方差
-  - 判断：不显著结果不能确立等价性，需要多种子验证
-- **预训练音频编码器或更丰富融合的消融** ｜ 状态：未报告
-  - 设置：替换从头训练的小音频编码器或融合结构
-  - 结果：论文自述研究只覆盖一种融合架构与从头训练的小音频编码器
-  - 判断：不能排除预训练编码器或更丰富融合能提取本文未提取的信息
+- **Uniform GRPO 基线** ｜ 状态：已报告
+  - 设置：在 CodePlot-CoT 上应用 Eq.(2) 的统一 GRPO，推理与代码共享优势与 KL
+  - 结果：AC 18.9，PS 43.8，渲染失败率 4.0%（SFT 为 22.1 / 47.0 / 0.2%）
+  - 判断：统一优化会显著抬高代码执行失败率并降低准确率，说明解耦是必要的
+- **去掉梯度重加权（w/o Gradient Reweighting）** ｜ 状态：已报告
+  - 设置：保留解耦 KL，去掉推理/代码的 token 权重重分配
+  - 结果：AC 24.1，PS 48.9，渲染失败率 0.3%
+  - 判断：重加权主要贡献推理侧准确率，去掉后 AC 从 26.3 降到 24.1
+- **去掉解耦 KL（w/o Decoupled KL）** ｜ 状态：已报告
+  - 设置：用单一统一 KL 权重替代 $\beta_{\mathrm{code}}\gg\beta_{\mathrm{reas}}$
+  - 结果：AC 24.7，PS 49.4，渲染失败率 1.2%
+  - 判断：解耦 KL 主要保障代码可执行性，去掉后执行失败率从 0.1% 升到 1.2%
+- **去掉图质量奖励（$\alpha_{\mathrm{fig}}=0$）** ｜ 状态：已报告
+  - 设置：代码侧奖励只保留数学结果，不给图质量分
+  - 结果：AC 23.8，PS 48.5，渲染失败率 0.2%
+  - 判断：图质量监督能提升下游推理准确率，去掉后 AC 从 26.3 降到 23.8
+- **去掉方差下限（$\sigma_{\min}=0$）** ｜ 状态：已报告
+  - 设置：组归一化时不设标准差下限
+  - 结果：AC 24.8，PS 49.3，渲染失败率 0.3%
+  - 判断：方差下限稳定了全错多子题组的信用分配，去掉后 AC 下降
+- **纯文本微调对照（Qwen-2.5-VL-32B-Text-Tune）** ｜ 状态：已报告
+  - 设置：去掉训练解答中的中间图像与代码，只做文本推理微调
+  - 结果：整体 AC 18.8，PS 43.4；CodePlot-CoT 为 22.1 / 47.0
+  - 判断：代码驱动的视觉思维本身带来增益，不只是微调效应
+- **直接图像生成对照（Bagel-Thinking-with-image vs CodePlot-CoT-Bagel）** ｜ 状态：已报告
+  - 设置：同一 Bagel 模型上比较像素级交错生成与代码生成范式
+  - 结果：直接图像生成整体 AC 9.0，代码范式 10.9；Bagel 基座 7.6
+  - 判断：程序化绘图在几何精度上优于直接图像合成
+- **MatplotCode 转换器对比** ｜ 状态：已报告
+  - 设置：1,000 张图，比较执行成功率与 GPT-4.1 判定的重建保真度
+  - 结果：MatplotCode 与 FigCodifier-8B 执行成功率 100%，GPT-o3 79.6%，Gemini-2.5-Pro 86.2%；保真度 MatplotCode 554/1000 最佳
+  - 判断：专用数学图像到代码转换器是构建可靠监督数据的必要条件
 
-逐类分析（Table 4，基于 §4 原始训练运行，非 §5 控制运行）显示：去掉音频对 sneeze/cough 伤害最大（+2.5 pp），对 reading 和 giving sth. to other 各 +1.8 pp，而对 rub two hands 等少数类别反而略有帮助（$-$0.7 pp）。按类别分组，声音显著类（20 类）的音频移除掉点为 0.22 pp，弱音频类（40 类）为 0.36 pp——弱音频类掉得更多，这与“音频提供了声音特定证据”的预期相反。对齐差距（跨类打乱掉点减类内打乱掉点）在两组几乎相同（0.33 vs. 0.35 pp）。样本级分析（Table 5）显示，音频-视觉模型纠正了 EPAM-Net 在“动作相似但典型声音不同”类别间的错误（如 writing 被预测为 typing on keyboard，16 个片段），也犯了“典型声音相似”类别间的错误（rub two hands 被预测为 clapping，17 个片段）。论文提醒，两个模型是分别训练的，这些差异不能单独归因于音频输入。
-
-论文给出的一个与结果一致的解释是：每条波形都以视频和点名 $ hat{c}$ 的提示词为条件生成；对一个从头训练的小音频编码器来说，从粗糙的、类别典型的声学中恢复 $ hat{c}$ 是降低损失的廉价方式；由于 $ hat{c}$ 来自看过同样帧的大视觉-语言模型，音频分支可能实际上是把第二个独立训练的视觉分类器的投票路由进融合。按这个解读，流水线中有用的组件是视觉-语言模型的语义知识，音频生成器只是传递它的一条有损、昂贵的通道。论文强调这是解释而非直接识别的机制，控制比较的是预测准确率。
+分析段落：消融显示 D-GRPO 的两个优化机制互补——梯度重加权主要影响推理准确率，解耦 KL 主要影响代码执行可靠性；图质量奖励和方差下限各自贡献约 1.5 和 1.5 个百分点的 AC。行为分析还显示，RL 后模型在 GSM8K 上绘图率从 76.3% 降到 47.0%、准确率升 9.7 个百分点；在 MathVision-mini 上绘图率从 89.1% 降到 69.1%、准确率从 23.4% 升到 31.6%；而在 Math-VR 上仍保持 92.7% 的绘图率。
 
 **论文自述局限**
 
-- 控制实验仅用单一种子；差异小且不显著，但不显著不等于等价，尚未测量种子方差，需要多种子报告均值与标准差。
-- 控制运行使用比 §4 更小的全局批大小；各组内部一致，但两组数字不应跨组比较。
-- 未在控制设定下重跑纯 RGB 基线，无法量化标签平滑相对它的提升；标签平滑的 $ epsilon$ 是按测试准确率选的。
-- 预测标签控制只匹配 Top-1 标签 $ hat{c}$，不匹配生成器的完整条件（视频与生成描述）。
-- 研究只覆盖一个基准、一个视觉-语言模型、一个视频到音频模型、一种融合架构和一个从头训练的小音频编码器；预训练音频编码器或更丰富融合可能提取本文未提取的信息。
-- NTU RGB+D 没有录制音频，无法说明真实音频在同一设定下会如何表现。
-- 评估的是人类活动识别而非可执行机器人动作或闭环控制；面向策略学习的适配未经测试。
+- 受训练数据规模与模型容量限制，MatplotCode 可能难以准确复现复杂图。
+- 模型在 Python 中直接指定点坐标，生成的图可能不严格满足共线、等距等几何约束（图 9 中中点 H 略偏离线段 AD）。
+- 论文提出未来可引入符号几何求解器来强制严格关联关系。
 
 ### 08 带条件的总结：能带走什么，不能带走什么
 
@@ -938,108 +788,664 @@ $ mathcal{L}= mathcal{L}_{main}( mathbf{l}_{final}, tilde{y})+ alpha_{rgb} , mat
 
 **论文主张（限定在材料证据内）**
 
-- 在 NTU RGB+D 60 上，质量门控合成的音频使 RGB+音频识别器相对复现的纯 RGB 基线在 X-Sub 上显著提升（95.54% vs. 94.89%，$p=4.9 times 10^{-5}$），X-View 差异可忽略。
-- 测试时去掉音频或跨片段打乱音频会显著掉点，类内打乱不显著，说明模型依赖音频且依赖其类别层面结构。
-- 在控制设定下，无波形的预测标签嵌入（PCE-pred）与完整音频模型无显著差异（95.89% vs. 95.78%，$p=0.43$；98.23% vs. 98.18%，$p=0.66$），点估计略偏向控制。
-- 仅用标签平滑的纯 RGB 模型与完整音频模型无显著差异（$p=0.79$ 与 $0.39$）。
-- 完美类别先验（PCE-oracle）可达 99.22%/99.70%，说明融合通路能利用干净类别信号，完整模型远低于该上界。
-- 论文发布 NTU60-AUDIO 数据集，并提出一套控制协议与面向机器人学习的适配建议（后者未验证）。
+- 用可执行绘图代码作为数学视觉思维的载体，比纯文本推理和像素级图像生成更精确可控。
+- Math-VR 提供了 89,075 道双语视觉推理题及 2,500 题基准。
+- D-GRPO 通过解耦推理与代码的梯度权重、KL 和奖励，在 Math-VR 上把整体 AC 从监督模型的 22.1% 提升到 26.3%。
+- RL 后模型学会选择性绘图：GSM8K 绘图率 76.3%→47.0%，MathVision-mini 89.1%→69.1%，同时准确率提升。
 
 **结论成立的条件**
 
-- 结论针对的是“合成音频相对生成器预测标签表示的额外准确率优势”，不是“音频不含信息”或“音频与标签等价”。
-- 结论在单一种子、全局批大小 128 的控制设定下成立；与 §4 的 224 批大小数字不可跨组比较。
-- 结论依赖特定的识别器与融合架构：从头训练的小音频编码器、残差 logit 融合、门控初始化近零。
-- 结论依赖特定的生成流水线：Qwen3-VL 提示 + MMAudio 合成 + 三项质量门控，且每条波形都以 $ hat{c}$ 为条件。
-- 结论限于 NTU RGB+D 60 这一无声固定视角基准和人类动作识别任务，不涉及真实音频或机器人策略。
+- 结果基于 Qwen-2.5-VL-32B 基座、Math-VR 英文 2,500 题、贪心解码和 GPT-4.1 自动评分。
+- D-GRPO 的增益依赖在线 VLM 裁判（Qwen-2.5-VL-32B）的可靠性；论文报告其与人工在 AC 上 96.0% 一致、图质量三项 82.5%–99.5% 一致。
+- 代码执行依赖外部 Python 渲染环境，每图渲染不到一秒。
+- 基准已过滤证明题与多数选择题，结论不直接覆盖这些题型。
 
 **仍不确定或未覆盖的部分**
 
-- 多种子下的方差与均值/标准差未测量，不显著结果不能确立等价性。
-- 按预测标签 $ hat{c}$ 分组的条件内打乱未运行。
-- 控制设定下的纯 RGB 基线未重跑，标签平滑的增益幅度未知。
-- 控制只匹配 Top-1 标签，未隔离视频与生成描述等其他条件组件的贡献。
-- 预训练音频编码器或更丰富融合是否能提取本文未提取的信息，未测试。
-- 真实录制音频在同一设定下的表现未知（NTU RGB+D 无音频）。
-- 面向机器人策略的适配仅为提议，未经策略级验证。
+- 复杂函数图与高精度几何约束下的图像到代码保真度，论文自述仍是局限。
+- 与同方向其他工作的相对位置，需与其他篇的证据对照后再比较。
+- 符号几何求解器能否进一步提升严格几何关系，论文仅作为未来方向提出，未做实验。
+- 更大规模或不同基座模型上的可迁移性，材料未报告。
 
 > **带走一句话**
 >
-> 当生成信号以语义标签为条件时，“加了它指标变好、去掉会掉”只证明模态依赖，不证明内容归因；要声称生成先验的贡献，至少要把生成信号替换成其条件标签的直接表示做一次配对对照。
+> 把数学视觉思维写成可执行代码，再用解耦的强化学习分别管推理和代码，模型就能既画得准、又知道什么时候不该画。
 
 ### 证据与限制
 
 关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
 
-- **[S1]** §4 第 (i) 段 — “the audiovisual model reaches 95.54% on X-Sub and 97.88% on X-View, compared with 94.89% and 97.82% for the reproduced EPAM-Net baseline.” 支持：完整音频-视觉模型相对复现的纯 RGB 基线在 X-Sub 上提升、X-View 差异可忽略
-- **[S2]** §4 第 (iii) 段 — “Zeroing the audio input or forcing the gate to zero at test time causes highly significant drops on both protocols.” 支持：测试时去掉音频会显著掉点，确立模态依赖
-- **[S3]** §5 Results 第 (2) 点 — “PCE-pred reaches 95.89% on X-Sub and 98.23% on X-View versus 95.78% and 98.18% for Full. Both differences are non-significant ( $p=0.43$ and $0.66$ )” 支持：无波形预测标签控制与完整音频模型无显著差异，点估计略偏向控制
-- **[S4]** §5 Results 第 (3) 点 — “An RGB-only model trained with label smoothing shows no significant difference from Full ( $p=0.79$ and $0.39$ ).” 支持：仅靠标签平滑正则化即可达到与完整音频模型相当的准确率
-- **[S5]** §5 Results 第 (4) 点 — “PCE-oracle reaches 99.22% and 99.70%, so the fusion pathway can exploit a clean class signal.” 支持：完美类别先验通过同一融合通路可带来大得多的提升，完整模型远低于该上界
-- **[S6]** §4 第 (iv) 段 — “Shuffling audio across clips hurts significantly, while shuffling it within each class does not change accuracy significantly.” 支持：类别层面音频结构重要，但未检测到实例级对齐的贡献
-- **[S7]** §3.1 质量门控段 — “Of all clips, 85.9% passed on the first attempt, 9.8% after one regeneration, and 2.4% after two; for the remaining 1.9% we keep the candidate with the highest normalized average score.” 支持：质量门控重生成流程的通过率与最终保留策略
-- **[S8]** §3.2 公式 (1) 后 — “The gate is initialized so that $g\approx 0$ , so the model begins as an RGB-only recognizer” 支持：门控初始化使模型从纯 RGB 识别器起步，音频贡献由训练逐步学出
-- **[S9]** §5 Variants 第 1 条 — “The control matches the generator’s predicted class label, not its full conditioning inputs.” 支持：预测标签控制只匹配 Top-1 标签，不隔离生成器全部条件组件的贡献
-- **[S10]** §5 Setting 段 — “All control runs use seed 0 and a global batch of 128 (4 GPUs $\times$ 32), compared with 224 (7 $\times$ 32) for Sec. 4.” 支持：控制运行与主实验的批大小不同，两组数字不可跨组比较
-- **[S11]** §6 Interpreting the result 段 — “the useful component of the pipeline is the vision-language model’s semantic knowledge, and the audio generator is a lossy, expensive channel for it.” 支持：论文给出的与结果一致的解释：有用组件是视觉-语言模型的语义知识，音频生成器只是传递通道
-- **[S12]** §7 Limitations 第 1 句 — “The control experiment uses a single seed.” 支持：控制实验仅用单一种子，不显著结果不能确立等价性
-- **[S13]** §7 Limitations 第 3 句 — “We did not re-run a plain RGB-only baseline under the control setting, so we cannot quantify how much label smoothing improves over it” 支持：控制设定下未重跑纯 RGB 基线，标签平滑的增益幅度未知
-- **[S14]** §6 A control protocol 第 2 条 — “we did not run a shuffle within groups that share the same predicted label $\hat{c}$ .” 支持：按预测标签分组的条件内打乱未运行
-- **[S15]** §6 Per-category 段 — “Removing audio hurts most for sneeze/cough ( $+$ 2.5 pp), reading, and giving something to other ( $+$ 1.8 pp each), and slightly helps for a few classes such as rub two hands ( $-$ 0.7 pp).” 支持：逐类分析显示音频移除对不同类别影响不同，sneeze/cough 掉点最多
-- **[S16]** §6 Interpreting the result 段 — “removing audio costs more on average for weak-audio classes than for sound-salient ones (0.36 vs. 0.22 pp), the opposite of what one would expect if the audio supplied sound-specific evidence.” 支持：弱音频类掉点更多，与“音频提供声音特定证据”的预期相反
-- **[S17]** §4 第 (ii) 段 — “Training on single-pass audio without regeneration lowers accuracy to 95.45% (X-Sub) and 97.73% (X-View).” 支持：质量门控重生成对准确率有小幅影响
-- **[S18]** §1 Introduction 第 3 段 — “In the evaluated setting, a waveform-free embedding of the generator’s predicted label achieves slightly higher accuracy than synthesized audio (95.89% vs. 95.78% on X-Sub; 98.23% vs. 98.18% on X-View), with no statistically significant difference detected on either protocol ( $p=0.43$ and $0.66$ ).” 支持：论文核心负结果：无波形预测标签嵌入与合成音频无显著差异
+- **[S1]** 摘要第 5 句 — “On Math-VR, overall answer accuracy rises from 22.1% for the supervised model to 26.3% for CodePlot-CoT-R1.” 支持：主结果：整体 AC 从监督模型 22.1% 提升到 26.3%。
+- **[S2]** 摘要第 6 句 — “On the text-only subset, CodePlot-CoT-R1 outperforms the base model by 25.8 percentage points.” 支持：纯文本子集相对基座提升 25.8 个百分点。
+- **[S3]** §V-A 第 3 段 — “Under token-level loss normalization, lengthy plotting scripts account for a disproportionate fraction of the loss terms, potentially dominating policy updates despite their relatively rigid structure.” 支持：统一 GRPO 的优化错配：代码 token 占比高会主导更新。
+- **[S4]** §VI-F 表 VI 下方第 1 段 — “Applying the Uniform GRPO baseline in Eq. (2) to CodePlot-CoT increases the render failure rate to $4.0\%$ and reduces AC to $18.9\%$ .” 支持：Uniform GRPO 基线导致渲染失败率升至 4.0%、AC 降至 18.9%。
+- **[S5]** §VI-G 表 VII 下方第 1 段 — “on GSM8K, the plotting rate drops from $76.3\%$ to $47.0\%$ , average output length shrinks by roughly $28\%$ , and accuracy rises by $9.7\%$ to $91.0\%$” 支持：RL 后模型学会选择性绘图，GSM8K 绘图率下降且准确率提升。
+- **[S6]** §VI-H Limitations 第 1 段 — “the model correctly identifies $EFGH$ as a rhombus but places midpoint $H$ slightly off segment $AD$ in the rendered plot.” 支持：论文自述局限：直接指定坐标可能不严格满足几何约束。
+- **[S7]** §VI-D 第 2 段 — “MatplotCode is selected as the best match in 554 out of 1,000 test cases, outperforming Gemini-2.5-Pro (207), FigCodifier-8B (190), and GPT-o3 (49) by a wide margin.” 支持：MatplotCode 在重建保真度上大幅领先对比方法。
+- **[S8]** §VI-A 第 2 段 — “On mathematical verification, Qwen-2.5-VL-32B achieves $96.0\%$ agreement on Answer Correctness and $84.9\%$ point-wise agreement across all $1,027$ step-rubric milestones.” 支持：在线 VLM 裁判与人工在数学验证上的一致性。
 
 **论文自述局限**
 
-- 控制实验仅用单一种子；差异小且不显著，但不显著不等于等价，尚未测量种子方差，需要多种子报告均值与标准差。
-- 控制运行使用比 §4 更小的全局批大小；各组内部一致，但两组数字不应跨组比较。
-- 未在控制设定下重跑纯 RGB 基线，无法量化标签平滑相对它的提升；标签平滑的 ε 是按测试准确率选的。
-- 预测标签控制只匹配 Top-1 标签 ĉ，不匹配生成器的完整条件（视频与生成描述）。
-- 研究只覆盖一个基准、一个视觉-语言模型、一个视频到音频模型、一种融合架构和一个从头训练的小音频编码器；预训练音频编码器或更丰富融合可能提取本文未提取的信息。
-- NTU RGB+D 没有录制音频，无法说明真实音频在同一设定下会如何表现。
-- 评估的是人类活动识别而非可执行机器人动作或闭环控制；面向策略学习的适配未经测试。
+- 受训练数据规模与模型容量限制，MatplotCode 可能难以准确复现复杂图。
+- 模型在 Python 中直接指定点坐标，生成的图可能不严格满足共线、等距等几何约束（图 9 中中点 H 略偏离线段 AD）。
+- 论文提出未来可引入符号几何求解器来强制严格关联关系，但未在本文实现。
 
 **建议后续验证**
 
-- 在多个随机种子上重复控制实验，报告均值与标准差，检验 PCE-pred 与 Full 的差异是否稳定。
-- 在控制设定下重跑纯 RGB 基线，量化标签平滑相对纯 RGB 的增益幅度，并改用留出验证集选择 ε。
-- 运行按预测标签 ĉ 分组的条件内打乱，检验实例级内容是否在预测标签组内仍有贡献。
-- 构造匹配生成器完整条件（视频与生成描述）的控制，隔离各条件组件的贡献。
-- 在预训练音频编码器或更丰富融合架构下重复该对照，检验结论是否依赖从头训练的小编码器。
-- 在有真实录制音频的基准上做同样的预测标签对照，检验真实音频与合成音频的行为差异。
-- 将条件匹配控制协议适配到机器人策略学习，在匹配初始条件下用配对检验评估策略级增益。
+- 在更多基座模型（不同规模、不同家族）上复现 D-GRPO 的增益，检验可迁移性。
+- 引入符号几何求解器或约束求解后，检验严格几何关系（共线、等距）的满足率与下游准确率。
+- 在证明题与选择题子集上补充评测，检验当前基准过滤掉的题型上的表现。
+- 对复杂函数图与高精度几何图单独构建测试集，量化 MatplotCode 的保真度上限。
+- 与同方向其他代码驱动或像素生成方法在统一设置下对照后再比较。
 
 
 #### 论文图表
 
 > 下列图表以外部图片 URL 外链引用（发布前请确认图床 / 对象存储可公开访问）；出处见每张图下方链接。
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.43522/fig-01.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45386/fig-01.jpg)
 
-*图 1：Figure 1: Audiovisual recognizer with residual logit fusion. The audio logits are added to the RGB logits through a scalar gate $g$ initialized near zero, so the model starts as an RGB-only recognizer. In Sec. 5 , only the source of $\mathbf{f}_{aud}$ is changed. ｜ 出处：https://arxiv.org/html/2612.43522v1/fig1.png*
+*图 1：Fig. 2: Visualization of a multimodal question sample from the Math-VR dataset. ｜ 出处：https://arxiv.org/html/2612.45386v1/Appendix/images/question.jpg*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45386/fig-02.jpg)
+
+*图 2：Fig. 3: Visualization of a text-only question sample from the Math-VR dataset. ｜ 出处：https://arxiv.org/html/2612.45386v1/Appendix/images/c3443a1ce5e04c70ab5a37e15128b458.jpg*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45386/fig-03.png)
+
+*图 3：Fig. 4: Distribution of Knowledge Types in Math-VR Benchmark. Geometry constitutes the majority of problems (77%), with Algebra and Calculus comprising 13%. ｜ 出处：https://arxiv.org/html/2612.45386v1/benchmark_category.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45386/fig-04.png)
+
+*图 4：Fig. 5: The Math-VR Automated Evaluation Pipeline. This diagram outlines our VLM-driven grading pipeline designed to benchmark multimodal mathematical reasoning capabilities. Model performance is evaluated through two metrics: Answer Correctness (AC), which serves as a strict binary judgment of the final answer, and Process Score (PS), which provides a fine-grained assessment on intermediate problem-solving steps. ｜ 出处：https://arxiv.org/html/2612.45386v1/benchmark.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45386/fig-05.png)
+
+*图 5：Fig. 6: Overview of the CodePlot-CoT paradigm for mathematical visual reasoning. Our framework interleaves natural language reasoning with code-driven visual reasoning. Whenever a problem-solving step requires visual aid, the model outputs executable Python code. These codes are externally rendered into precise diagrams and immediately input back into the model. This closed-loop process enables the system to condition its subsequent logical steps on verifiable, self-generated visual aids, significantly improving the accuracy of the final answer. Notably, the paradigm supports multi-step reasoning with interleaved text and multi-image sequences. ｜ 出处：https://arxiv.org/html/2612.45386v1/main_figure.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45386/fig-06.png)
+
+*图 6：Fig. 9: Limitation example of our model. The model selects the correct answer on this Math-VR problem but places $H$ slightly off segment $AD$ . ｜ 出处：https://arxiv.org/html/2612.45386v1/Appendix/images/limit.png*
+
+---
+
+## 论文 D｜PodeRUA: Pointing and Coding Turn Small VLMs into Robot-Use Agents
+
+> **本篇主线：**用代码统一动作、数据与推理：2B VLM 在无检测器 harness 中写 Python 单元完成机器人操作。
+
+- 方向：VLM / VLA
+- 任务：VLM · arXiv cs.RO
+- 原文链接：https://arxiv.org/abs/2612.45377v1
+
+### 01 背景：这篇论文在回答什么现实问题
+
+*信息底线：背景*
+
+机器人长时程操作需要把高层视觉-语言推理和低层控制接起来。论文把现有做法归为三条路线：端到端策略（VLA/WAM）把相机图像和语言指令直接映射为连续动作，但把 3D 几何与逆运动学隐式压进网络权重，在 LIBERO-PRO 这类空间扰动下退化；前沿模型智能体在测试时或数据合成时调用 Claude Opus、GPT-6 等模型，API 成本与延迟高，且常把 3D 感知外包给 SAM 3 检测器或基准自带物体网格；紧凑 VLM 智能体虽可本地部署，但要么依赖外部 SAM 3 检测器加抓取规划器/辅助 VLA，要么把动作离散成粗粒度方向步 token，牺牲控制精度。
+
+这篇论文值得读的地方在于它把“代码”同时用作三件事：智能体的动作表达、训练数据的生成器、推理加速的抓手。它不追求更大的模型，而是让一个 2B VLM 在每轮写一个 Python 单元，只预测相机图像中的 2D 位置和 3D 偏移，把 3D 几何、相机切换、运动学交给一个只有 9 个原语的确定性 harness。这样做的直接后果是：测试时不需要外部检测器、辅助 VLA 或前沿模型；训练数据由每个任务簇一个代码引擎从离线仿真 rollout 自动写出；推理时利用代码模板做投机解码。
+
+论文用一张六属性对比表（Table 1）说明前作没有同时具备“代码输出、任务无关控制、无前沿模型数据、失败恢复、无前沿模型推理、无额外模块”这六项。PodeRUA 声称六项全占。这个定位决定了它的实验重点不只是 LIBERO 原始成功率，还包括 LIBERO-PRO 扰动保持率、双臂 RoboDojo 的五个维度，以及真实 Franka 机械臂上的三个任务。
+
+### 02 方向与任务：它属于哪条线，具体要完成什么
+
+*信息底线：方向/任务*
+
+它属于“视觉-语言-动作/机器人使用智能体”这条线，具体任务设定是：给定任务指令 T、当前多视角 RGB 帧、深度图、状态反馈历史和代码历史，模型每轮输出一个可执行的 Python 单元，单元里写明 2D 位置 (u,v) 和 3D 偏移 δ，并调用 harness 原语；harness 执行后返回新的状态反馈，进入下一轮，直到调用 robo.done() 或任务完成。
+
+*任务输入、输出与成功标准（据材料 §3.2、§6.1 整理）*
+
+| 项目 | 内容 |
+| --- | --- |
+| 输入 | 多视角 RGB 帧 I_t、深度图 D_t、状态反馈 s_{1:t}、代码历史 c_{0:t-1}、任务指令 T |
+| 输出 | 每轮一个 Python 单元 c̃_t，含 2D 位置 (ũ,ṽ) 与 3D 偏移 δ̃，调用 harness 原语 |
+| 执行 | harness 用深度反投影 2D 位置到 3D 表面点，加偏移得接触点，IK 驱动机械臂与夹爪 |
+| 成功标准 | LIBERO/LIBERO-PRO 用成功率 SR；RoboDojo 用 SR 与进度分 Score（0–100）；真实机械臂用每任务 30 次试验的成功率 |
+| 控制粒度 | 每轮一个代码单元，不是连续动作块；成功 LIBERO 回合约 3 轮模型调用 |
+
+与端到端策略的关键区别是：模型不直接输出关节或末端动作，而是输出“指哪里、偏多少”，几何计算由 harness 的确定性数学完成。与前沿模型智能体的区别是：测试时没有前沿模型调用，也没有 SAM 3 检测器、抓取规划器、辅助 VLA 或物体网格。与 Show-Harness 这类紧凑 VLM 智能体的区别是：它输出带坐标和偏移的代码，而不是方向步 token，因此保留了可解析的 3D 几何和程序分支。
+
+### 03 问题与前作缺口：现有做法卡在哪
+
+*信息底线：问题与前作缺口*
+
+论文的缺口论证围绕三个维度展开：智能体、训练数据、推理。智能体维度上，端到端策略不输出代码，3D 几何和 IK 被压进权重，遇到 LIBERO-PRO 的位置/任务扰动时容易继续执行记忆中的动作序列；前沿模型智能体虽然输出代码，但测试时调用前沿模型，且常依赖外部检测器或物体网格；紧凑 VLM 智能体要么依赖 SAM 3 加抓取规划器/辅助 VLA，要么把动作离散成方向步 token，丢掉解析几何和程序分支。数据维度上，依赖前沿模型生成轨迹、技能或程序会带来高 API 成本，难以扩展到大规模任务集；只训练正常演示的策略无法从抓空等执行错误中恢复。推理维度上，测试时调用前沿模型增加成本和延迟；依赖外部检测器、抓取规划器、辅助 VLA 或物体网格会增加部署时的 GPU 内存和工程负担。
+
+**前作路线及其局限（据材料 §1、§2、Table 1）**
+
+- 端到端策略（OpenVLA、π0、π0.5、Fast-WAM、ResWAM 等）：不输出代码，不训练失败恢复；3D 几何与 IK 隐式压在权重里，LIBERO-PRO 扰动下退化。
+- 前沿模型智能体（CaP-X、OpenRUA、uni-robot-agent 等）：测试时调用前沿模型，API 成本与延迟高；部分依赖 SAM 3 检测器或基准物体网格。
+- 离线程序合成（ASPIRE、RHO、RAX、ETM 等）：为每个任务写单独程序，需在线探索或自改进循环，API 成本高，且不训练跨任务共享模型。
+- 紧凑 VLM 智能体（Guava、PyRUA-Lean、Show-Harness）：Guava 依赖 SAM 3 加抓取规划器且需大量前沿模型 rollout；PyRUA-Lean 依赖 SAM 3 加辅助 π0.5 VLA；Show-Harness 输出方向步 token，放弃解析 3D 几何与程序分支。
+
+> **缺口一句话**
+>
+> 现有路线无法同时做到：小模型本地运行、无外部检测器/辅助策略、无前沿模型调用、输出可解析的 3D 几何代码、并从失败中恢复——PodeRUA 声称用“代码贯穿动作、数据、推理”补上这个缺口。
+
+### 04 解决思路：为什么改这个环节，而不是别的
+
+*信息底线：解决思路*
+
+论文选择改“动作表达”这个环节，而不是去放大模型或堆外部模块。推演如下：端到端策略的困难在于网络要同时学视觉定位、3D 几何和运动学，扰动一来权重里的隐式几何就不稳；前沿模型智能体的困难在于测试时调用大模型和外部检测器，成本和延迟下不来；紧凑 VLM 智能体的困难在于要么借外部检测器，要么把动作压成粗 token。PodeRUA 的做法是把 3D 几何和运动学从模型权重里拿出来，交给一个确定性的、只有 9 个原语的 harness；模型只负责它最擅长的视觉-语言部分——在图像里指出 2D 位置，并预测一个 3D 偏移来补“可见表面点”到“接触点”的差。
+
+> **改动逻辑**
+>
+> 把“指哪里”和“怎么到那里”拆开：VLM 输出 2D 位置和 3D 偏移，harness 用深度反投影和 IK 算出 3D 接触点并驱动机械臂。这样模型不必在权重里记相机几何和逆运动学，扰动下每轮重新在当前图像里定位目标，动作随场景和指令变化。
+
+> **借力点与代价**
+>
+> 借力点是代码的可预测性：训练数据由代码引擎从仿真 rollout 自动写出，推理时用代码模板和 n-gram 表做投机解码。代价是 harness 需要相机内参、深度图和正运动学外参，且依赖仿真器提供真值表面点/接触点来合成训练数据；真实机器人上深度由立体匹配在 GPU 服务器计算，腕部相机没有深度，只作额外视角。适用边界是固定工作空间、有深度感知的桌面操作；论文未报告在无深度或移动操作上的结果。
+
+> **关键取舍**
+>
+> 模型只预测 2D 位置和 3D 偏移，不预测完整 3D 位姿或关节角；抓取朝向由两个 2D 点算出的偏航角给出，夹爪平行对称所以偏航角折到 [-π/2, π/2)。这意味着方法假设目标在图像中可见、深度图可用、且接触点相对可见表面点的偏移可由训练数据学到；对透明、反光或深度缺失的物体，材料没有提供证据。
+
+### 05 具体方法：从输入到输出怎么做
+
+*信息底线：具体方法*
+
+方法分三块：检测器无关的 harness（状态管理器、3D 视觉求解器、运动控制器，共 9 个原语）、作为代码策略的 2B VLM（每轮写一个 Python 单元）、以及代码引擎生成训练数据和代码模板加速推理。下面按一轮执行的顺序讲。
+
+*一轮的输入与输出（据材料 §3.2、Table 3）*
+
+| 阶段 | 内容 |
+| --- | --- |
+| 输入 | 多视角 RGB 帧 I_t、深度图 D_t、状态反馈 s_{1:t}、代码历史 c_{0:t-1}、任务指令 T |
+| 模型输出 | Python 单元 c̃_t，含 2D 位置 (ũ,ṽ) 与 3D 偏移 δ̃，调用 robo.* 原语 |
+| harness 执行 | depth_at 读深度 → deproject 反投影到表面点 p̃_s → 加 δ̃ 得接触点 p̃_c → move_ee 用 IK 移动 |
+| 状态反馈 | s_t = (p_tcp, w_grip, b_hold, b_done)，其中 b_hold 表示夹爪闭合时是否夹住物体 |
+| 终止 | 调用 robo.done() 或任务完成 |
+
+**一轮执行步骤**
+
+1. **状态管理器整理输入**：读取当前多视角 RGB 帧 I_t、深度图 D_t、状态反馈 s_{1:t}（TCP 位置、夹爪宽度、holding 标志、done 标志）和代码历史 c_{0:t-1}，连同任务指令 T 一起提示 PodeRUA-2B。代码历史里定义的 Python 变量（如容器位置 dst_0、遮挡前保存的物体位置 pos_0）跨轮保留，形成记忆。
+2. **VLM 写 Python 单元**：PodeRUA-2B 输出一个 Python 单元 c̃_t，里面写明它从图像中定位到的 2D 位置 (ũ,ṽ) 和预测的 3D 偏移 δ̃，并调用 harness 原语。它还可以写条件控制流，例如在 robo.set_gripper(close=True) 后用 if robo.gripper_state()['holding']: 检查是否夹住。
+3. **3D 视觉求解器反投影**：执行 robo.depth_at(ũ,ṽ) 读取深度：在 (ũ,ṽ) 周围 9×9 窗口内，若深度第 20 与第 80 百分位差超过 1.5 cm，返回较近的前景深度（第 20 百分位），否则返回窗口中位数。然后 robo.deproject 用针孔模型和当前关节角的正运动学外参把 (ũ,ṽ,d̃) 反投影为世界坐标表面点 p̃_s。
+4. **加偏移得接触点并运动**：模型预测的 3D 偏移 δ̃ 加到表面点 p̃_s 上得到接触点 p̃_c = p̃_s + δ̃，传给 robo.move_ee，由 IK 在关节限位内求解关节角并移动 TCP。需要抓取朝向时，模型指两个 2D 点，反投影后算偏航角 ψ̃ = atan2(y_b - y_a, x_b - x_a)，折到 [-π/2, π/2)，把 ψ̃ - π/2 作为夹爪偏航角传入。
+5. **状态反馈与下一轮**：harness 返回新的状态反馈 s_t。若 b_hold 为 False（抓空），下一轮模型重新在当前图像里定位物体并重抓；若任务完成，调用 robo.done()。整个循环不需要外部检测器或前沿模型。
+
+**公式**
+
+```text
+p̃_c = p̃_s + δ̃，其中 p̃_s = (T_{world←cam}(q_t) K̃^{-1} [ũ d̃, ṽ d̃, d̃, 1]^T)_{1:3}
+```
+
+**白话：**白话解释：p̃_s 是把图像上的 2D 点 (ũ,ṽ) 和该点深度 d̃ 用相机内参逆矩阵 K^{-1} 和当前关节角 q_t 算出的相机到世界变换 T 反投影到世界坐标得到的表面点；δ̃ 是模型预测的从可见表面点到夹爪接触点的 3D 偏移；两者相加得到夹爪要去的接触点 p̃_c。
+
+**公式**
+
+```text
+q* = argmin_{q∈[q_min,q_max]} ||FK(q) - p̃_c||_2^2
+```
+
+**白话：**白话解释：运动控制器在关节限位内找一组关节角 q*，使正运动学 FK(q) 算出的 TCP 位置尽量接近目标接触点 p̃_c；这是 robo.move_ee 内部的 IK 求解。
+
+> **贯穿例子：把杯子从桌面抓起**
+>
+> 假设任务指令是“拿起杯子”。第 0 轮，PodeRUA-2B 在全局相机图像里指出杯子可见顶面的 2D 位置 (ũ,ṽ)，并预测 3D 偏移 δ̃ = (0.0, 0.0, -3.5) cm——因为接触点在杯子内部、可见顶面下方 3.5 cm（材料 Fig. 2(a) 的例子）。harness 用 depth_at 读该点深度，deproject 得到顶面表面点 p̃_s，加上 δ̃ 得到杯内接触点 p̃_c，move_ee 用 IK 把夹爪移到那里并闭合。若夹爪闭合后 b_hold 为 False（抓空），下一轮模型重新在当前图像里定位杯子并重抓；若 b_hold 为 True，则继续下一步。另一个例子是传送带上的玩具：腕部相机看到玩具当前位置，模型预测 δ̃ = (+4.4, 0.0, -0.8) cm，把接触点放在夹爪到达时玩具将到的位置（材料 Fig. 2(b)）。
+
+### 06 主结果：整体取得了什么，在什么条件下
+
+*信息底线：主结果*
+
+实验设置：PodeRUA-2B 基于 RynnBrain1.1-2B 作为 VLM 骨干，每个基准训练一个 LoRA（r=64, α=128, dropout 0.05, BF16），20 个 epoch，全局 batch size 32，学习率 3×10^-4，余弦调度加 5% warmup。评估遵循各基准官方协议：LIBERO 四个套件各 10 个任务，LIBERO-PRO 评估位置和任务扰动，RoboDojo 42 个双臂任务，真实 Franka Research 3 机械臂三个任务各 30 次试验。推理贪心解码，在单个 RTX A6000、batch size 1 上测速。
+
+*LIBERO 与 LIBERO-PRO 成功率（%，据材料 Table 5 摘录）*
+
+| 方法 | 模型 | LIBERO 原始 | LIBERO-PRO 四套件平均 |
+| --- | --- | --- | --- |
+| OpenVLA | 7B VLA | 76.5 | 0.0 |
+| π0 | 3.3B VLA | 94.2 | 0.0 |
+| π0.5 | 3.4B VLA | 96.9 | 10.8 |
+| X-VLA | 0.9B VLA | 98.1 | 3.8 |
+| π0.5 (RLinf) | 3.4B VLA | 95.3 | 50.0 |
+| VPP2 | 14B WAM | 98.8 | 45.0 |
+| CaP-X | Gemini 3 Pro | – | 14.6 |
+| RoboDuo | GPT-6 Astra | – | 43.0 |
+| PEAR | 27B VLM | 74.4 | – |
+| PodeRUA-2B | 2B VLM | 90.2 | 58.7 |
+
+读数字：在 LIBERO 原始套件上，PodeRUA-2B 的 90.2% 低于 π0.5 的 96.9%、X-VLA 的 98.1% 和 VPP2 的 98.8%，说明它不以原始分布上的绝对成功率为卖点。但在 LIBERO-PRO 扰动下，它保持 58.7%（四套件平均），高于所有对比的端到端策略（最高 π0.5 RLinf 的 50.0%），也高于前沿模型智能体和紧凑 VLM 智能体。论文的解释是：端到端策略依赖从训练场景记忆的动作序列，物体位置或指令一变仍继续执行；PodeRUA-2B 每轮在当前图像里找指令指定的目标，代码从该目标算运动，所以动作随场景和指令变化。
+
+*RoboDojo 与真实机械臂结果（据材料 Table 6、Table 7 摘录）*
+
+| 基准/任务 | PodeRUA-2B | 最强对比方法 |
+| --- | --- | --- |
+| RoboDojo 平均 SR / Score | 30.08% / 35.81 | uni-robot-agent 24.03% / 30.22（前沿模型智能体）；π0.5 6.91% / 11.41（端到端） |
+| RoboDojo Memory 维度 SR | 52.67% | ResWAM 9.00%（同规模 WAM） |
+| 真实 Franka 三任务平均 | 84.4% | π0.5 70.0% |
+| 真实 Stack 任务 | 63.3% | π0.5 43.3% |
+
+推理效率方面，材料报告：每轮延迟从 16-bit 权重的 1.17 s 降到 0.22 s（5.4×），LIBERO-PRO 成功率在 58.3%–58.6% 之间几乎不变；一个成功 LIBERO 回合只需约 3 轮 PodeRUA-2B 调用，模型时间 0.6 s，而 π0.5、OpenVLA-OFT、Fast-WAM 需要 2.1–4.1 s，Guava 需要 12.7 s。论文强调端到端策略每次调用约 0.15 s 但成功回合需要 14–27 次调用，PodeRUA-2B 每次调用更慢但调用次数少。
+
+> **读数字前先看条件**
+>
+> LIBERO-PRO 的 58.7% 是位置和任务扰动下四个套件的平均，其中 Long 套件只有 29.5%，不含 Long 的三套件平均是 68.4%；RoboDojo 的 30.08% 是五个维度平均，Memory 维度 52.67% 但 Precision 只有 14.50%。真实机械臂结果来自固定工作空间盒、速度上限 8 cm/s、人工监督下的三个任务各 30 次试验，不能直接外推到开放环境。推理时间是在单个 RTX A6000、batch size 1、贪心解码下测得。
+
+> **证据：**[证据 S1] [证据 S2] [证据 S3] S1 支持 LIBERO-PRO 扰动保持率高于端到端策略；S2 支持 RoboDojo 平均成功率与 Memory 维度表现；S3 支持真实机械臂三任务平均成功率。
+
+### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
+
+*信息底线：消融/分析结论*
+
+- **w/o 3D offset** ｜ 状态：已报告
+  - 设置：每个训练单元把 3D 偏移设为 δ* = 0，夹爪直接移到表面点
+  - 结果：RoboDojo 平均 SR 从 30.08% 降到 11.58%
+  - 判断：3D 偏移是贡献最大的组件：反投影只给可见表面点，不是物体内部或未来位置的接触点，去掉后抓取和放置落在错误高度或位置
+- **w/o recovery** ｜ 状态：已报告
+  - 设置：用正常轨迹替换失败恢复轨迹，轨迹数量不变
+  - 结果：RoboDojo 平均 SR 降到 23.83%
+  - 判断：失败恢复轨迹有效：只训练正常演示的策略在抓空后不会重定位重抓
+- **w/o code history** ｜ 状态：已报告
+  - 设置：训练和测试时从模型上下文移除之前轮次的代码单元，但保留每轮状态反馈
+  - 结果：RoboDojo 平均 SR 降到 16.83%，Memory 维度从 52.67% 降到 23.33%
+  - 判断：代码历史及其定义的 Python 变量是跨轮记忆的载体，去掉后记忆能力大幅下降
+- **推理加速消融（小词表、8-bit 权重、代码模板投机解码）** ｜ 状态：已报告
+  - 设置：在单个 RTX A6000、batch size 1、贪心解码下逐项叠加，测每轮时间和 LIBERO-PRO 成功率
+  - 结果：16-bit 1.17 s / 58.5%；加小词表 0.96 s / 58.6%；加 8-bit 0.66 s / 58.4%；加投机解码 0.22 s / 58.3%
+  - 判断：三项加速叠加到 5.4×，成功率几乎不变；投机解码只保留与模型贪心选择一致的前缀，不改变模型输出
+- **harness 原语数量或模块消融** ｜ 状态：未报告
+  - 设置：材料未提供对 9 个原语逐个移除或替换的实验
+  - 结果：材料未报告
+  - 判断：无法判断每个原语的必要性；论文只报告了 harness 整体设计
+- **任务聚类数 K 的敏感性** ｜ 状态：未报告
+  - 设置：材料只说明按交互类型把 n 个任务聚成 K 个簇（K≪n），未给出 K 的取值或变化实验
+  - 结果：材料未报告
+  - 判断：无法判断聚类粒度对数据质量和成功率的影响
+- **真实机械臂上的组件消融** ｜ 状态：未报告
+  - 设置：材料未提供真实 Franka 上移除 3D 偏移、恢复轨迹或代码历史的实验
+  - 结果：材料未报告
+  - 判断：仿真消融结论能否迁移到真实机械臂，材料没有直接证据
+
+分析：三个仿真消融都指向同一个设计逻辑——模型只负责视觉定位和偏移预测，几何与记忆由代码和 harness 承担。去掉 3D 偏移损失最大（30.08%→11.58%），说明“可见表面点”和“接触点”之间的差是方法的核心；去掉代码历史损失次之（30.08%→16.83%），且 Memory 维度掉得最狠（52.67%→23.33%），说明跨轮变量是记忆的物理载体；去掉恢复轨迹损失到 23.83%，说明失败恢复数据确实教会了模型在 b_hold=False 后重定位重抓。推理加速消融显示三项加速叠加到 5.4× 而 LIBERO-PRO 成功率在 58.3%–58.6% 之间，说明代码模板投机解码在贪心解码下不改变输出。
+
+**论文自述局限（据材料 §7、Impact Statement）**
+
+- 未来工作可把 PodeRUA 扩展到更多真实世界任务，以及可变形物体和移动操作——暗示当前未覆盖这些场景。
+- 真实世界实验在固定工作空间盒、速度上限和人工监督下进行，更广泛的真实使用需要进一步安全检查（如碰撞检查）。
+- 机器人操作策略若基于错误预测行动可能损坏物体或伤人，论文未报告碰撞检查等安全机制。
+
+### 08 带条件的总结：能带走什么，不能带走什么
+
+*信息底线：带条件总结*
+
+**论文主张（限定在材料证据内）**
+
+- 一个 2B VLM 在无外部检测器、无辅助 VLA、无前沿模型调用的 harness 中，通过每轮写 Python 单元预测 2D 位置和 3D 偏移，可以完成 LIBERO、LIBERO-PRO、RoboDojo 共 82 个任务，每个基准一个模型。
+- 在 LIBERO-PRO 位置和任务扰动下保持 58.7% 成功率，高于所对比的端到端策略（最高 50.0%）。
+- 在双臂 RoboDojo 上平均 30.08% SR / 35.81 Score，高于所对比的端到端策略和前沿模型智能体；Memory 维度 52.67%。
+- 在真实 Franka Research 3 机械臂三个任务上平均 84.4% 成功率，高于 π0.5 的 70.0%。
+- 代码引擎从离线仿真 rollout 生成训练数据，不需要前沿模型调用；代码模板投机解码把每轮延迟从 1.17 s 降到 0.22 s，LIBERO-PRO 成功率几乎不变。
+
+**结论成立的条件**
+
+- 任务在固定工作空间内、目标在相机图像中可见、深度图可用；真实机械臂上腕部相机没有深度，只作额外视角。
+- 训练数据来自仿真器提供的真值表面点和接触点，或真实遥操作演示中记录的 TCP 位置；没有这些真值，3D-to-2D 接触接地无法自动合成。
+- 推理加速数字在单个 RTX A6000、batch size 1、贪心解码下测得；投机解码依赖代码模板和训练数据 n-gram 表的可预测性。
+- 真实机械臂结果在速度上限 8 cm/s、固定工作空间盒和人工监督下取得，三个任务各 30 次试验。
+- LIBERO-PRO 的 58.7% 是四套件平均，Long 套件只有 29.5%；RoboDojo 的 30.08% 是五维度平均，Precision 维度只有 14.50%。
+
+**仍不确定或未覆盖的部分**
+
+- 材料未报告 harness 原语逐个移除的消融，无法判断 9 个原语各自的必要性。
+- 材料未报告任务聚类数 K 的取值或敏感性分析。
+- 材料未报告真实机械臂上的组件消融（3D 偏移、恢复轨迹、代码历史）。
+- 材料未报告可变形物体、移动操作、无深度或透明/反光物体的结果。
+- 材料未报告碰撞检查等安全机制；真实实验依赖人工监督。
+- 与其他同方向工作的比较需与其他篇的证据对照后再比较，本篇材料不足以给出统一排名。
+
+> **带走一句话**
+>
+> PodeRUA 的启示不是“2B 模型能打”，而是把 3D 几何和运动学从模型权重里拿出来交给确定性 harness，让 VLM 只做它擅长的 2D 定位和偏移预测，再用代码统一数据生成与推理加速——代价是依赖深度和真值接触点，收益是扰动下的鲁棒性和本地部署的低成本。
+
+### 证据与限制
+
+关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
+
+- **[S1]** 摘要第 1 段 — “Across 82 tasks, PodeRUA-2B reaches $90.2\%$ success on LIBERO and retains $58.7\%$ on the perturbed LIBERO-PRO suites, where the compared end-to-end policies retain at most $50.0\%$ .” 支持：LIBERO-PRO 扰动保持率高于所对比的端到端策略
+- **[S2]** §6.2 表 6 下方段落 — “On RoboDojo, PodeRUA-2B reaches $30.08\%$ SR ( $35.81$ Score) on average.” 支持：RoboDojo 平均成功率与进度分
+- **[S3]** §6.2 表 7 上方段落 — “Averaged over the three tasks, PodeRUA-2B succeeds in $84.4\%$ of trials, $14.4$ points above $\pi_{0.5}$ , the strongest end-to-end policy, and it is the best on every task.” 支持：真实 Franka 机械臂三任务平均成功率
+- **[S4]** §6.3 消融段落 — “Without the 3D offset, RoboDojo SR falls from $30.08\%$ to $11.58\%$ , because deprojection gives a point on the object’s surface rather than the contact point inside it, so grasps and placements end at the wrong height or position.” 支持：3D 偏移消融结果与解释
+- **[S5]** §6.3 消融段落 — “Without recovery trajectories, SR falls to $23.83\%$ .” 支持：失败恢复轨迹消融结果
+- **[S6]** §6.3 消融段落 — “Without the code history, RoboDojo SR drops from $30.08\%$ to $16.83\%$ , most on Memory ( $52.67\%\to 23.33\%$ ): The earlier cells and the variables they define are how PodeRUA-2B remembers what it has seen, such as block colors and slot positions.” 支持：代码历史消融结果与记忆机制解释
+- **[S7]** §5 表 4 — “16-bit weights 1.17 $1.0\times$ 58.5 + Smaller vocabulary 0.96 $1.2\times$ 58.6 + 8-bit weights 0.66 $1.8\times$ 58.4 + Speculative decoding through code templates 0.22 $\mathbf{5.4\times}$ 58.3” 支持：推理加速逐项叠加的时间与成功率
+- **[S8]** §3.1 3D vision solver 段落 — “When the window straddles an object boundary (the spread between the 20th and 80th depth percentiles exceeds $1.5$ cm), it returns the closer foreground depth (the 20th percentile) rather than the background depth; otherwise it returns the window median.” 支持：depth_at 的边界处理规则
+- **[S9]** §3.2 3D offset prediction 段落 — “In Fig. 2(a), $\tilde{\mathbf{p}}_{s}$ is a point on the visible top of a cup, and the contact point $\tilde{\mathbf{p}}_{c}$ is $3.5$ cm below it, inside the cup ( $\tilde{\bm{\delta}}=(0.0,0.0,-3.5)$ cm).” 支持：贯穿例子中杯子 3D 偏移的具体数值
+- **[S10]** §4.3 Missed-grasp injection 段落 — “The shift has length $\|\bm{\epsilon}\|_{2}\sim\mathcal{U}(3.5,5.5)\,\mathrm{cm}$ and points across the gripper’s closing axis ( $\pm 30^{\circ}$ ), so the fingers close beside the object ( $b_{\mathrm{hold}}=\mathrm{False}$ ).” 支持：失败恢复合成中抓空注入的设置
+- **[S11]** §6.1 Experimental setup 段落 — “We train one LoRA model per benchmark ( $r=64$ , $\alpha=128$ , dropout $0.05$ , BF16) for $20$ epochs with global batch size $32$ ( $\mathrm{lr}=3\times 10^{-4}$ , cosine schedule with $5\%$ warmup).” 支持：训练设置
+- **[S12]** §7 Conclusion 段落 — “Future work can extend PodeRUA to more real-world tasks and to deformable and mobile manipulation.” 支持：论文自述局限与未来工作
+- **[S13]** Impact Statement 段落 — “our real-world experiments ran inside a fixed workspace box with a speed limit and under human supervision, and broader real-world use would require further safety checks such as collision checking.” 支持：真实实验条件与安全局限
+- **[S14]** §1 Introduction 第 2 段 — “End-to-end Policies (NVIDIA et al., 2025; Black et al., 2025a; Black et al., 2025b; Brohan et al., 2023; Fan et al., 2026a; Fan et al., 2026b; Ghosh et al., 2024; Guo et al., 2026; Kim et al., 2025a; Kim et al., 2025b; Kim et al., 2026; Miao et al., 2026; Wang et al., 2026b; Wang et al., 2026c; Yuan et al., 2026b), i.e., vision-language-action models (VLAs) and world-action models (WAMs), map camera images and language instructions directly to continuous robot actions, forcing network weights to implicitly memorize camera geometry and robot inverse kinematics (IK); they degrade out of distribution on LIBERO-PRO (Zhou et al., 2025).” 支持：端到端策略的缺口：几何与 IK 隐式压在权重里，扰动下退化
+- **[S15]** §1 Introduction 第 2 段 — “Compact VLM Agents (Chen et al., 2026c; Liu et al., 2026; Si et al., 2026) fine-tune small vision-language models (VLMs) for local deployment. However, they either rely on external SAM 3 (Carion et al., 2025) detectors for test-time 3D localization, coupled with a grasp planner (e.g., Guava-4B (Liu et al., 2026), distilled from thousands of GPT-5.4 trajectories) or an auxiliary $\pi_{0.5}$ (Black et al., 2025a) VLA policy (e.g., PyRUA-Lean Coder-4B (Si et al., 2026)), or sacrifice control precision by discretizing actions into directional step tokens (e.g., Show-Harness (Chen et al., 2026c)).” 支持：紧凑 VLM 智能体的缺口：依赖外部检测器/辅助 VLA 或离散方向步 token
+- **[S16]** §3.1 Detector-free harness 段落 — “It has 9 primitives (about 230 lines of Python) in three modules (state manager, 3D vision solver, and motion controller in Table 2), uses only deterministic math, and keeps the same primitives for all 82 tasks:” 支持：harness 的规模与任务无关性
+- **[S17]** §3.2 Object yaw from two points 段落 — “The cell then computes the yaw of the line through them, $\tilde{\psi}=\operatorname{atan2}(\tilde{y}_{b}-\tilde{y}_{a},\,\tilde{x}_{b}-\tilde{x}_{a})$ , wrapped to $[-\pi/2,\pi/2)$ because a parallel gripper looks the same after a half turn, and passes the gripper yaw $\tilde{\psi}-\pi/2$ to robo.move_ee(..., yaw=...), so the gripper turns to match the object before it closes.” 支持：抓取朝向由两个 2D 点计算
+- **[S18]** §5 Success rate and time per episode 段落 — “Over a successful episode, PodeRUA-2B therefore spends $0.6$ s on the model, against $2.1$ – $4.1$ s for $\pi_{0.5}$ , OpenVLA-OFT, and Fast-WAM and $12.7$ s for Guava.” 支持：成功回合的模型时间对比
+- **[S19]** §6.2 Results on LIBERO and LIBERO-PRO 段落 — “Under the LIBERO-PRO perturbations, it keeps $68.4\%$ without Long and $58.7\%$ with it, above the end-to-end policies (at most $56.2\%$ and $50.0\%$ ) and the frontier-model and compact VLM agents.” 支持：LIBERO-PRO 不含 Long 与含 Long 的平均成功率
+- **[S20]** §6.2 Results on bimanual RoboDojo 段落 — “Memory is its strongest dimension ( $52.67\%$ , against $9.00\%$ for ResWAM, a WAM of similar size), because its code history keeps what it has seen, such as block colors and slot positions, in Python variables; the ablation in Sec. 6.3 confirms this.” 支持：RoboDojo Memory 维度表现与代码历史解释
+
+**论文自述局限**
+
+- 论文自述未来工作可把 PodeRUA 扩展到更多真实世界任务，以及可变形物体和移动操作，暗示当前未覆盖这些场景（§7）。
+- 真实世界实验在固定工作空间盒、速度上限和人工监督下进行，更广泛的真实使用需要进一步安全检查如碰撞检查（Impact Statement）。
+- 机器人操作策略若基于错误预测行动可能损坏物体或伤人，论文未报告碰撞检查等安全机制（Impact Statement）。
+
+**建议后续验证**
+
+- 在真实机械臂上复现 3D 偏移、失败恢复轨迹和代码历史的消融，验证仿真消融结论能否迁移。
+- 报告任务聚类数 K 的取值与敏感性分析，验证聚类粒度对数据质量和成功率的影响。
+- 在无深度或深度缺失（透明、反光物体）场景下测试，验证方法对深度图的依赖边界。
+- 在可变形物体和移动操作任务上测试，验证论文自述未来工作方向的可行性。
+- 在开放工作空间、无人工监督条件下测试，并加入碰撞检查，验证安全性与泛化性。
+- 与其他同方向工作在同一基准和同一硬件条件下对照，需与其他篇的证据对照后再比较。
+
+
+#### 论文图表
+
+> 下列图表以外部图片 URL 外链引用（发布前请确认图床 / 对象存储可公开访问）；出处见每张图下方链接。
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45377/fig-01.png)
+
+*图 1：Figure 1: Overview of PodeRUA. (a) Code-writing agent: Each turn, PodeRUA-2B writes one Python cell that points at a 2D position and sets a 3D offset; (b) Code-engine training data: Code engines fill code templates from simulator rollouts; (c) Inference speed: Inference time per successful episode of PodeRUA-2B versus $\pi_{0.5}$ and Fast-WAM; (d) Result: Success rates (%) on RoboDojo and LIBERO-PRO. ｜ 出处：https://arxiv.org/html/2612.45377v1/teaser4.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45377/fig-02.png)
+
+*图 2：Figure 2: Examples of 3D offset and object yaw. (a) For a cup, the contact point $\tilde{\mathbf{p}}_{c}$ is inside it, below the surface point $\tilde{\mathbf{p}}_{s}$ on its visible top. (b) For a toy on a moving belt, $\tilde{\mathbf{p}}_{c}$ is ahead of $\tilde{\mathbf{p}}_{s}$ , where the toy will be when the gripper arrives. (c) For a block, the yaw comes from two 2D positions on its top. ｜ 出处：https://arxiv.org/html/2612.45377v1/grounding_geometry3.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45377/fig-03.png)
+
+*图 3：Figure 3: Example of PodeRUA-2B on the RoboDojo task “Remember the first object on the conveyor, then pick the matching object when it appears again.” ｜ 出处：https://arxiv.org/html/2612.45377v1/example_inference.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45377/fig-04.png)
+
+*图 4：Figure 4: A code engine writes training cells (RoboDojo, Turn 0 of “Stack the three blocks with different textures”): It writes the code template with open slots for 2D positions and 3D offsets (top), and each simulator rollout fills the slots with its own values (bottom). ｜ 出处：https://arxiv.org/html/2612.45377v1/engine_template.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45377/fig-05.png)
+
+*图 5：Figure 7: Real-world setup and tasks, with (a) the layout of the robot and the cameras and (b) the three real-world test tasks. ｜ 出处：https://arxiv.org/html/2612.45377v1/real_setup.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.45377/fig-06.png)
+
+*图 6：Figure 8: Real-world test episode of PodeRUA-2B on Stack (“Stack the three blocks into a tower”), with the right side camera frame at each turn and at the end (top) and the cell of each turn (bottom). ｜ 出处：https://arxiv.org/html/2612.45377v1/real_stack.png*
+
+---
+
+## 论文 E｜Inferring Purpose from Visual Gaze
+
+> **本篇主线：**用209人2430次3D主动视觉实验，从凝视序列反推人类视空间任务的算法目的。
+
+- 方向：VLM
+- 任务：VLM · arXiv cs.CV
+- 原文链接：https://arxiv.org/abs/2612.45369v1
+
+### 01 背景：这篇论文在回答什么现实问题
+
+*信息底线：背景*
+
+这篇论文追问一个看似朴素的问题：当人欣赏画作、找一支放错的笔、或找匹配的修理零件时，眼睛到底在看什么？1967年Yarbus通过记录人看画时的眼动提出“眼动反映思维过程”，但没有刻画这种思维过程的性质。本文把这一断言推进到三维物理世界中的主动观察者场景：受试者可以自由走动、转头、动手，任务是真实的3D视空间问题。
+
+为什么值得读：论文汇总了作者团队此前三个实验的数据——同异判断（SD）、视觉搜索（VS）、积木复制（BC），共209名受试者、2,430次试验，记录了86,271、65,373、167,336次注视以及头、手运动。作者从这些数据中推断出多类“凝视行为”，并给出一个整合这些行为的控制网络草图。它不训练新模型，而是试图回答“人类如何用凝视序列完成视空间计算”，这对VLM和主动视觉系统如何建模观察过程有直接参考价值。
+
+论文的立场很明确：Marr式“输入图像→输出表征”的静态模块化视觉观，忽略了“如何以及为何选择图像”这一过程。作者强调人类视觉是可塑的、动态调制的、非模块化的、知识引导的、情境特定的、注意调制的、动作依赖的，且存在于动态三维物理世界中。本文的数据和推断都围绕这一立场展开。
+
+### 02 方向与任务：它属于哪条线，具体要完成什么
+
+*信息底线：方向/任务*
+
+它属于“主动视觉/凝视行为理解”这条线，而不是训练一个端到端VLM。具体任务设定是：在真实3D环境中记录主动观察者的眼、头、手运动，然后从短凝视序列中推断其背后的算法目的（如解决对齐退化、计算运动恢复结构），并尝试把这些行为整合进一个控制网络。
+
+*任务设定：输入、输出与成功标准*
+
+| 要素 | 内容 |
+| --- | --- |
+| 输入 | 三个3D物理任务（SD/VS/BC）中受试者的眼动、头部6自由度位姿、手部运动、反应时、第一/第三人称视频；受试者无训练、无时间限制、可自由移动 |
+| 输出 | 对凝视序列的“算法目的”推断（4大类、28种行为特征）；一个整合这些行为的控制网络草图（图11） |
+| 成功标准 | 不是预测准确率，而是：行为实例在数据中大量出现、能排除随机/单一策略等替代解释、能给出可检验的机制假设 |
+
+三个任务分别是：SD——判断两个随机3D姿态的未知物体是否相同（扩展Shepard & Metzler心理旋转）；VS——在含遮挡笼子的3D空间中找已知目标（扩展Treisman & Gelade视觉搜索）；BC——从资源堆中选积木复制中央模型（扩展Hayhoe-Ballard实验室的积木复制）。三者覆盖了比较、搜索、装配三类日常视空间问题。
+
+### 03 问题与前作缺口：现有做法卡在哪
+
+*信息底线：问题与前作缺口*
+
+现有做法卡在几个地方。第一，经典眼动研究多在2D图像或静态场景中进行，Yarbus本人也只记录了看画时的扫描路径，没有刻画“为什么这样看”的算法性质。第二，计算视觉的主动感知传统（Barrow & Popplestone、Bajcsy、Aloimonos、Ballard）提出了“目的性观察”的概念，但缺少大规模、三维、全身主动观察者的实测数据来支撑细粒度行为分类。第三，现有凝视预测模型——显著性图、下一注视点预测、Transformer注意力、贝叶斯理想观察者、just-in-time策略——大多基于单张2D图像或单一策略假设，难以解释三维视角变化、记忆引导抓取、并行行为等现象。
+
+**前作/既有路线及其局限**
+
+- Yarbus (1967)：提出眼动反映思维，但未刻画其性质；扫描路径为2D，且个体间不重复。
+- Marr (1982) 静态模块化视觉：输入图像、输出表征，弱化了“如何选择图像”的过程。
+- 主动视觉传统（Bajcsy 1988; Aloimonos 1990; Ballard 1991; Tsotsos 1992）：提出目的性观察与复杂度优势，但缺少3D主动观察者的大规模行为数据。
+- 显著性/单策略模型（Itti等; 经典saliency）：基于单张2D图像，难以指导3D视角变化；论文指出其无法解释VS中需绕行遮挡的现象。
+- Transformer注意力/下一token预测：论文认为self-attention计算的是成对token相似性，属于Gestalt相似性分组，而非任务调制的主动选择。
+- just-in-time策略（Land et al. 1999; Hayhoe & Ballard 2005）：认为凝视只为即时动作取信息、不建记忆；论文用记忆引导抓取和跨试次效率提升反驳其完全性。
+- 贝叶斯理想观察者（Najemnik & Geisler 2005）：假设完美跨注视整合，但每次注视的3D场景范围和几何投影都在变，静态2D假设不成立。
+
+> **缺口一句话**
+>
+> 已有工作要么只有2D扫描路径、要么只有概念性主动视觉主张，缺少在真实3D主动观察者数据上对“凝视序列的算法目的”做细粒度、可实例化、可排除替代解释的刻画。
+
+### 04 解决思路：为什么改这个环节，而不是别的
+
+*信息底线：解决思路*
+
+作者的改动逻辑是：不去改进某个凝视预测模型的精度，而是先回答“凝视序列里到底在算什么”。因为如果连人类凝视序列的组成单元（哪些短序列对应哪个子计算）都不清楚，任何预测模型都只能拟合表面统计。于是他们选择从已有的大规模3D主动观察数据出发，人工观察+假设驱动地挖掘反复出现的短凝视模式，再为每个模式提出算法解释，最后用一个控制网络草图说明这些模式如何共存。
+
+> **改动逻辑**
+>
+> 把问题从“预测下一个注视点”改成“解码凝视序列的算法目的”。关键假设是：眼、头、体运动设置视角，视角服务于一个底层算法的进展，而算法进展又依赖这些注视获取的数据——存在因果连接。因此短序列（2–8次注视）可以对应可命名的子计算，如解决对齐退化、计算运动恢复结构、清除遮挡。
+
+> **借力点、代价与适用边界**
+>
+> 借力点：三个实验的数据已公开且规模空前（209人、2,430次试验），且任务设计刻意覆盖比较、搜索、装配三类问题；作者还借用了边界所有权模型（Mehrani & Tsotsos 2021）作为“退化检测”的机制解释。代价：推断过程“不是形式化的”，主要靠人工观察和事后写代码搜索实例；无法证明这些算法目的，只能排除十种替代解释。适用边界：结论限于这三个3D物理任务和这套记录设备；作者明确说数据远未覆盖可能的视角空间，且许多注视可能只是纯探索而无法标注。
+
+### 05 具体方法：从输入到输出怎么做
+
+*信息底线：具体方法*
+
+方法不是训练一个模型，而是一条“数据采集→行为挖掘→机制解释→网络整合”的分析流水线。输入是三个实验中记录的多模态行为数据，输出是对凝视序列的算法目的分类和一个控制网络草图。下面按步骤说明。
+
+*输入与输出*
+
+| 阶段 | 输入 | 输出 |
+| --- | --- | --- |
+| 数据采集 | 受试者在4.3m×3.4m光照控制空间内完成SD/VS/BC任务 | 眼动（Tobii Pro Glasses 2或Pupil Neon）、头部6DOF位姿（6相机120Hz OptiTrack）、手部运动、反应时、第一/第三人称视频 |
+| 行为挖掘 | 全部注视序列（SD 86,271；VS 65,373；BC 167,336） | 4大类凝视行为：Gaze-for-Locomotion、Gaze Adjustment、Goal-Directed、Cumulative Gaze；共28种特征 |
+| 机制解释 | 典型短序列（如连续两次注视同一点但视角不同） | 算法目的假设，如Resolving Alignment Degeneracy、Computing Structure from Motion |
+| 网络整合 | 上述行为清单+既有生物/计算/机器人控制模型 | 图11的控制网络草图：多层级、多回路、竞争选择 |
+
+**操作步骤**
+
+1. **步骤1：采集3D主动观察数据**：受试者佩戴眼动仪和头部追踪装置，在真实房间内完成SD（判断两物体同异）、VS（找目标）、BC（复制积木）任务。无训练、无时间限制、可自由移动。注视定义为速度<30°/s的原始凝视点集合（SD/VS）或1°直径区域内持续≥100ms（BC）。
+2. **步骤2：统计全局行为特征**：汇总每任务的注视数、反应时、头/手移动距离，并比较跨试次趋势（表2）。发现准确率始终高、注视数下降但反应时不变（因注视时长增加）、环境注视数不随试次变化。
+3. **步骤3：人工观察短凝视序列并提出假设**：作者先人工查看大量2、3、4次连续注视，注意到反复出现的“巧合”模式（如连续两次注视同一点但视角不同、在物体间来回切换），将其与已知计算机视觉算法（边界所有权、运动恢复结构、遮挡清除）联系起来，形成假设。
+4. **步骤4：写代码搜索实例并分类**：一旦假设形成，就写代码在全部注视中搜索满足条件的实例，统计出现次数和试次分布。最终把行为归入4类：GLB（移动辅助）、GAB（视角调整）、GGB（目标导向）、CGB（累积特征）。
+5. **步骤5：用控制网络整合行为**：提出图11的功能网络：多层级感官表征（早期→中间→晚期→顶点）各自可向感觉整合节点输出，经注意调制后竞争，由动作选择节点决定眼/头/手动作；不同回路长度对应不同注视潜伏期。
+
+**公式**
+
+```text
+视觉凝视向量 $\vec{E} = (x_h, y_h, z_h, x_l, y_l, z_l, x_r, y_r, z_r, f_h, q_h, y_h, f_r, y_r, f_l, y_l, q_r, q_l, \alpha, \beta, \gamma)$
+```
+
+**白话：**白话解释：一次“看”由21个变量定义——头部位置3个、左右眼中心位置各3个、头部俯仰/滚转/偏航3个、左右眼光轴各2个角度、左右眼扭转各1个、颈部3个角度。当前注视点是 $(x_f, y_f, z_f)$。作者用这个高维空间说明：随机选择下一个视角的可能性超过 $3.4 \times 10^{10}$ 种，而实际观察到的视角变化是局部且有序的，因此不可能是随机。
+
+> **贯穿例子：解决对齐退化（GAB-1）**
+>
+> 在SD任务中，受试者连续两次注视同一物体的同一点，但第二次换了视角。作者发现这些注视点常落在平面边界（遮挡边界）附近。解释是：第一次注视时，两个表面在图像中偶然对齐，导致边界所有权信号弱（图-底分离失败）；受试者通过改变视角（保持注视点不变）来打破退化。数据中SD任务846次试验里找到86个这样的实例。机制上，新视角被选为减小当前视线与注视点表面法线夹角的方向——这可以是纯数据驱动的、早期的、无需意识 deliberation 的调整。
+
+### 06 主结果：整体取得了什么，在什么条件下
+
+*信息底线：主结果*
+
+实验设置：三个任务共209名受试者、2,430次试验。SD：47人、846次试验（每人18次）；VS：72人、864次试验（每人12次）；BC：90人、720次试验（每人8次）。所有任务无训练、无反馈、无时间限制，受试者可自由移动。记录设备：SD/VS用Tobii Pro Glasses 2（50Hz，误差≤1.1°），BC用Pupil Neon（200Hz，误差约1.45°）。作者声明设备差异不影响结论，因为不做跨实验的精确数值比较。
+
+*表1：三个实验的全局统计（数字来自材料）*
+
+| 指标 | SD | VS | BC |
+| --- | --- | --- | --- |
+| 受试者数 | 47 | 72 | 90 |
+| 试验数 | 846（18/人） | 864（12/人） | 720（8/人） |
+| 总注视数 | 86,271 | 65,373 | 167,336 |
+| 每试验注视数（平均） | 103（范围6–800） | 77.3（范围4–411；TP 50.5，TA 102.8） | 231（范围8–650） |
+| 每试验反应时（秒，平均） | 48（范围4–298） | 36.6（范围3.6–181.4；TP 24.6，TA 47.5） | 87（范围6–250） |
+| 头部移动（每试验平均，米） | 16.62（范围0.58–96） | 14.35（范围0.91–69.86；TP 9.3，TA 19.4） | 16.9（范围3.3–246.4） |
+| 手部移动（每试验平均，米） | N/A | N/A | 26.2（范围5.2–238.4） |
+
+数字解读：三个任务的注视数、反应时、头动模式差异很大，支持“不同任务对应不同凝视策略”。VS中目标缺失（TA）试验的注视数（102.8）约为目标存在（TP，50.5）的两倍，反应时也约两倍（47.5 vs 24.6秒），符合搜索未果需更彻底扫描的直觉。BC的注视数最多（平均231），因为涉及装配和手眼协调。跨试次趋势（表2）显示：准确率在所有任务中始终高且不变；SD反应时下降；所有任务注视数下降，但VS和BC的反应时不变——作者解释为注视时长增加抵消了注视数减少。
+
+行为发现：作者报告了4大类、28种凝视行为特征。例如：VS中71%（615/864）的试验以至少1次环境注视开始，54%以至少2次开始（早期空间gist）；VS中41%的环境注视指向地板（高度<50cm）；VS中90%的look-at注视序列停留在同一桌组；BC中5,814次抓取动作里有2,367次抓取时并未同时注视被抓积木（记忆引导抓取），且每个受试者都表现出这一特征；BC中42,480/150,579次标注注视落在“其他桌面”上（中位数28.21%），所有受试者都有。
+
+> **读数字前先看条件**
+>
+> 这些数字是描述性统计，不是模型性能对比。作者明确说：三个实验的难度设置不同（SD/BC有易中难，VS有4种集合大小，BC有4种转台速度），因此表1的累积结果“只给出数据的抽象图景”。设备不同（Tobii vs Pupil）导致注视定义不同，作者只做定性聚合比较，不做跨实验精确数值对比。此外，所有行为推断都是“可能的算法目的”，作者无法证明。
+
+> **证据：**[证据 S1] [证据 S2] [证据 S3] S1支持数据规模（209人、2,430次试验）；S2支持表1的注视数统计；S3支持记忆引导抓取这一关键行为发现。
+
+### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
+
+*信息底线：消融/分析结论*
+
+- **替代解释排除（10种）** ｜ 状态：已报告
+  - 设置：作者逐一考虑10种可能的替代解释：随机、单一策略、固定覆盖模式、纯信息累积、任务内学习、显著性图、Transformer注意力/下一token预测、记忆编码而非处理需求、just-in-time策略、贝叶斯理想观察者。
+  - 结果：作者认为全部不充分：随机被组合爆炸和有序统计否定；单一策略被个体间/试次间差异否定；固定覆盖被“从未完全覆盖”否定；纯信息累积不能解释全部行为；任务内学习不能解释首试即高准确率；显著性图无法指导3D视角变化；Transformer注意力被归为相似性分组而非任务调制选择；just-in-time被记忆引导抓取和效率提升反驳；贝叶斯理想观察者被VS中与观察不符否定。
+  - 判断：作者主张这些替代解释均不足以单独解释数据，但明确说“无法证明”自己的推断，只能提供充分（非必要）解释。
+- **跨试次学习效应分析（表2）** ｜ 状态：已报告
+  - 设置：比较SD（18试次）、VS（12试次）、BC（8试次）中准确率、反应时、注视数、头动距离随试次的变化；SD/BC用重复测量ANOVA，VS用GLMM和线性混合模型。
+  - 结果：准确率在所有任务中均无显著变化（=）；SD反应时下降（↓），VS和BC反应时不变（=）；所有任务注视数下降（↓）；头动距离在SD和VS下降（↓），BC不变（=）。
+  - 判断：受试者首试即高准确率，不依赖任务内学习；随经验提升的是效率（更少注视/头动），而非准确率。作者据此认为学习是次要的，策略来自已有知识库的部署与剪枝。
+- **注视时长与潜伏期分布分析（图4）** ｜ 状态：已报告
+  - 设置：比较三个任务的注视时长（Seeing）和注视潜伏期（Looking）分布。
+  - 结果：三个任务的时长和潜伏期分布差异显著；BC潜伏期窄，SD潜伏期宽；SD时长分布最宽，>150ms比例最高，VS次之，BC最小。
+  - 判断：作者推断SD需要更多“思考”和注意审视（>150ms对应前馈扫描后的注意调制），BC因积木仅靠颜色区分而更简单。这是解释性推断，非因果证明。
+- **控制网络（图11）的消融/验证** ｜ 状态：未报告
+  - 设置：论文提出整合凝视行为的控制网络草图，但未实现为可运行系统，也未做组件移除实验。
+  - 结果：材料未报告任何网络组件的定量消融或性能评估。
+  - 判断：该网络是概念性脚手架，其各组件（多层级表征、竞争选择、注意调制、传出副本）的必要性未被实验验证。
+- **凝视行为分类器的自动检测性能** ｜ 状态：未报告
+  - 设置：作者用人工观察提出假设后写代码搜索实例，但未报告检测器的精确率/召回率或与人工标注的一致性。
+  - 结果：材料只给出各类行为的实例计数（如GAB-1在SD中86例），未报告自动检测的验证指标。
+  - 判断：行为实例计数是描述性的，检测方法的可靠性未被量化评估。
+- **跨任务行为迁移/共享性分析** ｜ 状态：未报告
+  - 设置：作者提到“有些行为出现在多个问题中，但大多数跨任务重叠尚未检查”。
+  - 结果：材料未提供跨任务行为共现的定量分析。
+  - 判断：4大类行为是否共享同一底层机制，论文未做系统检验。
+
+分析段落：论文的“消融”不是模型组件消融，而是对替代解释的排除和对行为统计的交叉检验。最有信息量的是表2的跨试次趋势：准确率不变而注视数下降，说明受试者不是靠学习任务来达标，而是靠剪枝已有策略提升效率——这直接反驳了“任务内学习是主要解释”。图4的时长/潜伏期差异支持“不同任务调用不同计算量”的推断，但作者自己承认这是解释而非证明。控制网络和行为检测器都没有定量消融，这是材料明确未报告的部分。
+
+**论文自述局限**
+
+- 无法证明任何推断的算法目的；只能提供充分（非必要）解释并排除10种替代解释。
+- 数据量相对于可能的视角空间“小了许多数量级”，无法知道是否充分采样。
+- 推断过程不是形式化的，主要靠人工观察，没有自动或机制化的推断方法。
+- 许多注视可能只是纯探索，如何标注和排除尚不确定。
+- 注视模式在个体间和试次间不重复，基于模型预测的实验验证可能难以得到确定性结果。
+- 眼扭转运动未被记录。
+- 三个实验的设备不同（Tobii vs Pupil），只做定性聚合比较。
+- 控制网络只是概念草图，未实现为可运行系统。
+
+### 08 带条件的总结：能带走什么，不能带走什么
+
+*信息底线：带条件总结*
+
+**论文主张（限定在材料证据内）**
+
+- 在三个3D主动视空间任务中，人类凝视序列呈现大量可重复的短模式，可归入4大类（GLB、GAB、GGB、CGB），共报告28种行为特征。
+- 受试者首试即高准确率，不依赖任务内学习；随试次提升的是效率（注视数、头动下降），而非准确率。
+- 存在记忆引导抓取（BC中2,367/5,814次抓取未同时注视被抓积木）和并行行为，反驳纯just-in-time策略。
+- 作者认为10种替代解释均不足以单独解释数据，但明确无法证明自己的算法目的推断。
+- 提出一个多层级、多回路、竞争选择的控制网络草图，作为整合这些行为的脚手架。
+
+**结论成立的条件**
+
+- 限于三个特定3D物理任务（SD/VS/BC）和这套记录设备；跨任务精确数值比较被作者主动避免。
+- 行为分类和算法目的解释是“可能的”而非“已证明的”；作者只主张充分性，不主张必要性。
+- 数据规模虽大（209人、2,430次试验），但作者承认远未覆盖可能的视角空间。
+- 控制网络是概念性的，其组件必要性和可运行性未被验证。
+- 所有结论基于行为数据，未记录神经信号。
+
+**仍不确定或未覆盖的部分**
+
+- 凝视行为分类器的自动检测性能（精确率/召回率）未报告。
+- 跨任务行为共享性未做定量分析。
+- 控制网络各组件的消融实验未做。
+- 纯探索性注视如何标注和排除尚不确定。
+- 眼扭转未被记录，相关行为（如GAB-3）的机制解释缺少直接数据。
+- 与VLM/Transformer等现代模型的定量对比未在本文报告（作者只在讨论中提出概念性质疑）。
+
+> **带走一句话**
+>
+> 这篇论文的价值不在给出一个可运行的凝视预测模型，而在于用空前规模的3D主动观察数据，把“凝视序列有算法目的”从Yarbus的直觉推进到可实例化、可分类、可排除替代解释的行为清单——但作者自己承认，这些目的仍未被证明。
+
+### 证据与限制
+
+关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
+
+- **[S1]** 摘要第1段 — “using 209 subjects performing 2,430 experimental trials” 支持：数据规模：209名受试者、2,430次试验。
+- **[S2]** §2.1 表1 — “# Total Fixations 86,271 65,373 167,336” 支持：三个实验的总注视数分别为86,271、65,373、167,336。
+- **[S3]** §2.3 第4段 — “Among these, 2,367 did not include concurrent fixation on the grasped block.” 支持：记忆引导抓取：5,814次抓取中2,367次未同时注视被抓积木。
+- **[S4]** §2.2 表2 — “accuracy = = = =” 支持：准确率在所有任务和试次中无显著变化。
+- **[S5]** §4.2 第5段 — “we found 311 sets of two successive fixations out of the full set of 14,747 fixations shown in Figure 3.” 支持：对齐退化分析的实例搜索：311组连续两次注视同一点但视角不同。
+- **[S6]** §4.1.2 GAB-1 — “in SD, 86 instances across 846 trials were found” 支持：GAB-1（解决对齐退化）在SD中86个实例。
+- **[S7]** §5 第2段 — “we are unable to present a proof for any of the inferences made in Section 4” 支持：作者明确承认无法证明任何算法目的推断。
+- **[S8]** §5 第2段 — “our analysis was accomplished qualitatively by human observation” 支持：推断过程是定性的、人工观察的，非形式化。
+- **[S9]** §5 第2段 — “we have no way of knowing if our data sufficiently samples this s pace” 支持：作者承认数据可能远未充分采样视角空间。
+- **[S10]** §4.1.3 GGB-7 — “42,480 were classified as "Other Tabletop" fixations (median 28.21%, range 18.89%–36.24%)” 支持：BC中大量注视落在其他桌面，所有受试者都有此模式。
+- **[S11]** §4.1.1 GLB-1 — “71% (615/864) of trials start with ≥ 1 environment fixation” 支持：VS中71%的试验以至少1次环境注视开始。
+- **[S12]** §4.1.1 GLB-5 — “in VS, 41% of environment fixations are directed towards the floor” 支持：VS中41%的环境注视指向地板。
+- **[S13]** §4.1.3 GGB-6 — “in VS, 90% of look-at fixation sequences are spent looking at the same table group” 支持：VS中90%的look-at注视序列停留在同一桌组。
+- **[S14]** §3.3 第5段 — “The number of possible views a subject can execute is over 3.4 x 10” 支持：可能视角数超过3.4×10^10，用于反驳随机选择。
+- **[S15]** §4.3 第4段 — “out of a total 49,963 non-environment fixations, there were 21,100 with latency < 80ms” 支持：VS中注视潜伏期分布：49,963次非环境注视中21,100次潜伏期<80ms。
+- **[S16]** §2.1 第2段 — “This difference in recording instruments does not impact our conclusions.” 支持：作者声明设备差异不影响结论，因为不做跨实验精确数值比较。
+- **[S17]** §4.1.3 GGB-8 — “3,537 sequences (23.38% of fixations); 87.5% of trials, range 0–21/trial, median 4.0; all subjects.” 支持：BC中交替注视（比较验证）占23.38%的标注注视，87.5%的试验出现。
+- **[S18]** §4.2 第5段 — “we found that the second fixation exhibited changes of viewpoi nt in 115 instances, 11 changes of distance in 11, and both viewpoint and distance change in 18 cases” 支持：对齐退化解决中，第二次注视的视角/距离变化实例数。
+- **[S19]** §5 第3段 — “we examine ten alternate (italicized) possibilities.” 支持：作者考虑并排除了10种替代解释。
+- **[S20]** §4.1 第2段 — “In all, 28 different human visual and motor problem-solving characteristics are reported across the three problem domains.” 支持：共报告28种人类视觉与运动问题解决特征。
+
+**论文自述局限**
+
+- 无法证明任何推断的算法目的；只能提供充分（非必要）解释并排除10种替代解释。
+- 数据量相对于可能的视角空间小了许多数量级，无法知道是否充分采样。
+- 推断过程不是形式化的，主要靠人工观察，没有自动或机制化的推断方法。
+- 许多注视可能只是纯探索，如何标注和排除尚不确定。
+- 注视模式在个体间和试次间不重复，基于模型预测的实验验证可能难以得到确定性结果。
+- 眼扭转运动未被记录。
+- 三个实验的设备不同（Tobii vs Pupil），只做定性聚合比较。
+- 控制网络只是概念草图，未实现为可运行系统。
+
+**建议后续验证**
+
+- 设计受控实验检验“对齐退化由表面法线与视线夹角驱动”的假设：操纵退化程度和表面法线方向，记录下一次视角，检验表面法线、当前视线与后续视线之间的相关性。
+- 为凝视行为分类器建立人工标注基准，报告自动检测的精确率/召回率，验证实例计数的可靠性。
+- 实现图11控制网络的最小可运行版本，做组件消融（移除多层级表征、竞争选择、注意调制、传出副本），检验各组件对复现观察行为是否必要。
+- 在更多3D视空间任务（如装配、导航、工具使用）中重复行为分类，检验4大类28种特征的跨任务共享性和泛化性。
+- 记录眼扭转运动，直接检验GAB-3（恢复双眼融合区域）的机制解释。
+- 将本文的行为清单与VLM/Transformer的凝视预测在相同3D任务上做定量对比，检验“相似性分组≠任务调制选择”的论断。
 
 ---
 
 ## 综合判断
 
-三篇论文的共同点是把“表面指标成立”与“信息真正来源”拆开，并用受控对照检验后者。论文 A 发现 4,406 条终答正确的回复中 372 条（8.4%）含明确中间错误，且 61.4% 的冲突发生在正确起点与正确终答之间；论文 B 发现随机翻转特征差符号会消除平均增益（0.670 对 0.746），说明增益来自方向而非幅度；论文 C 发现无波形的预测标签嵌入与全音频模型打平（p=0.43 与 0.66），而音频置零显著下降。三者都表明：一个看似有效的输出或模态，其贡献可能来自更早的条件、更简单的信号或正则化，而非表面所声称的来源。
+五篇工作共享一个表征层面的判断：当任务要求跨视角、跨时间或跨动作步骤保持一致时，把关键结构完全压进隐式特征或权重会带来可观测的失败。Evo4D 把世界状态从视频生成器中拿出，做成可执行的 4D 场景程序，使画外动态由程序推进而非由观测缓存决定；Beyond Invariance 把多视图特征按 SO(3) 表示类型拆成不变与等变分量，避免“跨视角一致”以抹平视角相关几何为代价；CodePlot-CoT-R1 把数学视觉构造写成可执行绘图代码，用外部渲染回灌形成“提出—可视化—验证”闭环；PodeRUA 把 3D 几何和运动学从 2B VLM 权重中拿出，交给 9 个确定性 harness 原语；Inferring Purpose from Visual Gaze 则从大规模 3D 主动观察数据中把凝视序列解码为有算法目的的行为单元。它们的共同点不是某个统一架构，而是都试图把“该显式交给结构或代码的部分”从隐式表征中分离出来。
 
-关键差异在机制与代价。论文 A 的代价是问题构造受几何唯一性限制、证据可得性因接口而异，且无法判断模型是否真正依赖所报告的值；论文 B 的代价是需要预先按场景和失真类型分组，且当属性主要跨场景变化时固定场景会抹掉信号（混合场景去掉 56.7% 增益）；论文 C 的代价是控制只匹配 Top-1 标签、单种子、不显著不等于等价。从并列中能读出的判断是：归因结论的强度取决于对照是否匹配了生成或推理链条中的关键条件——论文 A 用可执行图匹配中间状态，论文 B 用同场景同失真匹配比较伙伴，论文 C 用预测标签嵌入匹配语义条件；对照越贴近条件，越能暴露表面指标之外的来源。
+关键差异在机制、约束和代价。Evo4D 和 PodeRUA 都借力代码与确定性执行，但前者面向离线视频生成、需要完整相机轨迹且每段视频平均约 20 分钟，后者面向机器人闭环控制、需要深度与标定并按任务簇编写代码引擎；Beyond Invariance 的显式性体现在特征变换律上，代价是训练需要标定位姿与可靠深度，且等变性是学出来的而非架构保证；CodePlot-CoT-R1 的显式性体现在绘图代码上，代价是代码直接指定坐标、不保证严格几何约束，且依赖在线 VLM 奖励评判；Inferring Purpose from Visual Gaze 的显式性体现在对凝视序列的事后目的推断上，代价是推断非形式化、无法证明，控制网络未经组件消融。从并列中能读出的判断是：显式结构或代码能缓解隐式表征的特定失败模式，但每种方案都引入了新的依赖条件（轨迹、标定、深度、任务簇、人工编码），没有一种方案在所有条件下都成立。
+
+另一个可读出的判断是“显式化”的粒度需要与任务匹配。Evo4D 的消融显示去掉时间扩展后 STEVO-Bench State evol. 从 56% 降到 4%，说明画外演化必须有显式运动程序承载；PodeRUA 去掉 3D 偏移后 RoboDojo SR 从 30.08% 降到 11.58%，说明反投影表面点本身不足以定位接触点；Beyond Invariance 的消融显示等变分量单独拼接会降低无位姿检索 AP，说明不变与等变分量应各司其职而非混用；CodePlot-CoT-R1 的消融显示统一 GRPO 的渲染失败率为 4.0%、AC 为 18.9%，说明推理与代码需要分开监督。这些结果共同提示：显式化的收益来自把不同性质的信息交给不同的承载机制，而不是简单增加显式模块的数量。
 
 ### 按约束选择，而不是按名次选择
 
-- 若关注多跳视觉推理中终答正确是否掩盖中间错误，且能要求模型报告指定中间值并获取回复或保存轨迹，论文 A 的基准与核验协议直接适用；若模型只暴露可见回复，需注意 U 类比例受接口限制影响。
-- 若关注冻结 VLM 的无参考图像质量排序，且校准图像能按“同一源照片+同一失真类型”分组、目标属性在组内变化，论文 B 的 SC2 适用；若属性主要跨场景变化或无法分组，固定场景可能抹掉信号。
-- 若关注生成式数据增广或合成模态的下游增益归因，且能构造与生成条件匹配的无波形控制，论文 C 的控制协议可复用；若需要策略级机器人学习验证或真实音频结论，材料未覆盖。
-- 三篇论文的协议、数据集与指标不同，选择应依据任务约束与可获得的对照条件，而非跨论文比较数字。
+- 若目标是相机可控视频生成且画外动态需要持续演化、多视角需要一致，可参考 Evo4D 的 4D 场景程序路线；但需接受离线运行、完整相机轨迹输入、平均约 20 分钟每段视频以及程序化表达力对非刚性现象的限制。
+- 若目标是提升预训练视觉基础模型的跨视角对应与语义一致性，同时不牺牲表面法向等几何敏感任务，可参考 Beyond Invariance 的类型化多视图特征；前提是训练时有标定相机位姿和可靠深度，且接受等变性是学出来的、跨域泛化有限。
+- 若目标是数学视觉推理且需要可控的几何构造，可参考 CodePlot-CoT-R1 的代码驱动视觉思维与 D-GRPO；需接受代码直接指定坐标不保证严格几何约束、依赖在线 VLM 图形质量奖励，且当前结论限于 32B 规模与 Math-VR 协议。
+- 若目标是让紧凑 VLM 在无外部检测器、无前沿模型调用的条件下完成机器人操作，可参考 PodeRUA 的代码化动作与 harness 原语；前提是能提供深度图和相机标定、按任务簇编写代码引擎，并接受真机验证目前限于固定工作空间盒、限速和人工监督。
+- 若目标是理解人类在 3D 主动观察中的凝视行为、为注视建模提供实证约束，可参考 Inferring Purpose from Visual Gaze 的凝视序列目的推断；需注意其结论是定性解释而非证明，控制网络是概念性脚手架，不能直接作为可部署模型使用。
 
 ### 仍待回答的问题
 
-- 论文 A：模型是否真正依赖所报告的中间值，在现有设定下不可判定；电路冲突多于 Python 的原因（误读门 vs 更容易隐藏早期错误）尚未分离；基准构造各组件的逐项消融未报告。
-- 论文 B：相关噪声下的校准偏差在实际数据中有多大，材料未给出通用修正方法；如何自动判断某属性是否适合固定场景分组；逐编码器的组件级消融缺失。
-- 论文 C：多种子重复与种子方差尚未测量；控制设定下的纯 RGB 基线未重跑；在共享同一预测标签的组内做打乱未运行；预训练音频编码器或更丰富融合未覆盖；真实音频替代合成音频的表现未知。
-- 三篇论文均未建立彼此之间的继承或引用关系，跨论文的机制迁移是否成立需要独立验证。
+- Evo4D 的最终视频审计与种子重试在定量评估中被禁用，其实际收益与代价仍未被报告；程序化 4D 场景能否扩展到非刚性连续现象的第一性原理模拟也待验证。
+- Beyond Invariance 的等变性是学出来的而非架构保证，跨域到 NAVI 时 B^(2) 对齐余弦仅 0.568；等变性对未见旋转的泛化边界、以及四个几何正则项各自的独立贡献尚未系统刻画。
+- CodePlot-CoT-R1 的代码直接指定坐标，无法保证共线、等距等严格几何约束；引入符号几何求解器能否在不牺牲推理效率的前提下解决这一问题，以及 D-GRPO 在更大模型规模或非数学图领域的效果，仍待回答。
+- PodeRUA 对深度噪声、相机标定误差和像素定位误差的敏感性边界未报告；9 个 harness 原语的边际贡献、任务聚类粒度的影响，以及在可变形物体和移动操作上的表现仍待验证。
+- Inferring Purpose from Visual Gaze 的凝视目的推断缺乏形式化验证和自动挖掘方法；控制网络各环路的必要性未经组件消融，凝视行为如何组合完成完整任务也未解决。
+- 五篇工作分别在不同任务与协议下验证显式结构或代码的收益，但“显式化到什么粒度、在什么条件下收益大于代价”仍缺少跨任务的统一刻画；不同显式化方案之间是否存在可组合的接口，材料中亦无证据。
 
 ---
 
