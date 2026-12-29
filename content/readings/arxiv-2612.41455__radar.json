@@ -1,0 +1,607 @@
+{
+  "paperId": "arxiv-2612.41455",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-29T06:18:08.648Z",
+  "deck": "这项工作改了什么：把世界模型的上下文记忆当编辑界面，免训练实现可持久化的场景编辑。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "自回归世界模型能把一张参考图变成可探索的环境：用户给出相机动作，模型逐块生成未见内容，并在回访时保持场景一致。这类能力对游戏、具身智能训练、合成数据和沉浸式内容创作都有价值。但论文指出一个现实缺口：能探索不等于能修改。用户看到已经生成的小木屋后想把它换成石屋、加一盏路灯、删掉旁边的树，这些修改针对的是模型已经生成并存入记忆的内容，而不是“下一块该生成什么”。"
+        },
+        {
+          "type": "p",
+          "text": "问题签名（材料原文）：Autoregressive world models turn a single reference image into an explorable environment, generating unseen content chunk by chunk as the user navigates. 论文把任务定义为 in-rollout editing：在持续探索过程中修改已生成内容，并让修改跨视角一致、在相机离开再返回后仍然保留。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文的核心主张不是训练一个更强的编辑器，而是换一个编辑对象——把世界模型的上下文记忆当作编辑界面。它声称无需额外训练或改架构，就能支持替换、插入、删除和重风格化，并在两个世界模型骨干上验证。这个思路对“如何在不破坏交互生成的前提下修改已生成世界”给出了一个可复用的工程切口。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作缺口可以分成三类。第一类是可交互世界模型：它们让用户控制“接下来生成什么”，但不修改“已经生成了什么”。第二类是离线视频编辑：它们在完整序列上操作，无法在实时 rollout 中写入模型记忆。第三类是带记忆的流式编辑：EditWorld 支持流式修改，但需要专门的注意力机制和模型特定的监督训练。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（据材料）",
+          "items": [
+            "WorldPlay 1.5 等交互世界模型：动作条件生成、姿态检索记忆，但只控制未来生成，不修订已生成内容。",
+            "EditWorld：支持流式世界修改，但需要专门注意力机制和模型特定监督训练。",
+            "LongLive：可在生成中途让新提示生效，但只塑造未来内容，不修订已生成内容。",
+            "离线视频编辑方法（如 TokenFlow、AnyV2V、Video-P2P 等）：在完整序列上操作，不能修改实时可导航 rollout 或写入模型记忆。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法要么只改未来生成、要么离线改渲染序列、要么需要专门训练；缺少一种免训练、在 rollout 中直接修订模型已存记忆并让修改跨视角持久化的机制。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：WorldShop 不修改当前显示帧，而是解码模型存储的潜历史，把重叠的记忆观测投影成一张统一全景图，在全景图上施加文本或参考图引导的编辑，再把编辑引起的潜空间变化写回记忆。后续生成继续使用模型原有的自回归记忆检索机制，于是被更新的记忆切片在相机离开再返回时被检索到，编辑自然延续。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "只改当前帧会与记忆中的旧观测矛盾，相机转回时旧内容会重新出现。把编辑写进记忆，等于改掉模型未来检索时看到的“历史”，让持久性由模型已有的检索机制承担，而不是额外训练一个一致性模块。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法依赖冻结的世界模型和外部图像编辑器：编辑质量受图像编辑器上限约束，世界模型自身的失败模式和偏差会被继承。全景构建假设共享相机中心并只保留偏航分量；材料在补充材料中测试了带平移的轨迹，但主实验轨迹以旋转为主。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法 intro：WorldShop 建立在 WorldPlay 1.5 这类动作可控自回归世界模型上，模型参数固定。每个生成块以相机姿态检索到的过去潜观测和近期时间上下文为条件。编辑边界处，模型存有一段去噪潜历史 z=(z0,…,zn−1)，每个 zj 是一个时间潜切片。目标是在给定编辑请求 e（文本和/或参考图）后更新 z，使后续生成反映修改，同时保留周围场景。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "用户编辑指令 e（文本和/或参考图）；世界模型存储的潜历史 z；相机姿态与检索规则；冻结的 VAE 编解码器；冻结的图像编辑模型；Grounding DINO 检测器（局部编辑用）"
+            ],
+            [
+              "输出",
+              "更新后的潜历史 z′；模型从下一个未生成块继续 rollout，后续检索到被更新切片时生成编辑后内容"
+            ],
+            [
+              "不改变",
+              "世界模型参数与架构、原始文本提示、记忆检索规则、采样器"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "解码记忆并构建统一全景",
+              "text": "把存储的潜历史 z 解码为 N 帧有序图像 F=Dec(z)。用 SIFT 对应估计相邻帧单应，恢复相对相机旋转并组合到第一帧，只保留偏航分量，假设共享相机中心。对每个观测方向 ω，把落在该方向视野内的帧像素按羽化权重加权平均，得到全景 P(ω)。"
+            },
+            {
+              "title": "在全景上施加编辑并生成软掩码",
+              "text": "裁剪全景的已观测区域，用冻结图像编辑模型按指令 e 生成编辑后全景 P′，再映射回原位置。用软掩码 M 控制哪些变化写回：全局编辑覆盖整个已观测区域；局部编辑用 Grounding DINO 定位目标，通过原图与编辑图的像素差确定变化区域，替换和删除时额外包含原物体完整框，并扩展平滑边界。"
+            },
+            {
+              "title": "重投影并混合回各记忆帧",
+              "text": "用构建全景时的同一组相机旋转和内参，把编辑后全景和掩码重投影到每一帧：F̂i=Πi(P′)，αi=Πi(M)，再按 F′i=(1−αi)⊙Fi+αi⊙F̂i 混合。掩码为零的像素保持不变。"
+            },
+            {
+              "title": "把编辑差异写回潜记忆",
+              "text": "不直接用 Enc(F′) 替换记忆，而是计算 Δz=Enc(F′)−Enc(F)，只加到受影响的潜切片上：zj′=zj+Δzj（j∈T），否则 zj′=zj。受影响切片 T 由掩码值超过阈值 ε 的帧所对应的潜切片决定。若编辑影响第一帧，还从 F′0 重算第一帧的视觉特征和图像编码。"
+            },
+            {
+              "title": "恢复 rollout 与连续编辑",
+              "text": "模型从下一个未生成块继续，按原有相机姿态检索规则从更新后的潜历史取记忆。后续每次编辑在请求的块边界重复上述流程；每次指令作用于当前记忆（包含之前编辑和后续生成）。全景处理、图像模型推理和两次 VAE 编码只在请求编辑时运行。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "P(ω) = Σ_{i∈V(ω)} wi(ω) Fi(ui(ω)) / Σ_{i∈V(ω)} wi(ω),  wi(ω) = (ϕi(ω) + 10^{-3})^{64}",
+          "plain": "白话解释：对每个观测方向 ω，把所有能看到这个方向的记忆帧像素按权重加权平均，得到全景图 P。权重 wi 由羽化函数 ϕi 决定：ϕi 在帧中心为 1、边界为 0，加上 10^{-3} 后取 64 次方，使最靠近画面中心的视角占主导，从而减少轻微错位造成的重影。Fi(ui(ω)) 是第 i 帧在方向 ω 对应像素处的双线性采样值。"
+        },
+        {
+          "type": "formula",
+          "expression": "F′i = (1 − αi) ⊙ Fi + αi ⊙ F̂i;  Δz = Enc(F′) − Enc(F);  z′j = zj + Δzj (j∈T), 否则 zj",
+          "plain": "白话解释：第一式把重投影后的编辑视图 F̂i 按掩码 αi 与原帧 Fi 混合，αi=0 的像素完全保留原样。第二式计算编辑前后帧序列的 VAE 编码差，只把“编辑引起的变化”写回记忆，而不是用重新编码的整段替换记忆，从而避免 VAE 重编码带来的额外漂移。第三式只更新受编辑影响的潜切片 T，其余切片不动。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：把木屋改成石屋并加路灯",
+          "text": "假设用户探索雪景时看到一座木屋，发出“Make it a stone cottage.”。WorldShop 先把当前记忆中的多帧解码并拼成全景，在全景上把木屋改成石屋，用 Grounding DINO 定位木屋区域生成软掩码，再把编辑后全景重投影回各记忆帧，计算编码差并写入受影响的潜切片。相机向右转走再转回时，模型按原有姿态检索到更新后的记忆切片，看到的是石屋而不是木屋。接着用户说“Add a street lamp.”，流程在当前记忆（已含石屋编辑）上重复，路灯被插入并写回；之后“Remove the tree.”删除树，先前石屋和路灯的修改仍保留。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：主实验在 WorldPlay 1.5 上进行，使用 100 个局部编辑和 100 个全局编辑案例，沿固定相机轨迹（先左右转动建立记忆，在目标可见时发出编辑，再转开并返回）。轨迹为 68 个潜切片、269 帧、11.2 秒（24 fps）。编辑成功由 Qwen3-VL-235B-A22B-Instruct 按 WBench 事件遵循问题判定，分 After（编辑后立即）、Away（转离最远处，仅全局编辑评分）、Back（返回时）三个窗口。局部编辑的场景保持用 Back 窗口内编辑区域外的 LPIPS 衡量。对比方法包括 prompt-only WorldPlay 1.5、EditWorld、WorldPlay2-Fast、Zing-0.5（同 duration 和同 angles 两种设置）、Hy-Nomas，以及无编辑对照。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果（表 1，编辑成功率 % 与局部质量）",
+          "headers": [
+            "方法",
+            "局部 After↑",
+            "局部 Back↑",
+            "局部 LPIPS↓",
+            "全局 After↑",
+            "全局 Away↑",
+            "全局 Back↑",
+            "Aes.↑",
+            "Img.↑"
+          ],
+          "rows": [
+            [
+              "No edit (WorldPlay 1.5, same seed)",
+              "0.0",
+              "0.0",
+              "–",
+              "3.0",
+              "3.0",
+              "4.0",
+              "0.697",
+              "0.696"
+            ],
+            [
+              "WorldPlay 1.5, prompt only",
+              "1.0",
+              "4.0",
+              "0.098",
+              "3.0",
+              "4.0",
+              "3.0",
+              "0.697",
+              "0.697"
+            ],
+            [
+              "EditWorld",
+              "80.0",
+              "86.0",
+              "0.413",
+              "38.0",
+              "74.0",
+              "75.0",
+              "0.686",
+              "0.691"
+            ],
+            [
+              "WorldPlay2-Fast",
+              "18.0",
+              "25.0",
+              "0.377",
+              "4.0",
+              "6.0",
+              "4.0",
+              "0.674",
+              "0.671"
+            ],
+            [
+              "Zing-0.5 (same duration)",
+              "6.0",
+              "5.0",
+              "0.200",
+              "3.0",
+              "4.0",
+              "3.0",
+              "0.690",
+              "0.694"
+            ],
+            [
+              "Zing-0.5 (same angles)",
+              "4.0",
+              "34.0",
+              "0.468",
+              "1.0",
+              "3.0",
+              "3.0",
+              "0.652",
+              "0.671"
+            ],
+            [
+              "Hy-Nomas",
+              "47.0",
+              "39.0",
+              "0.354",
+              "17.0",
+              "30.0",
+              "10.0",
+              "0.640",
+              "0.653"
+            ],
+            [
+              "WorldShop + WorldPlay 1.5",
+              "97.0",
+              "95.0",
+              "0.174",
+              "99.0",
+              "96.0",
+              "97.0",
+              "0.688",
+              "0.692"
+            ],
+            [
+              "WorldShop + Matrix-Game 3.5",
+              "97.0",
+              "94.0",
+              "0.199",
+              "95.0",
+              "75.0",
+              "82.0",
+              "0.685",
+              "0.700"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在 WorldPlay 1.5 上，WorldShop 局部编辑 After 97.0%、Back 95.0%，全局编辑 After 99.0%、Away 96.0%、Back 97.0%，均高于最强基线 EditWorld 的 80.0%/86.0% 和 38.0%/74.0%/75.0%。prompt-only 基线几乎不产生编辑（局部 After 1.0%、全局 After 3.0%），说明仅改文本提示无法修订已生成内容。局部 LPIPS 上 WorldShop 为 0.174，低于 EditWorld 的 0.413，但高于 prompt-only 的 0.098；论文明确提醒 prompt-only 的低 LPIPS 是因为几乎没改场景，不能单独作为编辑成功的证据。用户研究（51 人）中 WorldShop 在编辑和视觉质量两项的 Top-1 分别为 47.7% 和 35.9%，均领先。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持主结果数字：WorldShop 局部 97.0/95.0、全局 99.0/96.0/97.0，对比 EditWorld 80.0/86.0 与 38.0/74.0/75.0。S2 支持 prompt-only 几乎不产生编辑。S3 支持用户研究 Top-1/Top-2 领先。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些成功率是在固定相机轨迹、固定种子、特定编辑案例集（100 局部 + 100 全局）和特定 VLM 裁判下测得的；Back 是独立窗口成功率，不是条件保留率；Away 只对全局编辑评分；LPIPS 是相对同方法同种子无编辑续写的差异，必须与编辑成功率一起读。Zing-0.5 因转动更慢，同 angles 设置用了 31.9 秒更长轨迹，不能与 11.2 秒设置直接混比。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "记忆更新范围：仅当前视图",
+              "setup": "只更新最新生成的块，保留原始第一帧条件；复用标准配置的 200 个案例、编辑全景、掩码、种子和续写噪声。",
+              "result": "局部 After 92.0、Back 74.0；全局 After 85.0、Away 39.0、Back 44.0；局部 LPIPS 0.145。",
+              "conclusion": "只改当前视图在返回时明显掉点，尤其全局 Away/Back 远低于完整方法，说明必须修订早期记忆。",
+              "status": "reported"
+            },
+            {
+              "name": "记忆更新范围：仅近期记忆",
+              "setup": "更新除第一块外的所有已存块，保留原始第一帧条件。",
+              "result": "局部 After 92.0、Back 75.0；全局 After 89.0、Away 53.0、Back 49.0；局部 LPIPS 0.133。",
+              "conclusion": "排除第一块和第一帧条件后，全局 Away/Back 仍大幅低于完整方法，支持同时修订早期记忆与第一帧条件。",
+              "status": "reported"
+            },
+            {
+              "name": "记忆更新范围：全部记忆 + 第一帧（完整方法）",
+              "setup": "更新整个记忆中受影响的观测，并在受影响时刷新第一帧条件。",
+              "result": "局部 After 97.0、Back 95.0；全局 After 99.0、Away 96.0、Back 97.0；局部 LPIPS 0.174。",
+              "conclusion": "完整更新在 Back 和全局 Away 上最高，是论文采用配置。",
+              "status": "reported"
+            },
+            {
+              "name": "编辑前记忆处理：保留并追加编辑副本",
+              "setup": "保留原始记忆，追加编辑后的观测副本；同时保留原始第一帧条件。",
+              "result": "局部 After 91.0、Back 71.0；全局 After 89.0、Away 50.0、Back 50.0；局部 LPIPS 0.200。",
+              "conclusion": "保留旧记忆会与编辑副本冲突，Back 和全局 Away 明显低于原地替换。",
+              "status": "reported"
+            },
+            {
+              "name": "编辑前记忆处理：原地替换（完整方法）",
+              "setup": "原地更新受影响的观测。",
+              "result": "局部 After 97.0、Back 95.0；全局 After 99.0、Away 96.0、Back 97.0；局部 LPIPS 0.174。",
+              "conclusion": "原地替换在 Back 成功率和局部背景 LPIPS 上均优于保留和丢弃两种替代。",
+              "status": "reported"
+            },
+            {
+              "name": "编辑前记忆处理：丢弃历史并从编辑视图重启",
+              "setup": "丢弃历史，从最后一个编辑后的记忆帧重新开始。",
+              "result": "局部 After 97.0、Back 94.0；全局 After 98.0、Away 95.0、Back 96.0；局部 LPIPS 0.381。",
+              "conclusion": "Back 成功率接近完整方法，但轨迹回到保留的编辑视图，未测试编辑视图之外早期区域的保留；局部 LPIPS 明显更差。",
+              "status": "reported"
+            },
+            {
+              "name": "图像编辑器替换：FLUX.1 Kontext",
+              "setup": "在 50 局部 + 50 全局编辑上把 Qwen-Image-2.1 换成 FLUX.1 Kontext，用 Gemma 4 31B-it 裁判。",
+              "result": "局部 Back 98.0（Qwen）vs 94.0（FLUX）；全局各窗口 94–98；LPIPS 0.082 vs 0.086。",
+              "conclusion": "写回机制不绑定单一编辑器，两个编辑器结果接近。",
+              "status": "reported"
+            },
+            {
+              "name": "VLM 裁判替换：Qwen3-VL-8B 与 Gemma 4 31B",
+              "setup": "用两个其他裁判重判同一批视频，使用相同 WBench 问题、窗口和帧。",
+              "result": "方法排序几乎不变（Kendall τ 0.89–1.00 和 0.93–1.00），两个成功问题答案一致率 94–95%，Cohen’s κ 0.88–0.91。",
+              "conclusion": "主结论不依赖单一 VLM 裁判。",
+              "status": "reported"
+            },
+            {
+              "name": "全景编辑 vs 逐潜切片编辑",
+              "setup": "在四个局部编辑上，把每个记忆潜切片对应的帧分别编辑并各自写回，与共享全景编辑对比。",
+              "result": "逐帧编辑产生不一致对象（植物变色、卫星天线变形、天鹅移动、气球位置和图案变化），返回时出现重复或不一致对象；逐潜切片编辑需要 42 次编辑器调用，约 40 倍编辑时间。",
+              "conclusion": "共享全景提供单一一致对象，且成本低得多。",
+              "status": "reported"
+            },
+            {
+              "name": "带相机平移轨迹的泛化",
+              "setup": "把方法不加修改地用于相机先平移再转动的轨迹，仍假设相机中心重合。",
+              "result": "补充视频显示编辑被写到记忆中的正确位置，返回时重新生成编辑后内容而非回退。",
+              "conclusion": "高次幂权重使最中心视角主导，在共享中心假设被违反时仍可用；但这是定性补充结果。",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的核心结论是“写回范围”和“旧记忆处理”决定持久性。只改当前视图或近期记忆时，局部 After 仍有 92.0，但 Back 掉到 74.0/75.0，全局 Away/Back 掉到 39–53，说明编辑能否在返回时保留，取决于是否修订了早期记忆和第一帧条件。保留旧记忆并追加副本同样在 Back 上吃亏（局部 71.0、全局 50.0），因为旧观测仍可被检索，与编辑副本冲突。丢弃历史重启在 Back 成功率上接近完整方法，但论文明确指出该轨迹回到保留的编辑视图，没有测试编辑视图之外早期区域的保留，且局部 LPIPS 0.381 明显差于原地替换的 0.174。逐潜切片编辑的对比进一步说明，统一全景不仅省调用次数，还避免各帧编辑结果互相矛盾。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（§5 与补充材料）",
+          "items": [
+            "方法免训练，但运行在冻结世界模型上，会继承骨干的失败模式和偏差，可能对某些场景、文化或风格覆盖不足。",
+            "编辑质量受外部图像编辑器上限约束：编辑全景不协调会导致写回后整合不佳。",
+            "依赖 Grounding DINO 检测和编辑器改对区域；补充材料报告了编辑器把物体放错位置、替换不干净、编辑扩散到目标之外等失败案例。",
+            "全景构建假设共享相机中心并只保留偏航分量；主实验轨迹以旋转为主，带平移轨迹只有定性补充验证。",
+            "全局编辑会降低成像质量、HPSv3 和背景一致性分数，论文认为这是重风格化改变整场景外观的预期结果。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "把自回归世界模型的上下文记忆当作编辑界面，可以在不训练、不改架构的前提下实现 in-rollout 场景编辑。",
+            "在 WorldPlay 1.5 上，WorldShop 达到局部 97.0%/95.0% 和全局 99.0%/96.0%/97.0% 的 After/Back 与 After/Away/Back 编辑成功率，高于最强基线 EditWorld。",
+            "编辑可跨相机运动和回访持久化，并支持替换、插入、删除、重风格化以及文本或参考图引导。",
+            "方法可迁移到 Matrix-Game 3.5，局部 Back 94.0%，但全局 Back 82.0% 低于 WorldPlay 1.5 上的 97.0%。",
+            "消融表明更新全部受影响记忆并原地替换旧观测，比只改当前视图、只改近期记忆或保留旧记忆更有利于返回时的编辑保留。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "世界模型提供可解码、可按相机姿态检索的潜记忆，且编辑时能访问该记忆。",
+            "相机轨迹以旋转为主、共享相机中心假设基本成立；带平移轨迹只有补充材料中的定性验证。",
+            "编辑质量受外部图像编辑器和 Grounding DINO 检测能力约束。",
+            "成功率数字来自固定轨迹、固定种子、100 局部 + 100 全局案例和特定 VLM 裁判；换裁判后排序稳定，但绝对数字会变。",
+            "局部 LPIPS 必须与编辑成功率一起读，低 LPIPS 本身不代表编辑成功。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告在更多世界模型骨干上的系统定量结果，目前只有 WorldPlay 1.5 和 Matrix-Game 3.5 两个骨干。",
+            "带相机平移的轨迹只有补充视频的定性展示，没有给出定量成功率。",
+            "丢弃历史重启的替代方案在论文轨迹上未测试编辑视图之外早期区域的保留，其一般场景下的代价不明确。",
+            "编辑失败案例主要来自图像编辑器（物体位置不合理、替换不干净、编辑扩散），论文未给出自动检测或修复这些失败的机制。",
+            "材料未报告编辑对长时 rollout 中记忆容量、检索冲突或多次连续编辑累积误差的系统分析。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "WorldShop 的启示是：要让交互世界里的编辑持久，改“模型记住什么”比改“当前画面”更根本；但这份持久性仍受制于冻结骨干、外部编辑器和共享相机中心假设。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.3 表 1",
+      "quote": "WorldShop + WorldPlay 1.5 [33] 97.0 95.0 0.174 99.0 96.0 97.0 0.688 0.692",
+      "supports": "主结果中 WorldShop 在 WorldPlay 1.5 上的局部与全局编辑成功率及局部质量数字。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.3 表 1",
+      "quote": "WorldPlay 1.5 [33], prompt only 1.0 4.0 0.098 3.0 4.0 3.0 0.697 0.697",
+      "supports": "prompt-only 基线几乎不产生编辑，说明仅改文本提示无法修订已生成内容。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.3 表 2",
+      "quote": "WorldShop (ours) 47.7 71.9 35.9 59.5",
+      "supports": "用户研究中 WorldShop 在编辑和视觉质量的 Top-1/Top-2 均领先。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.3 表 1",
+      "quote": "EditWorld [22] 80.0 86.0 0.413 38.0 74.0 75.0 0.686 0.691",
+      "supports": "最强基线 EditWorld 的局部与全局编辑成功率，用于对比 WorldShop 的提升。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.4 表 3",
+      "quote": "Current view only 92.0 74.0 0.145 85.0 39.0 44.0 0.695 0.697",
+      "supports": "只更新当前视图时返回窗口成功率明显下降，支持必须修订早期记忆。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 表 3",
+      "quote": "Recent memory only 92.0 75.0 0.133 89.0 53.0 49.0 0.696 0.697",
+      "supports": "只更新近期记忆（排除第一块和第一帧条件）时全局 Away/Back 仍低，支持同时修订早期记忆与第一帧条件。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.4 表 3",
+      "quote": "Keep: append edited copy 91.0 71.0 0.200 89.0 50.0 50.0 0.694 0.698",
+      "supports": "保留旧记忆并追加编辑副本在 Back 上明显低于原地替换。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.4 表 3",
+      "quote": "Drop: restart from edited view 97.0 94.0 0.381 98.0 95.0 96.0 0.683 0.678",
+      "supports": "丢弃历史重启的 Back 成功率接近完整方法，但局部 LPIPS 明显更差，且论文指出其未测试编辑视图外早期区域的保留。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.4 表 3",
+      "quote": "All memory + first frame (ours) 97.0 95.0 0.174 99.0 96.0 97.0 0.688 0.692",
+      "supports": "完整方法在 Back 和全局 Away 上最高，是论文采用配置。"
+    },
+    {
+      "id": "S10",
+      "locator": "补充材料 §4.1 表 A2",
+      "quote": "Qwen 98.0 0.082 98.0 94.0 96.0 0.661 0.673",
+      "supports": "Qwen-Image-2.1 编辑器在 50 局部 + 50 全局编辑上的结果，与 FLUX 对比支持写回机制不绑定单一编辑器。"
+    },
+    {
+      "id": "S11",
+      "locator": "补充材料 §4.1 表 A2",
+      "quote": "FLUX 94.0 0.086 94.0 96.0 94.0 0.659 0.672",
+      "supports": "FLUX.1 Kontext 编辑器结果与 Qwen 接近，支持编辑器替换消融结论。"
+    },
+    {
+      "id": "S12",
+      "locator": "补充材料 §4.2",
+      "quote": "Kendall τ of 0.89–1.00 for Qwen3-VL-8B and 0.93–1.00 for Gemma 4 over the five columns",
+      "supports": "换用两个其他 VLM 裁判后方法排序几乎不变，主结论不依赖单一裁判。"
+    },
+    {
+      "id": "S13",
+      "locator": "补充材料 §4.3",
+      "quote": "the panorama is edited with a single editor call, whereas per-latent editing needs one call per memory latent (42 here), about 40× the editing time.",
+      "supports": "逐潜切片编辑需要约 40 倍编辑时间，支持共享全景编辑的成本优势。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5 Limitations and Broader Impact",
+      "quote": "Because it operates on a frozen world model, it inherits the backbone’s failure modes and biases, which may underrepresent some scenes, cultures, or styles.",
+      "supports": "论文自述局限：冻结世界模型导致继承骨干失败模式和偏差。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5 Limitations and Broader Impact",
+      "quote": "Edit quality is likewise bounded by the external image editor, since a poorly harmonized edited panorama yields a poorly integrated edit.",
+      "supports": "论文自述局限：编辑质量受外部图像编辑器上限约束。"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.3 表 1",
+      "quote": "WorldShop + Matrix-Game 3.5 [29] 97.0 94.0 0.199 95.0 75.0 82.0 0.685 0.700",
+      "supports": "迁移到 Matrix-Game 3.5 的定量结果：局部 Back 94.0，全局 Back 82.0，低于 WorldPlay 1.5 上的 97.0。"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.1 实验设置",
+      "quote": "On a single NVIDIA H100, generating a 269-frame rollout takes about 205 s, and each edit adds about 10s, roughly 5% of the rollout time and comparable to generating one chunk.",
+      "supports": "编辑开销约为 rollout 时间的 5%，与生成一个块相当。"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.1 实验设置",
+      "quote": "The camera first pans across the scene to build memory; an edit is issued while the target is visible, followed by a turn away and a return.",
+      "supports": "主实验轨迹条件：先建立记忆，编辑在目标可见时发出，再转开并返回。"
+    },
+    {
+      "id": "S19",
+      "locator": "补充材料 §5.2 Failure Cases",
+      "quote": "For “Add a deer on the snow.”, the editor places the deer on the snow-covered cabin roof rather than on the ground, which satisfies the prompt literally but is not physically plausible.",
+      "supports": "失败案例来自图像编辑器，WorldShop 会忠实保留编辑器放错位置的编辑。"
+    },
+    {
+      "id": "S20",
+      "locator": "补充材料 §5.2 Failure Cases",
+      "quote": "with Qwen-Image-2.1, for “Paint only the roof of the rightmost house green. Keep the other roofs unchanged.”, the roof of the house behind it also turns green.",
+      "supports": "编辑可能扩散到目标之外，说明掩码和编辑器控制仍有失败模式。"
+    }
+  ],
+  "limits": [
+    "方法运行在冻结世界模型上，会继承骨干的失败模式和偏差，可能对某些场景、文化或风格覆盖不足。",
+    "编辑质量受外部图像编辑器上限约束：编辑全景不协调会导致写回后整合不佳。",
+    "依赖 Grounding DINO 检测和编辑器改对区域；补充材料报告了物体放错位置、替换不干净、编辑扩散到目标之外等失败案例。",
+    "全景构建假设共享相机中心并只保留偏航分量；主实验轨迹以旋转为主，带平移轨迹只有定性补充验证。",
+    "全局编辑会降低成像质量、HPSv3 和背景一致性分数，论文认为这是重风格化改变整场景外观的预期结果。"
+  ],
+  "suggestedValidation": [
+    "在更多世界模型骨干和更多场景/风格上做系统定量验证，确认迁移性不限于 WorldPlay 1.5 和 Matrix-Game 3.5。",
+    "对带相机平移的轨迹给出定量编辑成功率和场景保持指标，而不仅是补充视频的定性展示。",
+    "在更长时 rollout 和多次连续编辑下测量累积误差、记忆冲突和检索稳定性。",
+    "系统评估不同图像编辑器与检测器组合对编辑成功率和失败模式的影响，并测试自动检测编辑扩散或位置错误的机制。",
+    "在丢弃历史重启等替代方案上测试编辑视图之外早期区域的保留，明确其一般场景下的代价。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.41455.txt",
+    "materialChars": 64655,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 19136,
+      "completion_tokens": 8324,
+      "total_tokens": 27460
+    },
+    "generatedAt": "2026-12-29T06:18:08.648Z"
+  }
+}
