@@ -36,7 +36,7 @@ export function headingId(text) {
     .replace(/^-+|-+$/g, '');
 }
 
-function normalizeAnchor(text) {
+export function normalizeAnchor(text) {
   return String(text)
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]/gu, '');

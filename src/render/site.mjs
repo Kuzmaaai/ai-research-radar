@@ -312,7 +312,7 @@ function seriesLibrarySection({ dirId, config, library }) {
   const html = `<section class="reading-section" id="library-series">
 <h2><span class="sec-num">L</span><span>同方向延伸阅读：学习资料库</span></h2>
 <p>「${escapeHtml(dirName)}」方向在<a href="${escapeHtml(archiveHref)}">学习资料库</a>中按内容归档了 ${docs.length} 篇（${kindBreakdown}）。以下列出其中 ${featured.length} 篇，作为本组串讲的背景阅读与方法对照；它们不参与上表的横向比较。</p>
-<div class="series-lib-actions"><a class="btn" href="${escapeHtml(archiveHref)}">查看全部 ${docs.length} 篇归档 →</a><a class="btn" href="../../single/?dir=${encodeURIComponent(dirId)}">该方向单篇精读 →</a><a class="btn" href="../../radar/#dir-${escapeHtml(dirId)}">该方向各期雷达 →</a><a class="btn" href="../?dir=${encodeURIComponent(dirId)}">同方向全部串讲 →</a></div>
+<div class="series-lib-actions"><a class="btn" href="${escapeHtml(archiveHref)}">查看全部 ${docs.length} 篇归档 →</a><a class="btn" href="../../single/?dir=${encodeURIComponent(dirId)}">该方向单篇精读 →</a><a class="btn" href="../../radar/#dir-${escapeHtml(dirId)}">该方向各期雷达 →</a><a class="btn" href="../../series/?dir=${encodeURIComponent(dirId)}">同方向全部串讲 →</a></div>
 <div class="series-lib-grid">${cards}</div>
 ${docs.length > featured.length ? `<a class="series-lib-more" href="${escapeHtml(archiveHref)}">还有 ${docs.length - featured.length} 篇 → 进入「${escapeHtml(dirName)}」资料库归档</a>` : ''}
 </section>`;
@@ -409,9 +409,9 @@ function seriesRelatedSection({ dirId, dirName, relatedSeries = [], config }) {
       const count = other.paperIds?.length || 0;
       return `<article class="card card-pad series-lib-card">
 <div class="card-topline"><span class="badge badge-ok">同方向串讲</span>${dirId ? directionBadge(config, dirId) : ''}<span class="badge badge-neutral">${count} 篇工作</span></div>
-<h3><a href="../${escapeHtml(other.id)}/">${escapeHtml(other.title)}</a></h3>
+<h3><a href="../../series/${escapeHtml(other.id)}/">${escapeHtml(other.title)}</a></h3>
 <p>${inlineHtml(other.sharedProblem || '')}</p>
-<div class="subnav"><a class="pill-link" href="../${escapeHtml(other.id)}/">进入串讲 →</a></div>
+<div class="subnav"><a class="pill-link" href="../../series/${escapeHtml(other.id)}/">进入串讲 →</a></div>
 </article>`;
     })
     .join('\n');
@@ -1036,9 +1036,14 @@ function homePageHtml({ latest, data, config, library = null }) {
     ['进展 / 动态 / 事件', latest.intel.length],
     ['成功 / 失败 / 未配置来源', `${latest.sourceSummary.success ?? 0} / ${latest.sourceSummary.failed ?? 0} / ${latest.sourceSummary.unconfigured ?? 0}`],
   ];
-  const singleDocs = [...data.papersById.values()].filter((paper) => data.readings.single[paper.id]);
+  const issuedPaperIds = new Set(data.issues.flatMap((issue) => issue.paperIds || []));
+  const issuedSeriesIds = new Set(data.issues.flatMap((issue) => issue.seriesIds || []));
+  const singleDocs = [...data.papersById.values()].filter((paper) => issuedPaperIds.has(paper.id) && data.readings.single[paper.id]);
   const seriesDocs = [...data.seriesById.values()].filter(
-    (series) => series.paperIds.length >= 2 && series.paperIds.every((paperId) => series.readings?.[paperId] && data.papersById.has(paperId)),
+    (series) =>
+      issuedSeriesIds.has(series.id) &&
+      series.paperIds.length >= 2 &&
+      series.paperIds.every((paperId) => series.readings?.[paperId] && data.papersById.has(paperId)),
   );
   const totalSearchable = 3 + latest.topPicks.length + formal.length + latest.series.length + latest.intel.length;
 
@@ -1249,7 +1254,7 @@ function radarIndexHtml({ data, config, library = null }) {
 </article>`)
     .join('\n');
 
-  // 按方向分组各期雷达：一个方向 → 出现过该方向论文的各期（含该期该方向论文直达）
+  // 按方向分组各期雷达：一个方向 → 出现过该方向论文或情报的各期（含该期该方向论文/情报直达）
   const directionFolders = (config.directions || [])
     .map((direction) => {
       const entries = issueEntries
@@ -1257,7 +1262,9 @@ function radarIndexHtml({ data, config, library = null }) {
           const papers = view.papers
             .map((paper, index) => ({ paper, index }))
             .filter(({ paper }) => (paper.directionIds || []).includes(direction.id));
-          return papers.length ? { date: issue.date, title: issue.title, papers } : null;
+          const intelCount = (view.intel || []).filter((item) => (item.directionIds || []).includes(direction.id)).length;
+          if (!papers.length && !intelCount) return null;
+          return { date: issue.date, title: issue.title, papers, intelCount };
         })
         .filter(Boolean);
       const libDocs = library ? libraryDocsForDirection(library, config, direction.id) : [];
@@ -1265,22 +1272,31 @@ function radarIndexHtml({ data, config, library = null }) {
       const libHref = `../${libraryDirectionPath(direction.id)}`;
       const issueCount = entries.length;
       const paperCount = entries.reduce((sum, entry) => sum + entry.papers.length, 0);
+      const intelCount = entries.reduce((sum, entry) => sum + entry.intelCount, 0);
       const issueLinks = entries
-        .map(
-          (entry) => `<li><a class="issue-date" href="./${escapeHtml(entry.date)}/" title="${escapeHtml(entry.title)}">${escapeHtml(entry.date)} 期</a><span class="issue-paper-links">${entry.papers
-            .map(
+        .map((entry) => {
+          const links = [
+            ...entry.papers.map(
               ({ paper, index }) =>
                 `<a href="./${escapeHtml(entry.date)}/#paper-${escapeHtml(paper.id)}" title="${escapeHtml(paper.title)}">${pad2(index + 1)} ${escapeHtml(shortTitle(paper.title, 16))}</a>`,
-            )
-            .join('')}</span></li>`,
-        )
+            ),
+            ...(entry.intelCount
+              ? [`<a href="./${escapeHtml(entry.date)}/#intel-issue" title="本期该方向的进展、动态与事件">📰 情报 ${entry.intelCount} 条</a>`]
+              : []),
+          ].join('');
+          return `<li><a class="issue-date" href="./${escapeHtml(entry.date)}/" title="${escapeHtml(entry.title)}">${escapeHtml(entry.date)} 期</a><span class="issue-paper-links">${links}</span></li>`;
+        })
         .join('\n');
       const folderActions = `<span class="folder-actions"><a class="btn" href="../single/?dir=${encodeURIComponent(direction.id)}">该方向单篇精读 →</a>${libDocs.length ? `<a class="btn" href="${escapeHtml(libHref)}">该方向学习资料库 →</a>` : ''}</span>`;
+      const emptyHint = libDocs.length ? '本期归档中暂无该方向论文，可先阅读同方向学习资料库。' : '本期归档中暂无该方向内容。';
       const folderIssues = issueLinks
         ? `<ul class="issue-links">\n${issueLinks}\n</ul>`
-        : '<p class="note-line">本期归档中暂无该方向论文，可先阅读同方向学习资料库。</p>';
+        : `<p class="note-line">${emptyHint}</p>`;
+      const metaParts = [`${issueCount} 期`, `${paperCount} 篇`];
+      if (intelCount) metaParts.push(`情报 ${intelCount} 条`);
+      if (libDocs.length) metaParts.push(`资料库 ${libDocs.length} 篇`);
       return `<article class="card direction-folder" id="dir-${escapeHtml(direction.id)}">
-<div class="folder-head"><span class="dir-icon" aria-hidden="true">${directionIcon(direction.id)}</span><div><h3>${escapeHtml(direction.name)}<small>${issueCount} 期 · ${paperCount} 篇${libDocs.length ? ` · 资料库 ${libDocs.length} 篇` : ''}</small></h3><p>${escapeHtml(direction.description || '')}</p></div>${folderActions}</div>
+<div class="folder-head"><span class="dir-icon" aria-hidden="true">${directionIcon(direction.id)}</span><div><h3>${escapeHtml(direction.name)}<small>${metaParts.join(' · ')}</small></h3><p>${escapeHtml(direction.description || '')}</p></div>${folderActions}</div>
 ${folderIssues}
 ${libDocs.length ? renderLibraryFolderHtml(library, direction.id, config) : ''}
 </article>`;
@@ -1326,7 +1342,7 @@ ${directionSection}
 function singleIndexHtml({ data, config, paperIssueDate, paperSeries, library = null }) {
   const root = '../';
   const papers = [...data.papersById.values()]
-    .filter((paper) => data.readings.single[paper.id])
+    .filter((paper) => data.readings.single[paper.id] && paperIssueDate.has(paper.id))
     .sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)) || naturalCompare(a.id, b.id));
   const presentDirections = [...new Set(papers.flatMap((paper) => paper.directionIds))];
   const libraryCatalog = library ? libraryDirectionCatalog(library, config) : [];
@@ -1389,8 +1405,9 @@ ${embedHtml}
 
 function seriesIndexHtml({ data, config, library = null }) {
   const root = '../';
+  const issuedSeriesIds = new Set(data.issues.flatMap((issue) => issue.seriesIds || []));
   const allSeries = [...data.seriesById.values()]
-    .filter((series) => series.paperIds.every((paperId) => data.papersById.has(paperId) && series.readings?.[paperId]))
+    .filter((series) => issuedSeriesIds.has(series.id) && series.paperIds.every((paperId) => data.papersById.has(paperId) && series.readings?.[paperId]))
     .sort((a, b) => naturalCompare(a.id, b.id));
   const catalog = library ? libraryDirectionCatalog(library, config) : [];
   const libCountFor = (directionId) => (library ? libraryDocsForDirection(library, config, directionId).length : 0);
@@ -1877,12 +1894,14 @@ async function renderAll(outDir, data, root = null) {
 
   const paperIssueDate = new Map();
   const paperSeries = new Map();
+  const issuedSeriesIds = new Set(data.issues.flatMap((issue) => issue.seriesIds || []));
   for (const issue of data.issues) {
     for (const paperId of issue.paperIds) {
       if (!paperIssueDate.has(paperId)) paperIssueDate.set(paperId, issue.date);
     }
   }
   for (const series of data.seriesById.values()) {
+    if (!issuedSeriesIds.has(series.id)) continue;
     if (!series.paperIds.every((paperId) => series.readings?.[paperId] && data.papersById.has(paperId))) continue;
     for (const paperId of series.paperIds) {
       if (!paperSeries.has(paperId)) paperSeries.set(paperId, []);
@@ -1918,8 +1937,9 @@ async function renderAll(outDir, data, root = null) {
   }
 
   // 单篇精读
+  // 只发布归属某一期 issue 的论文：同日重跑后旧论文/旧串讲仍可能留在 content/ 缓存里，不能泄漏到站点
   const papers = [...data.papersById.values()]
-    .filter((paper) => data.readings.single[paper.id] && data.readings.radar[paper.id])
+    .filter((paper) => paperIssueDate.has(paper.id) && data.readings.single[paper.id] && data.readings.radar[paper.id])
     .sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)) || naturalCompare(a.id, b.id));
   for (const paper of papers) {
     const reading = data.readings.single[paper.id];
@@ -1950,7 +1970,7 @@ async function renderAll(outDir, data, root = null) {
 
   // 同方向串讲
   const allSeries = [...data.seriesById.values()]
-    .filter((series) => series.paperIds.length >= 2 && series.paperIds.every((paperId) => series.readings?.[paperId] && data.papersById.has(paperId)))
+    .filter((series) => issuedSeriesIds.has(series.id) && series.paperIds.length >= 2 && series.paperIds.every((paperId) => series.readings?.[paperId] && data.papersById.has(paperId)))
     .sort((a, b) => naturalCompare(a.id, b.id));
   const seriesEntries = allSeries.map((raw) => {
     const series = {

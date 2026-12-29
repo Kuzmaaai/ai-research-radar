@@ -15,8 +15,59 @@ function contentPaths(root) {
   };
 }
 
+/**
+ * 清理同一期号重跑后遗留的旧论文 / 旧串讲缓存。
+ *
+ * 场景：daily 对同一日期重跑时，生成器会写出一套新的 issue.paperIds / seriesIds，
+ * 但旧的 content/papers、content/readings、content/series、content/figures 不会自动消失。
+ * 这些孤儿条目会让「单篇精读 / 同方向串讲」索引列出已不属于任何一期的内容，并产生指向
+ * 不存在雷达锚点的断链。这里在写新内容前按上一次同日期 issue.json 的清单反向清理，
+ * 只删除不再被任何一期引用的条目，避免误删其他期共用的论文/串讲。
+ */
+async function cleanupSuperseded(root, paths, issue, previousIssue, previousSeries, generated) {
+  if (!previousIssue) return;
+  const referencedPapers = new Set();
+  const referencedSeries = new Set();
+  for (const file of await listJsonFiles(paths.issues)) {
+    const other = await readJson(file);
+    if (other.date === issue.date) continue;
+    for (const id of other.paperIds || []) referencedPapers.add(id);
+    for (const id of other.seriesIds || []) referencedSeries.add(id);
+  }
+  const newPaperIds = new Set(issue.paperIds || []);
+  const newSeriesPapers = new Map((generated.series || []).map((series) => [series.id, new Set(series.paperIds || [])]));
+  for (const paperId of previousIssue.paperIds || []) {
+    if (newPaperIds.has(paperId) || referencedPapers.has(paperId)) continue;
+    await fs.rm(path.join(paths.papers, `${paperId}.json`), { force: true });
+    await fs.rm(path.join(paths.readings, `${paperId}__single.json`), { force: true });
+    await fs.rm(path.join(paths.readings, `${paperId}__radar.json`), { force: true });
+    await fs.rm(path.join(root, 'content', 'figures', paperId), { recursive: true, force: true });
+  }
+  const newSeriesIds = new Set(issue.seriesIds || []);
+  for (const entry of previousSeries) {
+    const keptPapers = newSeriesPapers.get(entry.id);
+    for (const paperId of entry.paperIds) {
+      if (keptPapers && keptPapers.has(paperId)) continue;
+      await fs.rm(path.join(paths.readings, `${entry.id}__${paperId}__series.json`), { force: true });
+    }
+    if (!newSeriesIds.has(entry.id) && !referencedSeries.has(entry.id)) {
+      await fs.rm(path.join(paths.series, `${entry.id}.json`), { force: true });
+    }
+  }
+}
+
 export async function saveGenerated(root, generated) {
   const paths = contentPaths(root);
+  const issue = generated.issue || generated;
+  const previousIssue = await readJsonIfExists(path.join(paths.issues, `${issue.date}.json`));
+  const previousSeries = [];
+  if (previousIssue) {
+    for (const seriesId of previousIssue.seriesIds || []) {
+      const meta = await readJsonIfExists(path.join(paths.series, `${seriesId}.json`));
+      previousSeries.push({ id: seriesId, paperIds: meta?.paperIds || [] });
+    }
+  }
+  await cleanupSuperseded(root, paths, issue, previousIssue, previousSeries, generated);
 
   for (const paper of generated.papers) {
     await writeJsonAtomic(path.join(paths.papers, `${paper.id}.json`), paper);
@@ -44,7 +95,6 @@ export async function saveGenerated(root, generated) {
     }
   }
 
-  const issue = generated.issue || generated;
   await writeJsonAtomic(path.join(paths.issues, `${issue.date}.json`), issue);
 
   const runReport = {

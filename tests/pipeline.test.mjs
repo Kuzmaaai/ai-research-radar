@@ -274,6 +274,113 @@ test('幂等重跑不产生重复条目或重复文件，并保持校验通过',
   assert.equal(second.site.validation.warnings.length, 0);
 });
 
+test('同日重跑会清理旧 issue 中已不再保留的论文/串讲缓存', async () => {
+  const content = path.join(tempRoot, 'content');
+  const issueFile = path.join(content, 'issues', `${DATE}.json`);
+  const issue = JSON.parse(await fs.readFile(issueFile, 'utf8'));
+  const samplePaperId = issue.paperIds[0];
+  const sampleSeriesId = issue.seriesIds[0];
+  // 模拟上一次同日期重跑写入的旧清单：多出一篇旧论文与一组旧串讲
+  const staleIssue = structuredClone(issue);
+  staleIssue.paperIds = [...issue.paperIds, 'stale-paper'];
+  staleIssue.seriesIds = [...issue.seriesIds, 'stale-series'];
+  await fs.writeFile(issueFile, JSON.stringify(staleIssue, null, 2));
+  const samplePaper = JSON.parse(await fs.readFile(path.join(content, 'papers', `${samplePaperId}.json`), 'utf8'));
+  await fs.writeFile(path.join(content, 'papers', 'stale-paper.json'), JSON.stringify({ ...samplePaper, id: 'stale-paper', title: 'Stale Paper' }, null, 2));
+  for (const mode of ['single', 'radar']) {
+    await fs.writeFile(path.join(content, 'readings', `stale-paper__${mode}.json`), '{}');
+  }
+  await fs.mkdir(path.join(content, 'figures', 'stale-paper'), { recursive: true });
+  await fs.writeFile(path.join(content, 'figures', 'stale-paper', 'fig-1.png'), 'fake-png');
+  const sampleSeries = JSON.parse(await fs.readFile(path.join(content, 'series', `${sampleSeriesId}.json`), 'utf8'));
+  const staleSeries = { ...sampleSeries, id: 'stale-series', title: 'Stale Series' };
+  await fs.writeFile(path.join(content, 'series', 'stale-series.json'), JSON.stringify(staleSeries, null, 2));
+  for (const paperId of staleSeries.paperIds) {
+    await fs.writeFile(path.join(content, 'readings', `stale-series__${paperId}__series.json`), '{}');
+  }
+
+  const rerun = await freshRun();
+  assert.equal(rerun.validation.ok, true, rerun.validation.errors.join('\n'));
+  for (const rel of [
+    'papers/stale-paper.json',
+    'readings/stale-paper__single.json',
+    'readings/stale-paper__radar.json',
+    'series/stale-series.json',
+    'figures/stale-paper',
+  ]) {
+    await assert.rejects(fs.access(path.join(content, rel)), `${rel} 应在重跑时被清理`);
+  }
+  for (const paperId of staleSeries.paperIds) {
+    await assert.rejects(fs.access(path.join(content, 'readings', `stale-series__${paperId}__series.json`)), '旧串讲分篇解读应被清理');
+  }
+  await assert.rejects(fs.access(path.join(tempRoot, 'dist', 'single', 'stale-paper', 'index.html')));
+  await assert.rejects(fs.access(path.join(tempRoot, 'dist', 'series', 'stale-series', 'index.html')));
+});
+
+test('孤儿论文/串讲不进入站点：索引、sitemap 与详情页均不泄漏；雷达方向分组包含情报专属方向', async () => {
+  const content = path.join(tempRoot, 'content');
+  const issueFile = path.join(content, 'issues', `${DATE}.json`);
+  const issue = JSON.parse(await fs.readFile(issueFile, 'utf8'));
+  const samplePaperId = issue.paperIds[0];
+  const sampleSeriesId = issue.seriesIds[0];
+  // 模拟历史上遗留、且不在任何一期 issue 清单中的孤儿论文与孤儿串讲
+  const samplePaper = JSON.parse(await fs.readFile(path.join(content, 'papers', `${samplePaperId}.json`), 'utf8'));
+  const ghostPaper = { ...samplePaper, id: 'ghost-paper', title: 'GHOST-PAPER-SHOULD-NOT-LEAK' };
+  await fs.writeFile(path.join(content, 'papers', 'ghost-paper.json'), JSON.stringify(ghostPaper, null, 2));
+  for (const mode of ['single', 'radar']) {
+    const reading = await fs.readFile(path.join(content, 'readings', `${samplePaperId}__${mode}.json`), 'utf8');
+    await fs.writeFile(path.join(content, 'readings', `ghost-paper__${mode}.json`), reading);
+  }
+  const sampleSeries = JSON.parse(await fs.readFile(path.join(content, 'series', `${sampleSeriesId}.json`), 'utf8'));
+  const ghostSeries = { ...sampleSeries, id: 'ghost-series', title: 'GHOST-SERIES-SHOULD-NOT-LEAK' };
+  await fs.writeFile(path.join(content, 'series', 'ghost-series.json'), JSON.stringify(ghostSeries, null, 2));
+  for (const paperId of ghostSeries.paperIds) {
+    const src = path.join(content, 'readings', `${sampleSeriesId}__${paperId}__series.json`);
+    await fs.copyFile(src, path.join(content, 'readings', `ghost-series__${paperId}__series.json`)).catch(() => {});
+  }
+
+  const outDir = await fs.mkdtemp(path.join(os.tmpdir(), 'research-radar-orphan-'));
+  // 模拟一条只归属 ai-dynamics 的情报（本期没有该方向论文），验证雷达方向分组也覆盖情报专属方向
+  const intelAdjusted = structuredClone(issue);
+  intelAdjusted.intel = intelAdjusted.intel.map((item, index) => (index === 0 ? { ...item, directionIds: ['ai-dynamics'] } : item));
+  await fs.writeFile(issueFile, JSON.stringify(intelAdjusted, null, 2));
+  try {
+    const result = await buildSite({ root: tempRoot, outDir });
+    assert.equal(result.validation.ok, true, result.validation.errors.join('\n'));
+    for (const rel of ['single/ghost-paper/index.html', 'series/ghost-series/index.html']) {
+      await assert.rejects(fs.access(path.join(outDir, rel)), `${rel} 不应生成`);
+    }
+    const pages = {
+      home: await fs.readFile(path.join(outDir, 'index.html'), 'utf8'),
+      single: await fs.readFile(path.join(outDir, 'single', 'index.html'), 'utf8'),
+      series: await fs.readFile(path.join(outDir, 'series', 'index.html'), 'utf8'),
+      radar: await fs.readFile(path.join(outDir, 'radar', DATE, 'index.html'), 'utf8'),
+      sitemap: await fs.readFile(path.join(outDir, 'sitemap.xml'), 'utf8'),
+    };
+    for (const [name, text] of Object.entries(pages)) {
+      assert.ok(!text.includes('GHOST-PAPER-SHOULD-NOT-LEAK') && !text.includes('ghost-paper'), `${name} 不应出现孤儿论文`);
+      assert.ok(!text.includes('GHOST-SERIES-SHOULD-NOT-LEAK') && !text.includes('ghost-series'), `${name} 不应出现孤儿串讲`);
+    }
+
+    // 雷达方向索引：本期只有情报条目归属 ai-dynamics，方向分组仍应出现并给出情报直达锚点
+    const radarIndex = await fs.readFile(path.join(outDir, 'radar', 'index.html'), 'utf8');
+    assert.ok(radarIndex.includes('id="dir-ai-dynamics"'), '雷达方向索引应包含只有情报条目的 AI 动态方向');
+    assert.ok(radarIndex.includes(`href="./${DATE}/#intel-issue"`), '雷达方向索引应给出情报区块直达链接');
+    assert.ok(radarIndex.includes('id="dir-embodied-dynamics"'), '雷达方向索引应包含具身智能动态方向');
+    assert.ok(pages.radar.includes('id="intel-issue"'), '雷达当期页应有情报区块锚点 id="intel-issue"');
+  } finally {
+    await fs.rm(outDir, { recursive: true, force: true });
+    await fs.writeFile(issueFile, JSON.stringify(issue, null, 2));
+    await fs.rm(path.join(content, 'papers', 'ghost-paper.json'), { force: true });
+    await fs.rm(path.join(content, 'readings', 'ghost-paper__single.json'), { force: true });
+    await fs.rm(path.join(content, 'readings', 'ghost-paper__radar.json'), { force: true });
+    await fs.rm(path.join(content, 'series', 'ghost-series.json'), { force: true });
+    for (const paperId of ghostSeries.paperIds) {
+      await fs.rm(path.join(content, 'readings', `ghost-series__${paperId}__series.json`), { force: true });
+    }
+  }
+});
+
 test('校验器能够拦截：缺失信息底线、候选外加篇、无证据继承箭头、单来源冒充多来源', () => {
   const base = structuredClone(firstRun.generated);
   assert.equal(validateGenerated(base).ok, true);
@@ -508,6 +615,30 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     assert.ok(!detail.includes('内容来源与归属') && !detail.includes('参考仓库未附 LICENSE'), '详情页不再展示来源与归属说明块');
     assert.ok(!detail.includes('打开参考站原文') && !detail.includes('>来源：<a '), '详情页不再有跳转参考站的外链');
     assert.ok(detail.includes('该方向各期雷达'), '资料库详情页应回链同方向雷达');
+    // 详情页位于 library/<track>/<slug>/（深度 3）：header / footer 根链接必须是 ../../../；总览页（深度 2）是 ../../
+    for (const needle of ['href="../../../index.html"', 'href="../../../radar/"', 'href="../../../series/"', 'href="../../../single/"', 'href="../../../library/"', 'href="../../../sources/"']) {
+      assert.ok(detail.includes(needle), `资料库详情页应正确回链站点根：缺 ${needle}`);
+    }
+    assert.ok(!detail.includes('href="../../index.html"') && !detail.includes('href="../../radar/"'), '资料库详情页不应使用总览页的 ../../ 根前缀');
+    assert.ok(overview.includes('href="../../index.html"') && overview.includes('href="../../radar/"'), '资料库总览页（深度 2）应使用 ../../ 前缀');
+    // 跨文档锚点：按目标文档标题 id 归一化重写（手写锚点缺编号/标点差异时也能落到真实 id）
+    const embodiedPapers = await fs.readFile(path.join(outDir, 'library', 'vla', 'embodied-data-papers', 'index.html'), 'utf8');
+    const embodiedData = await fs.readFile(path.join(outDir, 'library', 'vla', 'embodied-data', 'index.html'), 'utf8');
+    assert.ok(embodiedPapers.includes('href="../embodied-data/#六、数据配比、协同训练与-scaling"'), '手写锚点「六数据配比协同训练与scaling」应重写为目标标题真实 id');
+    assert.ok(embodiedData.includes('id="六、数据配比、协同训练与-scaling"'), '目标文档应存在「六、数据配比、协同训练与-scaling」标题 id');
+    assert.ok(embodiedPapers.includes('href="../embodied-data/#二、主流真机数据集横向对比"'), '缺编号的跨文档锚点应重写为带「、」的标题 id');
+    assert.ok(embodiedPapers.includes('href="../data-processing/#2-6-标定一致性治理与事后重标定-droid"'), '标点差异的跨文档锚点应重写为真实标题 id');
+    const dataProcessing = await fs.readFile(path.join(outDir, 'library', 'vla', 'data-processing', 'index.html'), 'utf8');
+    assert.ok(dataProcessing.includes('id="2-6-标定一致性治理与事后重标定-droid"'), 'data-processing 应存在对应标题 id');
+    // 串讲下载页位于 downloads/html/（深度 2），串讲互链不能沿用只在 series/<id>/ 下成立的 ../series/ 相对路径
+    const dlHtmlDir = path.join(outDir, 'downloads', 'html');
+    const seriesDownloads = (await fs.readdir(dlHtmlDir)).filter((file) => file.startsWith('series-'));
+    assert.ok(seriesDownloads.length >= 2, '应生成串讲 HTML 下载页');
+    for (const file of seriesDownloads) {
+      const html = await fs.readFile(path.join(dlHtmlDir, file), 'utf8');
+      assert.ok(!html.includes('href="../series/') && !html.includes('href="../?dir='), `${file} 不应使用只在 series/<id>/ 下成立的相对链接`);
+      assert.ok(html.includes('href="../../series/'), `${file} 应使用 ../../series/ 链接`);
+    }
     const robovlmsDetail = await fs.readFile(path.join(outDir, 'library', 'vla', 'robovlms', 'index.html'), 'utf8');
     assert.ok(!robovlmsDetail.includes('· 归档方向'), 'VLA 设计实证研究 robovlms 不应再归档到 VLM');
     const geminiDetail = await fs.readFile(path.join(outDir, 'library', 'vla', 'gemini-robotics', 'index.html'), 'utf8');

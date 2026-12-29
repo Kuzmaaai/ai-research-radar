@@ -26,7 +26,7 @@ import {
   relativeUrl,
   resolveRefTarget,
 } from '../lib/library-refs.mjs';
-import { renderMarkdown } from './markdown-lite.mjs';
+import { normalizeAnchor, renderMarkdown } from './markdown-lite.mjs';
 import { renderSiteDocument } from './reading.mjs';
 import {
   LIBRARY_DIRECTION_ICONS,
@@ -181,14 +181,43 @@ function createDocTools(library, doc, pageUrl) {
     }
     if (target.kind === 'anchor') return { href: target.anchor || '#' };
     if (target.kind === 'doc') {
-      const suffix = `${target.query || ''}${target.anchor || ''}`;
+      let anchor = target.anchor || '';
+      if (anchor.startsWith('#')) {
+        const index = docAnchorIndex(library, target.key);
+        let decoded = anchor.slice(1);
+        try {
+          decoded = decodeURIComponent(decoded);
+        } catch {
+          /* 保留原样 */
+        }
+        if (index && !index.ids.has(decoded)) {
+          const hit = index.alias.get(normalizeAnchor(decoded));
+          if (hit) anchor = `#${hit}`;
+        }
+      }
+      const suffix = `${target.query || ''}${anchor}`;
       return { href: relativeUrl(pageUrl, `library/${target.key}/`) + suffix };
     }
     if (target.kind === 'track') {
       if (!trackSet.has(target.track)) {
         return refSiteFallback(`${REF_SITE_BASE}/${target.track}/`);
       }
-      return { href: relativeUrl(pageUrl, `library/${target.track}/`) + (target.anchor || '') };
+      let anchor = target.anchor || '';
+      if (anchor.startsWith('#')) {
+        const overview = library.trackById?.get(target.track)?.overview;
+        const index = overview ? docAnchorIndex(library, overview.key) : null;
+        let decoded = anchor.slice(1);
+        try {
+          decoded = decodeURIComponent(decoded);
+        } catch {
+          /* 保留原样 */
+        }
+        if (index && !index.ids.has(decoded)) {
+          const hit = index.alias.get(normalizeAnchor(decoded));
+          if (hit) anchor = `#${hit}`;
+        }
+      }
+      return { href: relativeUrl(pageUrl, `library/${target.track}/`) + anchor };
     }
     if (target.kind === 'home') return { href: relativeUrl(pageUrl, 'library/') + (target.anchor || '') };
     let url = target.url || '';
@@ -438,9 +467,23 @@ function renderCredStat(html) {
   return `本页 ⚠️ 自评 ${self} 处 · 待核 ${pending} 处 · ✅ 已核 ${ok} 处`;
 }
 
+/** 目标文档的标题 id 索引（按去标点归一化匹配跨文档锚点，修复手写锚点与标题标点/编号差异） */
+function docAnchorIndex(library, key) {
+  const target = library.docByKey.get(key);
+  if (!target) return null;
+  if (!target.__anchorIndex) {
+    const rendered = renderMarkdown(target.markdown || '', {});
+    const ids = new Set(rendered.headings.map((h) => h.id));
+    const alias = new Map(rendered.headings.map((h) => [normalizeAnchor(h.id), h.id]));
+    target.__anchorIndex = { ids, alias };
+  }
+  return target.__anchorIndex;
+}
+
 function renderLibraryDocPage({ library, doc, config }) {
-  const root = '../../';
   const isOverview = doc.kind === 'overview';
+  // 文档详情页位于 library/<track>/<slug>/（深度 3），总览页位于 library/<track>/（深度 2）
+  const root = isOverview ? '../../' : '../../../';
   const pageUrl = isOverview ? `library/${doc.track}/` : `library/${doc.track}/${doc.slug}/`;
   const track = library.trackById.get(doc.track);
   const tools = createDocTools(library, doc, pageUrl);
