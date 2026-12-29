@@ -1,9 +1,11 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadConfig, runtimeWithEnv } from '../lib/config.mjs';
 import {
   addDays,
   dedupeKey,
   isValidDate,
+  readJson,
   todayInTimeZone,
   writeJsonAtomic,
 } from '../lib/util.mjs';
@@ -81,6 +83,44 @@ function summarizeReadingCache(readings) {
   return { hits, generated };
 }
 
+/**
+ * 跨期去重：读取最近 lookbackDays 天内、早于本期日期的往期 issue，
+ * 汇总已正式解读的论文 id 与已发布的情报 id：
+ * - 论文在候选挑选前剔除（由 arxiv 适配器按 excludePaperIds 处理），淡日不会重复解读同一篇；
+ * - 情报入库前按 intelId 剔除，避免 5 天窗口把往期已发布的情报再次算作“今日情报”。
+ */
+async function loadPriorIssueCoverage(root, { issueDate, lookbackDays }) {
+  const coverage = { lookbackDays, issueDates: [], paperIds: new Set(), intelIds: new Set() };
+  if (!(lookbackDays > 0)) return coverage;
+  const issuesDir = path.join(root, 'content', 'issues');
+  let files = [];
+  try {
+    files = await fs.readdir(issuesDir);
+  } catch {
+    return coverage;
+  }
+  const floorDate = addDays(issueDate, -lookbackDays);
+  for (const file of files) {
+    const match = /^(\d{4}-\d{2}-\d{2})\.json$/.exec(file);
+    if (!match) continue;
+    const date = match[1];
+    if (date >= issueDate || date < floorDate) continue;
+    let issue;
+    try {
+      issue = await readJson(path.join(issuesDir, file));
+    } catch {
+      continue;
+    }
+    coverage.issueDates.push(date);
+    for (const id of issue.paperIds || []) coverage.paperIds.add(id);
+    for (const item of issue.intel || []) {
+      if (item && item.id) coverage.intelIds.add(item.id);
+    }
+  }
+  coverage.issueDates.sort((a, b) => b.localeCompare(a));
+  return coverage;
+}
+
 export async function runDaily({
   root = process.cwd(),
   date = null,
@@ -96,14 +136,25 @@ export async function runDaily({
   if (!isValidDate(issueDate)) throw new Error(`日期格式非法：${issueDate}（应为 YYYY-MM-DD）`);
 
   const dataMode = live ? 'live' : demo ? 'demo' : runtime.dataMode || 'demo';
+  // 论文窗口与情报窗口分离：论文默认 3 天（紧跟最新投稿），情报默认沿用 windowDays（5 天）；
+  // 两者都会叠加跨期去重，往期已收录的论文/情报不会重复进入本期。
+  const paperWindowDays = Math.abs(Number(runtime.paperWindowDays ?? runtime.windowDays ?? 5)) || 5;
+  const intelWindowDays = Math.abs(Number(runtime.intelWindowDays ?? runtime.windowDays ?? 5)) || 5;
+  const lookbackDays = dataMode === 'live'
+    ? Math.max(0, Math.floor(Number(runtime.crossIssueLookbackDays ?? 0) || 0))
+    : 0;
+  const coverage = await loadPriorIssueCoverage(root, { issueDate, lookbackDays });
   const collection = await collectSources(config, {
     root,
     issueDate,
     dataMode,
     timezone: runtime.timezone,
-    windowDays: runtime.windowDays ?? 5,
+    windowDays: paperWindowDays,
+    intelWindowDays,
+    excludePaperIds: coverage.paperIds,
   });
-  const fromDate = addDays(issueDate, -Math.abs(runtime.windowDays ?? 5));
+  const fromDate = addDays(issueDate, -paperWindowDays);
+  const intelFromDate = addDays(issueDate, -intelWindowDays);
 
   // 1) 日期窗口
   const inWindow = [];
@@ -112,7 +163,38 @@ export async function runDaily({
     if (paper.publishedAt >= fromDate && paper.publishedAt <= issueDate) inWindow.push(paper);
     else excludedOutsideWindow.push({ paperId: paper.id, publishedAt: paper.publishedAt, reason: 'outside_date_window' });
   }
-  const intel = collection.intel.filter((item) => item.publishedAt >= fromDate && item.publishedAt <= issueDate);
+
+  // 1b) 情报：日期窗口 → 跨期去重（往期已发布）→ 单来源当期上限（防止单一媒体刷屏）
+  const intelInWindow = collection.intel.filter((item) => item.publishedAt >= intelFromDate && item.publishedAt <= issueDate);
+  const excludedPriorIntel = [];
+  const freshIntel = [];
+  for (const item of intelInWindow) {
+    if (coverage.intelIds.has(item.id)) {
+      excludedPriorIntel.push({
+        intelId: item.id,
+        title: item.title,
+        publishedAt: item.publishedAt,
+        sourceId: item.sources?.[0]?.sourceId || null,
+        reason: 'already_published_in_previous_issue',
+      });
+      continue;
+    }
+    freshIntel.push(item);
+  }
+  const maxIntelPerSource = Math.max(1, Math.floor(Number(runtime.maxIntelPerSourcePerIssue) || 3));
+  const keptIntelBySource = new Map();
+  const intel = [];
+  const intelCappedBySource = [];
+  for (const item of freshIntel) {
+    const sourceId = item.sources?.[0]?.sourceId || 'unknown';
+    const used = keptIntelBySource.get(sourceId) || 0;
+    if (used >= maxIntelPerSource) {
+      intelCappedBySource.push({ intelId: item.id, title: item.title, publishedAt: item.publishedAt, sourceId });
+      continue;
+    }
+    keptIntelBySource.set(sourceId, used + 1);
+    intel.push(item);
+  }
 
   // 2) 去重：保持候选顺序，重复项只保留第一条
   const seen = new Map();
@@ -381,7 +463,28 @@ export async function runDaily({
     candidatesIn: candidatePaperIds.length,
     included: formal.length,
     unresolved: unresolvedCandidates.length,
-    window: { from: fromDate, to: issueDate, days: Math.abs(runtime.windowDays ?? 5) },
+    window: {
+      from: fromDate,
+      to: issueDate,
+      days: paperWindowDays,
+      intelFrom: intelFromDate,
+      intelDays: intelWindowDays,
+    },
+    crossIssueDedupe: {
+      lookbackDays: coverage.lookbackDays,
+      priorIssueDates: coverage.issueDates,
+      priorPaperIds: coverage.paperIds.size,
+      priorIntelIds: coverage.intelIds.size,
+      excludedCoveredPaperIds: collection.sourceRuns.flatMap((run) =>
+        Array.isArray(run.excludedAlreadyCovered) ? run.excludedAlreadyCovered : [],
+      ),
+      excludedPriorIntel,
+    },
+    intelSourceCap: {
+      maxPerSource: maxIntelPerSource,
+      keptBySource: Object.fromEntries(keptIntelBySource),
+      cappedOut: intelCappedBySource,
+    },
     excludedOutsideWindow,
     dedupedPaperIds,
     reader: reader.id,

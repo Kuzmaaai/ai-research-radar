@@ -124,7 +124,7 @@ async function collectDemoSources(config, { root, issueDate }) {
   };
 }
 
-async function collectLiveSources(config, { root, issueDate, dataMode, timezone, windowDays, env }) {
+async function collectLiveSources(config, { root, issueDate, dataMode, timezone, windowDays, intelWindowDays = windowDays, excludePaperIds = [], env }) {
   const sources = config.sources.filter((source) => sourceAppliesToMode(source, 'live'));
   if (sources.length === 0) {
     throw new Error('live 模式没有可用来源：请在 config/config.json 的 sources 中启用至少一个 modes 含 live 的真实来源适配器（例如 arxiv）。');
@@ -163,7 +163,19 @@ async function collectLiveSources(config, { root, issueDate, dataMode, timezone,
       continue;
     }
     try {
-      const result = await runner({ source, config, root, issueDate, windowDays, timezone, env });
+      // 论文来源使用论文窗口（runtime.paperWindowDays），情报来源使用情报窗口（runtime.intelWindowDays）；
+      // 往期已收录论文 id 只传给论文来源，在候选挑选前剔除。
+      const runnerWindowDays = source.adapter === 'feeds' ? intelWindowDays : windowDays;
+      const result = await runner({
+        source,
+        config,
+        root,
+        issueDate,
+        windowDays: runnerWindowDays,
+        timezone,
+        env,
+        ...(source.adapter === 'arxiv' ? { excludePaperIds } : {}),
+      });
       const details = result.details || {};
       const resultPapers = Array.isArray(result.papers) ? result.papers : [];
       const resultIntel = Array.isArray(result.intel) ? result.intel : [];
@@ -222,10 +234,10 @@ async function collectLiveSources(config, { root, issueDate, dataMode, timezone,
 
 export async function collectSources(
   config,
-  { root, issueDate, dataMode, timezone = config.runtime?.timezone || 'Asia/Shanghai', windowDays = config.runtime?.windowDays ?? 5, env = process.env } = {},
+  { root, issueDate, dataMode, timezone = config.runtime?.timezone || 'Asia/Shanghai', windowDays = config.runtime?.windowDays ?? 5, intelWindowDays = windowDays, excludePaperIds = [], env = process.env } = {},
 ) {
   if (dataMode === 'demo') return collectDemoSources(config, { root, issueDate });
-  return collectLiveSources(config, { root, issueDate, dataMode, timezone, windowDays, env });
+  return collectLiveSources(config, { root, issueDate, dataMode, timezone, windowDays, intelWindowDays, excludePaperIds, env });
 }
 
 export function summarizeSourceRuns(sourceRuns) {

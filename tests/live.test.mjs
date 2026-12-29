@@ -916,8 +916,10 @@ test('live 来源采集：ArXiv 查询（5xx 重试）、HTML 优先、PDF 回�
         assert.ok(!fake.state.requests.some((p) => p.includes('2612.50004')));
 
         // 候选上限：只保留最新 2 篇，其余记录在 cappedOut
+        // （本段只验证按发布时间截取；临时关闭生产配置里的每方向保底，保底行为由后面的独立用例覆盖）
         fake.state.flaky = false;
         fake.state.requests.length = 0;
+        config.sourceById.get('arxiv').directionMinimums = {};
         const strict = await withEnv({ ARXIV_MAX_CANDIDATES: '2' }, () =>
           collectSources(config, { root: tempRoot, issueDate: DATE, dataMode: 'live', timezone: 'Asia/Shanghai', windowDays: 5 }),
         );
@@ -1026,6 +1028,8 @@ test('RSS/Atom feed 解析、HTML 摘要清洗、URL 规范化与环境覆盖', 
   assert.equal(overridden.intelKind, 'progress');
   assert.equal(resolveFeedSettings({ id: 'x', kind: 'events' }).intelKind, 'event');
   assert.equal(resolveFeedSettings({ id: 'y' }, {}).feedUrl, '');
+  assert.equal(resolveFeedSettings({ id: 'y', windowDays: 2 }).windowDays, 2, '单个来源可用 source.windowDays 覆盖情报窗口');
+  assert.equal(resolveFeedSettings({ id: 'y' }).windowDays, null, '未配置 source.windowDays 时沿用全局情报窗口');
 });
 
 test('live 情报来源：RSS/Atom feed 抓取、窗口过滤、摘要清洗、关键词归类、单来源与跨源合并、失败留状态', async () => {
@@ -1321,11 +1325,104 @@ test('live 模式全链路：真实来源采集 → 全文材料 → LLM 阅读 
         assert.equal(readingMeta.usage.total_tokens, 160);
         assert.equal(readingMeta.attempts, 1);
         assert.ok(readingMeta.generatedAt);
+
+        // 跨期去重：往期（2026-12-27）已收录 50001 与 1 条情报，再次运行同一期时两者都在进入本期前被剔除
+        await fs.mkdir(path.join(tempRoot, 'content', 'issues'), { recursive: true });
+        await fs.writeFile(
+          path.join(tempRoot, 'content', 'issues', '2026-12-27.json'),
+          JSON.stringify({ date: '2026-12-27', paperIds: ['arxiv-2612.50001'], intel: [{ id: generated.intel[0].id }] }, null, 2),
+          'utf8',
+        );
+        const third = await runDaily({ root: tempRoot, date: DATE, live: true, build: true });
+        assert.equal(third.validation.ok, true, `跨期去重后校验应通过：${third.validation.errors.join('；')}`);
+        assert.deepEqual(third.generated.manifest.candidatePaperIds, ['arxiv-2612.50002', 'arxiv-2612.50003']);
+        assert.deepEqual(third.generated.papers.map((paper) => paper.id), ['arxiv-2612.50002']);
+        assert.deepEqual(third.generated.manifest.crossIssueDedupe.priorIssueDates, ['2026-12-27']);
+        assert.equal(third.generated.manifest.crossIssueDedupe.excludedCoveredPaperIds[0].paperId, 'arxiv-2612.50001');
+        assert.equal(third.generated.manifest.crossIssueDedupe.excludedPriorIntel.length, 1);
+        assert.equal(third.generated.manifest.crossIssueDedupe.excludedPriorIntel[0].intelId, generated.intel[0].id);
+        assert.equal(third.generated.intel.length, 2, '往期已发布的情报不再计入本期');
+        assert.equal(third.generated.manifest.intelSourceCap.maxPerSource, 3);
+        assert.equal(third.generated.manifest.window.days, 3, '论文窗口取 runtime.paperWindowDays');
+        assert.equal(third.generated.manifest.window.intelDays, 5, '情报窗口取 runtime.intelWindowDays');
       },
     );
   } finally {
     await llm.close();
     await feeds.close();
+    await fake.close();
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('arXiv 每方向保底与中文关键词：候选挑选先满足方向保底、中文标题可按中文关键词归类', async () => {
+  const fake = await createFakeArxiv();
+  const tempRoot = await makeTempRoot();
+  try {
+    const config = await loadConfig(tempRoot);
+    const source = config.sourceById.get('arxiv');
+    assert.deepEqual(source.directionMinimums, { 'llm-foundations': 1, vlm: 1, vla: 1, 'agentic-ai': 1 });
+    assert.equal(source.maxCandidates, 12);
+    assert.equal(source.fulltext.maxPapers, 12);
+    assert.deepEqual(source.queries.map((q) => q.maxResults), [30, 40, 40, 30]);
+
+    // 中文关键词归类（normalizeForMatch 保留 CJK 字符）
+    const cjk = classifyArxivPaper({
+      title: '新一代大模型推理框架开源发布',
+      abstract: '该工作同时讨论具身智能与机械臂操作策略。',
+      categories: [],
+      primaryCategory: '',
+      queryDirection: null,
+      source,
+      config,
+    });
+    assert.equal(cjk.method, 'keyword-rules');
+    assert.equal(cjk.primaryDirection, 'llm-foundations');
+    assert.ok(cjk.matchedKeywords.includes('大模型'));
+    assert.ok(cjk.matchedKeywords.includes('具身智能'));
+
+    await withEnv(
+      {
+        ARXIV_API_URL: `${fake.base}/api/query`,
+        ARXIV_API_DELAY_MS: '0',
+        ARXIV_DOWNLOAD_DELAY_MS: '0',
+        ARXIV_RETRY_BASE_DELAY_MS: '0',
+        ARXIV_MAX_RETRIES: '2',
+        ARXIV_MAX_CANDIDATES: undefined,
+        TRACKER_FULLTEXT: '0',
+      },
+      async () => {
+        fake.state.flaky = false;
+        // 候选上限 2、保底 agentic-ai 1 + vlm 1：按保底选中 50001 / 50003，纯按时间本应选中的 50002 被挤出
+        source.maxCandidates = 2;
+        source.fulltext.maxPapers = 2;
+        source.directionMinimums = { 'agentic-ai': 1, vlm: 1 };
+        const reserved = await collectSources(config, { root: tempRoot, issueDate: DATE, dataMode: 'live', timezone: 'Asia/Shanghai', windowDays: 5 });
+        const run = reserved.sourceRuns.find((entry) => entry.sourceId === 'arxiv');
+        assert.equal(run.status, 'success');
+        assert.equal(run.selected, 2);
+        assert.deepEqual(run.floorPicked, { vlm: 1, 'agentic-ai': 1 });
+        assert.deepEqual(reserved.papers.filter((paper) => paper.publishedAt >= '2026-12-23').map((paper) => paper.id).sort(), ['arxiv-2612.50001', 'arxiv-2612.50003']);
+        assert.equal(run.cappedOut.length, 1);
+        assert.equal(run.cappedOut[0].paperId, 'arxiv-2612.50002');
+
+        // 往期已收录的论文在候选挑选前剔除：剔除 50001 / 50003 后只剩 50002，保底方向无稿时自然跳过
+        const excluded = await collectSources(config, {
+          root: tempRoot,
+          issueDate: DATE,
+          dataMode: 'live',
+          timezone: 'Asia/Shanghai',
+          windowDays: 5,
+          excludePaperIds: ['arxiv-2612.50001', 'arxiv-2612.50003'],
+        });
+        const excludedRun = excluded.sourceRuns.find((entry) => entry.sourceId === 'arxiv');
+        assert.equal(excludedRun.status, 'success');
+        assert.equal(excludedRun.excludedAlreadyCovered.length, 2);
+        assert.ok(excludedRun.note.includes('候选挑选前已剔除'));
+        assert.deepEqual(excluded.papers.filter((paper) => paper.publishedAt >= '2026-12-23').map((paper) => paper.id), ['arxiv-2612.50002']);
+      },
+    );
+  } finally {
     await fake.close();
     await fs.rm(tempRoot, { recursive: true, force: true });
   }

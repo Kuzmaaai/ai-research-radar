@@ -558,8 +558,11 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     assert.ok(single.includes('data-directions="wam"'), '资料库卡片应参与方向筛选');
     assert.ok(single.includes('data-directions="vla embodied-dynamics"'), '按内容归档的资料库卡片应参与归档方向筛选');
     assert.ok(single.includes('../library/embodied-dynamics/') && single.includes('data-filter-chip="embodied-dynamics"'), '单篇精读索引应给出归档方向入口与筛选');
-    assert.ok(!single.includes('data-directions="vla vlm"') && !single.includes('../library/vlm/'), 'VLM 不再作为资料库归档方向出现在单篇精读内嵌卡片');
-    assert.ok((single.match(/lib-embed-card/g) || []).length >= 100, '同方向资料库卡片应直接列出');
+    const embedDirs = [...single.matchAll(/<article class="card paper-card lib-embed-card"[^>]*data-directions="([^"]*)"/g)].map((m) => m[1]);
+    assert.ok(embedDirs.length >= 100, '同方向资料库卡片应直接列出');
+    assert.ok(embedDirs.every((dirs) => !dirs.split(/\s+/).includes('vlm')), 'VLM 不再作为资料库归档方向出现在单篇精读内嵌卡片');
+    assert.ok(!single.includes('../library/vlm/'), '单篇精读内嵌卡片不再链接 VLM 归档页');
+    // 注意：单篇精读索引里的论文卡片 data-directions 来自论文自身方向，允许出现 vlm（例如一篇主方向 vla、次方向 vlm 的论文）
     assert.ok(!single.includes('<a class="card paper-card lib-embed-card"') && single.includes('class="lib-embed-main"'), '内嵌资料库卡片不应嵌套 <a>，改用 article + 主链接');
 
     const radar = await fs.readFile(path.join(outDir, 'radar', 'index.html'), 'utf8');
@@ -582,7 +585,9 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
       assert.ok(seriesIndex.includes(needle), `串讲索引应包含方向筛选：${needle}`);
     }
     assert.ok(!seriesIndex.includes('../library/vlm/'), '串讲索引不应再链接 VLM 资料库归档页');
-    assert.ok(!seriesIndex.includes('同方向资料库'), '唯一一组串讲（VLM）没有资料库归档，卡片不再挂同方向资料库徽章');
+    const vlmSeriesCard = /<article[^>]*>[\s\S]*?series-2026-12-28-vlm[\s\S]*?<\/article>/.exec(seriesIndex);
+    assert.ok(vlmSeriesCard, '串讲索引应列出 VLM 串讲卡片');
+    assert.ok(!vlmSeriesCard[0].includes('同方向资料库'), 'VLM 没有资料库归档，VLM 串讲卡片不再挂同方向资料库徽章');
     for (const needle of ['series-by-direction', '按方向浏览', 'class="card direction-folder"', 'id="dir-vlm"', '该方向学习资料库']) {
       assert.ok(!seriesIndex.includes(needle), `串讲索引不应再包含按方向浏览区块：${needle}`);
     }

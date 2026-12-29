@@ -193,10 +193,18 @@ export function resolveArxivSettings(source = {}, env = process.env) {
     1,
     Math.min(50, envNumber(env, 'ARXIV_MAX_CANDIDATES', numberOr(source.maxCandidates, fulltext.maxPapers || 8))),
   );
+  // 每个方向至少进入候选的篇数（按论文主方向 primaryDirection 计算；该方向窗口内无稿时自然跳过）
+  const rawMinimums = source.directionMinimums && typeof source.directionMinimums === 'object' ? source.directionMinimums : {};
+  const directionMinimums = Object.fromEntries(
+    Object.entries(rawMinimums)
+      .map(([direction, value]) => [String(direction), Math.max(0, Math.min(5, Math.floor(numberOr(value, 0))))])
+      .filter(([, value]) => value > 0),
+  );
   return {
     apiUrl: String(env?.ARXIV_API_URL || source.apiUrl || 'https://export.arxiv.org/api/query').trim(),
     queries,
     maxCandidates,
+    directionMinimums,
     timeoutMs: Math.max(1000, envNumber(env, 'ARXIV_TIMEOUT_MS', numberOr(request.timeoutMs, 30000))),
     maxRetries: Math.max(0, envNumber(env, 'ARXIV_MAX_RETRIES', numberOr(request.maxRetries, 2))),
     retryBaseDelayMs: Math.max(0, envNumber(env, 'ARXIV_RETRY_BASE_DELAY_MS', numberOr(request.retryBaseDelayMs, 800))),
@@ -228,7 +236,7 @@ export function normalizeForMatch(text) {
   return String(text || '')
     .toLowerCase()
     .replace(/[\u2010-\u2015_/]+/g, ' ')
-    .replace(/[^a-z0-9\u00c0-\u024f]+/g, ' ')
+    .replace(/[^a-z0-9\u00c0-\u024f\u4e00-\u9fff]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -422,6 +430,7 @@ export async function collectArxivSource({
   windowDays = 5,
   timezone = 'Asia/Shanghai',
   env = process.env,
+  excludePaperIds = [],
   http = null,
   downloadHttp = null,
   sleepImpl = undefined,
@@ -516,9 +525,40 @@ export async function collectArxivSource({
       || String(a.id).localeCompare(String(b.id)),
     );
   const outsideWindow = mapped.filter((paper) => paper.publishedAt < fromDate || paper.publishedAt > issueDate);
+  // 跨期去重：往期已正式解读的论文在候选挑选前剔除，避免在投稿淡日重复解读同一篇；
+  // 候选上限（12 篇）在剔除之后仍然按“每方向保底 + 其余按发布时间”选满。
+  const excludeSet = new Set((excludePaperIds instanceof Set ? [...excludePaperIds] : Array.isArray(excludePaperIds) ? excludePaperIds : []).map(String));
+  const alreadyCovered = excludeSet.size > 0 ? inWindow.filter((paper) => excludeSet.has(paper.id)) : [];
+  const fresh = excludeSet.size > 0 ? inWindow.filter((paper) => !excludeSet.has(paper.id)) : inWindow;
   const selectLimit = Math.min(settings.maxCandidates, settings.fulltext.maxPapers);
-  const selected = inWindow.slice(0, selectLimit);
-  const cappedOut = inWindow.slice(selectLimit).map((paper) => ({ paperId: paper.id, title: paper.title, publishedAt: paper.publishedAt }));
+  const selected = [];
+  const selectedIds = new Set();
+  const floorPicked = {};
+  for (const [direction, minimum] of Object.entries(settings.directionMinimums || {})) {
+    let count = 0;
+    for (const paper of fresh) {
+      if (count >= minimum || selected.length >= selectLimit) break;
+      if (paper.primaryDirection !== direction || selectedIds.has(paper.id)) continue;
+      selected.push(paper);
+      selectedIds.add(paper.id);
+      count += 1;
+    }
+    if (count > 0) floorPicked[direction] = count;
+  }
+  for (const paper of fresh) {
+    if (selected.length >= selectLimit) break;
+    if (selectedIds.has(paper.id)) continue;
+    selected.push(paper);
+    selectedIds.add(paper.id);
+  }
+  selected.sort((a, b) =>
+    String(b.publishedAt).localeCompare(String(a.publishedAt))
+    || String(b.publishedAtRaw || '').localeCompare(String(a.publishedAtRaw || ''))
+    || String(a.id).localeCompare(String(b.id)),
+  );
+  const cappedOut = fresh
+    .filter((paper) => !selectedIds.has(paper.id))
+    .map((paper) => ({ paperId: paper.id, title: paper.title, publishedAt: paper.publishedAt }));
 
   const fulltextStats = { requested: selected.length, html: 0, pdf: 0, cached: 0, failed: 0, failures: [] };
   for (const paper of selected) {
@@ -544,7 +584,8 @@ export async function collectArxivSource({
   const noteParts = [
     `arXiv 返回 ${uniqueByArxivId.size} 条（${queryLog.filter((q) => q.status === 'success').length}/${queryLog.length} 个查询成功）`,
     `日期窗口 ${fromDate} 至 ${issueDate} 内 ${inWindow.length} 篇`,
-    `按发布时间取 ${selected.length} 篇进入候选${cappedOut.length ? `（其余 ${cappedOut.length} 篇受候选上限 ${selectLimit} 限制未进入候选）` : ''}`,
+    ...(alreadyCovered.length > 0 ? [`其中 ${alreadyCovered.length} 篇已在往期正式解读，候选挑选前已剔除`] : []),
+    `按发布时间取 ${selected.length} 篇进入候选${Object.keys(floorPicked).length > 0 ? `（含每方向保底：${Object.entries(floorPicked).map(([dir, n]) => `${dir} ${n} 篇`).join('、')}）` : ''}${cappedOut.length ? `（其余 ${cappedOut.length} 篇受候选上限 ${selectLimit} 限制未进入候选）` : ''}`,
     `全文获取成功 ${fulltextStats.html + fulltextStats.pdf + fulltextStats.cached} 篇（HTML ${fulltextStats.html} / PDF ${fulltextStats.pdf}${fulltextStats.cached ? ` / 复用缓存 ${fulltextStats.cached}` : ''}），失败 ${fulltextStats.failed} 篇`,
   ];
   if (fulltextStats.failed > 0) {
@@ -570,11 +611,14 @@ export async function collectArxivSource({
       queries: queryLog,
       queryErrors,
       cappedOut,
+      excludedAlreadyCovered: alreadyCovered.map((paper) => ({ paperId: paper.id, title: paper.title, publishedAt: paper.publishedAt })),
+      floorPicked,
       skipped,
       fulltext: fulltextStats,
       settings: {
         apiUrl: settings.apiUrl,
         maxCandidates: settings.maxCandidates,
+        directionMinimums: settings.directionMinimums,
         apiDelayMs: settings.apiDelayMs,
         downloadDelayMs: settings.downloadDelayMs,
         fulltextEnabled: settings.fulltext.enabled,

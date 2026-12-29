@@ -218,11 +218,15 @@ export function resolveFeedSettings(source = {}, env = process.env) {
   const feedUrl = String((env && env[envUrlKey]) || source.feedUrl || '').trim();
   const rawKind = String(source.intelKind || '').trim();
   const intelKind = INTEL_KINDS.has(rawKind) ? rawKind : inferIntelKind(source.kind);
+  // 单个来源可用 source.windowDays 覆盖全局情报窗口（例如高频媒体用更短窗口，官方博客用更长窗口）
+  const rawWindow = numberOr(source.windowDays, null);
+  const windowDays = rawWindow !== null && Number.isFinite(rawWindow) && rawWindow > 0 ? Math.min(30, Math.abs(rawWindow)) : null;
   return {
     feedUrl,
     envUrlKey,
     intelKind,
     defaultDirection: String(source.defaultDirection || 'ai-dynamics').trim() || 'ai-dynamics',
+    windowDays,
     maxItems: Math.max(1, Math.min(50, numberOr(source.maxItems, 6))),
     maxSummaryChars: Math.max(80, Math.min(4000, numberOr(source.maxSummaryChars, 500))),
     timeoutMs: Math.max(1000, envNumber(env, 'FEED_TIMEOUT_MS', numberOr(request.timeoutMs, 20000))),
@@ -431,7 +435,8 @@ export async function collectFeedsSource({
   });
   const res = await client.request(settings.feedUrl, { accept: FEED_ACCEPT, maxBytes: settings.maxBytes });
   const parsed = parseFeed(res.text());
-  const fromDate = addDays(issueDate, -Math.abs(windowDays));
+  const effectiveWindowDays = settings.windowDays ?? Math.abs(windowDays);
+  const fromDate = addDays(issueDate, -effectiveWindowDays);
 
   const inWindow = [];
   const outsideWindow = [];
@@ -488,7 +493,7 @@ export async function collectFeedsSource({
       selected: selected.length,
       skipped,
       cappedOut,
-      window: { from: fromDate, to: issueDate },
+      window: { from: fromDate, to: issueDate, days: effectiveWindowDays },
       feed: {
         url: maskFeedUrl(res.url || settings.feedUrl),
         format: parsed.format,
@@ -499,6 +504,7 @@ export async function collectFeedsSource({
         feedUrl: maskFeedUrl(settings.feedUrl),
         intelKind: settings.intelKind,
         defaultDirection: settings.defaultDirection,
+        windowDays: effectiveWindowDays,
         maxItems: settings.maxItems,
         maxSummaryChars: settings.maxSummaryChars,
       },
