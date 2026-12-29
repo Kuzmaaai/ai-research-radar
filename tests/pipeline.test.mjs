@@ -580,6 +580,19 @@ test('学习资料库：导入快照完整、页面可访问、并归入同方�
     assert.ok(!topicTokens.includes('vlm'), 'VLM 没有资料库归档，不应出现在资料库入口中');
     assert.ok(!topicTokens.includes('ai-dynamics'), '没有资料库归档的方向不应出现在资料库入口中');
 
+    // 回归：SITE_JS 是模板字符串，正则里的 \s 必须写成 \\s，否则内联后变成 /s+/（会把 llm-foundations 按字母 s 切开导致筛选 0 条）
+    assert.ok(!siteHome.includes('.split(/s+/)'), '首页内联脚本不应出现被模板字符串吃掉反斜杠的 /s+/ 正则');
+    assert.ok(siteHome.includes('.split(/\\s+/)'), '首页内联脚本应保留 /\\s+/ 正则');
+    const homeDirs = [...siteHome.matchAll(/data-directions="([^"]*)"/g)].map((m) => m[1].split(/\s+/).filter(Boolean));
+    const homeDirCount = new Map();
+    for (const dirs of homeDirs) for (const id of new Set(dirs)) homeDirCount.set(id, (homeDirCount.get(id) || 0) + 1);
+    const topicBadges = [...siteHome.matchAll(/data-topic-filter="([^"]+)"[^>]*>[\s\S]*?<span class="dir-count">(\d+)<\/span>/g)].map((m) => [m[1], Number(m[2])]);
+    assert.ok(topicBadges.length > 0, '首页侧栏应列出研究方向');
+    for (const [id, count] of topicBadges) {
+      assert.equal(count, homeDirCount.get(id) || 0, `首页方向 ${id} 的侧栏计数应与首页可筛选条目数一致（避免点开显示 0 条）`);
+    }
+    assert.ok(siteHome.includes('<div class="topic-filter-bar" data-topic-bar hidden>\n<span class="topic-filter-label">正在查看方向</span>\n<strong data-topic-name></strong>'), '方向筛选条内应有独立的方向名占位');
+
     const seriesIndex = await fs.readFile(path.join(outDir, 'series', 'index.html'), 'utf8');
     for (const needle of ['data-filter-chip="vlm"', 'data-filter-chip="embodied-dynamics"', 'data-filter-chip="llm-foundations"']) {
       assert.ok(seriesIndex.includes(needle), `串讲索引应包含方向筛选：${needle}`);

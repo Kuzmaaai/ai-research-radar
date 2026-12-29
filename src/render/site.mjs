@@ -1042,13 +1042,21 @@ function homePageHtml({ latest, data, config, library = null }) {
   );
   const totalSearchable = 3 + latest.topPicks.length + formal.length + latest.series.length + latest.intel.length;
 
+  // 方向计数与首页「方向筛选」实际会命中的条目保持一致：
+  // 本期正式论文卡片 + Top picks + 同方向串讲 + 带方向标签的进展/动态卡片。
   const directionCounts = new Map();
-  for (const paper of data.papersById.values()) {
-    if (!data.readings.single[paper.id]) continue;
-    for (const dirId of paper.directionIds || []) {
-      directionCounts.set(dirId, (directionCounts.get(dirId) || 0) + 1);
-    }
+  const countDirs = (ids) => {
+    for (const dirId of new Set(ids || [])) directionCounts.set(dirId, (directionCounts.get(dirId) || 0) + 1);
+  };
+  for (const paper of formal) countDirs(paper.directionIds);
+  for (const paperId of latest.topPicks) countDirs(data.papersById.get(paperId)?.directionIds);
+  for (const series of latest.series) {
+    countDirs([
+      ...(series.directionId ? [series.directionId] : []),
+      ...(series.paperIds || []).flatMap((paperId) => data.papersById.get(paperId)?.directionIds || []),
+    ]);
   }
+  for (const item of latest.intel) countDirs(item.directionIds);
   const directionItems = (config.directions || [])
     .filter((direction) => (directionCounts.get(direction.id) || 0) > 0)
     .map((direction) => ({
@@ -1107,7 +1115,7 @@ ${topicLinks ? `<p class="directory-divider">研究方向 · Topics</p>\n${topic
 <p class="directory-divider">工具 · Tools</p>
 ${toolLinks}
 </nav>
-<div class="sidebar-note"><b>少一些堆积，多一些理解。</b><br>从研究雷达到专题精读，让每一次阅读留下线索。<p>每日 08:00（北京时间）自动更新 · 全部篇目同等覆盖</p></div>
+<div class="sidebar-note"><b>少一些堆积，多一些理解。</b><br>从研究雷达到专题精读，让每一次阅读留下线索。<p>每日 08:17（北京时间）自动更新 · 全部篇目同等覆盖</p></div>
 </aside>`;
 
   const topPicksSection = latest.topPicks.length
