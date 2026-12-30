@@ -1,7 +1,8 @@
 # Daily radar dispatch fallback (runs on the self-hosted Windows runner host).
 # Windows Task Scheduler calls this script at 08:17 and 08:47 Asia/Shanghai.
 # It dispatches the "Daily Research Radar" workflow via workflow_dispatch when today's
-# issue is not on main yet and no daily run exists for today.
+# issue is not on main yet and no daily run today is active or succeeded (a day whose
+# only runs failed is retried once at 08:47).
 # ASCII only on purpose: Windows PowerShell 5.1 reads BOM-less files as ANSI.
 # -Force skips the "issue exists / run exists today" guards and dispatches anyway
 # (used for manual or simulated re-dispatch).
@@ -48,8 +49,11 @@ try {
       exit 0
     }
 
-    # 2) Any daily run already created today (queued / in progress / completed)?
-    $runsRaw = & $gh run list --repo $repo --workflow $workflow --limit 20 --json event,status,conclusion,createdAt 2>$null
+    # 2) Any daily run already created today?
+    #    Skip when a run today is still active or already succeeded. If every run
+    #    today finished without success (failed / cancelled / timed out), allow a
+    #    re-dispatch so the 08:47 trigger retries a failed 08:17 run.
+    $runsRaw = & $gh run list --repo $repo --workflow $workflow --limit 20 --json databaseId,event,status,conclusion,createdAt 2>$null
     if ($LASTEXITCODE -eq 0 -and $runsRaw) {
       $runs = $runsRaw | ConvertFrom-Json
       $todayRuns = @($runs | Where-Object {
@@ -58,8 +62,12 @@ try {
       })
       if ($todayRuns.Count -gt 0) {
         $summary = ($todayRuns | ForEach-Object { "$($_.event):$($_.status)/$($_.conclusion)" }) -join ', '
-        Write-Log "found $($todayRuns.Count) run(s) today ($summary); skip dispatch"
-        exit 0
+        $liveOrOk = @($todayRuns | Where-Object { $_.status -ne 'completed' -or $_.conclusion -eq 'success' })
+        if ($liveOrOk.Count -gt 0) {
+          Write-Log "found $($todayRuns.Count) run(s) today ($summary); skip dispatch"
+          exit 0
+        }
+        Write-Log "all $($todayRuns.Count) run(s) today finished without success ($summary); retry dispatch"
       }
     } else {
       Write-Log "warning: gh run list failed (exit $LASTEXITCODE); will still try dispatch"
