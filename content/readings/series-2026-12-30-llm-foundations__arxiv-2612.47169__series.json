@@ -1,0 +1,568 @@
+{
+  "paperId": "arxiv-2612.47169",
+  "mode": "series",
+  "seriesId": "series-2026-12-30-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T06:41:02.034Z",
+  "deck": "本篇主线：跨12数据集4领域42任务评测7种SSL，发现单编码器难跨任务复用，融合可保留互补优势。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "自监督学习（SSL）的目标是学到可复用的表示。在交易记录、推荐系统、时间序列和文本等序列数据上，研究者已经提出了多种预训练目标——对比学习、掩码建模、下一词预测、潜在预测等。实际应用中，人们往往根据已有文献的结果来为新场景挑选SSL方法，但论文指出，大多数评测只覆盖单一领域内的少量下游任务，难以回答一个关键问题：同一个预训练编码器到底能服务多少个下游任务？"
+        },
+        {
+          "type": "p",
+          "text": "这个问题有现实分量。同一份序列数据可以支撑多个下游任务（例如同一批交易记录既要预测消费金额，又要做异常检测），理想情况下我们希望学到一个可复用的表示。但不同任务依赖的时间模式不同，从短期动态到长期行为，一个任务上的强表现并不保证能迁移到其他任务。如果评测协议不能揭示这种跨任务复用性，那么“某个SSL方法很强”的结论就可能被高估。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它没有提出新的SSL目标，而是构建了一个跨12个数据集、4个领域、42个数据集-任务设定的基准，系统评测7种SSL方法和两类非预训练基线，并在此基础上追问三个问题——SSL损失和无标签指标能否选对检查点、为某任务选出的编码器能否复用到其他任务、以及把不同任务选出的表示融合起来能否保留互补优势。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于LLM基础方向下的序列表示学习评测线，具体任务是构建并运行一个多领域、多任务的SSL基准，用来评估序列编码器的跨任务可复用性。它不是提出新方法，而是提供评测框架和实证分析。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "序列数据（交易、推荐、时间序列、文本），编码器处理观测历史，输出固定维度嵌入"
+            ],
+            [
+              "输出",
+              "每个数据集-任务设定下的下游预测：分类（准确率）、回归/预测（R²）、异常检测（ROC-AUC）"
+            ],
+            [
+              "成功标准",
+              "同一冻结编码器在多个下游任务上保持竞争力；以及能否在无下游标签时选出好检查点"
+            ],
+            [
+              "评测规模",
+              "12个数据集、4个领域、42个数据集-任务设定；7种SSL方法 + TSFresh + 2种随机编码器基线"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "任务族分为四类：分类（C）、回归（R）、预测（F）、异常检测（A）。目标还按时间范围分为全局目标（针对实体或完整观测历史）和局部目标（针对有限未来窗口）。论文保留7个源数据自带目标，新增35个从序列历史、元数据和训练集统计构造的目标，合计42个设定。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在三个地方。第一，评测覆盖窄：大多数SSL评测只在一个领域内考察少量下游任务，无法判断同一个预训练编码器能否服务多个任务。第二，跨领域可比性差：不同领域的SSL目标各自发展，缺少在同一基准上比较不同序列类型上SSL目标的机会。第三，模型选择困难：预训练过程中如何在没有下游标签的情况下选检查点，SSL损失本身不可靠，而无标签表示指标是否可靠也缺少系统检验。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "MTEB：比较文本嵌入在检索、分类、聚类等任务上的表现，但局限于文本领域。",
+            "SUPERB：在共享冻结语音编码器上训练任务特定预测头，但局限于语音。",
+            "PEER / BEACON：面向蛋白质和RNA序列的多任务基准，但局限于生物序列。",
+            "EBES：标准化事件序列上的序列级分类目标比较，但下游任务类型有限。",
+            "RankMe / LiDAR / aSMI：无标签表示质量指标，用于预训练中的模型选择，但论文发现它们不能一致地选出最佳检查点。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有评测既不能跨领域比较SSL目标，也不能回答“同一个预训练编码器能否服务多个下游任务”，更缺少对无标签模型选择可靠性的系统检验。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“评测环节”而不是改“SSL目标”。理由很直接：如果评测协议本身不能揭示跨任务复用性，那么无论提出多少新SSL目标，都无法判断它们是否真的学到了可复用表示。因此论文把力气花在构建一个多领域、多任务、带统一划分协议和统一探针的基准上，并在其上做三类分析：方法比较、模型选择、跨任务复用与融合。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "在同一份序列历史上定义多个下游目标，就能在保持数据集和评测任务不变的情况下，只改变“编码器是为哪个任务选出来的”，从而直接测量跨任务复用性。这是论文最核心的实验设计。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：沿用Global Time Split（GTS）和Global User Split（GUS）防止预训练接触测试期事件；用统一的线性探针做HPO和主比较；用多目标Optuna搜索降低计算成本。代价：每个SSL方法-数据集对只做一次多目标搜索，候选配置按任务分别选取，因此“方法强”可能依赖不同编码器；线性探针的选择本身会影响排序。适用边界：结论建立在12个公开数据集和7种SSL方法上，异常目标多为统计构造，未必对应真实业务异常定义。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法节讲的是基准如何从输入走到输出。整体流程是：准备12个数据集并构造42个下游目标 → 按GTS/GUS划分训练与测试 → 对每个SSL方法-数据集对做一次多目标超参搜索 → 按任务从候选池中选配置并重训 → 冻结编码器，用线性探针在所有任务上评测 → 分析跨任务复用与嵌入融合。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键组件",
+          "headers": [
+            "组件",
+            "说明"
+          ],
+          "rows": [
+            [
+              "输入",
+              "序列数据：交易（AGE、AlphaBattle、Retail）、推荐（Taobao、Zvuk、30Music、Yambda）、时间序列（Electric Devices、ETT、Favorita、Rossmann）、文本（Twitter）"
+            ],
+            [
+              "编码器",
+              "7种SSL方法：CoLES、Slice-InfoNCE、Mask-InfoNCE、MLM、JEPA、NTP-GRU、NTP-GPT；基线：TSFresh、R-RNN、R-Tr"
+            ],
+            [
+              "输出",
+              "冻结嵌入 → 线性探针（分类用逻辑回归，回归/预测用线性回归）→ 准确率/R²/ROC-AUC"
+            ],
+            [
+              "划分",
+              "局部目标用GTS（全局0.9分位时间边界），全局目标用GUS（约90/10实体划分）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "构造下游目标",
+              "text": "保留7个源数据目标，新增35个从序列历史、元数据和训练集统计构造的目标，覆盖分类、回归、预测、异常检测四类，并区分全局与局部范围。"
+            },
+            {
+              "title": "划分训练与测试",
+              "text": "局部目标用Global Time Split：以全局0.9分位有效目标时间T_test为界，训练目标窗口完全在边界之前，测试窗口在边界之后；全局目标用Global User Split：完整实体历史按约90/10分到互不相交的训练和测试集。"
+            },
+            {
+              "title": "多目标超参搜索",
+              "text": "对每个SSL方法-数据集对运行一次多目标Optuna研究，每个试验训练编码器、冻结、在所有可用下游任务上评测，同时选择mean pooling或last hidden state。"
+            },
+            {
+              "title": "按任务选配置并重训",
+              "text": "从共享候选池中按各任务验证指标选一个配置，在完整训练数据上从头重训，然后冻结编码器在所有任务上评测。"
+            },
+            {
+              "title": "跨任务复用与融合分析",
+              "text": "比较为不同任务选出的编码器在同一评测任务上的表现；对部分数据集取四个任务选出的编码器两两配对，用PCA、CCA、KrossFuse、TuckerFactorConcat、拼接等融合，比较融合嵌入与两个源嵌入。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}^{\\mathrm{MLM}}_{\\mathrm{CE}}=\\sum_{c:\\,|M_{c}|>0}\\frac{1}{|M_{c}|}\\sum_{(b,t)\\in M_{c}}\\ell_{bt}^{(c)}$",
+          "plain": "白话解释：MLM的类别损失——对每个被掩码的类别字段c，在该字段被掩码的位置集合M_c上取负对数概率的平均，再对所有字段求和。数值字段另有MSE项。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}_{\\mathrm{JEPA}}=\\frac{1}{|T|}\\sum_{i\\in T}\\operatorname{SmoothL1}\\!\\left(p_{i},\\mathrm{sg}(z_{i})\\right)$",
+          "plain": "白话解释：JEPA在掩码位置T上，用预测器输出p_i去逼近目标编码器给出的归一化表示z_i，sg表示停止梯度，目标编码器参数用指数移动平均更新。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：AGE数据集上的一个客户",
+          "text": "取AGE数据集中的一个客户，其交易历史有882条事件（均值）。编码器只看到观测历史，输出一个固定维度嵌入。这个嵌入要同时服务四个任务：分类（客户年龄段）、回归（未来30天总消费金额）、预测（当天剩余交易笔数）、异常检测（支付金额变异系数CV是否超过95分位）。论文为每个任务分别从候选池中选一个编码器配置，然后比较：用回归选出的编码器去做分类，排名会变吗？实验显示，在73%的替换中方法排名会变化。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：12个数据集、4个领域、42个数据集-任务设定；7种SSL方法（CoLES、Slice-InfoNCE、Mask-InfoNCE、MLM、JEPA、NTP-GRU、NTP-GPT）加TSFresh和两种随机编码器基线（R-RNN、R-Tr）；每个SSL方法-数据集对做一次多目标HPO；冻结编码器用线性探针评测，报告三个探针种子的均值和标准差。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果：各方法在42个设定上的平均排名（越低越好，来自Table S8）",
+          "headers": [
+            "方法",
+            "平均排名"
+          ],
+          "rows": [
+            [
+              "CoLES",
+              "3.01"
+            ],
+            [
+              "Mask-InfoNCE",
+              "3.73"
+            ],
+            [
+              "Slice-InfoNCE",
+              "3.85"
+            ],
+            [
+              "NTP-GRU",
+              "4.45"
+            ],
+            [
+              "NTP-GPT",
+              "4.86"
+            ],
+            [
+              "JEPA",
+              "5.24"
+            ],
+            [
+              "MLM",
+              "6.33"
+            ],
+            [
+              "TSFresh",
+              "7.30"
+            ],
+            [
+              "R-Tr",
+              "7.70"
+            ],
+            [
+              "R-RNN",
+              "8.54"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：CoLES平均排名最好（3.01），但没有方法在所有数据集和任务上领先。跨领域适配的SSL目标可以很有竞争力：Slice-InfoNCE把SimCLR的对比目标从视觉搬到事件序列，在AGE分类上取得最高准确率0.630；NTP-GPT在Yambda分类上取得最高0.814；CoLES在Zvuk预测上取得最高R² 0.107。随机编码器并非总是弱基线：在Zvuk和Favorita回归上，R-Tr的平均分高于所有预训练方法；在Favorita上所有预训练编码器的R²为负，而R-Tr为0.435。"
+        },
+        {
+          "type": "p",
+          "text": "跨任务复用是核心发现：为评测任务选出的编码器在65.4%的比较中进入领先组；替换为其他任务选出的编码器后，方法排名在73%的情况下变化，其中56%下降、17%上升，33%的替换导致排名移动至少两位。嵌入融合方面：18对编码器中有4对，同一种融合过程在四个任务上的平均分都高于两个源编码器（线性探针）；逐任务取最佳融合均值时，72次比较中有49次超过两个源均值。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3",
+            "S4"
+          ],
+          "note": "S1支持基准规模；S2支持CoLES平均排名最好但无方法全胜；S3支持随机编码器在部分任务上超过预训练方法；S4支持跨任务替换导致排名变化。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "所有标准差只反映三个探针种子在固定嵌入上的变化，不反映SSL预训练运行之间的变化。排名基于线性探针；论文自己报告线性、MLP、LightGBM探针会对同一批嵌入给出不同排序。融合结果只覆盖AGE、Rossmann、Retail三个数据集的18对编码器，且需要同时运行两个编码器。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "SSL损失与下游性能的相关性",
+              "setup": "在CoLES和NTP-GPT于AGE、Twitter、Yambda的HPO试验中，计算SSL损失（训练和验证）与下游分数的Spearman相关，共81个相关。",
+              "result": "相关系数符号不一，各任务平均接近零。",
+              "conclusion": "SSL损失不能可靠指示更好的下游性能。",
+              "status": "reported"
+            },
+            {
+              "name": "无标签表示指标选检查点",
+              "setup": "在NTP-GPT于AGE的训练轨迹上，比较RankMe、LiDAR、aSMI的峰值轮次与下游最佳轮次，并变化指标参数和表示层。",
+              "result": "预测性能在第11轮达峰，而LiDAR、aSMI、RankMe分别在第6、13、20轮达峰；没有指标一致选出最佳检查点。",
+              "conclusion": "所测无标签指标不能一致地选出最佳检查点。",
+              "status": "reported"
+            },
+            {
+              "name": "单目标 vs 多目标HPO",
+              "setup": "在Retail和Twitter上比较NTP-GRU和JEPA的单目标HPO（每任务100试验）与多目标HPO（每方法-数据集100试验）。",
+              "result": "多目标HPO在Retail需100次预训练试验而非400次，在Twitter需100次而非300次；两者下游分数互有高低，没有策略一致更好。",
+              "conclusion": "多目标HPO在保持竞争力的同时把预训练试验数降低为任务数分之一。",
+              "status": "reported"
+            },
+            {
+              "name": "跨任务编码器复用",
+              "setup": "对每个方法-数据集对，比较四个任务选出的编码器在同一评测任务上的表现；并逐一替换方法编码器重算排名。",
+              "result": "评测任务选出的编码器在65.4%比较中进入领先组；替换后排名在73%情况下变化（56%下降、17%上升），33%移动至少两位。",
+              "conclusion": "为某任务选出的编码器不能稳定地服务其他任务。",
+              "status": "reported"
+            },
+            {
+              "name": "嵌入融合",
+              "setup": "在AGE、Rossmann、Retail上取四个任务选出的编码器两两配对（18对），用拼接、PCA、CCA、KrossFuse、TuckerFactorConcat融合，线性探针和LightGBM评测。",
+              "result": "4/18对在四个任务上同一种融合过程均超过两个源编码器（线性探针）；逐任务最佳融合在49/72次比较中超过两个源均值；拼接在31/72次比较中超过两个源均值。",
+              "conclusion": "融合可以保留互补优势，但并非普遍有效，且需要运行两个编码器。",
+              "status": "reported"
+            },
+            {
+              "name": "下游探针类型敏感性",
+              "setup": "在6个数据集的23个设定上，对同一批嵌入比较线性探针、MLP和LightGBM的排序。",
+              "result": "三种探针可对同一批嵌入给出不同排序；LightGBM在首10和末10试验中平均排名最好，但没有探针在所有任务族上一致领先。",
+              "conclusion": "表示评测结果依赖探针选择。",
+              "status": "reported"
+            },
+            {
+              "name": "池化策略选择",
+              "setup": "在7种方法和11个有完整池化记录的数据集上，统计HPO选出的mean pooling与last hidden state。",
+              "result": "预测和回归更常选last hidden state，分类和异常检测更常选mean pooling；CoLES和Mask-InfoNCE即使在分类和异常检测上也偏好last hidden state。",
+              "conclusion": "池化选择依赖任务，也依赖方法。",
+              "status": "reported"
+            },
+            {
+              "name": "SSL预训练运行间方差",
+              "setup": "论文未报告跨预训练随机种子的方差。",
+              "result": "材料未提供。",
+              "conclusion": "无法判断排名对预训练随机性的敏感程度。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：这些消融共同指向一个结论——SSL方法的“强”和“可复用”是两件事。任务特定选择下CoLES平均排名最好，但为某任务选出的编码器换到另一任务时排名会变；SSL损失和无标签指标都不能替代下游验证来选择检查点；多目标HPO是成本上的合理折中；融合能在部分编码器对上保留互补优势，但代价是推理时要跑两个编码器。探针类型和池化策略都会影响排序，说明评测协议本身是结论的一部分。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "报告的标准差只反映三个探针种子在固定嵌入上的变化，不测量SSL预训练运行之间的变化。",
+            "对高基数特征的数据集截断了类别词表（Zvuk、30Music、Yambda的track/item ID）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在12数据集4领域42设定上，没有SSL方法在所有任务上领先；CoLES平均排名最好（3.01）。",
+            "SSL损失和无标签指标（RankMe、LiDAR、aSMI）不能可靠选出最佳检查点。",
+            "为某任务选出的编码器不能稳定服务其他任务：替换后排名在73%情况下变化。",
+            "多目标HPO在保持竞争力的同时把预训练试验数降为任务数分之一。",
+            "对部分编码器对，融合可在四个任务上超过两个源编码器，且不超出较大输入嵌入的维度。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "结论基于线性探针；论文自己报告MLP和LightGBM会给出不同排序。",
+            "标准差只覆盖三个探针种子，不覆盖预训练随机性。",
+            "融合结论只覆盖AGE、Rossmann、Retail三个数据集的18对编码器。",
+            "异常目标多为统计构造（如CV超过95分位），未必对应真实业务异常定义。",
+            "高基数特征被截断词表。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "跨预训练随机种子的方差未报告，排名稳定性未知。",
+            "在未知下游任务时如何选一个通用编码器，论文明确称为开放问题。",
+            "融合在更多数据集和更多编码器对上的普适性未验证。",
+            "与其他同方向工作的比较需与其他篇的证据对照后再比较。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "一个SSL方法在多个任务上得分高，可能靠的是每个任务各选一个编码器；评估可复用性必须固定编码器跨任务评测，而目前无标签模型选择仍不可靠。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "Abstract 第3句",
+      "quote": "We introduce a benchmark spanning 12 datasets, four domains, and 42 dataset-task settings.",
+      "supports": "基准规模：12数据集、4领域、42数据集-任务设定。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.1 第2段",
+      "quote": "CoLES has the best overall mean rank, but no method leads across all datasets and tasks (Appendix Table S8).",
+      "supports": "CoLES平均排名最好，但没有方法在所有数据集和任务上领先。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.1 第4段",
+      "quote": "R-Tr has a higher mean regression score than every pretrained method on Zvuk and Favorita.",
+      "supports": "随机编码器在部分回归任务上超过所有预训练方法。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.4 第1段",
+      "quote": "The method’s rank changes in 73% of cases, with the method losing positions in 56% and gaining positions in 17%.",
+      "supports": "跨任务替换编码器导致方法排名在73%情况下变化。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.2 第3段",
+      "quote": "Lower SSL loss does not reliably indicate better downstream performance.",
+      "supports": "SSL损失不能可靠指示下游性能。"
+    },
+    {
+      "id": "S6",
+      "locator": "Figure 5 图注",
+      "quote": "Forecasting performance peaks at epoch 11 (dashed lines), whereas LiDAR, aSMI and RankMe peak at epochs 6, 13 and 20, respectively.",
+      "supports": "无标签指标峰值轮次与下游最佳轮次不一致。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.3 第2段",
+      "quote": "Multi-target HPO thus remains competitive while reducing the number of pretraining trials by a factor equal to the number of downstream tasks.",
+      "supports": "多目标HPO保持竞争力并降低预训练试验数。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.5 第1段",
+      "quote": "For four of the 18 encoder pairs, the same fusion procedure yields higher mean test scores than both encoders on all four tasks under a linear probe.",
+      "supports": "18对中有4对，同一种融合过程在四个任务上均超过两个源编码器。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.5 第1段",
+      "quote": "When we take the highest fusion mean separately for each task, as in Table 4, it exceeds both source means in 49 of 72 comparisons",
+      "supports": "逐任务最佳融合在49/72次比较中超过两个源均值。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.4 第1段",
+      "quote": "The encoder selected for the evaluation task ranks among the best in 65.4% of comparisons",
+      "supports": "评测任务选出的编码器在65.4%比较中进入领先组。"
+    },
+    {
+      "id": "S11",
+      "locator": "§6 Limitations",
+      "quote": "The reported SD measures variation across three probe seeds with fixed embeddings. We do not measure variation across SSL pretraining runs.",
+      "supports": "标准差只覆盖探针种子，不覆盖预训练运行间方差。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.2 第2段",
+      "quote": "Linear, MLP and LightGBM probes can rank the same candidate embeddings differently, and no probe consistently leads across all task families",
+      "supports": "探针类型会影响表示排序。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.2 第1段",
+      "quote": "The last hidden state is selected more often for forecasting and regression, whereas mean pooling is more frequent for classification and anomaly detection",
+      "supports": "池化策略选择依赖任务。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.1 第3段",
+      "quote": "Slice-InfoNCE adapts the contrastive objective of SimCLR from computer vision to event sequences and achieves the highest classification accuracy on AGE.",
+      "supports": "跨领域适配的SSL目标可以很有竞争力。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.1 第4段",
+      "quote": "On Favorita, all pretrained encoders have negative $R^{2}$ , whereas R-Tr achieves a positive score.",
+      "supports": "随机编码器在Favorita回归上超过所有预训练方法。"
+    },
+    {
+      "id": "S16",
+      "locator": "§6 Discussion 第2段",
+      "quote": "Choosing an encoder before the downstream task is known remains an open problem.",
+      "supports": "未知下游任务时选通用编码器仍是开放问题。"
+    },
+    {
+      "id": "S17",
+      "locator": "§6 Discussion 第2段",
+      "quote": "When two encoders have complementary strengths, fusion can retain both in one representation, at the cost of running both encoders at inference (Table 4).",
+      "supports": "融合的代价是推理时需运行两个编码器。"
+    },
+    {
+      "id": "S18",
+      "locator": "§6 Limitations",
+      "quote": "We cap categorical vocabularies on datasets with high-cardinality features.",
+      "supports": "高基数特征被截断词表。"
+    }
+  ],
+  "limits": [
+    "报告的标准差只反映三个探针种子在固定嵌入上的变化，不测量SSL预训练运行之间的变化。",
+    "对高基数特征的数据集截断了类别词表（Zvuk、30Music、Yambda的track/item ID）。"
+  ],
+  "suggestedValidation": [
+    "在多个预训练随机种子下重复主实验，报告跨预训练运行的方差，检验方法排名的稳定性。",
+    "在更多数据集和更多编码器对上验证嵌入融合的普适性，并评估推理时运行两个编码器的成本是否可接受。",
+    "检验异常目标从统计构造改为真实业务标注后，方法排序和跨任务复用结论是否变化。",
+    "在非线性探针（MLP、LightGBM）下重复跨任务复用分析，确认结论不依赖线性探针。",
+    "探索在未知下游任务时选择通用编码器的可行准则，例如多任务验证的聚合或鲁棒优化。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47169.txt",
+    "materialChars": 161030,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 49791,
+      "completion_tokens": 6586,
+      "total_tokens": 56377
+    },
+    "generatedAt": "2026-12-30T06:41:02.034Z"
+  }
+}

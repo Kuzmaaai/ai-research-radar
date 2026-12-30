@@ -1,0 +1,532 @@
+{
+  "paperId": "arxiv-2612.47164",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T06:24:40.650Z",
+  "deck": "这项工作改了什么：9B VLM用模拟示范学会记忆、推理与自适应关键位姿控制，单检查点跨三域。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "机器人操作中的记忆与推理问题：同一场景在不同历史下需要不同动作。例如机器人计数已完成放置时，必须区分成功转移与抓取失败；在Mind2Act World中，机器人需要先试探四个无标签按钮如何移动滑块，滑块重置后目标出现，只有先前的实验记录能告诉它该按哪个按钮。这类任务物理动作简单，但要求模型保留不再可见的证据、从自身动作后果中推断规则，并在长交互中协调推理与执行。"
+        },
+        {
+          "type": "p",
+          "text": "方向与任务：论文属于VLM·arXiv cs.RO，聚焦“原生机器人控制”（native robot control）——VLM通过原生文本接口直接生成可执行运动命令，机器人执行后返回新观测。问题签名指出：前沿VLM（如GPT-6 Astra）能在需要记忆和推理的任务上通过文本接口控制机器人，但开源机器人控制VLM差距巨大。在RoboMME上，GPT-6 Astra零样本成功率为92.1%，而论文评估的三个开源机器人控制VLM（PEAR、PEAR-Go、SPAR）仅为2.6–18.5%。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文提出WoRV-0，一个9B紧凑VLM，在仿真中通过监督学习同时获得记忆、推理和动作能力。它用数据引擎记录专家在每步决策中“观察到什么、记住什么、决定什么”，并引入Adaptive Keypose文本动作表示，让单次响应既能规划多步运动又能指定下次观测时机。仅用401 H200 GPU小时、26K仿真示范训练，单检查点在RoboMME达93.1%、Mind2Act World Clean验证集33.8、LIBERO-PRO达71.5%，且训练GPU小时约为PEAR的1/82、每LIBERO-PRO回合模型时间约为1/84。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作与缺口：开源机器人控制VLM（PEAR、PEAR-Go、SPAR）在RoboMME零样本成功率仅2.6–18.5%，且PEAR在Reference套件（早期线索识别目标）表现相对最好（46.0%），但在Counting上所有三个模型至多5%，而GPT-6 Astra达87.5%。这说明“场景或指令变化下的操作成功”不等于策略能追踪自身进度。另一方面，VLA/WAM类方法（LTM-π、PonderPounce、GPS-VLA、SimpleMemVLA等）在RoboMME上最好约79.8%（SimpleMemVLA 1×数据），但需要专门记忆模块或额外控制器；Mind2Act World Clean测试上端到端策略最好HWM-0仅22.1，GPT-6 Astra在agent track为31.8。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（材料所述）",
+          "items": [
+            "PEAR / PEAR-Go / SPAR：开源机器人控制VLM，RoboMME零样本2.6–18.5%，Counting至多5%；PEAR训练需33K H100小时RL，PEAR-Go需3K B200小时。",
+            "LTM-π、PonderPounce、GPS-VLA、SimpleMemVLA：VLA/WAM类记忆方法，RoboMME最好79.8%（SimpleMemVLA 1×），但依赖专门记忆模块或分离控制器。",
+            "HWM-0、WAX等端到端策略：Mind2Act World Clean测试最好22.1（HWM-0），验证集WAX 16.8；推理与执行组合（M2A）得分低。",
+            "GPT-6 Astra：前沿通用VLM，RoboMME 92.1%、LIBERO-PRO 73.1%、Mind2Act agent track 31.8，但为API模型，非开源紧凑模型。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有开源机器人控制VLM在需要跨观测保留证据、从动作后果推断规则的任务上远落后于前沿VLM，且缺少能同时监督“记忆更新、推理、动作”的示范数据与紧凑动作表示。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：WoRV-0把机器人控制建模为多轮对话，Qwen3.5-9B解码器在每轮基于对话历史输出记忆更新、推理、计划和Adaptive Keypose命令，无需独立动作头。数据引擎用行为树反应式专家在仿真中生成示范，在每个决策点记录专家当时可用的证据、记忆更新、推理和动作，确保标签只依赖截至该点的信息。Adaptive Keypose用文本指定一串带到达时间的夹爪位姿和下次观测截止步数，使模型一次响应可规划抓取+抬升，并在中途请求反馈。训练分两阶段：先在约30个来源的1.1B token上训练WoRV-0-Base（ER平均从66.5%升至74.9%），再在LIBERO、RoboMME、Mind2Act World共26K示范上联合监督微调，交错8% token的ER样本，仅对响应token计损失。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "关键改动不在模型架构，而在“监督信号”和“动作接口”：示范不仅记录怎么动，还记录何时获得证据、如何更新记忆、何时请求新观测。Adaptive Keypose把“何时看”变成模型可学习的决策，避免每个路点一次模型调用，同时让长运动中的反馈检查成为可能。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文评估全部在三个仿真域（LIBERO、RoboMME、Mind2Act World）内，且三域均出现在训练数据中；LIBERO-PRO测试物体布局和任务目标变化，但机器人和控制接口固定。论文自述：迁移到物理机器人面临额外挑战，尤其需要精确时序的任务——Mind2Act World仿真器在模型生成响应时暂停，而物理环境在推理期间继续演化。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法总览：WoRV-0是一个9B VLM（基于Qwen3.5-9B），把机器人控制表述为多轮对话。任务指令和固定相机标定启动对话；每轮追加图像、夹爪位姿与开合度、上条命令的反馈；模型输出记忆更新、推理、计划以及Adaptive Keypose命令；执行器把文本命令翻译为关节运动。推理时使用vLLM引擎，前缀缓存避免重复计算对话历史，多token预测可一次验证最多三个草稿token。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（材料所述）",
+          "headers": [
+            "环节",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "任务指令、相机标定（固定相机在系统提示中，腕部相机随每帧更新）、每轮图像、夹爪尖端位姿（cm及旋转矩阵前两列）、夹爪开合度0–1、上条命令反馈（如finger gap、close blocked）"
+            ],
+            [
+              "输出",
+              "记忆条目（记录不再可见的证据）、推理（think）、计划（plan）、Adaptive Keypose命令（act字段：位姿序列、到达时间、夹爪开合、等待、下次观测截止步数next n）"
+            ],
+            [
+              "执行器",
+              "把文本命令转为关节运动；在等待结束、关键位姿耗尽或目标不可达时提前请求决策"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤1：构建多轮对话",
+              "text": "系统提示包含任务指令和固定相机标定；每轮把新观测（图像、夹爪状态、上条命令反馈）追加到对话历史。模型基于截至当前的全部历史生成响应。"
+            },
+            {
+              "title": "步骤2：生成记忆、推理与计划",
+              "text": "模型在响应中写入记忆条目（例如“盖子A下是方块”）、推理（think）和计划（plan）。计划可跨多条命令；模型可省略不需要的字段。"
+            },
+            {
+              "title": "步骤3：输出Adaptive Keypose命令",
+              "text": "在act字段中为每条手臂指定关键位姿序列（pass/stop/touch/free模式）、到达时间（@auto或@n控制步）、夹爪开合g、等待条件（wait grip/arm/dwell n）、跟踪速度track、双臂同步sync，以及下次观测截止步数next n。"
+            },
+            {
+              "title": "步骤4：执行与反馈",
+              "text": "执行器把关键位姿连成连续运动；在等待结束、关键位姿耗尽、目标不可达或到达截止步数时请求新决策。模型可continue保留剩余运动、hold保持位置或发新位姿。"
+            },
+            {
+              "title": "步骤5：训练数据生成",
+              "text": "行为树反应式专家在仿真中运行，每个决策点记录专家当时可用的证据、记忆更新、推理、计划和Adaptive Keypose命令；标签只依赖截至该点的信息。通过移除决策后的观测并重新生成标签来检查是否依赖未来证据。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$d=R\\begin{bmatrix}(x-c_{x})/f_{x}\\\\ (y-c_{y})/f_{y}\\\\ 1\\end{bmatrix},\\hskip 18.49988ptp=C+\\frac{h-C_{z}}{d_{z}}\\,d.$",
+          "plain": "白话解释：$C$是相机光心在机器人基座坐标系中的位置，$R$是相机到基座的旋转，$(f_x,f_y,c_x,c_y)$是相机内参（写在K后，网格归一化到[0,1000]）。模型预测像素$(x,y)$和目标高度$h$后，先算相机射线方向$d$，再求射线与高度$h$平面的交点$p$，即夹爪要到达的三维目标点。$p$和$C$单位均为厘米，与夹爪状态和动作单位一致。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：RoboMME中追踪被盖子遮住的方块",
+          "text": "场景：多个相同盖子交换位置，其中一个下面藏着方块。训练示范中，专家在每次交换后把“藏方块的盖子新位置”写入记忆条目（Figure 3a）。到9秒时，专家用该记录识别正确盖子（think）并设定“抬起它”的目标（plan）（Figure 3b）。抓取时，模型用相机标定把当前图像中的像素和目标高度转为机器人坐标系中的点，在act字段写出厘米级运动。下一轮，模型检查腕部图像和指缝：若抓稳，continue让抬升继续；若物体滑落，则命令重新接近（Figure 3c）。Adaptive Keypose让一次响应可同时规划“抓取+抬升”，并在指缝闭合后请求反馈，而不是每个路点调用一次模型。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：论文在三个仿真域评估：RoboMME（800测试回合，四个套件Counting/Permanence/Reference/Imitation）、LIBERO（2,000标准试验）与LIBERO-PRO（8,000试验，扰动物体/位置/语言/任务）、Mind2Act World（900 Clean验证布局；测试集agent track 450、端到端4,500）。对比对象包括机器人控制VLM（PEAR、PEAR-Go、SPAR）、通用VLM（GPT-6 Astra等）、VLA/WAM（π0.5、LTM-π、PonderPounce、GPS-VLA、SimpleMemVLA、HWM-0、WAX等）。WoRV-0训练数据：LIBERO 8,963示范、RoboMME 15,939、Mind2Act 1,492，共26,394候选中的保留示范，84个任务。"
+        },
+        {
+          "type": "table",
+          "caption": "主要结果（数字均来自材料）",
+          "headers": [
+            "基准",
+            "WoRV-0",
+            "最强对比（材料所列）",
+            "备注"
+          ],
+          "rows": [
+            [
+              "RoboMME 全部（800回合）",
+              "93.1%",
+              "GPT-6 Astra 92.1%（零样本）；LTM-π 10× 87.5%；SimpleMemVLA 1× 79.8%",
+              "WoRV-0用10× RoboMME示范（约1,600×10）"
+            ],
+            [
+              "RoboMME Counting",
+              "97.0%",
+              "GPT-6 Astra 87.5%；PEAR 5.0%",
+              "三个开源机器人控制VLM至多5%"
+            ],
+            [
+              "RoboMME Imitation",
+              "90.0%",
+              "LTM-π 10× 95.0%",
+              "WoRV-0在Imitation低于LTM-π"
+            ],
+            [
+              "Mind2Act World Clean验证集",
+              "33.8",
+              "WAX 16.8",
+              "Mind 56.7 vs 15.0；Act 43.0 vs 35.6；M2A 17.7 vs 8.3"
+            ],
+            [
+              "LIBERO标准（2,000试验）",
+              "89.8%",
+              "PEAR-Go 76.5%；PEAR 73.4%",
+              "LIBERO-Long 83.0% vs PEAR-Go 52.0%；LIBERO-Object 89.0% vs 98.2%"
+            ],
+            [
+              "LIBERO-PRO（8,000试验）",
+              "71.5%",
+              "GPT-6 Astra 73.1%；PEAR-Go 63.3%；PEAR 62.1%",
+              "物体变化70.0%、位置67.3%、语言87.0%、任务61.9%"
+            ],
+            [
+              "训练成本",
+              "401 H200 GPU小时",
+              "PEAR 33K H100小时（约82×）；PEAR-Go 3K B200小时",
+              "仅计联合监督训练，不含数据生成/评估"
+            ],
+            [
+              "推理模型时间（60 LIBERO-PRO回合）",
+              "6.78秒/回合（1×H100）",
+              "PEAR 568.1秒（2×H100，约84×）；PEAR-Go 143.5秒（2×H100）",
+              "WoRV-0平均1,858生成token/回合；PEAR-Go 14.4K"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：WoRV-0在RoboMME上以93.1%超过GPT-6 Astra零样本92.1%，且在Counting（97.0%）和Imitation（90.0%）上均高；与10×数据的LTM-π相比，Reference领先（96.5% vs 76.0%），但Imitation落后（90.0% vs 95.0%），说明“记住早期线索指向哪个物体”和“复现他人操作方式”仍是不同挑战。Mind2Act World上WoRV-0验证集33.8，Mind单项56.7远高于WAX的15.0，但组合套件M2A仅17.7，论文自述推理与执行协调仍是挑战。LIBERO-PRO上71.5%领先PEAR 9.4点、PEAR-Go 8.2点，但低于GPT-6 Astra的73.1%；在任务目标变化（Task）上PEAR-Go反超1.1点（63.0% vs 61.9%）。效率方面，训练GPU小时约为PEAR的1/82，每回合模型时间约为1/84；前缀缓存命中93.8%输入token。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持RoboMME 93.1%及分套件结果；S2支持Mind2Act验证集33.8与WAX 16.8对比；S3支持LIBERO-PRO 71.5%及与PEAR/PEAR-Go差距。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "1) WoRV-0的RoboMME结果使用10×示范（约16K），而PEAR/PEAR-Go/SPAR为零样本；与LTM-π 10×对比时WoRV-0在Imitation落后。2) Mind2Act World的33.8是验证集（900布局），测试集上WoRV-0未报告；GPT-6 Astra的31.8是测试集agent track，两者不可直接比较。3) LIBERO-PRO上GPT-6 Astra 73.1%来自Si et al.的独立评估（200 LIBERO/800 PRO试验），与WoRV-0的8,000试验设置不同；SPAR-9B报告80.25%为并发工作报告值。4) 训练GPU小时跨不同加速器类型（H200/H100/B200）统计，非严格同硬件对比。5) 推理时间测量中WoRV-0用1×H100，PEAR-Go用2×H100，PEAR数据来自Hu et al.；GPT-6 Astra为API远程调用，含网络延迟。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "Adaptive Keypose消融",
+              "setup": "论文作者贡献中提及Seonghu Jeon“conducted ablation studies on Adaptive Keypose”，Woojin Cheong“conducted ablations on their integration with Adaptive Keypose in Mind2Act World”。",
+              "result": "材料正文未给出具体消融数字或表格；仅作者贡献段提及进行了该消融。",
+              "conclusion": "材料不足以判断Adaptive Keypose各字段（到达时间、观测截止、等待条件等）的定量贡献。",
+              "status": "missing_material"
+            },
+            {
+              "name": "记忆/推理/计划与Adaptive Keypose集成的消融",
+              "setup": "作者贡献提及在Mind2Act World上对记忆、推理、计划与Adaptive Keypose的集成进行消融。",
+              "result": "材料未报告具体结果。",
+              "conclusion": "无法判断各组件在Mind2Act World上的独立贡献。",
+              "status": "missing_material"
+            },
+            {
+              "name": "WoRV-0-Base预训练对下游机器人任务的影响",
+              "setup": "论文报告WoRV-0-Base在8个ER基准上平均74.9%（Qwen3.5-9B基线66.5%），WoRV-0联合训练后ER平均70.7%。",
+              "result": "材料给出ER分数变化，但未报告“无Base预训练直接联合训练”的机器人任务对照。",
+              "conclusion": "Base预训练提升ER分数，但对机器人任务成功率的因果贡献未在材料中量化。",
+              "status": "not_reported"
+            },
+            {
+              "name": "ER样本交错比例（8% token）的消融",
+              "setup": "联合训练中交错ER样本，占全部token 8%、监督token四分之一。",
+              "result": "材料未报告不同交错比例下的机器人任务成功率对照。",
+              "conclusion": "该比例对防止空间能力遗忘的作用未在材料中定量验证。",
+              "status": "not_reported"
+            },
+            {
+              "name": "长上下文训练中token预算批处理（目标46K监督token/更新）的消融",
+              "setup": "论文比较固定序列数批处理与目标46K监督token批处理：固定批处理下Mind2Act占44.8%监督token但仅获17.3%损失权重；目标批处理恢复44.8%份额，各域损失权重与标签份额误差在0.01百分点内。",
+              "result": "离线调度统计显示目标批处理使监督token/更新的10–90分位从11.7K–145.3K收窄到43.6K–49.8K。",
+              "conclusion": "该批处理策略在调度层面平衡了各域损失权重；其对最终任务成功率的因果影响材料未单独报告。",
+              "status": "reported"
+            },
+            {
+              "name": "前缀缓存与多token预测的推理加速",
+              "setup": "60个LIBERO-PRO计时回合，856次调用，前缀缓存命中93.8%输入token；多token预测每步最多验证3个草稿token。",
+              "result": "WoRV-0平均6.78秒模型时间/回合（1×H100），PEAR-Go 143.5秒（2×H100），PEAR 568.1秒（2×H100）。",
+              "conclusion": "推理效率优势明显，但材料未分别消融前缀缓存与多token预测各自的贡献。",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：材料中可核对的消融/分析证据有限。作者贡献段明确提到对Adaptive Keypose及其与记忆/推理/计划集成的消融，但正文和附录未给出对应数字表格，因此无法判断各设计元素的定量贡献。可核对的分析包括：长上下文批处理调度（离线统计显示目标批处理恢复Mind2Act损失权重份额）、ER基准分数变化（Base 74.9%→联合训练后70.7%，说明机器人训练后空间推理略有下降但仍高于Qwen3.5-9B基线66.5%）、以及推理效率分解（PEAR-Go每回合调用次数为WoRV-0的1.4倍，但每次调用耗时15倍）。论文自述的局限集中在推理与执行协调（Mind 56.7 vs M2A 17.7）和仿真到物理迁移的时序问题。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料原文归纳）",
+          "items": [
+            "推理与执行协调：WoRV-0在Mind（56.7）和Act（43.0）上表现较好，但组合Mind2Act套件仅17.7；即使准确预测移动目标未来位置，手臂到达过早或过晚仍会导致放置失败，错误会在连续动作中累积。",
+            "迁移范围：评估仅覆盖三个仿真域且均在训练数据中；LIBERO-PRO测试物体布局和任务目标变化但机器人和控制接口固定；迁移到物理机器人面临额外挑战，尤其需要精确时序的任务。",
+            "实时性：Mind2Act World仿真器在模型生成响应时暂停，而物理环境在推理期间继续演化；跨机器人本体泛化和实时约束下的推理-动作协调是未来方向。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "一个9B VLM通过仿真示范监督学习可同时获得记忆、推理和动作能力：单检查点在RoboMME达93.1%（800回合）、Mind2Act World Clean验证集33.8、LIBERO-PRO达71.5%（8,000试验）。",
+            "数据引擎记录专家“观察到什么、记住什么、决定什么”，为记忆更新、推理和Adaptive Keypose命令提供监督；26K示范覆盖84个任务。",
+            "Adaptive Keypose文本动作表示让单次响应指定多步位姿序列和下次观测截止，支持运动中途请求反馈。",
+            "训练与推理效率：联合监督训练401 H200 GPU小时，约为PEAR报告值的1/82；LIBERO-PRO每回合模型时间6.78秒，约为PEAR的1/84。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "评估限于三个仿真域（LIBERO、RoboMME、Mind2Act World），且三域均出现在训练数据中；LIBERO-PRO仅测试物体布局和任务目标变化，机器人和控制接口固定。",
+            "RoboMME结果使用10×示范（约16K），与零样本PEAR/PEAR-Go/SPAR不是同数据量对比；与10×LTM-π对比时WoRV-0在Imitation落后（90.0% vs 95.0%）。",
+            "Mind2Act World 33.8为验证集结果，测试集未报告；与GPT-6 Astra测试集31.8不可直接比较。",
+            "训练GPU小时跨H200/H100/B200不同加速器统计；推理时间WoRV-0用1×H100，PEAR-Go用2×H100。",
+            "LIBERO-PRO上GPT-6 Astra 73.1%来自独立评估设置（200 LIBERO/800 PRO试验），与WoRV-0的8,000试验设置不同。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "Adaptive Keypose及其与记忆/推理/计划集成的消融数字未在材料正文/附录中给出，各设计元素的定量贡献不明。",
+            "WoRV-0-Base预训练、ER样本交错比例、token预算批处理对最终机器人任务成功率的因果影响未单独报告。",
+            "物理机器人部署、跨机器人本体泛化、实时约束下（场景在推理期间继续演化）的表现未评估。",
+            "Mind2Act World测试集结果、LIBERO-PRO任务目标变化上落后PEAR-Go 1.1点的原因未分析。",
+            "推理与执行协调（M2A 17.7）的具体失败模式仅定性描述，未给出系统消融。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "WoRV-0表明：对紧凑VLM而言，示范中“何时获得证据、如何更新记忆、何时请求观测”的显式监督，配合Adaptive Keypose文本动作接口，能在仿真中同时教会记忆、推理与操作，但推理-执行协调和仿真到物理的实时迁移仍是未解问题。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.3 表3 RoboMME test success",
+      "quote": "WoRV-0 10 $\\times$ 97.0 89.0 96.5 90.0 93.1",
+      "supports": "WoRV-0在RoboMME测试集达93.1%，Counting 97.0%、Permanence 89.0%、Reference 96.5%、Imitation 90.0%。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.4 表4 Mind2Act World Clean scores",
+      "quote": "WoRV-0 Val. 56.7 43.0 17.7 33.8",
+      "supports": "WoRV-0在Mind2Act World Clean验证集总分33.8，Mind 56.7、Act 43.0、M2A 17.7。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.4 正文（LIBERO-PRO段）",
+      "quote": "Across 8,000 LIBERO-PRO trials [54], WoRV-0 scores 71.5%, ahead of PEAR by 9.4 points and PEAR-Go by 8.2.",
+      "supports": "WoRV-0在LIBERO-PRO 8,000试验上达71.5%，领先PEAR 9.4点、PEAR-Go 8.2点。"
+    },
+    {
+      "id": "S4",
+      "locator": "Abstract",
+      "quote": "After just 401 H200 GPU-hours of supervised robot training on 26K simulated demonstrations, a single checkpoint achieves 93.1% success on RoboMME",
+      "supports": "训练成本401 H200 GPU小时、26K仿真示范，单检查点RoboMME 93.1%。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.5 正文（Robot training段）",
+      "quote": "Joint supervised training from WoRV-0-Base across all three domains takes 401 H200 GPU-hours. For reinforcement learning on LIBERO alone, PEAR uses 33K H100-hours (about $82\\times$ as many GPU-hours)",
+      "supports": "WoRV-0训练GPU小时约为PEAR的1/82，且PEAR为LIBERO单域RL。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.5 正文（Model time段）",
+      "quote": "Across 60 LIBERO-PRO episodes, WoRV-0 averages 6.78 seconds of model time per episode on one H100 (). For PEAR on two H100s, Hu et al. [15, Table 6] report a mean of 568.1 seconds per episode across the same 60 tasks, about $84\\times$ as long.",
+      "supports": "WoRV-0每回合模型时间6.78秒（1×H100），PEAR为568.1秒（2×H100），约84倍。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.3 正文（Comparison at a similar data scale段）",
+      "quote": "LTM- $\\pi$ [39] scores 87.5% overall. The largest difference is on Reference, where WoRV-0 scores 96.5% and LTM- $\\pi$ scores 76.0%. On Imitation the ordering reverses (90.0% vs. 95.0%).",
+      "supports": "与10×数据LTM-π相比，WoRV-0在Reference领先但在Imitation落后。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.4 正文（The largest gap is on Mind段）",
+      "quote": "On the same 900 Clean validation layouts, WoRV-0 scores 33.8 overall versus 16.8 for WAX [40]. The two models differ by 41.7 points on Mind (56.7 vs. 15.0).",
+      "supports": "Mind2Act World Clean验证集WoRV-0 33.8 vs WAX 16.8，Mind单项56.7 vs 15.0。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.4 正文（Changing the scene or the instruction段）",
+      "quote": "When the scene stays fixed but the instruction specifies a different goal, PEAR-Go leads by 1.1 points.",
+      "supports": "LIBERO-PRO任务目标变化上PEAR-Go领先WoRV-0 1.1点。"
+    },
+    {
+      "id": "S10",
+      "locator": "Discussion and Limitations（Combining reasoning and action段）",
+      "quote": "On Mind2Act World, WoRV-0 scores 56.7 on Mind and 43.0 on Act, compared with only 17.7 on the combined Mind2Act suite.",
+      "supports": "论文自述推理与执行协调仍是挑战，组合套件得分显著低于单项。"
+    },
+    {
+      "id": "S11",
+      "locator": "Discussion and Limitations（Scope of transfer段）",
+      "quote": "In Mind2Act World, the simulator pauses while the model generates a response, whereas in physical environments, the scene continues to evolve during inference.",
+      "supports": "论文自述仿真到物理迁移的实时性局限。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.4 正文（Efficient Long-Context Training段）",
+      "quote": "In an offline simulation with a fixed number of sequences per update, Mind2Act contributes 44.8% of supervised tokens but receives only 17.3% of the loss weight. Varying the batch size to target 46K supervised tokens per update restores its 44.8% share",
+      "supports": "token预算批处理在调度层面恢复Mind2Act损失权重份额。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.3 正文（Building WoRV-0-Base段）",
+      "quote": "With thinking disabled, average accuracy on eight ER benchmarks rises from 66.5% to 74.9%.",
+      "supports": "WoRV-0-Base预训练使ER平均从66.5%升至74.9%。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.5 正文（Token usage and prefix caching段）",
+      "quote": "across all 856 calls in our 60 timed trials, prefix caching hits 93.8% of input tokens",
+      "supports": "前缀缓存命中93.8%输入token，支撑多轮对话推理效率。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.2 正文（Transfer depends on what the robot must remember段）",
+      "quote": "All three models score at most 5%, while GPT-6 Astra achieves 87.5% without training on RoboMME [19].",
+      "supports": "开源机器人控制VLM在Counting上至多5%，GPT-6 Astra零样本87.5%，说明前作缺口。"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.4 正文（Familiar tasks段）",
+      "quote": "The same checkpoint solves 89.8% of 2,000 standard LIBERO trials [28], compared with 73.4% for PEAR and 76.5% for PEAR-Go",
+      "supports": "WoRV-0在LIBERO标准2,000试验达89.8%，高于PEAR 73.4%和PEAR-Go 76.5%。"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.4 正文（Changing the scene or the instruction段）",
+      "quote": "GPT-6 Astra scores 73.1% [37]. Concurrent work SPAR-9B [50] reports 80.25% in fast mode.",
+      "supports": "LIBERO-PRO上GPT-6 Astra 73.1%、SPAR-9B报告80.25%，为读数字提供对比条件。"
+    },
+    {
+      "id": "S18",
+      "locator": "§5.5 正文（Model time段）",
+      "quote": "PEAR-Go makes $1.4\\times$ as many calls per episode (19.5 vs. 14.3), but each call takes $15\\times$ as long on average (7.35 vs. 0.48 seconds).",
+      "supports": "WoRV-0与PEAR-Go推理时间差异主要来自每次调用耗时。"
+    },
+    {
+      "id": "S19",
+      "locator": "Author Contributions（Core Contributors段）",
+      "quote": "He also led the project’s overall branding, typography, and visual design.",
+      "supports": "作者贡献段提及Adaptive Keypose消融由Seonghu Jeon进行（同段前文），但正文未给出数字。"
+    },
+    {
+      "id": "S20",
+      "locator": "§4.2 正文（Training Domains and Data Composition段）",
+      "quote": "Our retained demonstrations cover 28 of its 30 tasks, while we evaluate on all 30 (Section E.3).",
+      "supports": "Mind2Act World训练覆盖28/30任务，评估覆盖全部30任务。"
+    }
+  ],
+  "limits": [
+    "推理与执行协调仍是挑战：WoRV-0在Mind（56.7）和Act（43.0）上表现较好，但组合Mind2Act套件仅17.7；即使准确预测移动目标未来位置，手臂到达过早或过晚仍会导致放置失败，错误会在连续动作中累积。",
+    "迁移范围有限：评估仅覆盖三个仿真域且均在训练数据中；LIBERO-PRO测试物体布局和任务目标变化但机器人和控制接口固定；迁移到物理机器人面临额外挑战，尤其需要精确时序的任务。",
+    "实时性局限：Mind2Act World仿真器在模型生成响应时暂停，而物理环境在推理期间继续演化；跨机器人本体泛化和实时约束下的推理-动作协调是未来方向。"
+  ],
+  "suggestedValidation": [
+    "在物理机器人上验证WoRV-0的实时推理与动作协调，特别是场景在模型生成响应期间持续演化的任务。",
+    "补充Adaptive Keypose各字段（到达时间、观测截止、等待条件、track/sync）的定量消融，以及记忆/推理/计划与Adaptive Keypose集成的消融数字。",
+    "报告WoRV-0在Mind2Act World Clean测试集上的结果，以便与GPT-6 Astra（31.8）和HWM-0（22.1）在同一测试集上比较。",
+    "在相同硬件和相同数据量下与PEAR/PEAR-Go/LTM-π做受控对比，并报告无WoRV-0-Base预训练、不同ER交错比例下的机器人任务成功率。",
+    "分析LIBERO-PRO任务目标变化上落后PEAR-Go 1.1点的失败模式，以及Mind2Act组合套件M2A得分低的系统原因。",
+    "验证跨机器人本体泛化能力，以及长上下文压缩（278,192 token限制下保留记忆条目、活跃计划和最近十轮）对长任务成功率的影响。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47164.txt",
+    "materialChars": 75179,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 24362,
+      "completion_tokens": 8689,
+      "total_tokens": 33051
+    },
+    "generatedAt": "2026-12-30T06:24:40.650Z",
+    "cached": true,
+    "cachedAt": "2026-12-30T06:38:24.347Z",
+    "cacheKey": "823d6e213bc5c2e9d85adb140576fe8900aff9eaa6b7e50ef9e4c00206f40a44",
+    "cacheSavedPath": "content/llm-cache/arxiv-2612.47164__radar.json",
+    "cacheAttempts": [
+      {
+        "kind": "cache",
+        "url": "content/llm-cache/arxiv-2612.47164__radar.json",
+        "status": "success",
+        "message": "复用已保存的 LLM 阅读稿（原始来源：模型 deepseek-v4.1-flash-1214 / paper-reader-protocol-v1，生成于 2026-12-30T06:24:40.650Z）"
+      }
+    ],
+    "materialOrigin": {
+      "source": "arxiv-html",
+      "url": "https://arxiv.org/html/2612.47164v1",
+      "fetchedAt": "2026-12-30T06:04:16.456Z",
+      "path": "content/fulltext/arxiv-2612.47164.txt"
+    }
+  }
+}

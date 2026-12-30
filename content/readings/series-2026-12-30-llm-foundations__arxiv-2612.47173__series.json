@@ -1,0 +1,520 @@
+{
+  "paperId": "arxiv-2612.47173",
+  "mode": "series",
+  "seriesId": "series-2026-12-30-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T06:40:33.464Z",
+  "deck": "本篇主线：精确条件流匹配的终点由场数与符号决定：正先验下两场只重加权，三场含减项才可能离开训练集。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "生成模型（扩散模型、流匹配）在有限训练集上训练时，一个反复被观察到的现象是记忆化：模型会复现训练样本。论文从一个理想化的参照物出发——条件流匹配的“精确场”，即对有限训练集完美拟合时得到的确定性速度场。材料指出，这个精确场的确定性流几乎必然把初始点送回训练样本（摘要与 §1）。既然完美拟合必然记忆化，那么训练和采样中常用的干预——标签噪声、无分类器引导（classifier-free guidance）、组合生成（compositional generation）——到底能不能把精确流的终点推离训练集？这是论文要回答的现实问题。"
+        },
+        {
+          "type": "p",
+          "text": "这个问题值得读，是因为它把“哪些干预能改变支持集、哪些只是重新加权”变成了一个可以精确回答的数学问题。论文的答案依赖组合的场数和系数的符号：在正先验下，固定正混合、任意两个场的固定仿射组合（包括引导）都只改变每个训练样本被返回的频率，不改变“输出是某个训练样本”这一事实；要离开训练集，在常系数下需要三个或更多场、且其中有被减去的场。论文还给出了两条件合取（conjunction）在两点平局处产生“混合点”（blend）的精确阈值 $w_c = 1/\\sinh^2 B$。"
+        },
+        {
+          "type": "p",
+          "text": "需要先划清边界：论文反复强调，精确场是“完美拟合会返回什么”的零模型（null model），不是对已训练采样器的上界或下界。如果训练好的采样器在某种干预下复制得更少，精确流的终点律并不能解释这一点——原因可能在拟合、有限截断、离散化或随机采样器的噪声（§1 “What this rules out”）。因此这篇论文的价值在于给出精确参照下的符号规则与阈值，而不是直接给出部署模型的隐私结论。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于生成模型理论分析这条线，具体是条件流匹配（conditional flow matching）在有限训练集上的精确场分析。它不训练新模型、不提出新采样器，而是固定训练集 $D=\\{(x_i,y_i)\\}_{i=1}^N$，研究对精确场做各种干预后，确定性流的终点落在哪里。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "有限训练集 $D=\\{(x_i,y_i)\\}_{i=1}^N$（原子 $a_i:=x_i$）、高斯源 $\\pi_0=\\mathcal{N}(0,I_d)$、线性插值 $X_t=(1-t)X_0+tX_1$、标签噪声带宽 $h$、引导强度 $w$ 或组合系数"
+            ],
+            [
+              "输出",
+              "精确场（条件均值 $v^\\star_h(x,t,y)=\\mathbb{E}[U\\mid X_t=x,t,\\tilde Y=y]$）及其确定性流在 $t\\uparrow 1$ 时的终点律 $p^{(h)}_1(\\cdot\\mid y)$"
+            ],
+            [
+              "成功标准",
+              "判定终点是否几乎必然落在训练原子上；若否，判定哪些非训练点（blend）获得正概率，并给出精确条件（场数、符号、阈值 $w_c$）"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文的“干预”是修改精确场的方式（标签噪声、场平均、引导、条件合取），不是因果意义上的干预。一个关键术语是“先验”（prior）：场在原子上的权重，不是对手的信念。先验为正（positive prior）指每个训练样本都有正权重，例如训练时给标签加带宽 $h>0$ 的高斯噪声。论文的核心结论都围绕“正先验”与“硬条件（$h=0$）”两种情形展开。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "既有工作已经确立：经验最优解会记忆化（材料引用 Pidstrigach 2022、Biroli et al. 2024、Gao & Li 2024、Gu et al. 2025、Bertrand et al. 2025 等），精确场的流几乎必然返回训练样本（Wan et al. 2025 Theorem 5.3；Liu & Zuazua 2025 Theorem 3.7）。但这些结果大多针对单个场，或者把“离开训练集”归因于替换精确场（平滑分数、归纳偏置、训练动力学）。论文的缺口在于：如果保留精确场不变，只改变场的组合方式（标签噪声、引导、组合生成），终点会不会离开训练集？"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "记忆化与泛化路线（Biroli et al. 2024；Gu et al. 2025；Bertrand et al. 2025；Kadkhodaie et al. 2024；Bonnaire et al. 2025 等）：解释训练模型为何记忆或泛化，但通常替换精确场（平滑分数、归纳偏置、训练动力学），不回答“保留精确场、只改组合”时终点在哪。",
+            "流收敛性路线（Liu & Zuazua 2026 Theorem 2.5）：证明两个有限原子律的分数混合/引导的每条轨迹收敛到有限个最近支撑平衡点，但明确留下“哪些极限被到达”为开放问题（其 §7）。",
+            "引导理论（Chidambaram et al. 2024；Bradley & Nakkiran 2025；Lehman Pavasovic et al. 2025；Jain et al. 2025；Kim et al. 2026）：说明引导不采样引导目标律、与记忆化相关，但多在高维极限或训练模型层面，未给出有限训练集上精确场的精确终点分类。",
+            "组合生成（Liu et al. 2022；Du et al. 2023；Gaudi et al. 2025；Skreta et al. 2025b；Bradley et al. 2025）：关注组合是否采样到目标律（乘积专家），而论文问的是精确经验场上固定系数组合的终点在哪，材料称“we are not aware of an analysis of that question”。",
+            "状态依赖系数方法（Garipov et al. 2023；Skreta et al. 2025b 的 AND 算子；Koulischer et al. 2025）：系数依赖状态或时间，不在论文覆盖的常系数/时间仅依赖范围内。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "既有理论要么替换精确场、要么只证明收敛到有限个候选点却不说哪些点有正概率；论文要补的是：在保留精确场的前提下，标签噪声、引导、组合生成这些“只改组合”的干预，究竟能不能把终点推离训练集，以及精确条件是什么。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文的解决思路是：不替换精确场，只改变场的组合方式，然后精确刻画确定性流的终点。为什么改这个环节而不是别处？因为精确场有显式形式（硬条件下是 $(a_i-x)/\\varepsilon$，标签噪声下是 Nadaraya–Watson 回归），它的流在单场时几乎必然回到训练原子；而训练和采样中真正被“拧动”的恰恰是组合方式——训练时给标签加噪、采样时加引导、组合多个条件。把组合方式作为变量，就能把“哪些干预改变支持集”变成一个关于场数和系数符号的精确问题。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "论文把每个精确场写成“后验权重 $q_{p,j}$ 对原子方向 $(a_j-x)/\\varepsilon$ 的加权和”（式 3）。于是组合场就是这些后验权重的带符号组合。正系数混合保持权重非负，流仍被拉向原子；一旦出现被减去的场，后验协方差迹 $\\Theta$ 在平局处可能变负，流在该点收缩，平局从排斥变为吸引，blend 获得正概率。这就是“符号规则”的来源。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：精确场有闭式，且论文用两步模板（S1 收敛到候选集 $C'$；S2 若散度沿轨迹积分发散则非原子极限的初始点集为零测集）统一处理所有干预。代价：结论只对确定性精确流成立，不覆盖随机采样器、状态依赖系数、不同支撑、一般硬条件；阈值是 $t\\uparrow 1$ 在固定 $h$ 下的极限，在正截断 $\\varepsilon$ 处仍有质量留在平局附近，且没有对 $h$ 一致的界。适用边界：正先验（如标签噪声）下两场只重加权；无标签噪声的硬条件下两场平均已可混合，且两不相交类无阈值，但结果是局部的。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法节讲清论文如何从输入走到输出。核心对象是精确场：对有限训练集 $D=\\{(x_i,y_i)\\}_{i=1}^N$，线性插值 $X_t=(1-t)X_0+tX_1$，回归目标 $U=X_1-X_0$，最小化 $L_h(v)=\\mathbb{E}[|U-v(X_t,t,\\tilde Y)|^2]$，其中 $\\tilde Y=Y+h\\omega$ 是标签噪声。由 $L^2$ 投影，最小化子是条件均值 $v^\\star_h(x,t,y)=\\mathbb{E}[U\\mid X_t=x,t,\\tilde Y=y]$。硬条件 $h=0$ 时它是 $(a_i-x)/\\varepsilon$；标签噪声 $h>0$ 时它是 Nadaraya–Watson 回归，终点律为 $p^{(h)}_1(\\cdot\\mid y)=\\sum_i p^{(h)}_i(y)\\delta_{a_i}$，权重 $p^{(h)}_i(y)\\propto K_h(y-y_i)$。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出一览",
+          "headers": [
+            "阶段",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "训练集 $D$、源 $\\pi_0=\\mathcal{N}(0,I_d)$、带宽 $h$、引导强度 $w$、组合系数 $c_k$（和为 1）"
+            ],
+            [
+              "中间量",
+              "先验 $p$（场在原子上的权重）、后验权重 $q_{p,j}(x,t)$、后验均值 $\\bar m$、后验协方差迹 $\\Theta$、平局处半对数几率 $B(p)=\\frac12\\log(p(a)/p(b))$"
+            ],
+            [
+              "输出",
+              "终点律：原子（几乎必然）或 blend（正概率），以及精确条件（场数、符号、阈值 $w_c$）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "写出精确场",
+              "text": "由 $L^2$ 投影得 $v^\\star_h(x,t,y)=\\mathbb{E}[U\\mid X_t=x,t,\\tilde Y=y]$。硬条件 $h=0$ 时 $v^\\star_0(x,t,y_i)=(a_i-x)/\\varepsilon$；标签噪声 $h>0$ 时 $v^\\star_h=\\sum_i q^{(h)}_i(x,t,y)(a_i-x)/\\varepsilon$，$q^{(h)}_i\\propto \\pi_0((x-ta_i)/\\varepsilon)K_h(y-y_i)$。"
+            },
+            {
+              "title": "把干预写成场的组合",
+              "text": "引导：$v_w=(1+w)v^\\star_h-wv^\\star_{\\mathrm{unc}}$（式 5）。组合生成（合取）：$v_{\\mathrm{unc}}+\\sum_{k=1}^K w_k(v_k-v_{\\mathrm{unc}})=\\frac{1+w}{K}\\sum_k v_k-wv_{\\mathrm{unc}}$（式 6）。标签平均：$v_\\phi=\\int v^\\star_h(\\cdot,y-u)\\phi(du)$。"
+            },
+            {
+              "title": "用两步模板判定终点",
+              "text": "在时间 $\\tau=-\\log\\varepsilon$ 下，每个场写成 $\\dot x=\\bar m-x$，散度 $\\beta\\Theta-d$。(S1) 若 $\\int^\\infty|\\dot x|^2d\\tau<\\infty$，轨迹收敛到候选集 $C'$（原子与等距最近原子的外心）。(S2) 若每条轨迹收敛且散度沿非原子极限的轨迹积分到 $+\\infty$，则这些初始点构成零测集。两步都成立则终点几乎必然是训练原子。"
+            },
+            {
+              "title": "在平局处做谱判定",
+              "text": "对候选点 $z$ 的最近原子集 $S=\\mathrm{nn}(z)$，在张成空间 $L$ 上定义受限后验均值 $M(\\xi)$ 与带符号协方差 $\\Gamma(\\xi)=\\sum_k c_k\\mathrm{Cov}_{\\pi_k(\\xi)}(P_La)$（式 9）。若在双曲轮廓 $\\xi^\\star$ 处 $\\Gamma\\prec 0$，则 $z$ 获得正概率；若 $\\Gamma$ 有正特征值，则其吸引域为零测集。"
+            },
+            {
+              "title": "两点平局给出精确阈值",
+              "text": "对两原子 $a,b$ 的中点 $z$，半对数几率 $B(p)=\\frac12\\log(p(a)/p(b))$，轮廓方程 $F(\\zeta)=\\sum_k c_k\\tanh(\\zeta+B(p_k))=0$（式 12）。合取 $c_1=c_3=\\frac{1+w}{2}$、$c_2=-w$、$B(p_1)=-B(p_3)=B$、$B(p_2)=0$ 时，$F'(0)=(1+w)\\mathrm{sech}^2B-w$，故 $w>w_c=1/\\sinh^2B$ 时平局吸引。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$w_c = \\frac{1}{\\sinh^2 B}$，其中 $B=\\frac12\\log\\frac{p(a)}{p(b)}$ 是两原子先验的半对数几率",
+          "plain": "白话解释：$B$ 衡量一个条件对两个训练样本的“偏好强度”——$B$ 越大，条件越确定地指向其中一个样本。$w_c$ 是引导强度阈值：当 $w>w_c$ 时，合取场在两样本中点处从排斥变为吸引，中点（blend）获得正概率；$w\\le w_c$ 时几乎必然回到训练样本。$B$ 越大，$w_c$ 越小（大 $B$ 时 $w_c\\approx 4e^{-2B}$），即条件越自信，越小的引导就能混合。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：两个原子上的合取",
+          "text": "取 $d=k=1$，训练集 $D=\\{(-1,-\\ell),(1,\\ell)\\}$，$\\ell>0$，固定 $h>0$，查询 $y=0$，平均测度 $\\phi=\\frac12(\\delta_{u_0}+\\delta_{-u_0})$，令 $B=u_0\\ell/h^2$。两个条件场分别偏好 $-1$ 和 $+1$，合取场为 $v_{\\phi,w}=(1+w)v_\\phi-wv^\\star_{\\mathrm{unc}}$。定理 4.3 给出：$w>w_c=1/\\sinh^2B$ 时，收敛到 $0$ 的初始点包含 $0$ 附近的开区间，终点律在 $0$ 处有原子（blend）；$w\\le w_c$ 时只有初始点 $0$ 本身收敛到 $0$，其余几乎必然落在 $-1$ 或 $1$。在 $w=w_c$ 处发生叉式分岔：平局从排斥变为吸引，出现排斥根 $\\pm\\zeta_u$，$\\cosh\\zeta_u=\\sqrt{w/w_c}$。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文的主结果是精确场在各类干预下的终点分类（表 1 与表 4）。在正先验（如标签噪声 $h>0$）下：单个场、任意固定正混合、任意两个场的固定仿射组合（包括任意固定强度 $w\\ge 0$ 的引导，以及有界非负、有界变差的引导调度）都几乎必然回到训练原子，只改变每个样本被返回的频率。要离开训练集，在常系数下需要三个或更多场、且其中有被减去的场；两条件合取在两点平局处产生 blend 的精确条件是 $w>w_c=1/\\sinh^2B$（推论 4.6）。无标签噪声的硬条件下，两不相交类的合取在每个 $w\\ge 0$ 都能混合，没有阈值（命题 4.7），但结果是局部的。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果：不同组合的终点（表 1 摘要）",
+          "headers": [
+            "精确场的组合",
+            "场的符号",
+            "精确流终点",
+            "结果"
+          ],
+          "rows": [
+            [
+              "单个场（如标签噪声）",
+              "1: +",
+              "训练样本，几乎必然",
+              "Thm. A.2"
+            ],
+            [
+              "固定正混合（如标签平均）",
+              "任意: 全 +",
+              "训练样本，几乎必然",
+              "Thm. 4.1"
+            ],
+            [
+              "引导；任意两场固定系数",
+              "2: 任意",
+              "训练样本，几乎必然",
+              "Thm. 4.2"
+            ],
+            [
+              "两条件合取，对数几率 $\\pm 2B$",
+              "3: + − +",
+              "也到中点，当且仅当 $w>1/\\sinh^2B$",
+              "Cor. 4.6"
+            ],
+            [
+              "单类引导，无标签噪声",
+              "2: + −",
+              "该类样本或平局；平局质量开放",
+              "App. C.1"
+            ],
+            [
+              "不相交类的合取，无标签噪声",
+              "3: + − +",
+              "中点，每个 $w\\ge 0$；其他终点开放",
+              "Prop. 4.7"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：在 CIFAR-10 上（2000 张图，$d=3072$，每对设 $h$ 使 $B=1$），对互为最近邻的 8 对图，在 $2w_c$ 时精确场平均把 0.224 的源送到中点（范围 0.035 到 0.354），12 对随机图平均 0.050（0.006 到 0.102），而孤立一对为 0.406——其他图像会降低混合概率。无标签噪声的两类合取在 $w\\in\\{0,1,2,6.5\\}$ 时，至少 92% 的 1080 个源被送到某中点，没有一个送到图像（命题 4.7 的局部结果）。在 2000 张 CIFAR-10 图中，27% 的跨类对满足中点条件。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3",
+            "S4"
+          ],
+          "note": "S1 支持“正先验下两场只重加权”；S2 支持“三场含减项才可能混合”的符号规则；S3 支持精确阈值 $w_c$；S4 支持无标签噪声时无阈值。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "所有主结果都是关于确定性精确流在 $t\\uparrow 1$、固定 $h$ 下的极限，不是训练好的采样器。论文明确说：如果训练采样器在某种干预下复制更少，精确流的终点律不能解释它（可能是拟合、有限截断、离散化或随机噪声）。CIFAR-10 上的混合比例是“未认证的示意”，不是现实标签噪声设定；无标签噪声的结果是局部的。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "正混合与两场组合（标签平均、引导、负提示）",
+              "setup": "正先验 $p,q\\in P^+_N$，任意常系数 $c$ 的 $cv_p+(1-c)v_q$；引导 $w\\ge 0$ 固定或有界非负、有界变差调度",
+              "result": "几乎必然回到训练原子（定理 4.1、4.2）",
+              "conclusion": "两场组合只重加权，不改变支持集",
+              "status": "reported"
+            },
+            {
+              "name": "三场合取与符号规则",
+              "setup": "两原子平局，半对数几率 $B(p_k)$，常系数和为 1；合取 $c_1=c_3=\\frac{1+w}{2}$、$c_2=-w$",
+              "result": "需要被减去的中间场（符号 + − +）；合取在 $w>w_c=1/\\sinh^2B$ 时混合（命题 4.5、推论 4.6）",
+              "conclusion": "符号规则是必要条件；阈值是精确的",
+              "status": "reported"
+            },
+            {
+              "name": "谱判据（高维平局）",
+              "setup": "候选点 $z$ 的最近原子集 $S$，张成空间 $L$，受限后验均值 $M$ 与带符号协方差 $\\Gamma$",
+              "result": "$\\Gamma\\prec 0$ 则正概率；有正特征值则零测集（定理 4.4）",
+              "conclusion": "特征值符号决定平局是否吸引；迹为负但存在正特征值的鞍点不吸引",
+              "status": "reported"
+            },
+            {
+              "name": "无标签噪声的硬条件",
+              "setup": "两不相交类 $S_1,S_2$，硬条件 $h=0$，合取，任意 $w\\ge 0$",
+              "result": "每个 $w\\ge 0$ 都混合，无阈值（命题 4.7）；CIFAR-10 上至少 92% 的源到中点",
+              "conclusion": "无标签噪声时阈值消失，但结果是局部的",
+              "status": "reported"
+            },
+            {
+              "name": "学习到的速度网络能否复现阈值",
+              "setup": "标准速度 MLP（$d\\le 2$），标签噪声训练，3 到 5 个种子；对比数据预测器与平局中心化输入 $\\mathrm{asinh}(tx/\\varepsilon^2)$",
+              "result": "标准速度网络错过阈值（$B\\le 2$ 时混合几乎为空）；数据预测器加平局中心化输入在 $B\\le 2$ 时与精确比例差在 0.029 内，但 $B=3$ 时部分种子失败；速度网络仅部分种子接近",
+              "conclusion": "精确场的阈值不直接迁移到标准速度网络；输入重标度是关键",
+              "status": "reported"
+            },
+            {
+              "name": "CIFAR-10 标签噪声网络与精确参照的对比",
+              "setup": "35.75M 参数 U-Net，$N=2000$，$h=4,6$，RK4 到 $\\varepsilon=10^{-4}$",
+              "result": "网络留下 0.168（$h=4$）和 0.276（$h=6$）的样本在最近邻比率检验之外；精确场为 0；步长加倍改变至多 0.008",
+              "conclusion": "差距来自网络的拟合，不是截断或离散化；但未识别网络的极限支撑",
+              "status": "reported"
+            },
+            {
+              "name": "高维（$d\\ge 8$）学习网络复现混合",
+              "setup": "27 个计划运行中 10 个完成，$d=8,32$",
+              "result": "从 $2w_c$ 起至多 0.002 的源到混合（精确为 0.400 到 0.997）",
+              "conclusion": "论文明确“不从中下结论”，仅作轶事报告",
+              "status": "reported"
+            },
+            {
+              "name": "随机采样器、状态依赖系数、不同支撑",
+              "setup": "论文范围之外",
+              "result": "材料未报告",
+              "conclusion": "论文自述局限，未覆盖",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融与数值检查整体支持理论分类。在定理排除混合的地方，计算终点落在原子上（有限截断下）；在定理预测混合的地方（谱配置的汇点、两点平局的 $w>w_c$），计算给出正比例。3841 个随机带符号组合中，143 个有 $F'<0$ 的轮廓，全部减去了中间先验，与命题 4.5 一致；但 1583 个减去中间先验的组合中 1440 个没有这样的轮廓，说明符号规则是必要而非充分。学习网络方面，标准速度网络错过阈值，数据预测器加平局中心化输入能恢复阈值，但只在被中心化的那个平局处，且不是每个种子都成功。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（§6）",
+          "items": [
+            "定理不覆盖随机采样器、状态依赖系数、不同支撑、一般硬条件，以及正先验下无界、在 $t=1$ 附近无界变差或在 $(-1,0)$ 内任意接近 $t=1$ 而不恒定的调度。",
+            "“只重加权”是关于 $t\\uparrow 1$ 的极限：在正截断处仍有质量留在平局附近，随 $\\varepsilon\\to 0$ 消失但随 $h$ 减小而增大，没有对 $h$ 一致的界。",
+            "退化面与非双曲轮廓在一般情况下未被分类；命题 4.5 只是必要条件。",
+            "一维之外的数值是代理，除了附录 F.2 的区间认证汇点球；混合运行只用两种 MLP 类型、$d\\le 2$、仅标签噪声训练、3 到 5 个种子；$d\\ge 8$ 的 27 个计划运行只有 10 个完成，论文不从中下结论。",
+            "标签噪声运行只加了一个 CIFAR-10 上的 U-Net；硬类标签网络和文本条件采样器未测试。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在正先验下，固定正混合、任意两个场的固定仿射组合（包括固定强度引导和有界非负、有界变差的引导调度）都几乎必然回到训练原子，只改变每个样本被返回的频率。",
+            "在正先验和常系数下，离开训练集需要三个或更多场、且其中有被减去的场；两条件合取在两点平局处产生 blend 的精确条件是 $w>w_c=1/\\sinh^2B$。",
+            "无标签噪声的硬条件下，两不相交类的合取在每个 $w\\ge 0$ 都能混合，没有阈值，但结果是局部的。",
+            "高维平局处，带符号协方差 $\\Gamma$ 的特征值符号决定平局是否吸引（定理 4.4）。",
+            "标准速度网络（$d\\le 2$，标签噪声训练）不复现阈值；数据预测器加平局中心化输入可部分恢复，但只在被中心化的平局处。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "确定性精确流，$t\\uparrow 1$ 的极限，固定 $h$；不是训练好的采样器。",
+            "正先验（如标签噪声 $h>0$）或硬条件（$h=0$）的特定情形；常系数或时间仅依赖的有界非负、有界变差调度。",
+            "两点平局的阈值要求没有第三个样本与中点等距（$\\mathrm{nn}(z)=\\{a,b\\}$）；高维谱判据要求双曲轮廓和面条件。",
+            "无标签噪声的结果是局部的；CIFAR-10 上的混合比例是未认证的示意。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "部署的组合采样器是否达到 blend 是开放的；论文没有测试。",
+            "随机采样器、状态依赖系数（如 AND 算子）、不同支撑、一般硬条件、无标签噪声下未见过的提示均未覆盖。",
+            "正截断处留在平局附近的质量没有对 $h$ 一致的界；退化面与非双曲轮廓未分类。",
+            "学习网络为何错过阈值未被识别；$d\\ge 8$ 的运行不完整，论文不从中下结论。",
+            "blend 是否构成隐私泄露取决于判据：最近邻比率检验不标记精确中点，但持有其中一个记录的对手可由中点恢复另一个；论文未在 blend 上测试“哪些输出共享记录”这一步。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在精确条件流匹配的确定性流里，正先验下的两场组合（包括引导）只重加权、不改变支持集；要离开训练集需要三个场且减去一个中间场，两条件合取的精确阈值是 $w>1/\\sinh^2B$——但这一切是完美拟合的零模型，不是对训练采样器的保证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 3–5 句",
+      "quote": "If every combined field gives all training examples positive weight, as under Gaussian label noise, then fixed positive mixtures and fixed affine combinations of two fields, guidance included, only change how often each example is returned",
+      "supports": "正先验下两场组合（含引导）只重加权、不改变支持集"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第 5–6 句",
+      "quote": "Leaving the training set at constant coefficients then takes three or more fields, some subtracted.",
+      "supports": "常系数下离开训练集需要三个或更多场且含减项"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要第 7–8 句",
+      "quote": "it ends at this midpoint, a blend, with positive probability exactly when the guidance weight exceeds $1/\\sinh^2B$.",
+      "supports": "两条件合取在两点平局处的精确阈值 $w_c=1/\\sinh^2B$"
+    },
+    {
+      "id": "S4",
+      "locator": "摘要第 9 句",
+      "quote": "Without label noise, two classes that share no example can blend at every nonnegative weight; for guidance at one class this is open.",
+      "supports": "无标签噪声时两不相交类无阈值，但单类引导开放"
+    },
+    {
+      "id": "S5",
+      "locator": "§1 贡献 3",
+      "quote": "On 2000 CIFAR-10 images, at the four w we ran, at least 92% of 1080 initial points end at such a midpoint and none at an image.",
+      "supports": "CIFAR-10 上无标签噪声合取的实测比例"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.2 第 1 段",
+      "quote": "Our standard velocity MLPs (d ≤ 2) miss the threshold.",
+      "supports": "标准速度网络不复现阈值"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.2 第 3 段",
+      "quote": "With the input rescaled at the tie, data predictors mostly recover the threshold, at that tie only.",
+      "supports": "平局中心化输入使数据预测器部分恢复阈值，但仅在该平局处"
+    },
+    {
+      "id": "S8",
+      "locator": "§6 Limitations 第 1 段",
+      "quote": "The theorems do not cover stochastic samplers, state-dependent coefficients, different supports, hard conditioning in general (Appendix B.3)",
+      "supports": "论文自述局限：不覆盖随机采样器、状态依赖系数、不同支撑、一般硬条件"
+    },
+    {
+      "id": "S9",
+      "locator": "§1 What this rules out 第 1 段",
+      "quote": "The exact flow is what a perfect fit would return, a null model of a trained sampler; little of our answer transfers to networks, a limitation (Sections 4.8, 5).",
+      "supports": "精确场是零模型，结论不直接迁移到训练网络"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.7 命题 4.5 后段落",
+      "quote": "The rule is necessary, not sufficient (Figure 7): for conditional odds 3 and 4/5 the midpoint repels at every w ≥ 0 (Appendix A.3).",
+      "supports": "符号规则是必要而非充分条件"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.2 第 4 段",
+      "quote": "Sampling with label noise alone, by RK4 to ε = 10−4, they leave 0.168 (h = 4) and 0.276 (h = 6) of the samples outside the ratio test of Yoon et al. (2023)",
+      "supports": "CIFAR-10 标签噪声网络仍复制，与精确场（0）不同"
+    },
+    {
+      "id": "S12",
+      "locator": "§6 Limitations 第 2 段",
+      "quote": "Of 27 planned runs in d ≥ 8, 10 finished; from 2wc on they end at most 0.002 of their sources at the blend (exact: 0.400 to 0.997), and we draw no conclusion from them (Appendix F.2).",
+      "supports": "高维学习网络运行不完整，论文不从中下结论"
+    }
+  ],
+  "limits": [
+    "定理不覆盖随机采样器、状态依赖系数、不同支撑、一般硬条件，以及正先验下无界、在 t=1 附近无界变差或在 (-1,0) 内任意接近 t=1 而不恒定的调度（§6）。",
+    "“只重加权”是关于 t↑1 的极限：在正截断处仍有质量留在平局附近，随 ε→0 消失但随 h 减小而增大，没有对 h 一致的界（§6）。",
+    "退化面与非双曲轮廓在一般情况下未被分类；命题 4.5 只是必要条件（§6）。",
+    "一维之外的数值是代理，除了附录 F.2 的区间认证汇点球；混合运行只用两种 MLP 类型、d≤2、仅标签噪声训练、3 到 5 个种子；d≥8 的 27 个计划运行只有 10 个完成，论文不从中下结论（§6）。",
+    "标签噪声运行只加了一个 CIFAR-10 上的 U-Net；硬类标签网络和文本条件采样器未测试（§6）。"
+  ],
+  "suggestedValidation": [
+    "在部署的组合采样器（如 Liu et al. 2022 的合取、负提示、状态依赖的 AND 算子）上检验是否达到 blend，以及阈值 w_c 是否可迁移。",
+    "在随机采样器（SDE 采样）和状态依赖系数下检验符号规则与阈值是否仍成立。",
+    "在无标签噪声的硬条件、共享类标签和文本条件下检验命题 4.7 的局部结果能否推广到全局，以及未见过的提示是否改变结论。",
+    "在更大规模、更多架构（硬类标签网络、文本条件模型）上复现学习网络对阈值的复现情况，并识别标准速度网络错过阈值的原因。",
+    "检验 blend 是否构成实际隐私泄露：在 blend 上测试“哪些输出共享记录”的识别步骤，以及人眼/感知测试能否从 blend 识别出源记录。",
+    "检验正截断处留在平局附近的质量对 h 的依赖，以及固定步长采样器（如 RK4）在不同坐标编码下是否可靠地避开 blend。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47173.txt",
+    "materialChars": 201856,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 45367,
+      "completion_tokens": 8831,
+      "total_tokens": 54198
+    },
+    "generatedAt": "2026-12-30T06:40:33.464Z"
+  }
+}

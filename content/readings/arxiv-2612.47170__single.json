@@ -1,0 +1,643 @@
+{
+  "paperId": "arxiv-2612.47170",
+  "mode": "single",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T06:21:16.238Z",
+  "deck": "核心主张：用选择遗憾审计自动评估器：排名相关不等于选对策略，错选代价需单独度量。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "在真实机器人上测试策略既慢又贵，于是自动评估器（奖励模型、VLM 裁判、世界模型/仿真器）被用来决定部署哪个策略。论文指出，十三个月内出现了十一个这类系统。但现有验证方式几乎都是“评估器分数与真实成功率的秩相关”，而部署时真正发生的是“从候选里挑一个”。"
+        },
+        {
+          "type": "p",
+          "text": "秩相关回答不了两个部署者最关心的问题：评估器挑中的是不是最好的策略？如果不是，错选要付出多少代价？论文用一个具体算术说明这一点：七个策略有 21 对，交换前两名只错一对，Kendall τ 仍为 (20−1)/21=0.905；交换后两名得到同样的 τ，但选中的策略不变，代价为零。也就是说，同样的 τ 可能对应“选对”也可能对应“选错”。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读，是因为它把审计对象从“分数与真值的相关性”移到“评估器支持的部署决策”，并给出可复现的度量、区间和报告卡脚本。它不提出新的评估器，而是提出一套检验评估器的方法，并用八个开源评估器配置、两个真实机器人基准和 36 个已发表相关系数的重建来演示这套方法能发现什么。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于 VLA（视觉-语言-动作模型）评估与基准方向，具体是“自动评估器的决策级审计”。它不训练策略，也不训练评估器，而是给定一组候选策略和一批已录制的机器人回合，检验自动评估器会选哪个策略、选错要付多少代价、这个代价和人类参考本身有多不确定。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "每个评估器对每个回合（任务指令 + 单路外部相机视频）打分；人类参考来自双盲成对比较（RoboArena）或现场操作员标签（ArmnetBench）"
+            ],
+            [
+              "输出",
+              "评估器的冻结选择（full-data pick）、选择遗憾及其 95% 区间、胜者一致率（稳定性诊断）、τ 及其区间"
+            ],
+            [
+              "成功标准",
+              "不是“τ 高”，而是“选中的策略相对人类参考赢家的遗憾小，且该结论在重采样、重加权、候选集变化下仍成立”"
+            ],
+            [
+              "参考人群",
+              "RoboArena 的 44 名评分者、12 个站点；其中一名评分者贡献 53.7% 的会话，论文明确要求任何一致性声明都要点名评分者与加权方式"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "任务的核心张力在于：人类参考本身不是铁板一块。RoboArena 参考中第一名与第二名的拟合胜率只有 0.545 [0.497, 0.594]，接近抛硬币；而 ArmnetBench 的赢家 π0.5 以 47.6% 严格成功率领先第二名 12.5 个百分点，在 10,000 次抽样中 9,998 次是唯一赢家。论文刻意选了一个“近乎平局”和一个“明显赢家”的基准，来展示审计在不同参考确定性下的读法。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在三个地方。第一，已发表的验证大多只在 3 到 8 个策略上算秩相关，样本量小到无法排除零相关：论文重建了九篇评估器论文的 82 个相关系数，其中 36 个是在四个或更多独立策略上算的，25 个不能排除零相关（15 个区间含零，10 个置换检验 p>0.05）。第二，秩相关是全局量，不区分“交换前两名”和“交换后两名”，而部署者只付前者的代价。第三，即使评估器逐回合成功检测（AUROC）很好，也不代表它选得对：论文中一个偏好短片的打分器 AUROC 达 0.879，高于所有评估器，但它选中的 GR00T N1.7 代价为 18.2 个百分点。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "秩相关验证（Kendall τ / Spearman ρ）：只说明整体排序方向，不说明 top-1 选择是否正确，也不给出错选代价；七个策略时 τ 只能以 0.095 为步长变化。",
+            "逐回合成功检测（AUROC）：衡量“成功回合是否比失败回合分高”，与“哪个策略更好”是不同问题；论文中 AUROC 最高的打分器选错代价 18.2 点。",
+            "MMRV（SIMPLER）：按真实性能差加权排序错误，但仍是排序层面的度量；论文附录 J 显示，MMRV 0.111 的 move near 任务选对了，而 MMRV 0.123 的 close drawer 任务选错代价 18.5 点。",
+            "仿真/世界模型评估：生成自己的回合，无法在录制的真实回合上被同一套流程打分；论文只对其已发表的逐策略输出做了回顾性审计（附录 J）。",
+            "已发表相关系数的报告方式：多数论文不报告选择决策的不确定性，部分论文的相关系数样本量从未说明或少于四个策略，无法形成关于新策略的区间。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有验证用秩相关代替部署决策：它既不告诉你评估器挑中的是不是最好的策略，也不告诉你挑错要付多少代价，更不告诉你人类参考本身有多确定。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "为什么改“决策”这个环节，而不是改评估器或改相关性度量？因为部署者实际执行的动作是“从候选集里选一个”，所有损失都发生在这一步。论文的推演是：如果评估器选对了，代价为零；如果选错了，代价是参考赢家与被选策略之间的参考强度差。这个量可以直接从人类参考的 Bradley–Terry 拟合里读出，不需要新的标注，也不需要重新训练任何模型。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“评估器分数与真实成功率的秩相关”换成“评估器选择相对人类参考赢家的遗憾”，并同时报告三个分开的量：选谁（冻结选择）、选错多贵（选择遗憾及区间）、选得稳不稳（胜者一致率）。三者分开是因为近实时平局时，一个好选择可能来自一个不稳定的过程。"
+        },
+        {
+          "type": "p",
+          "text": "借力点有两个。第一，RoboArena 已经发布了双盲成对比较的原始数据，论文用 Bradley–Terry 模型把成对胜负拟合成每个策略一个对数强度 θ，参考排名在任何评估器运行之前就冻结。第二，评估器在同一批会话上产生的成对偏好可以用同一套 Bradley–Terry 代码转成排名，于是评估器排名与人类参考排名在同一重采样会话上配对比较，区间可以直接算。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "代价与适用边界",
+          "text": "代价是审计依赖一个“命名的人类参考人群”和“固定的候选集”：换一批评分者、换一种加权（每个站点/评分者等权）、或加入一个新策略，参考赢家可能改变，审计必须重跑。论文明确说，RoboArena 上的决策级分析是探索性的（胜者一致率与遗憾是在注册分析之后加入的），且每个发现只基于一个基准。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分两条线：一条构造人类参考，一条把评估器分数转成排名，然后在同一批重采样会话上配对计算决策级度量。下面先给输入输出，再给步骤、公式和贯穿例子。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "类别",
+            "具体内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "RoboArena 的 2,553 个会话（5,106 个回合，七个策略）；每个评估器对每个回合的分数；ArmnetBench 的 2,518 个带操作员标签的回合"
+            ],
+            [
+              "输出",
+              "冻结选择及其参考排名、冻结选择遗憾及 95% 区间、胜者一致率、τ 及区间、留出遗憾、重加权目标下的结果"
+            ],
+            [
+              "参考构造",
+              "Bradley–Terry 模型：每个策略一个对数强度 θ，i 胜过 j 的概率为 1/(1+e^{-(θ_i−θ_j)})，平局算半胜"
+            ],
+            [
+              "评估器排名",
+              "同一会话内比较两个回合的分数，高分者胜，平局算半胜，再用同一 Bradley–Terry 代码拟合"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "冻结人类参考",
+              "text": "在 2,553 个双盲比较会话上拟合 Bradley–Terry，得到七个策略的对数强度 θ 和排名；在任何评估器运行之前冻结。参考赢家是 π0-FAST，第二名是 PG-diffusion，两者拟合胜率 0.545。"
+            },
+            {
+              "title": "评估器打分并转成偏好",
+              "text": "每个评估器独立看每个回合（任务指令 + 单路外部相机视频），给出分数；同一会话内高分回合为偏好，平局算半胜；用同一 Bradley–Terry 代码拟合出评估器排名。"
+            },
+            {
+              "title": "配对重采样并计算三个量",
+              "text": "做 10,000 次配对 bootstrap，每次对评估器和参考重采样同一批会话并重新拟合；记录评估器 top-1 是否等于参考 top-1（胜者一致率），以及参考赢家与被选策略的参考对数强度差（选择遗憾）。"
+            },
+            {
+              "title": "做稳健性检查",
+              "text": "换重采样单元（会话、评分者、站点）、换参考目标（每站点等权、每评分者等权、去掉主导贡献者）、换候选集（加入 π0.5 或全部 15 个策略）、做留出选择（一半会话选、另一半会话评）。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "WA = Pr_*[ i*_E = i*_H ],  R* = θ*_{H,i*_H} − θ*_{H,i*_E}",
+          "plain": "白话解释：在一次 bootstrap 抽样（标记 *）里，i*_E 是评估器排名第一的策略，i*_H 是人类参考排名第一的策略。WA 是两者相等的抽样比例，衡量选择过程的稳定性；R* 是参考赢家的对数强度减去评估器所选策略的参考对数强度，衡量这次选择放弃了多少参考强度，两者一致时 R*=0。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：RoboReward-4B 在 RoboArena 上的一次审计",
+          "text": "输入：RoboReward-4B 对 2,498 个匹配会话的每个回合打分。步骤一：同一会话内比较两个回合分数，得到成对偏好，用 Bradley–Terry 拟合出评估器排名，其 top-1 是 PG-diffusion（参考排名第 2）。步骤二：参考赢家是 π0-FAST（参考排名第 1），两者参考对数强度差为 0.182，95% 区间 [0.000, 0.382]。步骤三：在 10,000 次配对重采样中，评估器 top-1 与参考 top-1 一致的比例（胜者一致率）为 0.325，区间 [0.04, 0.87]。步骤四：τ=+0.619，区间 [+0.143, +0.810]。读法：它选的是近实时平局的第二名，代价区间下界为 0，上界 0.382 对应参考赢家以 0.59 的概率胜过它；胜者一致率低但区间很宽，不能据此说它比别的评估器更不稳定。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：两个真实机器人基准。RoboArena 有 2,553 个双盲比较会话、5,106 个回合、七个在 DROID 上微调的 VLA 策略；ArmnetBench 有 2,518 个操作员标注回合、七个策略、12 个任务。八个开源评估器配置覆盖三类打分方式：两个奖励模型（RoboReward-4B/8B）、四个 VLM 裁判（Qwen2.5-VL-7B/72B、InternVL3-8B、Cosmos-Reason2-8B）、一个 token 概率验证器（LLM-as-a-Verifier）和一个指令-帧相似度打分器（SigLIP2-B/16）。RoboArena 上另审计一个专有 API 裁判 Claude Opus 5.5。所有评估器看同一批回合、同一路外部相机。"
+        },
+        {
+          "type": "table",
+          "caption": "RoboArena 匹配队列（2,498 会话）上的选择结果（数字来自论文表 2）",
+          "headers": [
+            "评估器",
+            "选择（参考排名）",
+            "冻结遗憾 [95% CI]",
+            "τ [95% CI]",
+            "胜者一致率"
+          ],
+          "rows": [
+            [
+              "RoboReward-4B",
+              "PG-diffusion (2)",
+              "0.182 [0.000,0.382]",
+              "+0.619 [+0.143,+0.810]",
+              "0.325 [0.04,0.87]"
+            ],
+            [
+              "RoboReward-8B",
+              "π0-FAST (1)",
+              "0.002 [0.000,0.034]",
+              "+0.810 [+0.238,+0.905]",
+              "0.419 [0.07,0.91]"
+            ],
+            [
+              "Qwen2.5-VL-7B",
+              "PG-diffusion (2)",
+              "0.182 [0.000,0.382]",
+              "+0.714 [+0.333,+0.905]",
+              "0.299 [0.04,0.88]"
+            ],
+            [
+              "Qwen2.5-VL-72B",
+              "π0-FAST (1)",
+              "0.002 [0.000,0.034]",
+              "+0.714 [+0.429,+1.000]",
+              "0.573 [0.13,0.94]"
+            ],
+            [
+              "InternVL3-8B",
+              "PG-diffusion (2)",
+              "0.182 [0.000,0.382]",
+              "+0.714 [+0.238,+0.905]",
+              "0.169 [0.01,0.77]"
+            ],
+            [
+              "Cosmos-Reason2-8B",
+              "PG-diffusion (2)",
+              "0.182 [0.000,0.382]",
+              "+0.619 [+0.238,+0.905]",
+              "0.159 [0.01,0.67]"
+            ],
+            [
+              "LLM-as-a-Verifier",
+              "π0-FAST (1)",
+              "0.002 [0.000,0.034]",
+              "+0.810 [+0.429,+1.000]",
+              "0.795 [0.20,0.98]"
+            ],
+            [
+              "SigLIP2-B/16",
+              "PG-binning (7)",
+              "3.125 [2.794,3.493]",
+              "−0.714 [−0.905,−0.238]",
+              "0.000 [0.00,0.00]"
+            ],
+            [
+              "Claude Opus 5.5",
+              "π0-FAST (1)",
+              "0.002 [0.000,0.036]",
+              "+0.905 [+0.524,+1.000]",
+              "0.934"
+            ],
+            [
+              "human progress",
+              "π0-FAST (1)",
+              "0.002 [0.000,0.034]",
+              "+0.905 [+0.714,+1.000]",
+              "0.967 [0.68,1.00]"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：在 RoboArena 上，所有 τ 为正的开源评估器都选了参考赢家或近实时平局的第二名，冻结遗憾为 0.002 或 0.182，区间上界 0.382 对应参考赢家以 0.59 的概率胜过被选策略。SigLIP2-B/16 排名几乎反向（τ=−0.714），每次都选最后一名 PG-binning，遗憾 3.125。τ 区间几乎完全重叠，胜者一致率从 0.159 到 0.795，但双重 bootstrap 显示任意两个评估器之间的胜者一致率差异区间都含零，所以不能据此说谁更稳定。在 ArmnetBench 上，赢家 π0.5 以 47.6% 严格成功率领先 12.5 点；八个开源评估器中五个选对，三个选错：RoboReward-4B 选 π0 代价 12.5 [6.1,18.7] 点，SigLIP2-B/16 选 Diffusion 代价 21.0 [15.1,26.8] 点，Qwen2.5-VL-7B 选 SmolVLA 代价 32.6 [26.8,38.2] 点。Qwen2.5-VL-72B（τ=+0.524）选对，RoboReward-4B（τ=+0.429）选错，两者 τ 区间重叠，精确置换检验都不显著（p=0.068 和 0.119）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“τ 区间重叠但选择代价不同”；S2 支持“置换检验不显著”；S3 支持“AUROC 高不等于选得对”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "RoboArena 的参考前两名近乎平局（胜率 0.545），所以“选第二名”的代价很小，这不能推广到赢家明显的基准；ArmnetBench 的代价规则是在第一次读数之后才改为冻结选择区间，论文明确标注了这一点。RoboArena 上的胜者一致率与遗憾是注册分析之后加入的探索性结果。每个发现只基于一个基准。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "参考人群重加权（每站点等权、每评分者等权、去掉主导贡献者）",
+              "setup": "只改变人类参考的加权方式，评估器选择规则不变",
+              "result": "参考赢家从 π0-FAST 变为 PG-FAST-DROID 或 PG-FSQ；LLM-as-a-Verifier 的胜者一致率从 0.795 降到 0.25–0.38，领先者换人",
+              "conclusion": "参考赢家依赖“谁的意见算数”，一致性声明必须点名人群与加权",
+              "status": "reported"
+            },
+            {
+              "name": "候选集扩大（加入 π0.5，阈值从 ≥600 降到 ≥300 回合）",
+              "setup": "八个评估器在 3,087 个会话上重跑",
+              "result": "新策略 π0.5 成为参考赢家（0.838 次保持）；Qwen2.5-VL-72B 和 LLM-as-a-Verifier 仍选旧赢家 π0-FAST；LLM-as-a-Verifier 胜者一致率从 0.827 降到 0.197，τ 仍为 +0.786",
+              "conclusion": "一个候选集上的胜者一致率对下一个候选集几乎没有预测力，候选集变化必须重跑审计",
+              "status": "reported"
+            },
+            {
+              "name": "留出选择（一半会话选、另一半会话评）",
+              "setup": "2,000 次随机划分，参考在另一半会话上拟合",
+              "result": "六个竞争策略中，200 个选择会话时正 τ 评估器比随机选择好 0.06–0.11；全部 977 个会话时只有 LLM-as-a-Verifier 和 Qwen2.5-VL-72B 的增益区间排除零",
+              "conclusion": "避免最差策略带来的收益大部分来自 PG-binning 这个离群点；在竞争策略之间，评估器相对随机选择的优势有限",
+              "status": "reported"
+            },
+            {
+              "name": "读出方式（期望值 vs 离散答案）",
+              "setup": "同一模型输出，把 1–5 的离散答案换成 token 概率加权期望",
+              "result": "五个裁判中三个胜者一致率上升、两个下降；τ 的变化方向与胜者一致率不一致；所有差异区间含零",
+              "conclusion": "读出方式改变选择与排名相关的量，但样本量不足以确立哪种更好",
+              "status": "reported"
+            },
+            {
+              "name": "聚合方式（均值分数 vs 成对比较）",
+              "setup": "同一会话与重采样，把成对 Bradley–Terry 换成每策略平均分",
+              "result": "多数正 τ 评估器的 τ 下降；Qwen2.5-VL-72B 和 LLM-as-a-Verifier 的胜者一致率上升、遗憾下降；双重 bootstrap 区间含零",
+              "conclusion": "两种聚合各有得失，论文不确立哪一种更好，只要求报告所用规则",
+              "status": "reported"
+            },
+            {
+              "name": "实现细节噪声底（torch 版本、注意力核）",
+              "setup": "同一检查点、提示、解码器、像素，只换一个实现轴",
+              "result": "Cosmos-Reason2-8B 在 1,024 回合样本上 23.1% 的判定改变；InternVL3-8B 注意力核改变 14.6% 的回合分数、18.1% 的会话结果，但只有 1.4% 的会话反转，选择不变",
+              "conclusion": "噪声底必须点名改变的轴，并追踪到选择层面；分数变化会高估选择变化",
+              "status": "reported"
+            },
+            {
+              "name": "标签泄漏（RoboReward 训练数据与参考标签重叠）",
+              "setup": "在 1,839 个两个回合都不在 RoboReward 训练数据中的会话上重跑并重拟合参考",
+              "result": "Qwen2.5-VL-7B 的选择移到参考赢家；RoboReward 在三种重采样单元下都超过 LLM-as-a-Verifier；但干净参考更集中于一个评分者（73.8% vs 53.7%）",
+              "conclusion": "重叠会泄漏参考标签，但干净队列的参考本身变了，差异不能直接读作去污染效应",
+              "status": "reported"
+            },
+            {
+              "name": "世界模型/仿真器评估器",
+              "setup": "论文未在七个策略上运行任何仿真器或世界模型",
+              "result": "材料未报告",
+              "conclusion": "论文自述未评估世界模型；只对 SIMPLER 已发表的逐任务成功率做了回顾性审计（附录 J）",
+              "status": "not_reported"
+            },
+            {
+              "name": "多相机视角",
+              "setup": "论文在附录 O 报告了其他相机视角的结果",
+              "result": "材料正文只给出结论性描述：其他相机移动了若干选择，腕部视角使 SigLIP2-B/16 的 τ 转正；具体数字在附录 O，现有材料未展开",
+              "conclusion": "相机视角影响选择，但细节需查附录 O",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：这些消融共同指向一个结论——决策级审计的答案对“参考人群、候选集、读出与聚合规则、实现细节”都敏感，因此报告卡要求把这五项全部写明。最值得注意的是候选集扩大：LLM-as-a-Verifier 在七个策略上胜者一致率 0.827，加入 π0.5 后降到 0.197，而 τ 仍为 +0.786，说明高秩相关不能保证下一次选择。另一个值得注意的点是留出选择：正 τ 评估器相对随机选择的优势在六个竞争策略上只有 0.06–0.11，大部分“避免最差策略”的收益来自 PG-binning 这个离群点。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "研究覆盖两个基准，一个近乎平局、一个赢家明显；RoboArena 上只有七个相关策略、一种机器人形态、一个评分者池。",
+            "七个策略中五个共享 PaliGemma 骨干，使顶部近实时平局更可能出现。",
+            "RoboArena 上的决策级分析是探索性的（胜者一致率与遗憾在注册分析之后加入）。",
+            "ArmnetBench 的标签来自现场操作员。",
+            "评分者、站点与任务组合在 RoboArena 上无法分离，评分者与站点列只能作为敏感性分析。",
+            "未评估世界模型，也未在七个策略上运行仿真器；只审计了一个 API 裁判，其版本与采样客户端无法控制。",
+            "结果描述的是所运行的配置，不延伸到整个模型家族。",
+            "每个评估器只看一路外部相机，而评分者看机器人；人类进度分数是与参考对齐的对照，拥有评估器没有的信息。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "τ 的值不显示哪些选择安全、错选代价多少：ArmnetBench 上 Qwen2.5-VL-72B（τ=+0.524）选对，RoboReward-4B（τ=+0.429）选错代价 12.5 点，两者 τ 区间重叠且置换检验都不显著。",
+            "逐回合成功检测好不等于选得对：偏好短片的打分器 AUROC 0.879 高于所有评估器，但选错代价 18.2 点。",
+            "在 RoboArena 上，正 τ 评估器都选参考赢家或近实时平局的第二名，代价小（0.002 或 0.182），但这部分是因为参考前两名胜率只有 0.545。",
+            "反向排名代价大：SigLIP2-B/16 选最后一名，遗憾 3.125，且在 τ 区间含零的重采样下遗憾仍大。",
+            "参考赢家依赖谁的偏好算数：每站点或每评分者等权、去掉主导贡献者都会改变赢家；加入一个新策略会让两个原本选对的评估器选错。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "结论针对所运行的八个开源配置和一个 API 裁判，不延伸到整个模型家族。",
+            "结论针对 RoboArena 的七个策略、一个机器人形态、一个评分者池，以及 ArmnetBench 的七个策略与操作员标签。",
+            "RoboArena 的决策级结果是探索性的；ArmnetBench 的代价规则在第一次读数后改为冻结选择区间。",
+            "每个评估器只看一路外部相机；人类进度分数作为对照拥有评估器没有的信息。",
+            "审计必须点名参考人群与候选集，候选集变化后必须重跑。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "世界模型与仿真器评估器未被评估；只对 SIMPLER 已发表成功率做了回顾性审计，且没有代价达到论文预设的“确立”标准。",
+            "评估器之间的胜者一致率差异在现有样本量下都未确立；模拟显示审计几乎无法检测“把错误集中在最强两个策略上”的评估器。",
+            "语言先验是否携带排序信号仍开放：盲跑时同一会话两个提示完全相同，所有会话平局，τ 无定义。",
+            "其他相机视角的结果在附录 O，现有材料未展开具体数字。",
+            "评分者、站点与任务组合无法分离；干净队列的参考更集中于一个评分者，去污染效应无法单独读出。",
+            "论文未报告在评估器输入条件下的人类评分对照，因此无法区分评估器是准确率低还是判断标准不同。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "验证自动评估器时，别只报秩相关：报出它会选谁、选错多贵、这个代价和人类参考各有多不确定，并点名参考人群与候选集。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 4–5 句",
+      "quote": "On ArmnetBench, two evaluators whose rank-correlation intervals overlap (+0.52 and +0.43) pick the winner and a policy 12.5 success points worse.",
+      "supports": "τ 区间重叠的两个评估器，一个选对、一个选错代价 12.5 点，说明秩相关不显示选择代价。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.1 第 1 段",
+      "quote": "An exact permutation test does not separate either $\\tau$ from a random ranking (one-sided $p=0.068$ for Qwen2.5-VL-72B and $0.119$ for RoboReward-4B).",
+      "supports": "两个评估器的 τ 在精确置换检验下都不显著，τ 值不能作为信任某个选择的依据。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.1 “Success detection and the pick” 段",
+      "quote": "Successful rollouts are trimmed at completion, so a scorer that prefers shorter clips reaches AUROC 0.879, above every evaluator (0.453 to 0.823). Its pick, GR00T N1.7, has a cost of 18.2 $[12.1,24.3]$ points",
+      "supports": "逐回合成功检测（AUROC）最高的打分器选错代价 18.2 点，说明 AUROC 不决定选择质量。"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.1 第 3 段",
+      "quote": "It ranks $\\pi_{0}$ -FAST first and PG-diffusion second.",
+      "supports": "RoboArena 人类参考的赢家是 π0-FAST，第二名是 PG-diffusion。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.1 第 4 段",
+      "quote": "One rater at one site supplies 1,370 of the 2,553 sessions (53.7%).",
+      "supports": "人类参考高度集中于一名评分者，参考人群的加权方式会影响结论。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.2 公式 (1) 后第 1 段",
+      "quote": "Selection regret $R^{*}$ is the reference log-strength given up by deploying the evaluator’s pick instead of the reference’s, and it is zero when they agree.",
+      "supports": "选择遗憾的定义：部署评估器所选策略相对参考赢家放弃的参考对数强度，选对时为零。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.2 表 2 后第 1 段",
+      "quote": "With the exterior camera, every open-weight evaluator with positive $\\tau$ picks either the reference winner or the runner-up, whose log-strength is 0.179 lower.",
+      "supports": "RoboArena 上正 τ 评估器都选赢家或第二名，第二名低 0.179 对数强度。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.2 第 2 段",
+      "quote": "These evaluators often miss the exact winner but pick a near-tie, because the reference’s first policy is preferred to its second with probability 0.545 $[0.497,0.594]$ on the matched cohort.",
+      "supports": "参考前两名近乎平局（胜率 0.545），所以选第二名的代价小，这是 RoboArena 结论成立的条件。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.2 第 3 段",
+      "quote": "It ranks the policies in reverse ( $\\tau=-0.714$ ) and picks the reference’s last policy in every draw, a regret of 3.12.",
+      "supports": "SigLIP2-B/16 反向排名并选最后一名，遗憾 3.12，说明反向排名代价大。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.3 第 1 段",
+      "quote": "Among the open-weight configurations with positive $\\tau$ , winner agreement ranges from 0.159 for Cosmos-Reason2-8B to 0.795 for LLM-as-a-Verifier (Figure 3a), but no difference between them is established.",
+      "supports": "胜者一致率范围宽但评估器间差异未确立，胜者一致率只能作稳定性诊断。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.4 第 1 段",
+      "quote": "When each lab or each rater counts once, or when the dominant contributor is removed, the winner becomes PG-FAST-DROID or PG-FSQ (Figure 3b and Table 17, first rows).",
+      "supports": "参考赢家依赖加权方式，换加权后赢家改变。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.5 第 1 段",
+      "quote": "Three evaluators pick the new winner, but Qwen2.5-VL-72B and LLM-as-a-Verifier, which picked the winner among seven policies, stay with $\\pi_{0}$ -FAST, now the runner-up.",
+      "supports": "加入新策略后，原本选对的两个评估器仍选旧赢家，候选集变化必须重跑审计。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.6 “Training on the reference’s labels” 段",
+      "quote": "RoboReward is trained on RoboArena episodes with their human progress scores (Lee et al., 2026), including 1,322 of our 5,106 audit episodes.",
+      "supports": "RoboReward 训练数据与审计回合重叠 1,322 个，存在标签泄漏风险。"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.6 “Implementation changes” 段",
+      "quote": "Under a torch-version change, Cosmos-Reason2-8B, which uses chain-of-thought, changes its verdict on 23.1% of a 1,024-episode sample.",
+      "supports": "实现细节变化可改变 23.1% 的判定，噪声底必须点名改变的轴。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.2 Limitations 第 1 段",
+      "quote": "The study covers two benchmarks, one near-tied and one with a clear winner.",
+      "supports": "论文自述局限：只覆盖两个基准，一个近乎平局、一个赢家明显。"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.2 Limitations 第 2 段",
+      "quote": "We did not evaluate world models, and ran no simulator on our seven policies.",
+      "supports": "论文自述未评估世界模型，也未在七个策略上运行仿真器。"
+    },
+    {
+      "id": "S17",
+      "locator": "§1 Introduction 第 4 段",
+      "quote": "Of the 36 computed across four or more independent policies, 25 cannot rule out a correlation of zero (Appendix I).",
+      "supports": "已发表相关系数中 25/36 不能排除零相关，说明现有验证证据薄弱。"
+    },
+    {
+      "id": "S18",
+      "locator": "§3.1 第 5 段",
+      "quote": "$\\pi_{0.5}$ leads with 47.6% strict success, 12.5 points ahead of $\\pi_{0}$ , and is the sole winner in 9,998 of 10,000 draws.",
+      "supports": "ArmnetBench 赢家 π0.5 以 47.6% 严格成功率领先 12.5 点，参考确定性高。"
+    },
+    {
+      "id": "S19",
+      "locator": "§4.1 第 1 段",
+      "quote": "SigLIP2-B/16 picks Diffusion at a cost of 21.0 $[15.1,26.8]$ points ( $\\tau=+0.333$ , $p=0.191$ ), and Qwen2.5-VL-7B picks SmolVLA, the last policy, at 32.6 $[26.8,38.2]$",
+      "supports": "ArmnetBench 上另外两个选错评估器的代价分别为 21.0 和 32.6 点。"
+    },
+    {
+      "id": "S20",
+      "locator": "§3.2 第 1 段",
+      "quote": "With seven policies, $\\tau$ can move only in steps of $0.095$.",
+      "supports": "七个策略时 τ 分辨率有限，只能以 0.095 为步长变化。"
+    }
+  ],
+  "limits": [
+    "研究覆盖两个基准，一个近乎平局、一个赢家明显；RoboArena 上只有七个相关策略、一种机器人形态、一个评分者池。",
+    "七个策略中五个共享 PaliGemma 骨干，使顶部近实时平局更可能出现。",
+    "RoboArena 上的决策级分析是探索性的（胜者一致率与遗憾在注册分析之后加入）。",
+    "ArmnetBench 的标签来自现场操作员。",
+    "评分者、站点与任务组合在 RoboArena 上无法分离，评分者与站点列只能作为敏感性分析。",
+    "未评估世界模型，也未在七个策略上运行仿真器；只审计了一个 API 裁判，其版本与采样客户端无法控制。",
+    "结果描述的是所运行的配置，不延伸到整个模型家族。",
+    "每个评估器只看一路外部相机，而评分者看机器人；人类进度分数是与参考对齐的对照，拥有评估器没有的信息。"
+  ],
+  "suggestedValidation": [
+    "在更多基准和更多策略家族上重复决策级审计，检验“τ 不显示选择代价”是否普遍成立。",
+    "在评估器输入条件下收集人类评分对照，区分评估器是准确率低还是判断标准不同。",
+    "对世界模型与仿真器评估器运行同一套报告卡，检验其逐策略输出能否被决策级审计。",
+    "扩大样本量以检验评估器之间胜者一致率的差异，并检验审计对“把错误集中在最强两个策略上”的评估器的检测能力。",
+    "在候选集变化（加入新策略）时系统性地重跑审计，量化胜者一致率的跨候选集可迁移性。",
+    "对多相机视角与不同读出/聚合规则做预注册的对比实验，确立哪种规则在决策层面更好。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47170.txt",
+    "materialChars": 171870,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 46845,
+      "completion_tokens": 9318,
+      "total_tokens": 56163
+    },
+    "generatedAt": "2026-12-30T06:21:16.238Z",
+    "cached": true,
+    "cachedAt": "2026-12-30T06:38:24.133Z",
+    "cacheKey": "18eafce2fb184a8ca3104d109c3a6a26855ba25d421bcc9d01693076766f6c47",
+    "cacheSavedPath": "content/llm-cache/arxiv-2612.47170__single.json",
+    "cacheAttempts": [
+      {
+        "kind": "cache",
+        "url": "content/llm-cache/arxiv-2612.47170__single.json",
+        "status": "success",
+        "message": "复用已保存的 LLM 阅读稿（原始来源：模型 deepseek-v4.1-flash-1214 / paper-reader-protocol-v1，生成于 2026-12-30T06:21:16.238Z）"
+      }
+    ],
+    "materialOrigin": {
+      "source": "arxiv-html",
+      "url": "https://arxiv.org/html/2612.47170v1",
+      "fetchedAt": "2026-12-30T06:04:03.810Z",
+      "path": "content/fulltext/arxiv-2612.47170.txt"
+    }
+  }
+}

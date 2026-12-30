@@ -1,0 +1,550 @@
+{
+  "paperId": "arxiv-2612.47167",
+  "mode": "series",
+  "seriesId": "series-2026-12-30-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T06:41:47.257Z",
+  "deck": "本篇主线：小成功概率下，伯努利老虎机弱收敛到泊松老虎机，并用它做低方差策略梯度调参。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文研究的是多臂老虎机（multi-armed bandit）里一个很具体、但工业界天天遇到的参数区间：每个动作（或“上下文-动作”对）的成功概率都很小，而实验要跑的时间长度与成功概率成反比。作者把它叫作“hard luck”参数区间。现实中的例子在引言里给得很直接：在线广告的点击率通常在 0.05% 到 10% 之间，电商转化率常在 1% 到 4%，移动通知的响应率大约 10% 或更低。也就是说，你每试一次，绝大多数时候看到的是“失败”，成功事件是稀疏的。"
+        },
+        {
+          "type": "p",
+          "text": "为什么这个区间值得单独写一篇理论文章？因为经典伯努利老虎机分析通常假设成功概率“离零有距离”，当成功概率很小时，这些保证会变得没有信息量。更麻烦的是，在离散时间模型里，每一轮都有两类随机性：算法自己随机选动作（比如 Thompson sampling 从后验里抽样），以及（在上下文设定下）外部随机到来的上下文。当成功概率很小时，这两类随机性在每一轮都注入噪声，但真正决定收益的“成功事件”却很少。论文的核心观察是：在这个极限里，选动作的随机性和上下文的随机性会被“平均掉”，剩下的随机性只来自成功到达。"
+        },
+        {
+          "type": "p",
+          "text": "这个观察有两层价值。第一层是描述性的：它给出一个更简单的连续时间模型（泊松老虎机），在两次成功之间，累计采样分配按一个常微分方程确定性地演化，只有成功到达时才跳一下。第二层是计算性的：如果要用策略梯度做离线调参，离散时间伯努利模型里的梯度估计器方差会随时间长度增长，因为每轮都在累积选动作和上下文的噪声；而泊松极限模型把这份多余噪声平均掉了，梯度估计器方差只随成功次数增长。论文报告，在 logistic 老虎机的可调 Thompson sampling 实验里，泊松方法的梯度估计器方差降低了约 2324 倍，单次更新的累计仿真时间从 146.7 分钟降到 3.56 分钟。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "从研究线看，这篇论文属于“老虎机算法的过程级极限理论”这一支：不直接证明某个算法的 regret 上界，而是刻画算法在特定渐近区间下的整个随机过程（累计分配过程与成功过程）收敛到什么。它与 Kuang and Wager (2024)、Fan and Glynn (2021) 的扩散极限工作同属过程级极限，但针对的是不同的渐近区间（后面 gap 节会讲清楚区别）。同时，它把极限模型当作“可计算的替代品”，用于离线策略梯度调参，这一点与把连续时间/扩散极限当作策略设计代理的近期工作精神一致。"
+        },
+        {
+          "type": "p",
+          "text": "具体任务设定可以拆成两层。第一层是极限理论任务：给定一族离散时间伯努利老虎机模型（成功概率 $p_k^\\gamma$ 满足 $p_k^\\gamma/\\gamma \\to \\lambda_k$，时间长度按 $1/\\gamma$ 缩放），以及一类随机化采样函数 $\\Psi^\\gamma$，证明重标度后的累计分配过程 $\\widehat{U}^\\gamma$ 和成功过程 $\\widehat{S}^\\gamma$ 弱收敛到连续时间泊松老虎机的对应过程。第二层是应用任务：给定一个具体的离散时间伯努利老虎机（实例 $p$、采样函数 $\\Psi$、时间长度 $R$），构造它的“泊松类比”（Poisson analog），并用这个连续时间模型做策略梯度离线调参，再把调好的参数搬回原伯努利模型。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "层面",
+            "输入",
+            "输出",
+            "成功标准"
+          ],
+          "rows": [
+            [
+              "极限理论",
+              "一族伯努利老虎机（$p_k^\\gamma/\\gamma\\to\\lambda_k$）、采样函数 $\\Psi^\\gamma$、缩放时间 $\\lfloor t/\\gamma\\rfloor$",
+              "极限过程 $(\\widehat{U},\\widehat{S})$，满足随机 ODE 与 CIPP 表示",
+              "在 Assumption A 下证明弱收敛（Theorem 3.5）"
+            ],
+            [
+              "泊松类比构造",
+              "单个伯努利实例 $p$、采样函数 $\\Psi(n,s,\\beta)$、时间长度 $R$、缩放参数 $\\gamma^*$",
+              "连续时间泊松老虎机：到达率 $\\lambda_k^*=p_k/\\gamma^*$、极限采样函数 $\\widehat{\\Psi}(u,s,\\beta\\gamma^*)$、时间长度 $R\\gamma^*$",
+              "近似原模型的 regret 分布，且对 $\\gamma^*$ 选择不变"
+            ],
+            [
+              "离线策略梯度调参",
+              "离线调参分布（OTD）、参数化采样函数 $\\Psi(n,s;\\sigma)$、时间长度 $R$",
+              "调好的参数 $\\sigma$",
+              "在泊松类比上做策略梯度，把参数搬回伯努利模型后 regret 降低、计算更省"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在哪？论文在 Related Work 里把缺口讲得比较清楚。第一，伯努利老虎机的算法分析（Lai and Robbins 1985、Auer et al. 2002、Thompson sampling 的一系列分析等）主要关注成功概率“离零有距离”的场景，理论保证在小成功概率下可能没有信息量。第二，过程级极限理论方面，Kuang and Wager (2024)、Fan and Glynn (2021)、Kalvit and Zeevi (2021) 做的是“小 gap”区间：臂均值次优 gap 是 $\\sqrt{\\gamma}$ 量级、时间长度是 $1/\\gamma$ 量级，得到的是扩散极限（SDE）。而本文的 hard luck 区间里，成功概率和次优 gap 都是 $\\gamma$ 量级、时间长度是 $1/\\gamma$ 量级；论文指出，在这个设定下，扩散极限要出现在长得多的 $1/\\gamma^2$ 时间尺度上（经过适当中心化和重标度）。所以小 gap 的扩散极限不能直接回答 hard luck 区间的问题。"
+        },
+        {
+          "type": "p",
+          "text": "第三，直接研究泊松老虎机的工作（Presman 1991、Keller et al. 2005、Keller and Rady 2010）是把泊松老虎机当作连续时间模型本身来研究（两臂、折扣、策略实验博弈等），而不是把它当作离散时间伯努利老虎机的极限近似。第四，与 rare event 最接近的 Bhattacharjee et al. (2023) 研究的是固定置信度下的最佳臂识别，用复合泊松近似简化 KL 散度和 max-min 分配问题，目标函数和用途都与本文不同：他们关注最佳臂识别目标，泊松近似主要用来简化分配问题；本文关注过程级动力学和离线策略梯度调参。第五，离线策略梯度方法（Min et al. 2020、Boutilier et al. 2020a/b 等）在奖励稀疏、时间长度长时，标准似然比梯度估计器会累积每轮选动作（以及上下文）的噪声，方差很高。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "经典伯努利老虎机分析：假设成功概率离零有距离，小成功概率下保证可能无信息量。",
+            "小 gap 扩散极限（Kuang and Wager 2024；Fan and Glynn 2021；Kalvit and Zeevi 2021）：gap 为 $\\sqrt{\\gamma}$ 量级、时间长度为 $1/\\gamma$ 量级，得到 SDE 扩散极限；与 hard luck 区间（gap 为 $\\gamma$ 量级）的缩放不同，扩散极限要出现在 $1/\\gamma^2$ 尺度。",
+            "直接研究连续时间泊松老虎机（Presman 1991；Keller et al. 2005；Keller and Rady 2010）：把泊松模型当作模型本身，而非离散伯努利模型的极限近似。",
+            "rare event 最佳臂识别（Bhattacharjee et al. 2023）：用复合泊松近似简化 KL 散度与 max-min 分配，目标是固定置信度最佳臂识别，与过程级动力学和策略梯度调参不同。",
+            "离线策略梯度调参（Min et al. 2020；Boutilier et al. 2020a/b）：在稀疏奖励、长时间长度下，似然比梯度估计器方差高，因为每轮都累积选动作与上下文噪声。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "在小成功概率、时间长度与成功概率成反比的 hard luck 区间里，缺少一个过程级的极限理论来刻画随机化老虎机算法的动力学，也缺少一个低方差的离线策略梯度调参工具；小 gap 的扩散极限和直接研究泊松老虎机的工作都不能直接补上这个缺口。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改的环节是“模型表示”，而不是“算法”或“目标函数”。具体说，它不发明新的老虎机算法，也不改 regret 的定义，而是问：在 hard luck 区间里，离散时间伯努利老虎机的整个随机过程，能不能用一个更简单的连续时间泊松老虎机来近似？如果能，那么所有依赖这个过程的计算（比如策略梯度估计）都可以在更简单的模型上做。这个选择的关键理由是：在成功概率趋于零的极限里，离散模型里每轮的选动作随机性和上下文随机性会被平均掉，剩下的随机性只有成功到达；而成功到达在缩放时间下自然由泊松过程描述。"
+        },
+        {
+          "type": "p",
+          "text": "为什么这个环节值得改？因为离散时间模型里有两类噪声源：算法随机选动作（每轮一次）和外部随机上下文（每轮一次），而成功事件很稀疏。当成功概率是 $\\gamma$ 量级、时间长度是 $1/\\gamma$ 量级时，总成功次数是 $O(1)$ 量级，但总轮数是 $1/\\gamma$ 量级。也就是说，噪声源的数量远多于信号源的数量。把模型换成泊松老虎机后，选动作变成确定性的瞬时分配（给定当前累计分配和成功计数），上下文随机性被平均进采样函数，随机性只剩成功到达。这样，两次成功之间的动力学是一个常微分方程，可以确定性地推进。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "不是让算法更聪明，而是换一个在极限下等价、但噪声结构更干净的模型表示。离散模型里“每轮选动作 + 每轮上下文”的噪声在极限里平均掉，只留下成功到达的泊松噪声；于是过程级动力学变成“确定性 ODE + 泊松跳”，策略梯度估计器的方差也从随时间长度增长变成随成功次数增长。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：泊松老虎机有等价的“条件强度点过程”（CIPP）表示，自带似然函数，可以直接构造似然比策略梯度估计器；同时随机 ODE 表示给出两次成功之间的确定性演化，便于仿真。代价：极限理论需要 Assumption A（重标度采样函数在紧集上一致收敛、极限采样函数 Lipschitz 连续且严格为正），这要求算法在实验初期有“稳定化”校准（比如把先验参数按 $1/\\gamma$ 缩放），否则极限 ODE 可能没有唯一解。适用边界：成功概率要小（论文数值实验显示 10% 左右仍相当准确，但 20%–30% 时偏差明显）；离线调参与部署的实例分布要一致（论文明确说分布偏移不在范围内）；策略梯度公式假设采样概率及其梯度可精确计算，否则要用蒙特卡洛近似（Remark 5.1）。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法可以分成三块：离散时间伯努利模型与连续时间泊松模型的对应、极限定理（Theorem 3.5）及其可验证条件（Proposition 1）、以及泊松类比构造与策略梯度调参。下面按“从输入到输出”的顺序讲。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出一览",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "离散伯努利模型",
+              "试验类型 $k=1,\\dots,K$、成功概率 $p_k$、采样函数 $\\Psi(n,s)$",
+              "压缩历史 $(N(r),S(r))$：各类型试验次数与成功次数"
+            ],
+            [
+              "重标度",
+              "缩放参数 $\\gamma$、连续时间 $t$",
+              "$\\widehat{U}_k^\\gamma(t)=\\gamma N_k^\\gamma(\\lfloor t/\\gamma\\rfloor)$，$\\widehat{S}_k^\\gamma(t)=S_k^\\gamma(\\lfloor t/\\gamma\\rfloor)$"
+            ],
+            [
+              "泊松极限",
+              "到达率 $\\lambda_k=\\lim p_k^\\gamma/\\gamma$、极限采样函数 $\\widehat{\\Psi}$",
+              "随机 ODE 解 $(\\widehat{U},\\widehat{S})$，等价于 CIPP"
+            ],
+            [
+              "泊松类比",
+              "单个实例 $p$、采样函数 $\\Psi(n,s,\\beta)$、时间长度 $R$、缩放参数 $\\gamma^*$",
+              "到达率 $\\lambda_k^*=p_k/\\gamma^*$、极限采样函数 $\\widehat{\\Psi}(u,s,\\beta\\gamma^*)$、时间长度 $R\\gamma^*$"
+            ],
+            [
+              "策略梯度调参",
+              "OTD、参数化采样函数、时间长度",
+              "梯度估计器 $G_{\\text{Poi}}(\\sigma)$ 与调好的参数 $\\sigma$"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤 1：写出离散时间伯努利模型",
+              "text": "用压缩历史 $(n,s)$ 记录各试验类型的累计试验次数和成功次数。采样函数 $\\Psi(n,s)$ 给出下一轮选类型 $k$ 的条件概率；给定类型后，结果是成功概率为 $p_k$ 的伯努利变量。试验类型可以同时编码动作和外部上下文（上下文-动作对）。"
+            },
+            {
+              "title": "步骤 2：按 hard luck 区间重标度",
+              "text": "引入缩放参数 $\\gamma\\downarrow 0$，令 $p_k^\\gamma/\\gamma\\to\\lambda_k$，时间按 $\\lfloor t/\\gamma\\rfloor$ 缩放，定义 $\\widehat{U}_k^\\gamma(t)=\\gamma N_k^\\gamma(\\lfloor t/\\gamma\\rfloor)$ 和 $\\widehat{S}_k^\\gamma(t)=S_k^\\gamma(\\lfloor t/\\gamma\\rfloor)$。同时把采样函数重标度为 $\\widehat{\\Psi}_k^\\gamma(u,s)=\\Psi_k^\\gamma(\\lfloor u/\\gamma\\rfloor,s)$。"
+            },
+            {
+              "title": "步骤 3：验证 Assumption A（或 Proposition 1 的充分条件）",
+              "text": "需要重标度采样函数在紧集上一致收敛到极限 $\\widehat{\\Psi}$，且极限对累计分配 $u$ 是 Lipschitz 连续、取值在 $(0,1)$。Proposition 1 给出两个可验证的充分条件：逐点收敛，以及等 Lipschitz 条件 $|\\Psi_k^\\gamma(n,s)-\\Psi_k^\\gamma(n',s)|\\le L\\gamma\\|n-n'\\|_2$。论文对 Beta-Bernoulli、logistic、logistic 上下文三个例子分别验证了这些条件。"
+            },
+            {
+              "title": "步骤 4：得到泊松极限模型",
+              "text": "在 Assumption A 下，$(\\widehat{U}^\\gamma,\\widehat{S}^\\gamma)$ 弱收敛到随机 ODE 的唯一解：$\\widehat{U}(t)=\\int_0^t \\widehat{\\Psi}(\\widehat{U}(v),\\widehat{S}(v-))dv$，$\\widehat{S}(t)=Z(\\widehat{U}(t))$，其中 $Z_k$ 是速率为 $\\lambda_k$ 的独立泊松过程。等价地，$\\widehat{S}$ 是条件强度为 $\\lambda_k\\widehat{\\Psi}_k(\\widehat{U}(t),\\widehat{S}(t-))$ 的 CIPP，其似然函数由 Proposition 1 给出。"
+            },
+            {
+              "title": "步骤 5：构造单个实例的泊松类比",
+              "text": "给定单个伯努利实例 $p$、采样函数 $\\Psi(n,s,\\beta)$、时间长度 $R$，任选缩放参数 $\\gamma^*>0$，定义到达率 $\\lambda_k^*=p_k/\\gamma^*$、极限采样函数 $\\widehat{\\Psi}(u,s,\\beta\\gamma^*)$、连续时间长度 $R\\gamma^*$。Proposition 5 和尺度不变性保证 regret 近似与 $\\gamma^*$ 的选择无关。"
+            },
+            {
+              "title": "步骤 6：在泊松类比上做策略梯度调参",
+              "text": "用 CIPP 似然构造梯度估计器 $G_{\\text{Poi}}(\\sigma)$（公式 44），其中需要求解 $\\nabla_\\sigma\\widehat{U}_k(t)$ 的积分方程（公式 46）。对 OTD 采样实例、对每个实例仿真轨迹，平均梯度后做梯度上升（Algorithm 2）。调好的参数 $\\sigma$ 直接用于原伯努利模型的部署。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\widehat{U}(t)=\\int_0^t \\widehat{\\Psi}(\\widehat{U}(v),\\widehat{S}(v-))dv,\\quad \\widehat{S}(t)=Z(\\widehat{U}(t))$",
+          "plain": "白话解释：$\\widehat{U}_k(t)$ 是到时间 $t$ 为止分配给类型 $k$ 的累计采样努力，$\\widehat{\\Psi}_k$ 是当前瞬时分配比例（由累计分配和已观察到的成功数决定），所以累计分配是瞬时分配对时间的积分。$\\widehat{S}_k(t)$ 是类型 $k$ 的成功次数，等于速率为 $\\lambda_k$ 的泊松过程 $Z_k$ 在“累计分配时间” $\\widehat{U}_k(t)$ 处的取值。两次成功之间，$\\widehat{S}$ 不变，$\\widehat{U}$ 按常微分方程确定性地演化；每次成功到达时，$\\widehat{S}$ 跳一下，可能改变后续的瞬时分配。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}_T=\\left(\\prod_{i=1}^{\\mathbf{1}^{\\top}\\widehat{S}(T)}\\lambda_{\\chi_i}\\widehat{\\Psi}_{\\chi_i}(\\widehat{U}(\\tau_i),\\widehat{S}(\\tau_i-))\\right)\\exp\\left(-\\sum_{k=1}^{K}\\lambda_k\\widehat{U}_k(T)\\right)$",
+          "plain": "白话解释：这是 CIPP 表示下成功点过程到时间 $T$ 的似然。乘积项对每次成功 $i$ 乘上“该类型在成功时刻的瞬时强度” $\\lambda_{\\chi_i}\\widehat{\\Psi}_{\\chi_i}(\\cdot)$；指数项是“没有成功到达”的生存概率，等于各类型累计强度 $\\lambda_k\\widehat{U}_k(T)$ 之和的负指数。这个似然是构造策略梯度估计器的基础：对参数 $\\sigma$ 求对数似然的梯度，就得到公式 (44) 中的似然比项。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：两臂 Beta-Bernoulli 老虎机的泊松类比",
+          "text": "取 $K=2$ 个臂，真实成功概率 $p=(0.004,0.006)$，先验为 Beta(1,1)，时间长度 $R=10000$。按论文 4.4 节的构造，任选 $\\gamma^*=0.001$，则泊松类比的到达率为 $\\lambda^*=(4,6)$，连续时间长度为 $T=R\\gamma^*=10$。离散模型里，Thompson sampling 每轮从 Beta 后验抽样选臂；在泊松类比里，极限采样函数是 $\\widehat{\\Psi}_k(u,s)=\\mathbb{P}(\\text{Gamma}(1+s_k,b+u_k)>\\max_{k'\\neq k}\\text{Gamma}(1+s_{k'},b+u_{k'}))$，其中 $b=\\beta_0\\gamma^*$（这里先验 $\\beta_0=1$，所以 $b=0.001$）。在两次成功之间，累计分配 $u$ 按这个采样函数确定的 ODE 演化；成功到达时，$s$ 跳一下，采样函数随之更新。论文的数值实验（Figure 1）显示，在这个 $p$ 下，离散模型和泊松类比的累计 regret 直方图几乎重合；换成 $\\gamma^*=0.1$ 或 $0.01$，直方图也基本一致，验证了 $\\gamma^*$ 选择的不变性。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "主结果分两部分：理论结果和数值结果。理论方面，Theorem 3.5 在 Assumption A 下证明：当 $\\gamma\\downarrow 0$ 时，重标度后的离散伯努利老虎机过程 $(\\widehat{U}^\\gamma,\\widehat{S}^\\gamma)$ 在 $D_{2K}[0,\\infty)$ 中弱收敛到连续时间泊松老虎机的随机 ODE 唯一解；该解等价于一个 CIPP，其条件强度为 $\\lambda_k\\widehat{\\Psi}_k(\\widehat{U}(t),\\widehat{S}(t-))$。论文对三个 Thompson sampling 变体（Beta-Bernoulli、logistic、logistic 上下文）分别验证了 Assumption A 的充分条件（Proposition 1、Proposition 3、Corollary 4）。此外，Proposition 5 证明了泊松极限系统在时间与到达率重标度下的分布等价性，由此得到泊松类比的 regret 近似与缩放参数 $\\gamma^*$ 的选择无关。"
+        },
+        {
+          "type": "p",
+          "text": "数值方面，论文做了两组实验。第一组（4.4 节，Figure 1）验证泊松类比的近似精度：两臂 Beta-Bernoulli 老虎机，Beta(1,1) 先验，四组成功概率 $p=(0.004,0.006)$、$(0.04,0.06)$、$(0.08,0.12)$、$(0.2,0.3)$，每组 $10000$ 条独立样本路径，离散时间长度 $R=10000$，缩放参数 $\\gamma^*\\in\\{0.1,0.01,0.001\\}$。结果显示：小 $p$ 时离散模型与泊松类比的累计 regret 直方图几乎重合，不同 $\\gamma^*$ 的直方图也基本一致；$p=(0.08,0.12)$ 时仍准确；$p=(0.2,0.3)$ 时偏差明显。第二组（5.4 节）比较离线策略梯度调参：10 臂 logistic 老虎机，$d=4$ 个共享特征，$R=10000$，可调 Thompson sampling（ATS），$N_{\\text{PG}}=50$ 次策略梯度迭代，每次 $L=50$ 个实例、$M=1$ 条轨迹，Adam 学习率 0.07，20 个独立随机种子。"
+        },
+        {
+          "type": "table",
+          "caption": "Table 2：梯度估计器方差与单次更新累计仿真时间（50 次迭代、20 个随机种子的平均）",
+          "headers": [
+            "指标",
+            "Bernoulli",
+            "Poisson analog",
+            "Bernoulli/Poisson"
+          ],
+          "rows": [
+            [
+              "平均轨迹梯度方差 $V$",
+              "537,206.9",
+              "231.19",
+              "2323.7"
+            ],
+            [
+              "单次更新累计仿真时间（分钟）",
+              "146.7",
+              "3.56",
+              "41.2"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "怎么读这些数字？方差 $V$ 是 $LM$ 条基线调整后的轨迹梯度估计在各分量上的样本方差平均（公式 54）。泊松类比的方差是 231.19，伯努利是 537,206.9，比值 2323.7，即降低约三个数量级；论文摘要说“两到三个数量级”，与这个数字一致。单次更新的累计仿真时间从 146.7 分钟降到 3.56 分钟，比值 41.2。regret 方面（Figure 2）：初始平均 regret 两者相当；50 次迭代后，泊松方法的平均 regret 降到 12.23（降低 37.9%），而伯努利方法升到 22.81（上升 18.4%）。泊松方法在前 10 次迭代内就完成了大部分 regret 下降。把泊松方法学到的参数搬到伯努利模型上评估，平均 regret 为 12.54，说明迁移有效。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3",
+            "S4"
+          ],
+          "note": "S1 支持 Theorem 3.5 的弱收敛结论；S2 支持泊松类比的近似精度与 $\\gamma^*$ 不变性；S3 支持方差与计算时间的对比数字；S4 支持 regret 下降与参数迁移结果。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，Theorem 3.5 是 $\\gamma\\downarrow 0$ 的渐近结果，需要 Assumption A（采样函数一致收敛、Lipschitz、严格为正）；数值实验里 $p$ 在 0.004 到 0.3 之间，$p=(0.2,0.3)$ 时近似已经明显变差，所以“10% 左右仍准确”是论文的观察，不是定理保证。第二，策略梯度实验的方差和时间数字来自特定的 10 臂 logistic ATS 设定（$R=10000$、$L=50$、$M=1$、$N_{\\text{PG}}=50$、20 个种子），换设定后数值会变。第三，离线调参假设调参与部署实例同分布，分布偏移不在论文范围内。第四，梯度估计器公式假设采样概率及其梯度可精确计算；实验里用了 $M_{\\text{MC}}=20000$ 次高斯抽样做蒙特卡洛近似，这会引入额外数值误差（Remark 5.1）。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "缩放参数 $\\gamma^*$ 的选择",
+              "setup": "两臂 Beta-Bernoulli，$p=(0.004,0.006)$ 等四组，$\\gamma^*\\in\\{0.1,0.01,0.001\\}$，$R=10000$，$10000$ 条路径",
+              "result": "不同 $\\gamma^*$ 下泊松类比的累计 regret 直方图基本一致，且小 $p$ 时与离散模型几乎重合",
+              "conclusion": "支持 Proposition 5 的 regret 不变性：$\\gamma^*$ 只是重索引，不影响近似质量",
+              "status": "reported"
+            },
+            {
+              "name": "成功概率大小对近似精度的影响",
+              "setup": "同上，$p=(0.004,0.006)$、$(0.04,0.06)$、$(0.08,0.12)$、$(0.2,0.3)$",
+              "result": "小 $p$ 几乎重合；$p=(0.08,0.12)$ 仍准确；$p=(0.2,0.3)$ 偏差明显",
+              "conclusion": "近似精度随成功概率增大而逐渐退化，符合渐近理论的预期",
+              "status": "reported"
+            },
+            {
+              "name": "泊松类比 vs 离散伯努利：梯度估计器方差与计算时间",
+              "setup": "10 臂 logistic ATS，$R=10000$，$N_{\\text{PG}}=50$，$L=50$，$M=1$，20 个种子",
+              "result": "方差 537,206.9 vs 231.19（比值 2323.7）；单次更新累计仿真时间 146.7 vs 3.56 分钟（比值 41.2）",
+              "conclusion": "泊松类比的梯度估计器方差和计算成本都大幅降低",
+              "status": "reported"
+            },
+            {
+              "name": "泊松类比 vs 离散伯努利：regret 学习曲线与参数迁移",
+              "setup": "同上，Figure 2",
+              "result": "50 次迭代后泊松平均 regret 12.23（降 37.9%），伯努利 22.81（升 18.4%）；泊松参数搬到伯努利后 regret 12.54；泊松前 10 次迭代完成大部分下降",
+              "conclusion": "低方差梯度带来更有效的学习，且学到的参数可迁移到原伯努利模型",
+              "status": "reported"
+            },
+            {
+              "name": "批量更新（每 $b$ 次成功后更新）的极限行为",
+              "setup": "Remark 3.6 与 Appendix D 讨论：每 $b$ 次成功后更新采样函数",
+              "result": "材料正文只给出结论性描述：极限是随机 ODE 的 Euler 离散化，采样函数在两次更新之间保持固定；具体数值实验未在材料中给出",
+              "conclusion": "理论上有扩展，但缺少数值消融来量化批量更新对近似精度和调参效果的影响",
+              "status": "missing_material"
+            },
+            {
+              "name": "策略梯度估计器中“用均值奖励代替实现奖励”的方差缩减效果",
+              "setup": "公式 (41) 与 (44) 使用 reward-to-go 和均值奖励；实验使用 reward-to-go 基线",
+              "result": "材料未报告单独去掉该设计的消融对比",
+              "conclusion": "该设计被采用但未单独量化其贡献",
+              "status": "not_reported"
+            },
+            {
+              "name": "Assumption A 中 Lipschitz 条件或严格正条件的必要性",
+              "setup": "Theorem 3.5 的假设",
+              "result": "材料未报告放松这些条件的消融或反例实验",
+              "conclusion": "理论假设的必要性未通过实验检验",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "从这些分析能得出什么？第一，$\\gamma^*$ 不变性有理论和数值双重支持，说明泊松类比的构造不依赖缩放参数的精细选择，这对实践很重要：用户不需要估计成功概率的精确量级来选 $\\gamma^*$。第二，近似精度对成功概率大小敏感：小 $p$ 时几乎完美，$p$ 到 0.2–0.3 时明显退化。这提醒我们，定理是渐近的，实际使用时要检查成功概率是否足够小。第三，策略梯度实验显示，泊松类比的优势不仅在于单次梯度估计更便宜（方差低约 2324 倍、时间少约 41 倍），还在于学习曲线更有效：泊松方法 50 次迭代后 regret 下降 37.9%，而伯努利方法反而上升 18.4%。论文把后者归因于梯度估计器方差高导致更新噪声大。第四，参数迁移结果（12.54 vs 12.23）说明在泊松类比上调好的参数对原伯努利模型同样有效，这支撑了“用极限模型做离线调参”的整体思路。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "离线调参与部署假设实例同分布；对分布偏移的鲁棒性明确说“outside the scope of this paper”（第 5 节）。",
+            "策略梯度公式假设采样概率及其梯度可精确计算；对一般随机化策略需要用蒙特卡洛近似，会引入额外数值近似（Remark 5.1）。",
+            "极限理论是 $\\gamma\\downarrow 0$ 的渐近结果，需要 Assumption A；数值实验显示成功概率较大（如 0.2–0.3）时近似精度下降（4.4 节 Figure 1）。",
+            "批量更新的策略梯度方法在 Appendix D 讨论，但正文未给出其数值验证（Remark 5.2）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在 hard luck 区间（成功概率 $p_k^\\gamma/\\gamma\\to\\lambda_k$、时间长度按 $1/\\gamma$ 缩放）且 Assumption A 成立时，离散伯努利老虎机的重标度过程弱收敛到连续时间泊松老虎机的随机 ODE 唯一解，等价于 CIPP（Theorem 3.5）。",
+            "该极限理论适用于 Beta-Bernoulli、logistic、logistic 上下文三类 Thompson sampling 变体，分别对应 Gamma-Poisson、Poisson 回归、Poisson 上下文老虎机（4.1–4.3 节）。",
+            "单个伯努利老虎机可以用泊松类比近似，regret 近似与缩放参数 $\\gamma^*$ 的选择无关（Proposition 5、4.4 节）。",
+            "在 10 臂 logistic ATS 实验中，泊松类比的梯度估计器方差降低约 2324 倍，单次更新累计仿真时间降低约 41 倍；50 次迭代后平均 regret 从初始水平降到 12.23（降 37.9%），而伯努利方法升到 22.81；泊松参数迁移到伯努利后 regret 为 12.54（Table 2、Figure 2）。",
+            "小成功概率下泊松类比的累计 regret 分布与离散模型几乎重合；$p=(0.2,0.3)$ 时偏差明显（Figure 1）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "成功概率小且时间长度与成功概率成反比（hard luck 区间）；论文数值显示 10% 左右仍准确，但这是观察而非定理保证。",
+            "采样函数满足 Assumption A：重标度后一致收敛、极限对累计分配 Lipschitz 连续、取值严格为正；论文通过按 $1/\\gamma$ 缩放先验参数（如 $\\beta_k=b/\\gamma$）来实现。",
+            "离线调参与部署的实例分布一致；分布偏移不在论文范围内。",
+            "策略梯度估计器公式假设采样概率及其梯度可精确计算；否则需蒙特卡洛近似并接受额外误差。",
+            "regret 不变性依赖 Proposition 5 的唯一解条件（Assumption A 下成立）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "成功概率“多大算小”没有定理给出的定量阈值；Figure 1 只给出四组 $p$ 的定性趋势。",
+            "批量更新（每 $b$ 次成功后更新）的极限理论在 Appendix D 讨论，但正文未给出数值验证，其调参效果未知。",
+            "策略梯度估计器中 reward-to-go 基线、均值奖励替代实现奖励等方差缩减设计的单独贡献未做消融。",
+            "Assumption A 中 Lipschitz 条件和严格正条件的必要性未通过实验检验。",
+            "分布偏移下的鲁棒性、非 Thompson sampling 类策略（如 UCB 这类确定性不连续分配规则）的适用性未覆盖；论文在 Related Work 里指出 UCB 需要不同的分析方法。",
+            "与同方向其他工作的定量比较需与其他篇的证据对照后再比较；本篇材料只给出与扩散极限文献的定性区分。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在成功概率小、时间长度与成功概率成反比的区间里，把离散伯努利老虎机换成它的泊松类比，等于把每轮选动作和上下文的噪声平均掉、只留下成功到达的泊松噪声；这让过程级动力学变成“确定性 ODE + 泊松跳”，也让离线策略梯度调参的方差和计算成本大幅下降，但前提是成功概率确实小、采样函数满足 Lipschitz 与一致收敛条件、且调参与部署同分布。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§3.2 Theorem 3.5",
+      "quote": "Under Assumption A, one has the following:",
+      "supports": "Theorem 3.5 的弱收敛结论以 Assumption A 为前提。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.4 Numerical Validation of Poisson Analog 第 2 段",
+      "quote": "For small $p$ values ( $p=(0.004,0.006)$ and $(0.04,0.06)$ ), the discrete-time Bernoulli bandit and its Poisson analog produce nearly identical histograms.",
+      "supports": "小成功概率下泊松类比与离散模型的累计 regret 分布几乎重合。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.4.3 Table 2",
+      "quote": "Mean trajectory-gradient variance $V$ | $537{,}206.9$ | $231.19$ | $2323.7$",
+      "supports": "泊松类比的梯度估计器方差比伯努利方法低约 2324 倍。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.4.3 Results 第 2 段",
+      "quote": "After $50$ policy gradient iterations, the Poisson mean falls to $12.23$ (a $37.9\\%$ reduction), whereas the Bernoulli mean rises to $22.81$ (an $18.4\\%$ increase).",
+      "supports": "50 次迭代后泊松方法 regret 下降 37.9%，伯努利方法上升 18.4%。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.4.3 Results 第 3 段",
+      "quote": "applying the parameters learned by the Poisson analog after $50$ policy-gradient iterations to the Bernoulli bandit yields low mean regret of 12.54",
+      "supports": "泊松类比学到的参数迁移到原伯努利模型后 regret 为 12.54。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.4.3 Results 第 1 段",
+      "quote": "cumulative simulation time per update decreases from $146.7$ minutes to $3.56$ minutes, a factor of $41.2$.",
+      "supports": "单次更新的累计仿真时间从 146.7 分钟降到 3.56 分钟，比值 41.2。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.4 Numerical Validation of Poisson Analog 第 2 段",
+      "quote": "However, as the success probabilities increase, accuracy degrades gradually, and noticeable differences emerge for larger $p$ values like $p=(0.2,0.3)$ .",
+      "supports": "成功概率较大时近似精度下降。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5 第 2 段",
+      "quote": "(We assume that offline tuning and deployment instances follow the same distribution; robustness to distribution shift is outside the scope of this paper.)",
+      "supports": "离线调参与部署同分布是论文明确的范围假设。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.2 Remark 5.1",
+      "quote": "The unbiased formulas provided in this section use exact sampling probabilities and derivatives; substituting finite Monte Carlo approximations introduces an additional numerical approximation.",
+      "supports": "策略梯度公式假设精确采样概率与梯度，蒙特卡洛近似会引入额外误差。"
+    },
+    {
+      "id": "S10",
+      "locator": "§1 Introduction 第 1 段",
+      "quote": "click-through rates (CTR) for online advertisements typically range from 0.05% to 10%",
+      "supports": "hard luck 区间的现实背景：在线广告点击率等成功概率很小。"
+    },
+    {
+      "id": "S11",
+      "locator": "§1.1 Related Work 第 3 段",
+      "quote": "This is distinct from our hard luck regime for Bernoulli bandits, where success probabilities, and thus the Bernoulli arm mean sub-optimality gaps, are of order $\\gamma$ and the horizon is of order $1/\\gamma$ .",
+      "supports": "本文 hard luck 区间与小 gap 扩散极限区间的缩放不同。"
+    },
+    {
+      "id": "S12",
+      "locator": "§3.2 Assumption A",
+      "quote": "Additionally, $u\\mapsto\\widehat{\\Psi}_{k}(u,s)$ is Lipschitz continuous on $[0,T]^{K}$ , and $\\widehat{\\Psi}_{k}$ takes values in $(0,1)$ everywhere.",
+      "supports": "Assumption A 要求极限采样函数 Lipschitz 连续且严格为正。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.4 Proposition 5",
+      "quote": "Then, the processes $(\\widehat{U}(t),\\widehat{S}(t),\\,t\\geq 0)$ and $(c^{-1}\\widetilde{U}(ct),\\widetilde{S}(ct),\\,t\\geq 0)$ have the same distribution in $D_{2K}[0,\\infty)$ .",
+      "supports": "泊松极限系统在时间与到达率重标度下分布等价，支撑 $\\gamma^*$ 不变性。"
+    },
+    {
+      "id": "S14",
+      "locator": "§2.3 Proposition 1",
+      "quote": "Moreover, the likelihood for $\\widehat{S}$ up to time $T$ is",
+      "supports": "CIPP 表示自带似然函数，是策略梯度估计器的基础。"
+    },
+    {
+      "id": "S15",
+      "locator": "§3.2 Remark 3.6",
+      "quote": "In Appendix D, we show how Theorem 3.5 extends to policies with batched updating",
+      "supports": "批量更新的极限理论在附录讨论，正文未给数值验证。"
+    }
+  ],
+  "limits": [
+    "离线调参与部署假设实例同分布；对分布偏移的鲁棒性明确说“outside the scope of this paper”（第 5 节）。",
+    "策略梯度公式假设采样概率及其梯度可精确计算；对一般随机化策略需要用蒙特卡洛近似，会引入额外数值近似（Remark 5.1）。",
+    "极限理论是 $\\gamma\\downarrow 0$ 的渐近结果，需要 Assumption A；数值实验显示成功概率较大（如 0.2–0.3）时近似精度下降（4.4 节 Figure 1）。",
+    "批量更新的策略梯度方法在 Appendix D 讨论，但正文未给出其数值验证（Remark 5.2）。"
+  ],
+  "suggestedValidation": [
+    "在更多成功概率量级（例如 0.01 到 0.15 的网格）上系统测量泊松类比与离散模型的 regret 分布差异，给出“多大算小”的经验阈值。",
+    "对批量更新（每 $b$ 次成功后更新）做数值消融，比较不同 $b$ 下近似精度与策略梯度调参效果。",
+    "单独消融策略梯度估计器中的 reward-to-go 基线、均值奖励替代实现奖励等方差缩减设计，量化各自贡献。",
+    "在分布偏移（调参与部署实例分布不同）下测试泊松类比调参的鲁棒性。",
+    "测试非 Thompson sampling 类策略（如 UCB 这类确定性不连续分配规则）是否适用泊松类比，或需要不同的极限分析。",
+    "与同方向其他过程级极限工作做定量对照（需与其他篇的证据对照后再比较）。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47167.txt",
+    "materialChars": 199303,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 41891,
+      "completion_tokens": 10525,
+      "total_tokens": 52416
+    },
+    "generatedAt": "2026-12-30T06:41:47.257Z"
+  }
+}

@@ -1,0 +1,539 @@
+{
+  "paperId": "arxiv-2612.47187",
+  "mode": "series",
+  "seriesId": "series-2026-12-30-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T06:39:32.517Z",
+  "deck": "本篇主线：保留感知与解析两套预测函数，用双向适配器在联合 rollout 中互相纠错。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "人类理解复杂过程时常用多种表征：同一现实既可以被感知为高维观测（视频帧），也可以被抽象为解析状态（位置、速度、角度）。论文指出，这两类表征的预测动力学往往不同——感知表征擅长短程、高维的上下文依赖，解析表征则用紧凑结构刻画长程规律。问题在于：当两种表征都只给出初始片段、之后必须各自生成整条轨迹时，如何让它们互相帮助，又不牺牲各自最合适的预测函数？"
+        },
+        {
+          "type": "p",
+          "text": "当代多模态系统的主流做法是把不同模态映射到共享表征空间，再由单一自回归骨干统一预测。论文认为这在“两种模态都要生成、且长时间无新观测”的设定下会带来结构性取舍：一个预测过程必须同时容纳两种不同的归纳偏置。这篇论文值得读的地方在于，它把“对齐”从表征层面推进到函数层面，并给出了一个可操作的实例：学习得到的感知动力学与规则定义的解析动力学，通过独立训练的适配器双向耦合。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇工作属于多模态序列预测与对齐这条线，具体任务是：给定同一物理过程的时间配对序列 $\\bm{x}_{1:T}$（感知观测，如视频帧）和 $\\bm{z}_{1:T}$（解析状态，如物体位置与速度），在只提供长度为 $P$ 的配对提示后，让两个预测器各自生成后续轨迹，且不再获得任何新观测。成功标准是两条轨迹的预测误差都低——论文用像素 MAE 衡量感知域，用状态 $\\ell_2$ 误差或 MSE 衡量解析域，并同时报告全程均值与最后一步误差。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "长度为 $P$ 的配对提示 $(x_{1:P}, z_{1:P})$；WBB 用前 3 帧，DP 用第 1 帧，CLEVRER 用 3 对，SEVIR 用 6 对"
+            ],
+            [
+              "输出",
+              "两个预测器各自生成的后续轨迹 $\\hat{x}_{P+1:T}$ 与 $\\hat{z}_{P+1:T}$，无进一步观测"
+            ],
+            [
+              "成功标准",
+              "感知域像素 MAE / MSE 与解析域状态误差的全程均值及末步误差均低于统一模型基线"
+            ],
+            [
+              "关键约束",
+              "两个预测器保留各自的原生动力学：感知端是学习得到的自回归网络，解析端是显式规则"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把现有做法归为两类。第一类是表征层面的对齐：把不同模态嵌入共享空间，再由单一骨干联合建模。这类方法在条件生成上很成功，但当两种模态都要被生成时，单一预测过程必须同时拟合两种不同的归纳偏置；论文用共享特征维度的分析说明，若两个最优预测张成的子空间没有公共方向，$D$ 个共享特征可能对任一预测单独够用，却不足以同时支撑两者。第二类是跨模型交互的近期工作，但论文指出它们多依赖单向适配，或一次只解码一个模态，无法支持完全无条件的联合生成。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "多流架构（如跨模态注意力）：不同模态由独立编码分支处理并交互，但论文关注的是预测动力学本身，而非编码阶段的表征融合。",
+            "统一/单分支建模：把信号离散化或投影到共同形式后由单一骨干建模；论文认为这在两种模态都需生成时强加结构性取舍。",
+            "对比预训练式表征对齐：学习模态不变的嵌入空间，但论文指出这类方法主要对齐表征，较少利用各模态固有的动力学。",
+            "跨模型信息注入（如通过交叉注意力把预训练模型的知识注入另一模型）：论文指出这些方法依赖单向适配，且一次只解码一个模态。",
+            "混合模型（物理动力学加学习修正）：组件通常预测单一轨迹，而本文的两个预测器在生成各自轨迹的同时交换修正。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有对齐主要发生在表征层面，把两种预测动力学压进一个模型；当两种表征都要在无新观测下长时间生成时，缺少一种既保留各自预测函数、又能双向交换纠错信息的机制。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文的改动点不是表征空间，而是预测函数之间的耦合方式。它保留两个原生预测器 $f_x$ 和 $f_z$：前者从数据学习，后者由显式规则给出。然后为每个方向训练一个适配器——$\\mathcal{A}_{z\\to x}$ 让感知预测器利用解析状态的历史，$\\mathcal{A}_{x\\to z}$ 让解析预测器利用感知历史修正自身误差。两个适配器参数不相交、分别训练，推理时联合 rollout，每一步的预测都进入对方下一步的历史。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "共享表征要求两个预测共用一套特征和正则化，可能同时损害两者；而共享历史只要求一个预测器能读到另一个的历史，不要求内部计算对应。论文的理论分析把“信息共享的收益”和“共享预测模型的代价”分开：前者来自另一历史能解释的误差成分，后者来自共享特征维度不足或正则化强度冲突。保留 $f_x$ 与 $f_z$ 就能复用各自的先验，并把两个修正分别拟合。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：解析端可以是数值求解器或规则，感知端可以是预训练视频模型，适配器只做轻量修正（LoRA 或小型 MLP/卷积网络）。代价：训练时两个适配器各自看到真实历史（teacher forcing），推理时却依赖对方生成的轨迹，存在训练-推理分布差；论文在局限中明确提到这一点。适用边界：要求两种表征在时间上配对；论文只研究感知与预测，不涉及动作改变过程。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法的核心是方程 (2)：给定配对提示后，两个适配后的函数分别生成后续轨迹。感知端 $\\hat{x}_t = \\mathcal{A}_{z\\to x}[f_x](\\hat{x}_{<t}, \\hat{z}_{<t})$，解析端 $\\hat{z}_t = \\mathcal{A}_{x\\to z}[f_z](\\hat{z}_{<t}, \\hat{x}_{<t})$。每个预测器仍负责推进自己的序列；去掉跨流适配后，两者仍可独立运行。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与两个适配器的角色",
+          "headers": [
+            "组件",
+            "输入",
+            "输出",
+            "实现（以 WBB/DP 为例）"
+          ],
+          "rows": [
+            [
+              "感知预测器 $f_x$",
+              "离散感知 token 历史",
+              "下一帧 token",
+              "VQ-VAE 编码帧 + RoFormer 自回归 Transformer"
+            ],
+            [
+              "解析预测器 $f_z$",
+              "解析状态历史",
+              "下一状态",
+              "显式规则：WBB 为含重力与碰撞的 Euler 积分，DP 为 Euler 积分"
+            ],
+            [
+              "$z\\to x$ 适配器",
+              "解析状态历史 + 感知 token",
+              "条件化后的下一帧 token 分布",
+              "把状态投影到 token 嵌入空间并与图像 token 拼接，用 LoRA 适配 Transformer"
+            ],
+            [
+              "$x\\to z$ 适配器",
+              "近期感知 token（可含状态历史与待修正预测）",
+              "状态修正量",
+              "MLP（CLEVRER 用注意力，SEVIR 用卷积网络）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "准备配对提示",
+              "text": "取长度为 $P$ 的配对序列 $(x_{1:P}, z_{1:P})$。WBB 用前 3 帧及其状态，DP 只用第 1 帧及其状态，CLEVRER 用 3 对，SEVIR 用 6 对。"
+            },
+            {
+              "title": "分别训练两个适配器",
+              "text": "用 teacher forcing 在配对轨迹上训练：$z\\to x$ 适配器最小化感知 token 的负对数似然，$x\\to z$ 适配器最小化修正后状态的平方误差。每个适配器都接收真实历史，训练时互不依赖，参数不相交。"
+            },
+            {
+              "title": "联合 rollout",
+              "text": "提示之后，用生成的历史替换真实历史：每一步先由感知端生成下一帧 token，再由解析端计算修正后的状态，然后把两者分别追加到各自历史。适配器此时通过对方生成的输入相互影响。"
+            },
+            {
+              "title": "解析端修正的具体形式",
+              "text": "解析端先由规则得到 $u_t = f_z(z_{<t})$，适配器输出修正 $\\epsilon_\\phi$，最终状态为 $\\tilde{z}_t = w_z u_t + w_x \\epsilon_\\phi(\\cdot)$，其中 $w_z, w_x$ 为标量权重；修正后的 $\\tilde{z}_t$ 而非 $u_t$ 进入双方历史。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\tilde{z}_t = w_z\\, u_t + w_x\\, \\epsilon_\\phi(x_{<t}, z_{<t}, u_t)$，其中 $u_t = f_z(z_{<t})$",
+          "plain": "白话解释：解析端不丢弃规则预测 $u_t$，而是把它与一个学习到的修正项 $\\epsilon_\\phi$ 按标量权重 $w_z$、$w_x$ 线性组合。$\\epsilon_\\phi$ 读取近期感知 token（在更一般设定下也可读状态历史和待修正的预测），输出状态空间中的修正量。这样规则仍是主干，学习组件只补残差。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：受风影响的弹跳球（WBB）",
+          "text": "解析状态记录球的三维位置和速度，规则 $f_z$ 只含重力和地面碰撞，不含随时间变化的风。视频背景纹理的运动透露风向和风力。训练时，$x\\to z$ 适配器从近期视频 token 预测状态修正，把风造成的漂移补回来；$z\\to x$ 适配器把解析状态投影成 token 拼进视频序列，让视频模型参考球的状态。联合 rollout 时，修正后的球轨迹又反过来帮助视频预测——论文的消融显示，只用未修正的解析状态会在第 13 步后误导视频预测，而允许视频修正状态后，末步像素误差从比“不用状态”高 19.2% 变为低 43.9%。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验覆盖四个设定：两个受控模拟系统（WBB、DP）和两个更接近现实的场景（CLEVRER 多物体碰撞、SEVIR 真实风暴临近预报）。主评估是无条件联合生成：提示之后两个模型各自生成两条轨迹，不再获得观测。基线是两个统一模型：Uni-Abs 用视频骨干直接预测状态，Uni-Res 预测相对原生规则预测的残差。三者共享同一预训练视频骨干，且都能访问两种历史。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1：训练序列长度下的无条件联合生成（均值 ± 三个适配种子的样本标准差；像素 MAE ×10³）",
+          "headers": [
+            "系统",
+            "模型",
+            "状态误差均值",
+            "状态误差末步",
+            "像素 MAE 均值",
+            "像素 MAE 末步"
+          ],
+          "rows": [
+            [
+              "WBB",
+              "Uni-Abs",
+              "0.1871 ± 0.0096",
+              "0.3319 ± 0.0109",
+              "18.88 ± 0.24",
+              "25.62 ± 0.24"
+            ],
+            [
+              "WBB",
+              "Uni-Res",
+              "0.1033 ± 0.0010",
+              "0.2661 ± 0.0060",
+              "17.70 ± 0.01",
+              "23.99 ± 0.07"
+            ],
+            [
+              "WBB",
+              "Full FA",
+              "0.0512 ± 0.0013",
+              "0.1495 ± 0.0019",
+              "17.50 ± 0.10",
+              "22.50 ± 0.21"
+            ],
+            [
+              "DP",
+              "Uni-Abs",
+              "0.655 ± 0.010",
+              "1.988 ± 0.017",
+              "27.21 ± 0.07",
+              "44.07 ± 0.25"
+            ],
+            [
+              "DP",
+              "Uni-Res",
+              "0.896 ± 0.017",
+              "3.938 ± 0.124",
+              "32.63 ± 0.26",
+              "49.60 ± 0.10"
+            ],
+            [
+              "DP",
+              "Full FA",
+              "0.353 ± 0.031",
+              "1.328 ± 0.080",
+              "25.97 ± 0.20",
+              "42.89 ± 0.84"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "读数字：在 WBB 上，Full FA 的状态均值误差比 Uni-Res 低约 50.5%，而两者使用相同的运动方程，说明增益不能仅由“有方程”解释。在 DP 上，Full FA 相对更好的统一基线 Uni-Abs 把角度均值误差降低 46.1%。长度外推（表 2，训练长度两倍）中，WBB 上 FA 相对 Uni-Abs 位置误差低 39.2%、像素 MAE 低 6.1%；DP 上角度误差保留 5.2% 优势，但三种模型的像素 MAE 彼此相差在 1% 以内。在 CLEVRER 和 SEVIR 上（表 6），Full FA 在两个域的均值和末步 MSE 都是最低；SEVIR 上相对 Uni-Abs 雷达均值 MSE 低 12.8%、红外低 5.15%，相对 Uni-Res 分别低 17.8% 和 5.52%。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "表 1 支持“Full FA 在 WBB 与 DP 两个域、均值与末步均最低”；正文百分比支持“增益不能仅由方程解释”；表 6 支持“CLEVRER 与 SEVIR 上同样最低”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，WBB/DP 主表是三个适配种子的均值 ± 样本标准差，且评估在训练序列长度上；长度外推表只统计超出训练长度的后半段。第二，CLEVRER 的比较被作者明确称为描述性的，因为探索阶段用过测试集；SEVIR 的模型与配方选择在验证集上完成，但最终比较前也在测试集上评估过早期模型。第三，适配器容量诊断（表 3）是单种子、DP 只用 64 条轨迹子集。第四，SEVIR 的方向消融用的是 60 个验证事件，且这些事件也用于模型选择，作者称其为诊断而非测试比较。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "方向消融：关闭一个或两个适配器（WBB/DP，表 4）",
+              "setup": "推理时禁用适配器而不重训，保留适配后的空间嵌入；比较无适配、仅 $x\\to z$、仅 $z\\to x$、双向全开。",
+              "result": "仅 $x\\to z$ 使 WBB 状态均值误差降 91.0%、DP 降 70.3%；仅 $z\\to x$ 也降低两系统的视频误差；双向全开在两个域均最低。恢复 $x\\to z$ 使视频误差相对仅 $z\\to x$ 再降 31.4%（WBB）和 2.4%（DP）；恢复 $z\\to x$ 使状态误差再降 2.1% 和 6.7%。",
+              "conclusion": "两个方向都有效，且每个预测器能从自己提供的修正中获益，但增益不对称；WBB 上视频端从反馈中获益远大于状态端。",
+              "status": "reported"
+            },
+            {
+              "name": "适配器设计：$z\\to x$ 的四种接入方式（WBB，表 5）",
+              "setup": "比较输出 logits 融合、输入嵌入融合、对状态 token 的交叉注意力、联合序列上的因果自注意力；同一测试子集。",
+              "result": "均值像素 MAE：logits 融合 27.9，输入融合 22.8，交叉注意力 20.4，因果自注意力 17.5（末步 23.0）；自注意力相对交叉注意力均值低 14.3%。",
+              "conclusion": "让视频模型以因果方式注意状态历史优于单点融合；该排序在提供真实状态时同样成立。",
+              "status": "reported"
+            },
+            {
+              "name": "适配器容量：提高 LoRA 秩（WBB/DP，表 3）",
+              "setup": "两个更高秩水平（L1、L2），单种子；FA 只重训 $z\\to x$ 适配器并固定 $x\\to z$，统一模型共享额外容量。",
+              "result": "FA 在四个比较中状态均值误差均最低，三个比较中像素均值 MAE 最低；最高秩下状态误差仍比 Uni-Res（WBB）低 47.1%、比 Uni-Abs（DP）低 40.4%。",
+              "conclusion": "增益不是靠更多适配器容量换来的；但该诊断是单种子且 DP 用子集，结论强度有限。",
+              "status": "reported"
+            },
+            {
+              "name": "SEVIR 方向消融（60 个验证事件，表 20）",
+              "setup": "在 Full FA 检查点上逐个禁用适配器，不重训；比较单向与双向的 12 步均值与 60 分钟误差。",
+              "result": "恢复 $x\\to z$ 使红外 12 步均值误差在三个种子均下降（相对降幅 0.65%–0.78%，三个 95% 区间均不含零），60 分钟时三个区间均含零；恢复 $z\\to x$ 使 VIL 误差在 10–25 分钟略升、60 分钟三个种子均降，其中两个区间不含零。",
+              "conclusion": "在真实风暴场景中反馈收益较小且随时间变化；作者明确称其为诊断而非测试比较。",
+              "status": "reported"
+            },
+            {
+              "name": "训练-推理分布差：用生成轨迹训练适配器",
+              "setup": "论文在局限中提出：训练时适配器接收真实历史，推理时依赖对方生成的历史；建议改为在对方生成的轨迹上训练。",
+              "result": "材料未报告该实验的结果。",
+              "conclusion": "这是作者提出的未来工作，不是已完成的消融。",
+              "status": "not_reported"
+            },
+            {
+              "name": "非配对序列的时间对应学习",
+              "setup": "论文假设每个感知观测与解析状态在同一时间步配对；对非配对序列如何交换修正未做实验。",
+              "result": "材料未报告。",
+              "conclusion": "属于论文自述局限，未验证。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：方向消融给出了论文最核心的机制证据——恢复 $x\\to z$ 时视频预测器自身的更新规则不变，其误差下降只能通过它帮助生成的状态轨迹实现，这直接支持“预测器能从自己提供的修正中获益”。但论文也指出，对另一历史的敏感度本身不能预测反馈收益：WBB 上替换状态历史使 FA 像素误差升到 2.96 倍，恢复 $z\\to x$ 却只让状态误差降 2.1%，因为即使没有状态输入的视频已经修正了大部分原生误差，反馈可回收的空间很小。适配器设计消融显示因果自注意力优于交叉注意力和单点融合，与先前工作观察一致。容量诊断说明增益不依赖更大适配器，但单种子和子集评估限制了强度。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（§5）",
+          "items": [
+            "假设每个感知观测与解析状态在同一时间步配对；非配对序列需要先建立时间对应。",
+            "只研究感知与预测，两个预测器不作用于底层过程；在决策设定中动作会反过来改变被预测的过程。",
+            "训练时适配器接收另一序列的真实历史，推理时依赖对方生成的轨迹；两个预测器可能有系统性不同的误差，而适配器在两种情况下看到相同训练数据。",
+            "作者正在研究如何在对方生成的轨迹上训练适配器，以及预测函数本身的表征能否帮助预判未出现在轨迹中的误差。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在四个物理预测设定（WBB、DP、CLEVRER、SEVIR）中，保留各自预测函数并通过双向适配器耦合的 Full FA，在两个域的均值和末步误差上低于两个统一基线。",
+            "方向消融表明两个方向都有效，且每个预测器能从自己提供给对方的修正中获益，但增益不对称。",
+            "理论分析说明共享特征空间在维度不足或正则化冲突时可能约束联合预测，而共享历史不要求共享特征。",
+            "适配器设计上，因果自注意力接入状态历史优于交叉注意力和单点融合（WBB 上）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "两种表征在时间上配对，且只提供初始提示后不再有新观测。",
+            "解析端有可用的显式规则或数值求解器，感知端有预训练的自回归模型。",
+            "评估在训练序列长度附近或约两倍长度内；DP 超过约 35 步后所有方法都接近随机配对基线，作者认为这是共享感知骨干的限制。",
+            "CLEVRER 的比较是描述性的（探索时用过测试集）；SEVIR 的方向消融是验证集诊断。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "训练时用真实历史、推理时用生成历史的分布差如何影响结果，论文未报告在生成轨迹上训练适配器的实验。",
+            "非配对序列、决策设定（动作改变过程）未覆盖。",
+            "适配器容量诊断是单种子、DP 子集评估，统计强度有限。",
+            "SEVIR 上反馈收益较小且 60 分钟红外区间含零，真实场景中的反馈价值需更多证据。",
+            "与其他同方向工作的比较需对照各自材料后再判断，本篇材料不足以给出统一排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "当两种表征都要在无新观测下长时间生成时，与其把它们压进一个共享预测器，不如保留各自的预测函数、只共享历史——让每个预测器用对方的历史修正自己，并接受自己提供的修正会沿反馈回路返回。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.3 表 1",
+      "quote": "At the training sequence length, Full FA has the lowest mean and final-step errors in both domains on both systems (Table 1).",
+      "supports": "主结果：Full FA 在 WBB 与 DP 两个域、均值与末步误差均最低。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.3 第 2 段",
+      "quote": "On WBB, Uni-Res improves on Uni-Abs, yet FA uses the same equations as Uni-Res and cuts mean position error by a further $50.5\\%$ .",
+      "supports": "增益不能仅由访问运动方程解释。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.5 表 6 段",
+      "quote": "On both datasets, Full FA achieves the lowest mean and final-step MSE in both domains.",
+      "supports": "CLEVRER 与 SEVIR 上 Full FA 同样在两个域最低。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.4 方向消融段",
+      "quote": "Enabling $x\\!\\rightarrow\\!z$ alone reduces mean state error by $91.0\\%$ on WBB and $70.3\\%$ on DP.",
+      "supports": "仅 $x\\to z$ 方向就能大幅降低状态误差。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.4 方向消融段",
+      "quote": "Averaged over the rollout, restoring $x\\!\\rightarrow\\!z$ reduces video error by $31.4\\%$ on WBB and $2.4\\%$ on DP relative to $z\\!\\rightarrow\\!x$ alone.",
+      "supports": "视频预测器能从自己提供的修正中获益，且增益不对称。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 适配器设计段",
+      "quote": "Among the four designs, causal self-attention achieves the lowest prediction error, reducing mean pixel MAE by $14.3\\%$ relative to cross-attention.",
+      "supports": "因果自注意力接入状态历史优于交叉注意力。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.3 长度外推段",
+      "quote": "On WBB, FA reduces position error by $39.2\\%$ and pixel MAE by $6.1\\%$ relative to Uni-Abs, the better unified model on both metrics.",
+      "supports": "长度外推下 WBB 上 FA 仍优于更好的统一基线。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.5 SEVIR 段",
+      "quote": "With $1.27$ M trainable parameters per model, Full FA reduces mean radar MSE by $12.8\\%$ relative to Uni-Abs and $17.8\\%$ relative to Uni-Res.",
+      "supports": "SEVIR 上 FA 相对两个统一基线的雷达误差降幅。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5 Limitations and Future Work 第 3 段",
+      "quote": "During training, each adapter receives the true history of the other sequence. During rollout, it relies on the other predictor to generate that history.",
+      "supports": "论文自述的训练-推理分布差局限。"
+    },
+    {
+      "id": "S10",
+      "locator": "§3.2 理论段",
+      "quote": "Sharing histories does not require sharing the features used to make both predictions.",
+      "supports": "解决思路的核心：共享历史而非共享特征。"
+    },
+    {
+      "id": "S11",
+      "locator": "§3.3 解析端修正段",
+      "quote": "We leave $f_{z}$ unchanged and combine its prediction with the adapter output:",
+      "supports": "解析端保留规则预测，适配器只输出修正量。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.5 CLEVRER 段",
+      "quote": "These comparisons are descriptive because we also used the test split during exploration (Appendix D.6).",
+      "supports": "CLEVRER 比较是描述性的，需在条件中说明。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.4 方向消融段",
+      "quote": "At the final step, using the uncorrected states increases pixel MAE by $19.2\\%$ relative to using no states. Allowing the video predictor to correct those states turns this penalty into a $43.9\\%$ reduction",
+      "supports": "WBB 上未修正状态会误导视频预测，而反馈修正将其转为收益。"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.3 适配器容量段",
+      "quote": "At the highest ranks, its mean state error remains $47.1\\%$ below Uni-Res on WBB and $40.4\\%$ below Uni-Abs on DP.",
+      "supports": "容量诊断中 FA 在最高秩下仍保持状态误差优势。"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.5 SEVIR 方向消融段",
+      "quote": "Because these events were also used for model selection, the ablation is a diagnostic, not a test comparison.",
+      "supports": "SEVIR 方向消融是诊断而非测试比较。"
+    }
+  ],
+  "limits": [
+    "假设每个感知观测与解析状态在同一时间步配对；非配对序列需要先建立时间对应。",
+    "只研究感知与预测，两个预测器不作用于底层过程；在决策设定中动作会反过来改变被预测的过程。",
+    "训练时适配器接收另一序列的真实历史，推理时依赖对方生成的轨迹；两个预测器可能有系统性不同的误差，而适配器在两种情况下看到相同训练数据。",
+    "作者正在研究如何在对方生成的轨迹上训练适配器，以及预测函数本身的表征能否帮助预判未出现在轨迹中的误差。"
+  ],
+  "suggestedValidation": [
+    "在对方生成的轨迹上训练适配器（而非 teacher forcing 的真实历史），检验训练-推理分布差对联合 rollout 的影响。",
+    "在非配对序列上验证时间对应学习与双向修正的可行性。",
+    "在决策设定中检验动作改变底层过程时，函数对齐是否仍带来收益。",
+    "用多种子、全测试集重复适配器容量诊断，确认增益不依赖特定种子或子集。",
+    "在更多真实场景（如 SEVIR 之外）检验反馈收益是否随时间与场景变化，并报告配对置信区间。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47187.txt",
+    "materialChars": 106816,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 30807,
+      "completion_tokens": 7162,
+      "total_tokens": 37969
+    },
+    "generatedAt": "2026-12-30T06:39:32.517Z"
+  }
+}

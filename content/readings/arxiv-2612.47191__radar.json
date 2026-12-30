@@ -1,0 +1,568 @@
+{
+  "paperId": "arxiv-2612.47191",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T06:11:52.119Z",
+  "deck": "这项工作改了什么：用理解塔生成物体级计划，再以区域路由注意力与边界对齐RoPE让生成塔精确执行。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "统一多模态模型（UMM）把理解塔和生成塔放进同一架构联合训练，期望理解能力反哺生成。但论文指出，现有UMM在细粒度图像生成与编辑上仍明显不足：多物体合成时难以准确控制每个物体的位置与属性，编辑时难以完成精确的移动、缩放等空间操作。这直接限制了交互式生成系统的实用性。"
+        },
+        {
+          "type": "p",
+          "text": "论文把这一瓶颈归因于“内部能力断连”：理解塔其实具备很强的视觉定位与规划能力，但UMM缺少有效机制把这些先验传给生成塔。图2给出的观察是：理解塔能准确给出照片的目标尺寸和坐标，但直接生成会得到过大且位置错误的照片；即使把规划文本显式喂给生成塔，生成塔仍难以把文本坐标（如“[1077, 384, 1393, 630]”）映射到图像中的真实二维位置。"
+        },
+        {
+          "type": "p",
+          "text": "因此这篇论文值得读的点在于：它不引入外部模型或额外可训练参数，而是试图在UMM内部打通“理解→规划→生成执行”的链路，并同时给出配套的360K物体级标注数据集PreciseGen360K。方向属于VLM与图像生成/编辑交叉的细粒度可控合成。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分两类。一类是传统布局到图像模型，如GLIGEN用门控 grounding 模块、EliGen用区域注意力绑定实体描述与token级掩码；另一类是空间可控的统一模型，如ConsistCompose把布局坐标嵌入文本提示，MetaPoint把连续坐标编码为特殊token。它们各自提升了空间可控性，但论文认为仍存在缺口。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（按论文叙述）",
+          "items": [
+            "GLIGEN：引入门控 grounding 模块，但属于传统布局到图像路线，未利用UMM理解塔的规划先验。",
+            "EliGen：用区域注意力把实体描述绑定到token级掩码，但token级掩码无法区分落在同一掩码内的不同框边界。",
+            "ConsistCompose：把布局坐标嵌入文本提示来增强UMM空间可控性，但坐标仍以文本形式进入生成塔。",
+            "MetaPoint：用原生位置编码把连续坐标编码为特殊token，但论文认为其多物体属性绑定仍不足。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有UMM缺少把理解塔的物体级定位与规划先验显式、细粒度地注入生成塔的机制，导致生成塔既读不懂文本坐标，也无法在token级和子token级精确执行布局。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是Plan-and-Execute：先让理解塔输出显式的物体级计划（每个物体的边界框和描述），再让生成塔执行该计划。针对生成塔“读不懂文本坐标”的问题，论文设计两个由粗到细的注入机制：Region-Aware Routing Attention在联合注意力中把每个物体描述只路由到其计划框内的视觉token，实现token级定位；Boundary-Aligned RoPE进一步在边界token关注对应物体描述时，把其RoPE位置索引从离散patch中心移到精确框边界，实现子token边界对齐。两者都不增加可训练参数或模块。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文没有去改生成塔的容量或加外部控制器，而是改“计划如何进入注意力”这一环节：用路由掩码解决“哪些视觉token该听哪个物体描述”，用RoPE坐标偏移解决“边界token到底落在框内还是框外”。这正好对应token级定位与子token边界对齐两个失效点。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法依赖理解塔产出的计划质量；论文自述在极端复杂场景下仍可能因基座模型容量限制出现伪影。它验证于SenseNova-U1和BAGEL两类UMM基座，是否适用于其他架构需另行验证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "PreciseGen建立在SenseNova-U1这一原生统一多模态模型上，采用Mixture-of-Transformers架构，图像经可学习patch编码层变成视觉token，文本经原生tokenizer编码，两者投影到共享d维空间拼成联合序列。方法分两阶段：理解塔规划，生成塔执行。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "规划（理解塔）",
+              "编辑指令 $C_{\\textrm{instr}}$ 与源图 $I_{\\textrm{src}}$（生成任务无源图）",
+              "物体级计划 $\\mathcal{P}$：每个待修改物体的源/目标描述与边界框；生成任务为所有物体的目标描述与框"
+            ],
+            [
+              "执行（生成塔）",
+              "原始输入 + 计划 $\\mathcal{P}$",
+              "目标图像 $I_{\\textrm{tgt}}$"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "理解塔生成物体级计划",
+              "text": "给定编辑指令和源图，理解塔输出结构化计划 $\\mathcal{P}=\\{(C_{\\textrm{src}}^{i},C_{\\textrm{tgt}}^{i},B_{\\textrm{src}}^{i},B_{\\textrm{tgt}}^{i})\\}_{i=1}^{N}$；纯文生图时简化为 $\\mathcal{P}=\\{(C_{\\textrm{tgt}}^{i},B_{\\textrm{tgt}}^{i})\\}_{i=1}^{N}$。编辑任务只规划被修改的物体，生成任务规划场景中所有物体。"
+            },
+            {
+              "title": "区域感知路由注意力",
+              "text": "在联合注意力中，全局指令 $C_{\\mathrm{instr}}$ 对所有视觉token可见；每个物体描述 $C_{a}^{i}$ 只对其边界框 $B_{a}^{i}$ 内的视觉token集合 $\\mathcal{V}_{a}^{i}$ 可见，其余视觉token被掩码屏蔽。这既强制token级定位，也阻止视觉token关注无关物体描述，减少跨物体属性串扰。"
+            },
+            {
+              "title": "边界对齐RoPE",
+              "text": "对落在框边界上的视觉token $\\partial\\mathcal{V}_{a}^{i}$，当它关注对应物体描述 $C_{a}^{i}$ 时，把其RoPE坐标从离散patch索引 $p_{u}$ 动态移到精确框边界 $\\tilde{p}_{u}$；与其他视觉token或全局文本交互时仍用 $p_{u}$。文本token的RoPE保持不变。"
+            },
+            {
+              "title": "掩码与归一化",
+              "text": "注意力logit $S_{u,v}$ 按是否属于边界token-物体描述对选择 $\\tilde{q}_{u}$ 或 $q_{u}$ 计算，再经路由掩码 $M_{u,v}$ 屏蔽并softmax归一化，聚合value向量。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$M_{u,v}=\\begin{cases}1,&\\text{if }v\\in C_{\\mathrm{instr}},\\\\ 1,&\\text{if }v\\in C_{a}^{i}\\text{ and }u\\in\\mathcal{V}_{a}^{i},\\\\ 0,&\\text{otherwise.}\\end{cases}$",
+          "plain": "白话解释：视觉token u 与文本token v 之间是否允许注意。全局指令对所有视觉token开放；物体描述只对落在其框内的视觉token开放；其余一律屏蔽。"
+        },
+        {
+          "type": "formula",
+          "expression": "$q_{u}=R(p_{u})\\bar{q}_{u},\\qquad\\tilde{q}_{u}=R(\\tilde{p}_{u})\\bar{q}_{u}.$",
+          "plain": "白话解释：同一个视觉token的query，默认用patch中心坐标 $p_{u}$ 做旋转位置编码得到 $q_{u}$；当它作为边界token关注对应物体描述时，改用框边界坐标 $\\tilde{p}_{u}$ 得到 $\\tilde{q}_{u}$。坐标偏移只影响这次注意力，不改变token本身。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：把照片放进相框",
+          "text": "假设编辑指令是“把照片缩小并移到相框内”。理解塔先输出计划：目标描述“一张照片”，目标框 $B_{\\textrm{tgt}}$ 覆盖相框内区域。执行时，Region-Aware Routing Attention让“照片”这段描述只被框内视觉token看到，框外token看不到它，避免照片属性泄漏到背景。若某个patch正好跨在框的右边界上，它同时含框内和框外像素；仅靠路由掩码无法判断边界在哪。Boundary-Aligned RoPE在该patch关注“照片”描述时，把它的RoPE坐标从patch中心移到框的右边界，使注意力按真实边界对齐。论文图13的定性消融正是用“把明信片放进照片角”这类例子展示：没有边界对齐时边界裁剪图仍有明显偏移，加入后物体轮廓紧贴虚线框。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：PreciseGen基于SenseNova-U1，在PreciseGen360K上训练3,000步，使用32张NVIDIA A100，只优化MoT生成分支和flow-matching模块，AdamW学习率 $1\\times 10^{-5}$。训练迭代分配为45%多实例grounded生成、45%图像编辑、10%标准文生图。评估覆盖四类：COCO-MIG与LayoutSAM-Eval上的细粒度多物体生成；T2I-CoReBench上的组合推理生成；SpatialEdit-Bench与RefEdit-Bench上的空间与指代编辑；ImgEdit-Bench上的通用指令编辑。"
+        },
+        {
+          "type": "table",
+          "caption": "主要结果（数字均取自论文表1、表2、表3、表4）",
+          "headers": [
+            "基准",
+            "指标",
+            "PreciseGen",
+            "对比/基座"
+          ],
+          "rows": [
+            [
+              "COCO-MIG",
+              "Success Rate(%)",
+              "53.12",
+              "MetaPoint† 38.12；ConsistCompose 35.25"
+            ],
+            [
+              "COCO-MIG",
+              "ISR Avg.(%)",
+              "87.91",
+              "MetaPoint† 81.75"
+            ],
+            [
+              "COCO-MIG",
+              "mIoU Avg.",
+              "82.48",
+              "MetaPoint† 69.82；ConsistCompose 69.84"
+            ],
+            [
+              "LayoutSAM-Eval",
+              "Region-wise Spatial",
+              "97.25",
+              "CreatiLayout 96.19"
+            ],
+            [
+              "T2I-CoReBench",
+              "Mean",
+              "85.2",
+              "SenseNova-U1-8B 82.8；BAGEL+Ours 51.7（BAGEL 39.6）"
+            ],
+            [
+              "SpatialEdit-Bench",
+              "IoU",
+              "0.826",
+              "SenseNova-U1-8B 0.176；SpatialEdit-16B 0.804"
+            ],
+            [
+              "SpatialEdit-Bench",
+              "MS",
+              "0.693",
+              "SenseNova-U1-8B 0.195"
+            ],
+            [
+              "RefEdit-Bench Hard",
+              "O",
+              "7.52",
+              "SenseNova-U1-8B 5.93；SpatialEdit-16B 7.03"
+            ],
+            [
+              "ImgEdit-Bench",
+              "Avg.",
+              "4.16",
+              "SenseNova-U1-8B 3.92；Qwen-Image-Edit 4.42"
+            ],
+            [
+              "ImgEdit-Bench",
+              "UGE",
+              "4.31",
+              "SenseNova-U1-8B 3.79"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在COCO-MIG上，PreciseGen的Success Rate 53.12和mIoU 82.48均为表中最高，明显高于第二梯队；在LayoutSAM-Eval上区域级指标领先，全局质量指标也保持竞争力。T2I-CoReBench上Mean 85.2为最高，且把方法迁移到BAGEL后Mean从39.6升到51.7，说明机制对不同UMM基座有一定通用性。编辑方面，SpatialEdit-Bench的IoU从基座0.176提升到0.826（+0.650），超过16B专用模型SpatialEdit-16B的0.804；RefEdit-Bench Hard的Overall Score 7.52为最高。ImgEdit-Bench上多数子任务优于基座，UGE子集从3.79升到4.31，但Avg. 4.16仍低于Qwen-Image-Edit的4.42，说明通用编辑并非全面领先。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持COCO-MIG上Success Rate与mIoU领先；S2支持SpatialEdit-Bench IoU从0.176到0.826的提升；S3支持T2I-CoReBench上Mean 85.2及相对SenseNova-U1-8B的+2.4。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表1中MetaPoint†是作者在PreciseGen基座与数据上的重实现，不是原模型直接对比；BAGEL+Ours与SenseNova-U1+Ours是迁移结果，训练数据与基座不同。BBox MAE由GPT-6.1-sol检测并匹配框后计算，排除未匹配目标与多余检测，因此该指标依赖检测器质量。ImgEdit-Bench上PreciseGen的Avg.低于Qwen-Image-Edit，不能概括为全面SOTA。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "物体级计划 vs 无思考/原生思考/计划作文本增强",
+              "setup": "T2I-CoReBench，比较No Thinking、Native Thinking、Plan as Prompt Enhancement、Object-Level Plan（Ours）",
+              "result": "Mean分别为82.8、83.5、82.9、85.2；仅把计划作为提示增强为82.9，低于原生思考83.5",
+              "conclusion": "显式推理有益，但仅把物体级计划当文本提示无法释放其潜力，必须配合注入机制",
+              "status": "reported"
+            },
+            {
+              "name": "外部更强规划模型",
+              "setup": "T2I-CoReBench，用GPT 5.6 Sol生成计划",
+              "result": "Mean 86.3，高于Ours的85.2",
+              "conclusion": "框架随上游规划质量提升而受益，说明计划质量是性能上限因素之一",
+              "status": "reported"
+            },
+            {
+              "name": "计划注入策略（Only Text / Special Text Tokens / Text+Attn. Weight / Region-Aware Attn. / +Special Text Tokens / +Boundary RoPE）",
+              "setup": "COCO-MIG与SpatialEdit-Bench，相同设置与相同计划",
+              "result": "Only Text：Success Rate 31.13、mIoU 62.50、BBox MAE 125.46、SpatialEdit IoU 0.182；Special Text Tokens：38.12、69.82、113.32、0.309；Text+Attn. Weight：35.75、59.95、69.81、0.485；Text+Region-Aware Attn.：46.12、74.99、28.71、0.713；再加Special Text Tokens：47.38、74.70、27.94、0.719；再加Boundary RoPE（Ours）：53.12、82.48、6.69、0.826",
+              "conclusion": "区域路由注意力带来主要定位增益；特殊文本token在路由掩码之上增益有限；Boundary-Aligned RoPE把BBox MAE从28.71降到6.69，解决子token边界歧义",
+              "status": "reported"
+            },
+            {
+              "name": "通用T2I数据混合",
+              "setup": "COCO-MIG，w/o General T2I vs Full",
+              "result": "w/o：Success Rate 53.00、ISR 88.19、mIoU 82.53、Global CLIP 27.98、Local CLIP 21.89；Full：53.12、87.91、82.48、28.23、22.66",
+              "conclusion": "混合通用T2I数据在定位指标基本持平的同时提升CLIP类指标，有助于保留基座生成能力",
+              "status": "reported"
+            },
+            {
+              "name": "GPT合成空间编辑数据",
+              "setup": "SpatialEdit-Bench，w/o GPT Spatial Edit vs Full",
+              "result": "w/o：IoU 0.809、$S_{\\mathrm{oc}}$ 0.639、MS 0.675；Full：0.826、0.647、0.693",
+              "conclusion": "合成空间编辑对提升空间编辑精度与输出质量有一致增益",
+              "status": "reported"
+            },
+            {
+              "name": "两个注入机制各自独立贡献的完整消融",
+              "setup": "材料表6给出组合对比，但未报告单独去掉Region-Aware Routing Attention仅保留Boundary-Aligned RoPE的配置",
+              "result": "材料未提供该配置结果",
+              "conclusion": "无法从现有材料判断Boundary-Aligned RoPE在无路由掩码时的独立效果",
+              "status": "missing_material"
+            },
+            {
+              "name": "训练步数/学习率等超参敏感性",
+              "setup": "材料未报告相关扫描实验",
+              "result": "材料未提供",
+              "conclusion": "论文未报告超参敏感性分析",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：表5说明“计划本身”不是充分条件——把物体级计划当提示增强只有82.9，甚至低于原生思考的83.5；真正起作用的是把计划通过路由注意力和边界RoPE注入注意力。表6进一步拆开看：从Only Text到Region-Aware Attn.，Success Rate从31.13升到46.12，SpatialEdit IoU从0.182升到0.713，说明token级路由是主要增益来源；在路由之上加特殊文本token，BBox MAE只从28.71微降到27.94，说明离散掩码无法表达子token边界；加入Boundary-Aligned RoPE后BBox MAE降到6.69，Success Rate升到53.12，SpatialEdit IoU升到0.826，对应论文所说的子token边界对齐。数据消融显示通用T2I混合主要保CLIP类指标，GPT合成空间编辑对SpatialEdit-Bench有一致但幅度较小的提升。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "在极端复杂场景下可能因基座模型容量限制出现伪影，方法本身无法完全克服。",
+            "依赖计划质量，计划不准确会影响最终合成。",
+            "论文提出扩展到更强基座模型和加入计划验证是未来方向。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "Plan-and-Execute框架让理解塔输出物体级边界框与描述计划，再由生成塔执行，无需外部模型。",
+            "Region-Aware Routing Attention通过区域-描述绑定实现token级定位并减少跨物体属性串扰。",
+            "Boundary-Aligned RoPE通过边界token的RoPE坐标偏移实现子token边界对齐，两者均不增加可训练参数。",
+            "PreciseGen360K提供360K物体级标注样本，覆盖多实例生成、语义编辑、空间编辑与通用T2I。",
+            "在COCO-MIG、T2I-CoReBench、SpatialEdit-Bench、RefEdit-Bench等基准上取得论文报告的最佳或显著提升。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "基座为SenseNova-U1或经适配的BAGEL这类MoT统一多模态模型。",
+            "理解塔能产出较准确的物体级计划；表5显示更强外部规划可进一步提升。",
+            "评估依赖论文所用基准与指标，BBox MAE依赖GPT检测与匹配流程。",
+            "训练使用PreciseGen360K及特定数据配比（45%生成、45%编辑、10%通用T2I）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "Boundary-Aligned RoPE在无路由掩码时的独立贡献未在材料中报告。",
+            "极端复杂场景的失败案例仅定性展示，未给出量化失败率。",
+            "ImgEdit-Bench上Avg.仍低于Qwen-Image-Edit，通用编辑的全面领先性不成立。",
+            "方法对计划错误的鲁棒性、计划验证机制未在材料中实验。",
+            "超参敏感性与训练成本细节未在材料中报告。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "PreciseGen的关键不是让模型“想得更好”，而是把理解塔的物体级计划用路由注意力和边界RoPE真正注入生成注意力；在计划质量可靠、基座容量足够的条件下，它能把空间编辑IoU从0.176拉到0.826，但极端复杂场景与通用编辑仍受基座与计划质量制约。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.2.1 表1",
+      "quote": "Ours | 53.12 | 87.91 | 82.48 | 28.23 | 22.66 | 97.25 | 92.65 | 95.05 | 94.66 | 76.91 | 22.89 | 28.68 | 16.60 | 20.41",
+      "supports": "PreciseGen在COCO-MIG上Success Rate 53.12、ISR 87.91、mIoU 82.48，并在LayoutSAM-Eval区域级指标领先。"
+    },
+    {
+      "id": "S2",
+      "locator": "§1 Introduction 第4段",
+      "quote": "our approach boosts the base model’s IoU on SpatialEdit-Bench [44] from 0.176 to 0.826 (+0.650) in positional manipulation",
+      "supports": "空间编辑IoU从基座0.176提升到0.826。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.2.1 表2",
+      "quote": "Ours | 88.4 | 84.7 | 75.2 | 92.3 | 85.2",
+      "supports": "T2I-CoReBench上PreciseGen Mean 85.2为最高。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.2.1 表2",
+      "quote": "vs. SenseNova-U1-8B | $+0.8$ | $+0.4$ | $+5.3$ | $+2.8$ | $+2.4$",
+      "supports": "相对SenseNova-U1-8B，Mean提升+2.4，Multi-Relation提升+5.3。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.2.2 表3",
+      "quote": "SenseNova-U1-8B + Ours | 0.826 | 0.647 | 0.693 | 8.59 | 7.25 | 7.78 | 8.27 | 7.69 | 7.52",
+      "supports": "SpatialEdit-Bench IoU 0.826、MS 0.693，RefEdit-Bench Hard Overall 7.52。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.2.2 表4",
+      "quote": "PreciseGen (Ours) | 4.41 | 4.21 | 4.72 | 4.12 | 4.33 | 4.46 | 4.12 | 3.65 | 3.41 | 4.16 | 4.31",
+      "supports": "ImgEdit-Bench Avg. 4.16、UGE 4.31。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.3 表5",
+      "quote": "Plan as Prompt Enhancement | 86.4 | 83.2 | 72.1 | 89.9 | 82.9",
+      "supports": "仅把物体级计划作为提示增强，Mean 82.9，低于原生思考83.5。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.3 表5",
+      "quote": "Object-Level Plan (Ours) | 88.4 | 84.7 | 75.2 | 92.3 | 85.2",
+      "supports": "通过注入机制执行物体级计划，Mean 85.2。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.3 表5",
+      "quote": "External Thinking (GPT 5.6 Sol) | 88.2 | 85.2 | 78.1 | 93.8 | 86.3",
+      "supports": "更强外部规划模型使Mean升至86.3，框架随规划质量提升。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.3 表6",
+      "quote": "Text + Region-Aware Attn. | 46.12 | 79.88 | 74.99 | 28.71 | 0.713 | 0.581 | 0.634",
+      "supports": "区域路由注意力带来主要定位增益，BBox MAE 28.71。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.3 表6",
+      "quote": "Text | + Region-Aware Attn.\n| + Boundary RoPE (Ours)\n| 53.12 | 87.91 | 82.48 | 6.69 | 0.826 | 0.647 | 0.693",
+      "supports": "加入Boundary-Aligned RoPE后BBox MAE降至6.69，Success Rate 53.12，SpatialEdit IoU 0.826。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.3 表6",
+      "quote": "Text | + Region-Aware Attn.\n| + Special Text Tokens\n| 47.38 | 78.14 | 74.70 | 27.94 | 0.719 | 0.593 | 0.632",
+      "supports": "在路由掩码之上加特殊文本token，BBox MAE仅从28.71微降到27.94。"
+    },
+    {
+      "id": "S13",
+      "locator": "§12 表7",
+      "quote": "w/o General T2I | 53.00 | 88.19 | 82.53 | 27.98 | 21.89",
+      "supports": "去掉通用T2I数据后Local CLIP为21.89，低于Full的22.66。"
+    },
+    {
+      "id": "S14",
+      "locator": "§12 表8",
+      "quote": "w/o GPT Spatial Edit | 0.809 | 0.639 | 0.675",
+      "supports": "去掉GPT合成空间编辑数据后SpatialEdit-Bench IoU 0.809、MS 0.675，低于Full的0.826与0.693。"
+    },
+    {
+      "id": "S15",
+      "locator": "§6 Conclusion Limitations and Future Work",
+      "quote": "First, it may exhibit artifacts in extremely complex scenarios (see Supp.) due to the base model’s capacity limits, which our method alone cannot fully overcome.",
+      "supports": "论文自述极端复杂场景下受基座容量限制可能出现伪影。"
+    },
+    {
+      "id": "S16",
+      "locator": "§6 Conclusion Limitations and Future Work",
+      "quote": "Second, it relies on plan quality, as inaccuracies in the plan may affect the final synthesis.",
+      "supports": "论文自述方法依赖计划质量。"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.1 Implementation Details",
+      "quote": "Built upon SenseNova-U1 [7], PreciseGen is trained on PreciseGen360K (Sec. 4) for 3,000 steps across 32 NVIDIA A100 GPUs.",
+      "supports": "训练设置：SenseNova-U1基座、PreciseGen360K、3,000步、32张A100。"
+    },
+    {
+      "id": "S18",
+      "locator": "§5.1 Implementation Details",
+      "quote": "Training iterations are allocated as 45% multi-instance grounded generation, 45% image editing, and 10% standard text-to-image synthesis to preserve general generation capabilities.",
+      "supports": "训练迭代配比为45%多实例生成、45%编辑、10%标准文生图。"
+    },
+    {
+      "id": "S19",
+      "locator": "§3.3 Region-Aware Routing Attention",
+      "quote": "Region-Aware Routing Attention routes each object caption solely to the visual tokens within its planned box while masking out others during joint attention, enforcing token-level localization.",
+      "supports": "区域路由注意力的机制：物体描述只路由到计划框内视觉token。"
+    },
+    {
+      "id": "S20",
+      "locator": "§3.3 Boundary-Aligned RoPE",
+      "quote": "Whenever a boundary visual token $u\\in\\partial\\mathcal{V}_{a}^{i}$ attends to its corresponding object caption $C_{a}^{i}$ , we dynamically shift this visual token’s coordinate from $p_{u}$ to the exact box boundary $\\tilde{p}_{u}$",
+      "supports": "边界对齐RoPE的机制：边界token关注对应物体描述时把RoPE坐标移到精确框边界。"
+    },
+    {
+      "id": "S21",
+      "locator": "§5.2.1 Quantitative Results",
+      "quote": "Our method also significantly boosts BAGEL [6] across all dimensions, demonstrating strong generalizability to different base UMMs.",
+      "supports": "方法迁移到BAGEL后各维度均有提升。"
+    },
+    {
+      "id": "S22",
+      "locator": "§5.2.2 表4",
+      "quote": "Qwen-Image-Edit [42] | 4.63 | 4.14 | 4.61 | 4.53 | 4.84 | 4.71 | 4.45 | 4.04 | 3.84 | 4.42 | 4.43",
+      "supports": "ImgEdit-Bench上Qwen-Image-Edit Avg. 4.42高于PreciseGen的4.16，通用编辑并非全面领先。"
+    },
+    {
+      "id": "S23",
+      "locator": "§9 BBox MAE Metric",
+      "quote": "For each generated image, GPT-6.1-sol first detects objects and predicts their bounding boxes.",
+      "supports": "BBox MAE依赖GPT-6.1-sol检测与匹配流程。"
+    }
+  ],
+  "limits": [
+    "在极端复杂场景下可能因基座模型容量限制出现伪影，方法本身无法完全克服。",
+    "依赖计划质量，计划不准确会影响最终合成。",
+    "论文提出扩展到更强基座模型和加入计划验证是未来方向。"
+  ],
+  "suggestedValidation": [
+    "在无路由掩码条件下单独评估Boundary-Aligned RoPE的贡献，确认两个机制的独立与交互效应。",
+    "对计划错误注入扰动，量化计划质量下降时生成性能的退化曲线，并验证计划验证机制。",
+    "在更多UMM基座（非MoT或不同位置编码方案）上复现，检验迁移性。",
+    "报告极端复杂场景的量化失败率与伪影类型分布，而非仅定性展示。",
+    "在ImgEdit-Bench等通用编辑基准上与Qwen-Image-Edit等强基线做更细粒度的子任务对比与误差分析。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47191.txt",
+    "materialChars": 71787,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 21408,
+      "completion_tokens": 7754,
+      "total_tokens": 29162
+    },
+    "generatedAt": "2026-12-30T06:11:52.119Z",
+    "cached": true,
+    "cachedAt": "2026-12-30T06:37:28.247Z",
+    "cacheKey": "7eab55bf007e21e26a8b9bc4ff52b332b4e322bc8e10ee588574516b20cb1b72",
+    "cacheSavedPath": "content/llm-cache/arxiv-2612.47191__radar.json",
+    "cacheAttempts": [
+      {
+        "kind": "cache",
+        "url": "content/llm-cache/arxiv-2612.47191__radar.json",
+        "status": "success",
+        "message": "复用已保存的 LLM 阅读稿（原始来源：模型 deepseek-v4.1-flash-1214 / paper-reader-protocol-v1，生成于 2026-12-30T06:11:52.119Z）"
+      }
+    ],
+    "materialOrigin": {
+      "source": "arxiv-html",
+      "url": "https://arxiv.org/html/2612.47191v1",
+      "fetchedAt": "2026-12-30T06:02:15.602Z",
+      "path": "content/fulltext/arxiv-2612.47191.txt"
+    }
+  }
+}

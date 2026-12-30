@@ -1,0 +1,503 @@
+{
+  "paperId": "arxiv-2612.47176",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T06:38:24.049Z",
+  "deck": "这项工作改了什么：用每层输入二阶矩构造前后预条件，解耦内外指数，让 Muon/AdamW 在大 batch 下更省 token。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于 LLM 基础预训练优化器方向。现实问题是：Muon、SOAP 等矩阵优化器在预训练中比 AdamW 更省 token，但它们的更新只按谱范数约束最坏情况输出变化，不关心输入 x 实际落在哪些方向。论文的问题签名是：transformer 层输入强烈各向异性，少数方向上的分量远大于其余方向。"
+        },
+        {
+          "type": "p",
+          "text": "材料给出的直接观察是：在 Muon 训练的 Marin 130M 的 32 个注意力层中，512 个输入方向里单个主导方向占平均平方输入范数的中位数 21%；主导特征值是层均值的 85–156 倍，约 80% 的特征值低于均值，中位曲线上 37 个方向占一半能量。Muon 的极因子更新是等距的，因此每个输入方向对输出变化的贡献直接等于 c_i/tr(C)，主导方向单独贡献 21%。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文把“输入几何”做成一个轻量、可插拔的预条件框架，同时给出 MuonT 和 AdamT，并在 Marin（最高 1.2B）与 modded-nanoGPT 上做了跨模型、跨 batch、长训练、少更新、运行时开销和多项消融。它回答的不是“要不要用二阶信息”，而是“输入二阶矩应该放在正交化的哪一侧、内外指数是否该解耦、权重衰减是否该跟着外因子变形”。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作已经把输入统计引入 Muon/AdamW，但各有缺口。论文在 §1 和 §6 中把相关路线分成几类：只在正交化前用输入统计、前后用同一因子、以及额外估计输出梯度统计。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（据材料 §1、§6）",
+          "items": [
+            "Newton–Muon、DoPr-Muon：在累积动量之前用正则化输入二阶矩逆预条件每个梯度，即 polar(M R^2) 路线；材料指出它们“cannot directly rescale the orthogonalized update along individual input directions”。",
+            "Wen (2026) 的 Marin 实现、GO-MUON：在正交化前后用同一输入因子，两个操作不能独立调；GO-MUON 还要估计输出梯度统计。",
+            "K-FAC、FOOF：用输入二阶矩做自然梯度/输出拟合，但没有与 Muon 的极因子正交化结合。",
+            "Shampoo、SOAP、Mousse：从梯度 Gram 矩阵构造预条件，右 Gram 依赖输出梯度 δ；Mousse 前后共享指数，材料称其发现 1/8 优于 1/4，但没有解耦内外指数。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "已有方法要么只在正交化前用输入统计、无法直接缩放正交化后的更新，要么前后共享同一因子、无法独立调节“重定向”和“重缩放”，且缺少大规模预训练下这些设计选择的系统证据。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：把线性层重参数化为 y = W x = W̃ (R x)，W = W̃ R，R ∝ C^{-α}，前向不变；在变换坐标里跑基优化器，再把步长映射回原权重。对 Muon，这给出 polar(M R) R；论文进一步把正交化前后的指数解耦为 a、b，得到 polar(M C^{-a}) C^{-b}，并让权重衰减项用外因子 C^{-b} 变形。对 AdamW，用相等指数 (1/4,1/4) 扩展为 AdamT。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "Muon 的极因子更新是等距的，输出变化按 c_i 分配；把 C 放进更新，相当于把谱范数约束换成 C 加权约束，让大特征值方向被更重地惩罚。内外解耦的理由是：内因子在正交化前改变各输入特征方向的对齐权重，外因子在正交化后直接设定每个方向上的更新幅度，二者作用不同，不应被同一个指数绑死。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "Toner 只作用于隐藏权重矩阵，嵌入、输出头和归一化参数仍用 AdamW；需要每层维护 d_in×d_in 的输入二阶矩及其因子，成本随 d_in^2/d_in^3 增长；论文的默认指数 (1/2,1/8) 是在 modded-nanoGPT 128K batch 上选的，跨规模不重调；材料未报告下游任务表现，只报告预训练验证损失。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分两层：先做坐标变换的推导（§3.1–3.2），再给在线实现（§3.3，Algorithm 1）。核心对象是每层输入二阶矩 C = E[x x^T]，用指数滑动平均在线估计；由 C 构造阻尼因子 H_α 和归一化因子 R_α，分别用于正交化前和正交化后。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（据 §3.3 Algorithm 1）",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "权重 W_t ∈ R^{d_out×d_in}、梯度 G_t、采样输入 X_t ∈ R^{k_t×d_in}、状态 (C_{t-1}, P_{t-1})、超参 (η_t, λ, μ, ρ, ε, a, b)"
+            ],
+            [
+              "输出",
+              "更新后的 W_{t+1} 与状态 (C_t, P_t)"
+            ],
+            [
+              "默认超参",
+              "MuonT: (a,b)=(1/2,1/8)，ε=10^{-3}，ρ=0.938（Marin）/0.95（modded-nanoGPT）；AdamT: (1/4,1/4)，ρ=0.938"
+            ],
+            [
+              "作用范围",
+              "仅隐藏权重矩阵；嵌入、输出头、归一化参数保持 AdamW"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "MuonT 一步更新（Algorithm 1）",
+          "items": [
+            {
+              "title": "更新输入二阶矩",
+              "text": "C_t ← ρ C_{t-1} + (1-ρ) X_t^T X_t / k_t，从 C_0=0 开始，用采样激活的 Gram 矩阵做 EMA。"
+            },
+            {
+              "title": "构造内外因子",
+              "text": "A_t = d_in C_t / tr(C_t) + ε I；H_{α,t} = A_t^{-α}；R_{α,t} = √d_in H_{α,t} / ||H_{α,t}||_F。内因子用 H_{a,t}，外因子用 R_{b,t}。"
+            },
+            {
+              "title": "累积动量",
+              "text": "P_t ← μ P_{t-1} + G_t；M_t ← G_t + μ P_t（Nesterov，在原坐标累积）。"
+            },
+            {
+              "title": "正交化并映射回",
+              "text": "D_t ← NS(M_t H_{a,t}) R_{b,t}，NS 为 Newton–Schulz 近似极因子；内因子在正交化前乘，外因子在正交化后乘。"
+            },
+            {
+              "title": "带变形权重衰减的更新",
+              "text": "W_{t+1} ← W_t - η_t (s D_t + λ W_t R_{b,t}^2)，s = √max(1, d_out/d_in)。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "D_{a,b} = polar(M C^{-a}) C^{-b}",
+          "plain": "白话：先把动量 M 在输入特征方向上按 C^{-a} 加权（大特征值方向权重小），做极因子正交化得到等距的 O_a，再在右侧乘 C^{-b} 把每个输入特征方向上的更新幅度设为 r_{b,i} ∝ c_i^{-b}。a 控制正交化时更偏向哪些方向，b 控制最终每个方向走多远。"
+        },
+        {
+          "type": "formula",
+          "expression": "c_i ||D_{a,b} q_i||_2^2 / E[||D_{a,b} x||_2^2] = c_i^{1-2b} / Σ_j c_j^{1-2b}",
+          "plain": "白话：在满列秩动量下，第 i 个输入特征方向对期望平方输出变化的贡献只由外指数 b 决定。b=0 回到 Muon 的 c_i/tr(C)；b=1/2 让所有方向贡献相等。在 Marin 130M 的输入谱上，b=1/8 把主导方向的中位占比从 21% 降到 7.9%。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个 2 维输入层",
+          "text": "设 C = diag(4,1)，即第一个输入方向能量是第二个的 4 倍；动量 M = (1 1)，b=0。按 §A.1 的推导，M R_a 的行空间由 (4^{-a}, 1)^T 张成，于是 ||D_{a,0} q_1||_2^2 = 4^{-2a}/(1+4^{-2a})。a 从 0 增到 1/2 时，这个平方长度从 1/2 降到 1/5：内指数越大，正交化越把更新从高能量方向挪开。若再取 b=1/8，外因子把 q_1 方向的幅度乘 4^{-1/8}、q_2 方向乘 1，主导方向对输出变化的占比从 4/(4+1)=80% 降到 4^{3/4}/(4^{3/4}+1)≈74%。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：Marin 上比较 MuonT 与 Muon，模型为 130M、300M、520M、1.2B 非嵌入参数，固定约 20 tokens/非嵌入参数的预算（2.68B–24.16B tokens），每个模型扫 0.5M–8M 的 batch，评估 held-out C4 交叉熵。MuonT 用固定规则：指数 (1/2,1/8)，隐藏矩阵学习率取 Muon 的 √2 倍，λ 和其他超参不变，不按设置重调。modded-nanoGPT 上 162M 模型、1.7B FineWeb tokens，与 Muon、AdamW、KL-SOAP、Shampoo、Lion 比较。"
+        },
+        {
+          "type": "table",
+          "caption": "Marin 1.2B 在 24.16B tokens 的最终 C4 验证损失（nats/token，据 Appendix Table 9）",
+          "headers": [
+            "Batch",
+            "Muon",
+            "MuonT (1/4,1/4)",
+            "MuonT (1/2,1/8)",
+            "估计 token 节省"
+          ],
+          "rows": [
+            [
+              "1M",
+              "2.8863",
+              "2.8932",
+              "2.8868",
+              "-0.6%"
+            ],
+            [
+              "2M",
+              "2.8986",
+              "2.8970",
+              "2.8902",
+              "7.6%"
+            ],
+            [
+              "4M",
+              "2.9090",
+              "2.9024",
+              "2.8936",
+              "13.0%"
+            ],
+            [
+              "8M",
+              "2.9492",
+              "2.9207",
+              "2.9117",
+              "22.5%"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：MuonT (1/2,1/8) 在 16 个模型×batch 比较中 14 个降低最终 C4 损失，优势随 batch 增大；4M batch 时估计节省 13%–24% token。1.2B/8M 上损失从 2.9492 降到 2.9117，按 1M 参考曲线外推匹配预算 31.18B tokens，估计节省 22.5%（替代假设下 20.1%–26.4%）。130M 固定 2.68B tokens、MuonT 用 1.5 倍 batch 时，更新次数少三分之一（3,413 vs 5,120）且损失更低；1.2B 上 4M batch 的 MuonT 损失 2.8936 低于 2M batch 的 Muon 2.8986，更新次数减半。modded-nanoGPT 上 MuonT 相对 Muon 的优势从 128K 的 2.8 millinats 增到 2M 的 32.4；AdamT 相对 AdamW 从 23.1 增到 80.8 millinats。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“优势随 batch 增大、14/16 比较更低”；S2 支持 1.2B/8M 的具体损失与 22.5% 估计；S3 支持 130M 少三分之一更新且损失更低。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字有条件：多数大规模比较只用一个 seed；1.2B 的 2M/8M Muon 基线用迁移学习率；token 节省是从拟合损失曲线估计的，8M 的估计需要外推（Table 10 显示不同假设下 20.1%–26.4%）；4M 的 13.0% 用的是更低损失的 Muon 对照（2.9090），而计时运行中的 Muon 是 2.9092；1M batch 上 MuonT 实际略差（-0.6%）。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "内外指数解耦 vs 相等指数（modded-nanoGPT 网格）",
+              "setup": "modded-nanoGPT 162M、1.7B tokens，扫 (a,b) 网格，每个 pair 和 Muon 在各自最佳测试学习率下比较（Figure 3）；另在固定学习率下扫 267 个 run（Figure 12）。",
+              "result": "(1/2,1/8) 在 128K 和 512K batch 取得最低损失，(3/4,1/8) 在 1M 和 2M 最低；全部 12 个 batch×学习率组合中 (1/2,1/8) 低于所有完成的相等指数 run；固定 b=1/8 时 a 从 1/8 增到 1/2 在 12 个设置都降损失。",
+              "conclusion": "强内指数 + 弱外指数优于相等指数，支持解耦设计。",
+              "status": "reported"
+            },
+            {
+              "name": "Marin 上单独调学习率后的指数比较",
+              "setup": "Marin 130M，69 个 run，对 Muon 和三个 MuonT 变体分别调隐藏矩阵学习率，固定 ηλ（Figure 8）。",
+              "result": "各自最佳学习率下 (1/2,1/8) 比 (1/4,1/4) 低 8–12 millinats，四个 batch 都优于 (1/2,1/2)；对 (1/4,1/4) 的优势在 15 个 batch×学习率组合都成立。",
+              "conclusion": "解耦优势不是 √2 学习率规则造成的假象。",
+              "status": "reported"
+            },
+            {
+              "name": "外缩放与变形权重衰减的分离",
+              "setup": "modded-nanoGPT，a=1/2，给衰减项单独指数 b_wd，独立变化 b 和 b_wd（Figure 9）。",
+              "result": "b=1/8 时 b_wd=b 在四个 batch 都优于 b_wd=0 或 1/4，相对均匀衰减改善 3.65–5.86 millinats；有变形衰减时 b 从 0 到 1/8 在 1M/2M 降 3.60/4.12 millinats，均匀衰减时 1M 反而升 0.54。",
+              "conclusion": "外缩放需要配合变形权重衰减才有效，支持用同一 R_{1/8} 做外缩放和衰减。",
+              "status": "reported"
+            },
+            {
+              "name": "长训练预算下的优势保持",
+              "setup": "Marin 130M 从 2.68B 扩到 21.47B tokens（8×），batch 按 √N 从 1M 增到 2.81M（Figure 5）。",
+              "result": "损失差距随预算缩小，但估计 token 节省保持 10–13%（(1/2,1/8)）和 9–11%（(1/4,1/4)）；固定 1M batch 时 (1/4,1/4) 的节省从约 9% 降到 3%。",
+              "conclusion": "优势在 8× 预算下未消失，但固定小 batch 时相等指数变体明显衰减。",
+              "status": "reported"
+            },
+            {
+              "name": "与 Newton–Muon 两种适配的比较",
+              "setup": "modded-nanoGPT，512K/1M/2M batch，seed 0，两种 Newton–Muon 适配（长窗口分块、短窗口全矩阵）对比 Muon 和匹配 (1/4,1/4) MuonT（Table 11）。",
+              "result": "短窗口全矩阵适配在三个 batch 都优于长窗口分块；匹配 MuonT (1/4,1/4) 在三个 batch 都略优于两种适配（如 2M: 3.33525 vs 3.33606）。",
+              "conclusion": "在相同指数下 Toner 的坐标变换路线不劣于 Newton–Muon 路线，但差距很小。",
+              "status": "reported"
+            },
+            {
+              "name": "数值稳健性：快速根、EMA 窗口、阻尼",
+              "setup": "batch 2M，对匹配 MuonT 做单项改动（Table 13）。",
+              "result": "快速根替代精确根损失变化 0.0；BF16 根每 10 步刷新 +0.3；EMA 窗口 4 步替代 16 步 -0.5；只用当前 batch 估计 C 为 -4.8；阻尼 10^{-6}/10^{-2}/10^{-1} 分别为 -0.5/+0.1/-3.1 millinats。",
+              "conclusion": "EMA 估计和阻尼 ε=10^{-3} 是必要的；快速根近似几乎无损。",
+              "status": "reported"
+            },
+            {
+              "name": "架构变体（GatedAttention、GatedNorm）",
+              "setup": "Marin 130M，匹配 (1/4,1/4) MuonT 对比 Muon，1M/1× 和 2M/4×（Table 12）。",
+              "result": "原始架构 17.1/11.4，GatedAttention 11.2/7.2，GatedAttention+GatedNorm 16.3/10.0 millinats 改善。",
+              "conclusion": "增益在针对 attention/residual sink 的架构中仍存在。",
+              "status": "reported"
+            },
+            {
+              "name": "AdamT 的指数扫描",
+              "setup": "材料 §3.3 与 Appendix A.3 只说明 AdamT 用相等 (1/4,1/4) 指数，未报告对 AdamT 的指数或权重衰减消融。",
+              "result": "材料未报告。",
+              "conclusion": "AdamT 的指数选择缺少消融证据，不能判断 (1/4,1/4) 是否最优。",
+              "status": "not_reported"
+            },
+            {
+              "name": "多 seed 方差分析",
+              "setup": "论文自述多数大规模比较只用一个 seed。",
+              "result": "材料未报告多 seed 方差。",
+              "conclusion": "无法评估大规模比较的 seed 变异性。",
+              "status": "not_reported"
+            },
+            {
+              "name": "下游任务表现",
+              "setup": "论文自述评估聚焦预训练损失。",
+              "result": "材料未报告下游任务结果。",
+              "conclusion": "预训练损失差异是否转化为下游收益未知。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的主线是“解耦有效、变形衰减必要、数值估计要稳”。指数网格和 Marin 学习率扫描共同说明 (1/2,1/8) 的优势不是学习率规则带来的；外缩放与衰减的分离实验说明 b 的作用依赖 b_wd=b；数值检查说明只用当前 batch 估计 C 会损失 4.8 millinats，而快速根近似几乎无损。与 Newton–Muon 的比较差距很小（约 0.8 millinats 以内），说明 Toner 的主要价值在于设计简洁和可调，而非压倒性优势。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（§7 Limitations）",
+          "items": [
+            "多数大规模比较只用一个 seed，无法评估这些设置下的 seed 变异性。",
+            "1.2B 模型在 2M 和 8M batch 的 Muon 基线使用迁移学习率。",
+            "token 节省从拟合损失曲线估计，1.2B/8M 的估计需要外推。",
+            "评估聚焦预训练损失，可能掩盖下游表现差异。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "用每层输入二阶矩构造前后预条件并映射回原权重，可让 Muon 和 AdamW 在预训练中匹配或优于基优化器。",
+            "MuonT 的内外指数应解耦，强内指数 + 弱外指数 (1/2,1/8) 在 modded-nanoGPT 和 Marin 上优于相等指数。",
+            "外因子应同时用于变形权重衰减，否则外缩放效果不稳定。",
+            "优势随 batch 增大；1.2B/4M 估计省 13.0% token、训练时间增 1.8%；1.2B/8M 估计省 22.5%；130M 少三分之一更新且损失更低。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "只作用于隐藏权重矩阵，嵌入/输出头/归一化仍用 AdamW。",
+            "默认指数 (1/2,1/8) 在 modded-nanoGPT 128K batch 上选定，跨 Marin 规模不重调；隐藏矩阵学习率乘 √2、λ 不变。",
+            "需要在线 EMA 估计 C（ρ=0.938/0.95）和阻尼 ε=10^{-3}；只用当前 batch 估计会明显变差。",
+            "token 节省是曲线拟合/外推估计，不是直接测量；多数大规模比较单 seed。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "为什么 MuonT 相对 Muon 的优势随 batch 增大，论文明确说 remains open。",
+            "AdamT 只用相等 (1/4,1/4) 指数，未做指数或衰减消融。",
+            "下游任务表现未报告。",
+            "多 seed 方差、1.2B 在 2M/8M 的 Muon 基线迁移学习率的影响未量化。",
+            "8M batch 的 token 节省依赖外推，替代假设下范围 20.1%–26.4%。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "Toner 的要点不是“加二阶信息”，而是把输入二阶矩放在正交化前后两侧并解耦指数：内指数重定向、外指数重缩放并塑造权重衰减，在大 batch 预训练中换来可观的 token 节省，代价是每层 d_in^2 统计和约 1.8% 训练时间。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.1 第 2 段",
+      "quote": "MuonT $(1/2,1/8)$ lowers final C4 validation loss in 14 of 16 comparisons and closely matches Muon at the smallest tested batch sizes for the 520M and 1.2B models.",
+      "supports": "MuonT 在 16 个模型×batch 比较中 14 个降低最终 C4 损失，优势随 batch 增大。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.1 第 2 段",
+      "quote": "On the 1.2B model at a batch size of 8M tokens, MuonT lowers validation loss from 2.9492 to 2.9117 nats per token.",
+      "supports": "1.2B/8M 的具体损失数字。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.1 第 4 段",
+      "quote": "MuonT $(1/2,1/8)$ takes one-third fewer updates (3,413 versus 5,120) and reaches lower final C4 validation loss under both fixed and increasing batch-size schedules (Figure 6)",
+      "supports": "130M 固定 token 预算下少三分之一更新且损失更低。"
+    },
+    {
+      "id": "S4",
+      "locator": "§2.2 第 2 段",
+      "quote": "Across the 32 attention layers of a Muon-trained Marin 130M model, the leading eigenvalue $c_{1}$ is 85–156 times the layer mean $\\tr(\\mathbf{C})/d_{\\mathrm{in}}$",
+      "supports": "输入各向异性的具体观察：主导特征值是层均值的 85–156 倍。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.2 第 4 段",
+      "quote": "Evaluated on the Marin 130M input spectra, Eq. (4) lowers the leading direction’s median fraction from 21% at $b=0$ to 7.9% at $b=1/8$ (Figure 2b).",
+      "supports": "外指数 b=1/8 把主导方向对输出变化的贡献从 21% 降到 7.9%。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.3 第 4 段",
+      "quote": "Across all 12 combinations of batch size and learning rate, $(1/2,1/8)$ achieves lower validation loss than every completed equal-exponent run.",
+      "supports": "解耦指数在 modded-nanoGPT 网格中优于所有完成的相等指数 run。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.1 第 2 段",
+      "quote": "At each configuration’s best tested learning rate, MuonT $(1/2,1/8)$ achieves lower final C4 validation loss than MuonT $(1/4,1/4)$ by 8–12 millinats per token and outperforms MuonT $(1/2,1/2)$ at all four batch sizes.",
+      "supports": "Marin 上单独调学习率后解耦指数仍优 8–12 millinats。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.2 第 2 段",
+      "quote": "At $b=1/8$ , setting $b_{\\mathrm{wd}}=b$ gives lower final FineWeb validation loss than either $b_{\\mathrm{wd}}=0$ or $b_{\\mathrm{wd}}=1/4$ at all four batch sizes. The improvement over uniform decay ranges from 3.65 to 5.86 millinats per token.",
+      "supports": "变形权重衰减在四个 batch 都优于均匀衰减，改善 3.65–5.86 millinats。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.3 第 3 段",
+      "quote": "training MuonT on 24.16B tokens takes 17 minutes longer than Muon (a 1.8% increase in total training time) and increases peak allocated GPU memory by 10.5% (Table 1).",
+      "supports": "1.2B/4M 的训练时间开销 1.8%、峰值显存开销 10.5%。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.2 第 1 段",
+      "quote": "As on Marin, MuonT’s advantage over Muon grows with batch size, from 2.8 millinats per token at 128K to 32.4 at 2M (Figure 7).",
+      "supports": "modded-nanoGPT 上 MuonT 优势随 batch 从 2.8 增到 32.4 millinats。"
+    },
+    {
+      "id": "S11",
+      "locator": "§7 Limitations",
+      "quote": "We use one seed for most large-scale comparisons, so we cannot assess variability across seeds in those settings.",
+      "supports": "论文自述局限：多数大规模比较单 seed。"
+    },
+    {
+      "id": "S12",
+      "locator": "§7 Limitations",
+      "quote": "Our evaluation focuses on pretraining loss, which can mask differences in downstream performance [Liu et al., 2023].",
+      "supports": "论文自述局限：只评估预训练损失，未覆盖下游表现。"
+    },
+    {
+      "id": "S13",
+      "locator": "§7 Discussion and Conclusion",
+      "quote": "Why MuonT’s advantage over Muon grows with batch size remains open.",
+      "supports": "优势随 batch 增大的原因论文明确说未解决。"
+    },
+    {
+      "id": "S14",
+      "locator": "Appendix Table 13",
+      "quote": "Current batch only | modded-nanoGPT | $-4.8$",
+      "supports": "只用当前 batch 估计 C 会损失 4.8 millinats，说明 EMA 估计必要。"
+    },
+    {
+      "id": "S15",
+      "locator": "Appendix Table 10",
+      "quote": "Power law, $g=0.48$ where applicable | 24.2% | 22.5%",
+      "supports": "token 节省估计依赖建模假设，Table 10 给出不同假设下的范围。"
+    }
+  ],
+  "limits": [
+    "多数大规模比较只用一个 seed，无法评估这些设置下的 seed 变异性。",
+    "1.2B 模型在 2M 和 8M batch 的 Muon 基线使用迁移学习率。",
+    "token 节省从拟合损失曲线估计，1.2B/8M 的估计需要外推。",
+    "评估聚焦预训练损失，可能掩盖下游表现差异。"
+  ],
+  "suggestedValidation": [
+    "在 1.2B 及更大模型上做多 seed 重复，量化 MuonT 相对 Muon 的方差与置信区间。",
+    "在 2M/8M batch 的 1.2B 设置上对 Muon 基线做完整学习率/权重衰减搜索，排除迁移学习率带来的偏差。",
+    "直接测量达到目标损失所需 token 数（而非曲线拟合外推），验证 8M batch 的 22.5% 节省。",
+    "在标准下游基准上比较 MuonT 与 Muon、AdamT 与 AdamW，检验预训练损失差异是否转化为下游收益。",
+    "对 AdamT 做内外指数与权重衰减的消融，确认 (1/4,1/4) 是否最优。",
+    "在更大宽度模型上测量 d_in^3 因子计算与 d_in^2 统计存储的实际开销，验证 1.8% 时间开销的可扩展性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47176.txt",
+    "materialChars": 104206,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 32011,
+      "completion_tokens": 7759,
+      "total_tokens": 39770
+    },
+    "generatedAt": "2026-12-30T06:38:24.049Z"
+  }
+}

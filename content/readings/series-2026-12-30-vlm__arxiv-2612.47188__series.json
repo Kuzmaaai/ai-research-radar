@@ -1,0 +1,646 @@
+{
+  "paperId": "arxiv-2612.47188",
+  "mode": "series",
+  "seriesId": "series-2026-12-30-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T06:42:58.115Z",
+  "deck": "本篇主线：用可演化的全景记忆把前馈重建与扩散生成闭环，支持稀疏视角场景生成与观测驱动的联合修订。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前馈重建模型已经能从少量无位姿照片恢复高保真 3D 场景，但覆盖范围受限于照片实际看到的区域。多视角与视频扩散模型可以合成额外视角，把重建扩展到未观测区域，并支持渐进式场景探索。问题在于：生成出来的场景后续还可能被继续探索或被用户修改，因此生成内容必须保持“可改”。论文要回答的是：如何协调重建与生成，在保留场景外观和几何的同时，支持修订与扩展。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把“记忆”做成了全景图像集合，而不是固定历史帧或点云。全景每个视角覆盖所有方向，少数几个相机中心就能提供广覆盖、视差和互补可见性；同时保留图像形式的外观上下文，使后续轮次可以联合重生成已有全景并新增全景。这样，新观测或用户编辑可以反过来修正之前生成的内容，而不是让新视角去迁就旧错误。"
+        },
+        {
+          "type": "p",
+          "text": "从系列串讲的角度看，本篇属于“生成式重建 + 持久场景记忆”这条线。它不追求单次生成无限大场景，而是把场景状态压缩成少量带位姿全景，在有限生成器帧预算内反复更新。材料没有提供同组其他论文，因此这里只讲本篇的路线与约束，不做跨篇比较或排名。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于 VLM/3D 视觉中的生成式重建与持久场景生成方向：输入是静态场景的少量无位姿透视照片，输出是可探索的 3D Gaussian 场景，并且该场景可以随着新照片或用户编辑继续修订和扩展。成功标准包括新视角合成质量、几何覆盖完整性、全景记忆作为重建上下文的紧凑性，以及新观测到来时对已有生成内容的修正能力。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "静态场景的 3–9 张无位姿透视照片；后续轮次可加入新拍摄或编辑后的透视照片"
+            ],
+            [
+              "输出",
+              "由少量带位姿全景组成的演化记忆，以及由该记忆前馈重建的可探索 3D Gaussian 场景"
+            ],
+            [
+              "成功标准",
+              "新视角 PSNR/SSIM/LPIPS、几何 Precision/Recall/F-score、全景记忆的 token 效率、新观测后的内容修正"
+            ],
+            [
+              "约束",
+              "不进行逐场景优化；生成器在有限帧预算内联合生成少量全景；更新时复用同一重建与生成模型"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "任务的关键设定是“演化”：初始照片先初始化一组全景记忆，之后每一轮可以联合重生成被选中的已有全景并生成新增全景。新照片到来时，与观测重叠的全景被替换，其余保持不变；用户编辑一张透视渲染图时，相关全景也一起更新。最终，同一重建模型把更新后的全景记忆转成可探索的 Gaussian 场景。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在两个地方。第一，用透视视角覆盖大场景往往需要比生成器能联合合成的更多图像；分别生成的视角之间不一致，再加上相机估计误差，重建时会出现分层表面和漂浮物。第二，多视角全景方法虽然每个视角覆盖更广，但探索过程会暴露早期补全内容的不一致，而固定的历史视角无法修正这些错误；用户编辑一张渲染图时，也缺少把修改传播到其他视角的机制。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "前馈重建（DUSt3R、MASt3R、VGGT 等）：能从无位姿图像预测几何，但覆盖受输入照片限制，未观测区域没有内容。",
+            "生成式重建（ReconFusion、CAT3D、ViewCrafter、GEN3C、GenFusion 等）：用扩散先验补全或合成新视角，但透视视角覆盖大场景可能超出生成器联合帧预算；迭代管线中重建误差会跨轮传播。",
+            "全景与持久场景生成（Stepper、PanoWorld、Pano2World、EvoWorld、WorldMem 等）：全景提供广覆盖，历史视图提供一致性，但固定历史视图难以修正早期补全错误；部分方法侧重编辑驱动的记忆失效，而非观测驱动的联合重生成。",
+            "混合投影重建（Wid3R、CAM3R、MEOW 等）：能处理不同相机模型，但只预测几何，不直接输出可渲染 Gaussian 场景，也不与生成器形成闭环。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法要么用透视视角生成但受帧预算和不一致限制，要么用全景/历史记忆但难以修正早期补全；缺少一种既能保留外观上下文、又允许已有与新增视角联合修订的紧凑记忆。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“记忆的表示与更新方式”，而不是改生成器架构或加逐场景优化。具体来说，把场景状态表示成少量带位姿全景：每个全景覆盖所有方向，不同相机中心提供视差和互补可见性。这样，少量图像就能提供广覆盖，使选中的已有全景和新增全景可以在生成器的有限帧预算内一起生成。保留全景图像还意味着外观上下文以图像形式跨轮保留，后续更新不必把完整照片历史喂给生成器。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "关键不是“生成更多视角”，而是“让已有视角可被重写”。如果记忆是固定历史帧，新观测只能让新视角迁就旧错误；如果记忆是可联合重生成的全景集合，新观测就能和旧全景一起被重新预测，从而把修正传播到原有视角。全景的广覆盖又让这种联合重生成在有限帧预算内可行。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：全景的广覆盖 + 图像级外观上下文 + 同一重建模型处理透视/全景/混合输入。代价：记忆是图像集合而非显式 3D 结构，更新依赖扩散模型联合预测；观测驱动的渲染引导必须限制在照片支持的区域，否则重建中的预测内容会被当成几何引导。适用边界：静态场景、以室内为主（论文自述训练主要用室内场景），且需要已知或可估计的相机位姿；无位姿输入时依赖重建模型估计位姿。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法由两个模型组成：前馈重建模型 R 和多视角扩散模型 D_theta。记忆 C_t 是第 t 轮保留的带位姿全景集合。R 把照片或全景转成 3D Gaussian 场景；D_theta 以源图像、目标相机和渲染条件为输入，联合预测目标视角。整个循环不进行逐场景优化。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与符号",
+          "headers": [
+            "符号/对象",
+            "含义"
+          ],
+          "rows": [
+            [
+              "C_t = {(P_{t,k}, pi_{t,k})}",
+              "第 t 轮记忆：K_t 张等距柱状全景及其相机"
+            ],
+            [
+              "G_t",
+              "由 C_t 重建的可渲染 Gaussian 场景"
+            ],
+            [
+              "G_t^cond",
+              "由照片重建、用于引导生成的 conditioning 场景"
+            ],
+            [
+              "C_t^sel",
+              "被选中替换的记忆条目"
+            ],
+            [
+              "S_t",
+              "源图像–相机对"
+            ],
+            [
+              "Pi_t",
+              "修订与新增视角的目标相机"
+            ],
+            [
+              "F_t",
+              "掩码目标视角颜色图与对齐置信图"
+            ],
+            [
+              "V_hat_t",
+              "生成图像与给定目标相机的配对"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "初始化记忆",
+              "text": "给定初始无位姿照片，R 估计相机、深度和初始 Gaussian 场景；在若干全景目标相机处渲染该场景，得到颜色图和置信图。D_theta 以带位姿照片、目标相机和渲染为条件，联合生成全景，形成初始记忆 C_0。再把 C_0 及其已知相机送入 R，得到 G_0。"
+            },
+            {
+              "title": "观测驱动的记忆更新",
+              "text": "新照片到来时，把它们与之前保留的透视照片一起送入 R，估计几何和相机，得到 G_t^cond；不把已生成全景送入 R，避免早期补全被当成观测几何。选择与新观测重叠的全景作为 C_t^sel，目标相机 Pi_t 包含这些全景相机和新增全景相机。"
+            },
+            {
+              "title": "构造观测支持的渲染条件",
+              "text": "在目标相机处渲染 G_t^cond，得到颜色图和置信图。只保留对应 3D 点至少在一张参考照片中可见、且投影深度与该照片预测深度一致的像素；其余像素在颜色图和置信图中都掩码。参考照片是迄今收到的所有照片（纯扩展时是初始照片）。"
+            },
+            {
+              "title": "联合预测与记忆替换",
+              "text": "D_theta 联合预测所有目标视角：V_hat_t = D_theta(S_t; Pi_t, F_t)。已有相机处的预测替换被选中的全景，新增相机处的预测扩展记忆：C_{t+1} = (C_t \\ C_t^sel) ∪ V_hat_t。未选中的全景保持不变。"
+            },
+            {
+              "title": "重建与下一轮",
+              "text": "同一 R 把 C_{t+1} 及其相机转成 G_{t+1}。早期照片仍被 R 复用，但不再作为图像上下文送给 D_theta。更新复用两个模型，不需要逐场景优化，也不需要把完整照片历史提供给生成器。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "C_t = {(P_{t,k}, pi_{t,k})}_{k=1}^{K_t}",
+          "plain": "白话解释：第 t 轮的记忆是 K_t 张等距柱状全景 P 及其相机 pi 的集合。k 是全景索引。记忆不是点云，而是带位姿的图像集合。"
+        },
+        {
+          "type": "formula",
+          "expression": "V_hat_t = D_theta(S_t; Pi_t, F_t)",
+          "plain": "白话解释：生成器 D_theta 以源图像–相机对 S_t 为条件，在目标相机 Pi_t 处、以渲染条件 F_t 为引导，联合预测目标视角图像 V_hat_t。目标相机是输入，不是预测。"
+        },
+        {
+          "type": "formula",
+          "expression": "C_{t+1} = (C_t \\ C_t^sel) ∪ V_hat_t",
+          "plain": "白话解释：新记忆等于旧记忆去掉被选中的条目，再并上本轮预测。已有相机处的预测替换旧全景，新增相机处的预测扩展记忆；未选中的全景原样保留。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：四张照片初始化两张全景，再用四张新照片修订",
+          "text": "假设场景是 HABI-12K 中的一个房间。第一轮用四张透视照片初始化两张全景：R 先估计照片的相机和深度，渲染出两张全景目标相机处的颜色与置信图；D_theta 以四张照片为外观条件、以渲染为空间引导，联合生成两张全景，形成 C_0。第二轮加入四张互补照片：R 把八张照片一起重建，得到 G_1^cond；只保留在至少一张照片中可见且深度一致的渲染像素，其余掩码。D_theta 以保留的两张全景和四张新照片为源图像，联合预测两张原全景的替换版本和两张新增全景。更新后，原两张全景的 WS-PSNR 从 14.29 提升到 18.53 dB（表 2 的 10 个场景平均），说明新观测修正了旧生成内容。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：在 ScanNet++ 的 50 个语义测试场景和 Replica 的 8 个扫描上评估稀疏照片场景生成，输入 3、6、9 张照片；在 HABI-12K 上评估全景记忆的紧凑性和修订；在 Replica、360Loc、Realsee3D 上单独评估重建模型。基线包括前馈重建、生成式视角合成和生成式修复三类。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1 摘录：稀疏视角场景生成（ScanNet++，3/6/9 输入）",
+          "headers": [
+            "方法",
+            "3 输入 PSNR",
+            "6 输入 PSNR",
+            "9 输入 PSNR",
+            "3 输入 F-score",
+            "6 输入 F-score",
+            "9 输入 F-score"
+          ],
+          "rows": [
+            [
+              "DA3",
+              "12.78",
+              "15.30",
+              "16.89",
+              "15.1",
+              "22.2",
+              "27.0"
+            ],
+            [
+              "WorldMirror 2.0",
+              "11.16",
+              "14.13",
+              "16.24",
+              "31.1",
+              "48.5",
+              "62.0"
+            ],
+            [
+              "SEVA",
+              "13.21",
+              "15.74",
+              "17.37",
+              "20.2",
+              "23.6",
+              "25.3"
+            ],
+            [
+              "AnyRecon",
+              "12.69",
+              "15.16",
+              "16.58",
+              "15.9",
+              "21.4",
+              "22.8"
+            ],
+            [
+              "ArtiFixer",
+              "12.75",
+              "15.66",
+              "17.58",
+              "20.4",
+              "27.8",
+              "32.7"
+            ],
+            [
+              "Difix3D",
+              "10.67",
+              "14.22",
+              "17.02",
+              "29.9",
+              "45.7",
+              "57.6"
+            ],
+            [
+              "GenFusion360",
+              "15.64",
+              "18.13",
+              "19.17",
+              "49.7",
+              "66.5",
+              "71.9"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "表 1 摘录：稀疏视角场景生成（Replica，3/6/9 输入）",
+          "headers": [
+            "方法",
+            "3 输入 PSNR",
+            "6 输入 PSNR",
+            "9 输入 PSNR",
+            "3 输入 F-score",
+            "6 输入 F-score",
+            "9 输入 F-score"
+          ],
+          "rows": [
+            [
+              "DA3",
+              "15.08",
+              "19.04",
+              "20.14",
+              "17.5",
+              "39.4",
+              "45.4"
+            ],
+            [
+              "WorldMirror 2.0",
+              "12.68",
+              "17.98",
+              "19.44",
+              "32.1",
+              "63.6",
+              "75.0"
+            ],
+            [
+              "SEVA",
+              "12.46",
+              "17.26",
+              "18.54",
+              "16.0",
+              "21.8",
+              "24.5"
+            ],
+            [
+              "AnyRecon",
+              "14.27",
+              "18.06",
+              "20.29",
+              "11.2",
+              "20.2",
+              "23.4"
+            ],
+            [
+              "ArtiFixer",
+              "15.55",
+              "20.93",
+              "23.11",
+              "24.2",
+              "40.2",
+              "45.9"
+            ],
+            [
+              "Difix3D",
+              "13.04",
+              "19.92",
+              "23.16",
+              "34.6",
+              "64.8",
+              "77.7"
+            ],
+            [
+              "GenFusion360",
+              "19.00",
+              "23.03",
+              "24.18",
+              "56.1",
+              "76.1",
+              "79.4"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：在表 1 的六个设置中，GenFusion360 的 PSNR 全部最高；相对最强基线的 PSNR 增益在 ScanNet++ 上为 2.4、2.4、1.6 dB，在 Replica 上为 3.5、2.1、1.0 dB。几何 F-score 和 recall 在六个设置中全部最高；3 输入时 recall 比最强基线高 10.2 个百分点（ScanNet++）和 11.6 个百分点（Replica）。这些分数是在仅由生成全景及其给定相机重建的 Gaussian 场景上评估的，输入照片不参与最终重建，因此衡量的是完整生成–重建管线。"
+        },
+        {
+          "type": "p",
+          "text": "记忆紧凑性与修订：在 HABI-12K 上，六张全景达到 21.52 dB，与 32 张透视图像的 21.48 dB 相当，但只使用 37.5% 的输入 token；八张全景以一半 token 预算达到 21.95 dB。表 2 中，四张照片初始化两张全景、再用四张互补照片联合修订后，同一批 20 张原全景的 WS-PSNR 从 14.29 升到 18.53 dB，SSIM 从 0.5507 升到 0.6646，LPIPS 从 0.4693 降到 0.3101。重建模型单独评估时，在 2/4/8 张全景上取得最高 pose AUC 和 normal consistency，以及最低点云 accuracy/completeness 误差；两张全景新视角合成比 PanoSplatt3R 高约 2.5 dB WS-PSNR，估计位姿只降低 0.12 dB。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 1 的输入相机位姿和 intrinsics 是提供的；稀疏视角生成还额外用视觉语言模型从输入照片自动生成场景描述作为扩散条件。表 2 的修订实验使用空文本条件和固定种子 0。几何分数在 CUT3R 式对齐后、5 cm 阈值下计算，且使用输入与目标视角的完整池。重建模型评估中，GT 设置提供输入位姿，RGB 设置从图像估计位姿。这些条件不满足时，数字不能直接外推。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3",
+            "S4"
+          ],
+          "note": "支持主结果中的 PSNR/F-score 领先、全景记忆 token 效率、修订前后指标变化，以及重建模型评估结论。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "渲染条件消融（w/o rendering condition）",
+              "setup": "在 HABI-12K 上，4–12 张透视输入、每场景两个全景目标，禁用掩码 RGB 渲染及其置信图，其余与完整模型相同。",
+              "result": "PSNR 从 16.80 降到 14.22 dB，LPIPS 从 0.3515 升到 0.4805，FAED 从 1.9308 升到 2.7477。",
+              "conclusion": "渲染条件对全景生成质量贡献最大，去掉后外观和感知指标明显变差。",
+              "status": "reported"
+            },
+            {
+              "name": "文本条件消融（w/o text condition）",
+              "setup": "同一设置下，用编码后的空字符串替代中间输入图像的文字描述。",
+              "result": "PSNR 从 16.80 降到 16.67 dB，LPIPS 从 0.3515 升到 0.3541，FAED 从 1.9308 升到 2.0220。",
+              "conclusion": "文本条件影响较小，主要影响感知分布指标 FAED，对 PSNR 影响有限。",
+              "status": "reported"
+            },
+            {
+              "name": "观测支持渲染条件的逐项消融",
+              "setup": "论文在 §3.2 描述了只保留照片可见且深度一致像素的掩码策略，但材料未给出单独去掉该掩码的对照实验。",
+              "result": "材料未报告该消融的数值结果。",
+              "conclusion": "无法从现有材料判断该掩码策略的独立贡献；需要补充实验。",
+              "status": "not_reported"
+            },
+            {
+              "name": "全局 Gaussian head 的消融",
+              "setup": "论文在 §3.4 描述了在融合点云上采样 3D anchor、跨视角聚合特征并解码 Gaussian 的 head，但材料未给出与逐像素 Gaussian 预测的对照消融。",
+              "result": "材料未报告该组件的消融数值。",
+              "conclusion": "无法从现有材料判断全局 head 相对逐像素预测的独立增益。",
+              "status": "not_reported"
+            },
+            {
+              "name": "混合投影训练/投影采样的消融",
+              "setup": "论文在 §3.3 说明训练覆盖透视–全景四种源/目标组合，但材料未给出去掉某些组合的对照实验。",
+              "result": "材料未报告该消融。",
+              "conclusion": "无法判断各投影组合对最终性能的独立贡献。",
+              "status": "not_reported"
+            },
+            {
+              "name": "逐场景优化组件的消融",
+              "setup": "本方法设计上不使用逐场景优化，因此不存在该组件的消融。",
+              "result": "不适用。",
+              "conclusion": "该组件在本设定下不存在，谈不上消融。",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：附录 H 的消融表明，渲染条件（掩码 RGB 渲染 + 对齐置信图）是全景生成的主要引导信号，去掉后 PSNR 下降 2.58 dB；文本条件的作用小得多，PSNR 只下降 0.13 dB，但 FAED 从 1.9308 升到 2.0220，说明文本主要影响生成分布的感知相似性。附录 G 的三轮更新分析显示，全全景 PSNR 每轮上升，三轮后提升 1.47 dB，20 个场景全部改善；但初始可见区域的 PSNR 在第一轮更新后达到 18.28 dB 的峰值，最终为 17.91 dB，仅比初始化高 0.11 dB。这说明新观测主要改善新覆盖区域，对已见区域的修正收益有限，甚至可能因联合重生成而略有波动。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "训练主要使用室内场景，因为带深度和位姿标注的室外全景稀缺。",
+            "尽管在重建和渲染上表现出一定的室外泛化，论文仍将扩展到无真值位姿的室外全景视频列为未来工作，计划使用渲染损失或其他自监督目标。",
+            "材料未明确列出其他自述局限；上述两条来自结论与附录 J 的 Limitations and future work。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "用少量带位姿全景组成的演化记忆，可以在不进行逐场景优化的前提下连接前馈重建与多视角扩散生成。",
+            "在 ScanNet++ 和 Replica 的 3/6/9 输入设置中，生成–重建管线的 PSNR 和几何 F-score/recall 均取得最高值。",
+            "六张全景以 37.5% 的输入 token 达到与 32 张透视图像相当的 PSNR，说明全景是紧凑的场景上下文。",
+            "新照片到来时，联合重生成已有全景和新增全景可以修正原有视角的生成内容（表 2 的 WS-PSNR/SSIM/LPIPS 改善）。",
+            "同一重建模型在 2/4/8 张全景上取得最高 pose AUC 和 normal consistency，以及最低点云 accuracy/completeness 误差。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "场景是静态的，输入是透视照片或全景，且相机位姿在生成实验中是提供的；重建模型评估中位姿可给定或从图像估计。",
+            "稀疏视角生成实验额外使用视觉语言模型生成的场景描述作为扩散条件；表 2 修订实验使用空文本条件和固定种子。",
+            "几何分数在 CUT3R 式对齐后、5 cm 阈值下计算，并使用输入与目标视角的完整池。",
+            "训练数据以室内场景为主；室外泛化只有有限展示，未系统评估。",
+            "生成器在有限帧预算内联合生成少量全景；场景扩展依赖多轮更新，而非单次无限生成。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "观测支持渲染条件的掩码策略、全局 Gaussian head、混合投影训练组合均未报告单独消融，独立贡献不确定。",
+            "初始可见区域在三轮更新后仅比初始化高 0.11 dB，已见区域的修正收益有限；长期多轮更新的稳定性材料只覆盖三轮。",
+            "室外场景、无真值位姿的室外全景视频、动态场景均未系统评估。",
+            "与同组其他论文的比较需要其他篇的证据对照后再进行；本篇材料不足以做跨篇排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "GenFusion360 的核心不是生成更多视角，而是把场景状态压缩成可联合重写的全景记忆：少量全景提供广覆盖和外观上下文，新观测或编辑可以反过来修正旧内容，但这一闭环目前主要在静态室内场景、有限轮次和给定位姿条件下得到验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 表 1 及正文",
+      "quote": "The generated scenes achieve the highest PSNR in all six settings and the highest SSIM in five.",
+      "supports": "主结果中 GenFusion360 在六个稀疏视角设置中 PSNR 全部最高。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.3 图 5 正文",
+      "quote": "Six panoramas match the PSNR of 32 perspective images (21.52 vs. 21.48 dB) using only 37.5% of their input tokens",
+      "supports": "全景记忆作为紧凑场景上下文的 token 效率结论。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.3 表 2 及正文",
+      "quote": "Updating improves WS-PSNR from 14.29 to 18.53 dB and SSIM from 0.5507 to 0.6646, while reducing LPIPS from 0.4693 to 0.3101",
+      "supports": "新观测联合修订后原有全景的指标改善。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.4 表 3 及正文",
+      "quote": "For two-panorama view synthesis, we outperform PanoSplatt3R by about 2.5 dB WS-PSNR under both given and estimated poses",
+      "supports": "重建模型单独评估中的新视角合成优势。"
+    },
+    {
+      "id": "S5",
+      "locator": "附录 H 表 S4 及正文",
+      "quote": "Removing the rendering condition reduces PSNR by 2.58 dB and increases LPIPS from 0.3515 to 0.4805.",
+      "supports": "渲染条件消融中渲染条件对生成质量的主要贡献。"
+    },
+    {
+      "id": "S6",
+      "locator": "附录 H 表 S4 及正文",
+      "quote": "Removing text has a smaller effect, reducing PSNR by 0.13 dB and increasing RGB-FAED from 1.9308 to 2.0220.",
+      "supports": "文本条件消融中文本条件影响较小的结论。"
+    },
+    {
+      "id": "S7",
+      "locator": "附录 G 正文",
+      "quote": "Full-panorama PSNR increases at each update and improves by 1.47 dB after three updates.",
+      "supports": "三轮更新中全全景 PSNR 的持续改善。"
+    },
+    {
+      "id": "S8",
+      "locator": "附录 G 正文",
+      "quote": "PSNR in the initially visible region peaks at 18.28 dB after the first update and ends at 17.91 dB, 0.11 dB above initialization.",
+      "supports": "已见区域修正收益有限、甚至可能波动的分析。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5 Limitations and future work",
+      "quote": "Training mainly uses indoor scenes because annotated outdoor panoramas are scarce.",
+      "supports": "论文自述的训练数据以室内为主的局限。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.1 Implementation details",
+      "quote": "For the sparse-view generation and memory-update experiments in Tables 1 and 2, we provide the input camera poses and intrinsics.",
+      "supports": "主结果实验条件中提供输入相机位姿和 intrinsics。"
+    },
+    {
+      "id": "S11",
+      "locator": "§3.2 Observation-supported rendering conditions",
+      "quote": "We retain a rendered pixel only if its corresponding 3D point is visible in at least one reference photograph and its projected depth agrees with the predicted depth in that photograph.",
+      "supports": "观测支持渲染条件的掩码规则。"
+    },
+    {
+      "id": "S12",
+      "locator": "§3.2 Joint prediction and memory replacement",
+      "quote": "Unselected panoramas remain unchanged.",
+      "supports": "记忆替换只影响被选中全景，其余保持不变。"
+    }
+  ],
+  "limits": [
+    "训练主要使用室内场景，因为带深度和位姿标注的室外全景稀缺。",
+    "论文计划未来扩展到无真值位姿的室外全景视频，使用渲染损失或其他自监督目标；当前未系统评估。",
+    "材料未明确列出其他自述局限；上述两条来自结论与附录 J 的 Limitations and future work。"
+  ],
+  "suggestedValidation": [
+    "补充观测支持渲染条件掩码策略的单独消融，验证其对生成质量和几何一致性的独立贡献。",
+    "补充全局 Gaussian head 与逐像素 Gaussian 预测的对照消融，验证跨视角聚合的增益。",
+    "在室外场景和无真值位姿条件下评估记忆更新与重建，检验论文自述的泛化边界。",
+    "延长更新轮次并评估已见区域的长期稳定性，验证初始可见区域 PSNR 峰值后回落的现象是否普遍。",
+    "在更多场景和不同种子下重复表 2 的修订实验，检验修正收益的方差。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47188.txt",
+    "materialChars": 90495,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 28564,
+      "completion_tokens": 7268,
+      "total_tokens": 35832
+    },
+    "generatedAt": "2026-12-30T06:42:58.115Z"
+  }
+}
