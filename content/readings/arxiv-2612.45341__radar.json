@@ -1,0 +1,762 @@
+{
+  "paperId": "arxiv-2612.45341",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T01:32:42.722Z",
+  "deck": "这项工作改了什么：Vamana4D用前馈三平面+跟踪框把随意视频压成约4.3MB的4D高斯码流，手机可播。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "一段随手拍的视频只记录了相机当时看到的那几个视角。3D/4D重建和世界模型希望让用户从任意视角回看这段时刻，支撑沉浸式回放和数字内容创作；但论文指出，当前3D/4D表示对存储、带宽和算力的需求很大，限制了它们在手机上的使用。把4D视频做得像普通2D视频一样实用，是这篇论文的出发点。"
+        },
+        {
+          "type": "p",
+          "text": "方向与任务：论文属于cs.CV下的4D重建与压缩方向，任务签名是“把一段未标定位姿的随意单目视频，前馈地转成紧凑的4D高斯表示”。关键词里的test-time指可选的测试时精修（TTR）。论文同时提出Everyday4D基准，用30段相机和物体运动都较大的日常视频来评估4D重建。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文把“快”和“小”放在同一个表示里解决——前馈一次得到三平面、锚点和解码MLP，再用标准视频编码器HEVC压成平均4.3 MB（16 Mbps）的码流，手机端解码后渲染。它没有只报一个PSNR，而是同时报告码率、压缩后质量、手机播放帧率和长视频扩展，读者可以据此判断这套折中在什么条件下成立。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作在速度、质量和存储之间做取舍。论文表1把现有方法分成三类：逐场景优化方法重建准确但需要长时间优化；前馈方法快但表示很大；压缩方法要么依赖逐场景优化或多相机，要么质量较低。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（据论文表1与§1、§2）",
+          "items": [
+            "逐场景优化：4DGS、MoSca等重建准确，但需要逐场景长优化，且不紧凑；论文称其需要数分钟到数小时。",
+            "前馈方法：MoVieS、NeoVerse、C4G等从单目视频快速重建动态场景，但高质量前馈方法需要数百到数千MB，紧凑替代品只有几十MB或更少且质量较低。",
+            "压缩方法：TV-GS用标准视频编码器编码三平面，但需要逐场景优化和多相机设备；V³、SAGA、D-FCGS等依赖已标定多视角输入。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法无法同时做到：对随意单目视频免位姿、前馈重建、紧凑可压缩、支持可变码率——论文表1中只有Ours一行同时勾选这五项。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：论文把场景编码成三平面、锚点和MLP的码流。关键改动有三处：第一，把运动物体和背景分开，背景只存一份共享静态三平面，避免逐像素方法在新视角下露出背景空洞；第二，把特征投影到规则2D三平面网格上，使标准视频编码器可以直接压缩；第三，用一个跟踪的、对齐到纹素边界的包围盒来对齐动态三平面，让运动内容在帧间保持位置和尺度稳定，从而利用时间冗余。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的观察是：要让视频编码器高效工作，模型必须把像素对齐的特征映射到空间连贯的平面上，并在帧间对齐运动内容以利用时间冗余。因此它没有去改高斯渲染本身，而是改“特征如何落到可压缩的平面上”和“动态内容如何在帧间对齐”这两个环节。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法依赖冻结的Pi3X几何骨干、VLM+SAM 3动态分割和CoTracker3跟踪；论文附录D明确说这些上游组件的错误不会被后续或TTR纠正。快速或非刚性运动、遮挡导致跟踪丢失、退化输入（模糊、眩光、低光等）不在设计目标内。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "输入是一段未标定相机位姿的单目视频 I={I_t}，输出是一个紧凑的4D表示 Z=f_φ(I) 及其码流 B=Enc(Z)。服务端一次前馈完成编码；手机端解压码流，用MLP从锚点恢复高斯，再从目标相机渲染。论文把静态背景只表示一次，运动区域逐帧表示。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（据§3.1、§3.4、§4.1）",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "未标定单目视频 I={I_t}，训练时每段27帧、518×518；测试时63帧场景取隔帧（stride 2）共32帧输入"
+            ],
+            [
+              "前馈输出",
+              "静态/动态三平面（外观与位移各一组）、静态锚点x^s与逐帧动态锚点x_t^d、解码MLP θ、相机C、元数据M、2D跟踪Q"
+            ],
+            [
+              "码流",
+              "四路三平面流经10-bit量化后拼成单色图，用HEVC(x265)固定QP编码；锚点用八叉树+rANS无损编码；MLP用LZMA压缩"
+            ],
+            [
+              "手机端",
+              "解压锚点与MLP，解码HEVC流，在锚点处双线性采样三平面特征，MLP解码每锚点K=10个高斯，光栅化静态与动态高斯"
+            ],
+            [
+              "规模",
+              "75K共享静态锚点，每帧约8K动态锚点；三平面各3张512×512、每平面8通道；跨平面Transformer 11块；5个解码MLP"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从视频到可播放码流",
+          "items": [
+            {
+              "title": "1. 几何骨干与动静分离",
+              "text": "冻结的Pi3X对全部输入帧估计相机π_t、逐像素深度和置信度，并把图像特征提升到3D。VLM（Qwen3-VL-32B）列出候选物体，SAM 3逐物体跟踪像素掩码，再用语义判断、3D一致性、预测运动和去相机光流区分物体运动与相机运动，得到二值动态掩码M_t，并识别运动物体的阴影。"
+            },
+            {
+              "title": "2. 锚点采样与特征聚合",
+              "text": "用M_t把提升的3D点X_t分成静态和动态集合。静态选N_s个共享锚点x^s覆盖背景，动态每帧在运动区域采N_d个锚点x_t^d。每个锚点按置信度加权汇聚附近提升点的特征。逐点编码器先独立融合每个锚点的通道，分成位移和外观两支；局部3D注意力让静态锚点用最近邻补充空间上下文。"
+            },
+            {
+              "title": "3. 投影到三平面",
+              "text": "静态锚点沿每个轴先归一化到场景边界，再用经验CDF F_r做坐标变换，使密集区域获得更多平面分辨率，然后双线性投影到共享静态三平面。动态锚点投影到逐帧三平面，坐标在跟踪包围盒内归一化：盒中心平滑后对齐到最近纹素，盒尺寸取5帧滑动最大距离加填充，从而消除帧间亚纹素抖动。"
+            },
+            {
+              "title": "4. 跨平面Transformer与码流打包",
+              "text": "投影后三平面可能有空洞。跨平面Transformer把每张平面切成16×16 patch作为token，让每个patch关注三张512×512平面的3072个token，输出以残差加回；同一组权重分别处理位移和外观、静态和每帧动态三平面。随后把四路三平面流、锚点、MLP、相机、元数据和2D跟踪打包成码流B。"
+            },
+            {
+              "title": "5. 解码渲染与可选TTR",
+              "text": "手机端在锚点处采样三平面特征，MLP从位移特征预测偏移和尺度、从外观特征预测颜色、不透明度和旋转，静态与动态高斯一起从目标视角光栅化。可选测试时精修从预测表示出发，直接优化三平面和解码MLP，绕过三平面预测器，每步只监督一个视角。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\tilde{c}_{t,r}=\\delta_{t,r}\\operatorname{round}\\!\\left(\\frac{c_{t,r}}{\\delta_{t,r}}\\right),\\quad u_{i,t,r}^{d}=\\frac{x_{i,t,r}-\\tilde{c}_{t,r}}{2h_{t,r}}+\\frac{1}{2}.$",
+          "plain": "白话：沿轴r，c_{t,r}是平滑后的包围盒中心，δ_{t,r}=2h_{t,r}/R是纹素大小（R为平面分辨率），round把中心吸附到整数个纹素上，得到对齐后的中心c̃；h_{t,r}是5帧滑动最大距离加填充。锚点坐标x_{i,t,r}减去对齐中心后除以盒宽2h再加1/2，归一化到[0,1]的平面坐标u。这样盒在帧间只按整纹素移动，运动物体在平面上的位置和尺度保持稳定，便于视频编码器利用时间冗余。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\hat{I}(\\pi^{*},t)=\\mathcal{R}\\bigl(D_{\\theta}(\\mathbf{x}^{s},\\widetilde{\\mathcal{T}}^{s},\\pi^{*})\\cup D_{\\theta}(\\mathbf{x}_{t}^{d},\\widetilde{\\mathcal{T}}_{t}^{d},\\pi^{*}),\\pi^{*}\\bigr).$",
+          "plain": "白话：在目标相机π*和时间t，静态锚点x^s查询解码后的静态三平面T̃^s，动态锚点x_t^d查询解码后的第t帧动态三平面T̃_t^d，解码器D_θ各自恢复高斯，两者取并集后由光栅化器R渲染成图像。每个锚点解码K=10个高斯，中心为锚点加偏移乘尺度。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一段滑板视频",
+          "text": "假设输入是一段63帧、30fps的滑板视频，取隔帧32帧作为输入。Pi3X估计相机和深度；VLM列出“滑板者”，SAM 3跟踪其掩码，系统判断滑板者在动、背景建筑不动。背景点汇聚成75K个共享静态锚点，经CDF变换后投影到静态三平面，密集的建筑立面获得更多纹素。滑板者每帧约8K个动态锚点，投影到逐帧动态三平面；跟踪包围盒的中心对齐到纹素，盒尺寸取5帧滑动最大，因此滑板者在平面上位置和大小稳定。跨平面Transformer补全三平面空洞。四路三平面流量化后拼成单色图交给x265，锚点用八叉树编码，最终码流约4.3 MB。手机解码后，从新视角渲染时背景来自共享静态三平面，不会出现逐像素方法那种背景空洞；若要看两个输入帧之间的时刻，就用码流里的CoTracker3 2D跟踪把动态高斯沿轨迹移动并交叉淡化不透明度。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：训练用102,599段来自27个数据集的片段，每段27帧、518×518，训练125K步（四张A6000约10天）。评估在DyCheck（6场景）、NVIDIA（7场景）、TUM fr3（8场景）和新提出的Everyday4D（30段，19室外11室内）上进行。所有方法用63帧窗口的隔帧32帧作输入；DyCheck和NVIDIA在输入时刻的留出视角上评估，TUM和Everyday4D在31个中间帧上评估。尺寸报告为ZIP压缩的FP16基线输出与本文完整码流（含三平面、锚点、MLP、相机、元数据、2D跟踪）。"
+        },
+        {
+          "type": "table",
+          "caption": "前馈基线对比（表2，本文结果在QP27；数字取自材料）",
+          "headers": [
+            "设定/方法",
+            "DyCheck PSNR",
+            "NVIDIA PSNR",
+            "TUM PSNR",
+            "Everyday4D PSNR",
+            "Size (MB)"
+          ],
+          "rows": [
+            [
+              "Posed 4DGT",
+              "13.47",
+              "20.32",
+              "18.37",
+              "18.00",
+              "21.8"
+            ],
+            [
+              "Posed MoVieS",
+              "15.48",
+              "20.07",
+              "20.09",
+              "21.16",
+              "3,133"
+            ],
+            [
+              "Posed C4G",
+              "13.06",
+              "17.04",
+              "18.61",
+              "17.76",
+              "2.76"
+            ],
+            [
+              "Posed Vamana4D",
+              "15.67",
+              "21.34",
+              "20.74",
+              "24.09",
+              "4.05"
+            ],
+            [
+              "Pose-free NeoVerse",
+              "15.82",
+              "18.46",
+              "23.30",
+              "18.74",
+              "200"
+            ],
+            [
+              "Pose-free FL4N",
+              "16.64",
+              "17.42",
+              "22.08",
+              "21.56",
+              "520"
+            ],
+            [
+              "Pose-free Vamana4D",
+              "15.29",
+              "20.53",
+              "24.21",
+              "22.33",
+              "4.58"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：论文称在8个数据集-位姿设定中取得最低LPIPS，并在其中7个取得最高PSNR和SSIM；唯一例外是pose-free DyCheck，FL4N的PSNR和SSIM更高。论文对此的解释是FL4N的潜变量解码器用平滑内容填补空洞，而附录A.7进一步指出该数据集上各方法相机估计差异最大（中位旋转差1.42°），且PSNR/SSIM偏好模糊：把本文渲染模糊化反而使PSNR升0.88 dB、SSIM升0.06，但LPIPS升0.22。在posed设定下，Everyday4D上的增益最大（24.09对MoVieS的21.16），论文归因于大相机和物体运动放大了逐像素方法的深度误差。TUM上pose-free高于posed（24.21对20.74），附录A.9显示所有方法用估计相机都更高，因此不是本文特有。"
+        },
+        {
+          "type": "table",
+          "caption": "与逐场景优化基线对比（表3，posed相机，本文QP22，时间含预处理与优化，单位分钟；数字取自材料）",
+          "headers": [
+            "方法",
+            "Time",
+            "DyCheck PSNR",
+            "NVIDIA PSNR",
+            "TUM PSNR",
+            "Everyday4D PSNR",
+            "Size (MB)"
+          ],
+          "rows": [
+            [
+              "4DGS",
+              "116.2",
+              "13.58",
+              "16.72",
+              "22.50",
+              "23.94",
+              "27"
+            ],
+            [
+              "SoM",
+              "15.0",
+              "14.90",
+              "21.44",
+              "21.66",
+              "23.90",
+              "9.5"
+            ],
+            [
+              "SE3BSGS",
+              "162.0",
+              "15.76",
+              "21.71",
+              "21.91",
+              "24.95",
+              "47"
+            ],
+            [
+              "USplat4D",
+              "120.2",
+              "15.64",
+              "21.92",
+              "22.03",
+              "24.77",
+              "74"
+            ],
+            [
+              "MoSca",
+              "66.9",
+              "15.72",
+              "22.24",
+              "22.03",
+              "25.23",
+              "57"
+            ],
+            [
+              "MoDec-GS",
+              "28.6",
+              "12.88",
+              "17.75",
+              "18.78",
+              "24.33",
+              "7.4"
+            ],
+            [
+              "WorldTree",
+              "76.0",
+              "15.78",
+              "22.26",
+              "22.20",
+              "25.26",
+              "109"
+            ],
+            [
+              "Vamana4D (w/ TTR)",
+              "9.8",
+              "16.15",
+              "22.48",
+              "23.08",
+              "26.65",
+              "6.7"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "其他实测：QP27下前馈码流平均4.3 MB（16 Mbps），其中HEVC编码的三平面占72%，锚点23%，解码MLP 4%，2D跟踪1%，相机和元数据占剩余部分（材料此处文字被截断，未给出具体百分比）。在iPhone 16上，播放启动0.5 s、运行51 fps。长视频方面，用Pi3X可泛化到128帧（GPU内存上限），基于LingBot-Map的流式变体可重建超过1,250帧的视频。附录A.1用LightGaussian、C3DGS、FCGS压缩NeoVerse和MoVieS，论文称通用高斯压缩器要么损失大量质量要么节省有限，不能替代为压缩设计的表示。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表2的本文结果在QP27，表3在QP22，两者码率不同，不能直接横向比较质量。表2中C4G虽接受未标定输入但不输出源相机，因此只在posed设定评估。pose-free设定下各方法用各自骨干估计目标相机（FL4N和NeoVerse用VGGT，本文用Pi3X），相机差异会影响分数。表3的时间包含本文的分割和前馈，且TTR为9.8分钟。表2的尺寸是ZIP压缩FP16基线输出与本文完整码流，并非同一压缩流程。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持“前馈码流平均4.3 MB（16 Mbps）”；S2支持“前馈对比中平均PSNR高1.2 dB且至少小113倍”；S3支持“TTR后质量更高、尺寸更小、优化更快”。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "静态-动态分解（w/o stat.-dyn.）",
+              "setup": "所有内容用逐帧三平面，不共享静态背景；未压缩重建，posed设定跨数据集平均，50K步训练",
+              "result": "PSNR 18.89，SSIM 0.581，LPIPS 0.269；完整模型19.84 / 0.602 / 0.264",
+              "conclusion": "去掉动静分解损失约1 dB PSNR，论文称原因是背景无法跨帧复用",
+              "status": "reported"
+            },
+            {
+              "name": "逐点编码器（w/o pointwise）",
+              "setup": "未压缩重建，去掉逐点编码器",
+              "result": "PSNR 19.37，SSIM 0.590，LPIPS 0.321；完整模型19.84 / 0.602 / 0.264",
+              "conclusion": "去掉后质量下降，尤其LPIPS变差",
+              "status": "reported"
+            },
+            {
+              "name": "局部3D注意力（w/o 3D attn.）",
+              "setup": "未压缩重建，去掉局部3D注意力",
+              "result": "PSNR 19.66，SSIM 0.585，LPIPS 0.293；完整模型19.84 / 0.602 / 0.264",
+              "conclusion": "去掉后质量下降",
+              "status": "reported"
+            },
+            {
+              "name": "跨平面Transformer（w/o cross-plane）",
+              "setup": "未压缩重建，去掉跨平面Transformer",
+              "result": "PSNR 19.40，SSIM 0.579，LPIPS 0.308；完整模型19.84 / 0.602 / 0.264",
+              "conclusion": "去掉后质量下降",
+              "status": "reported"
+            },
+            {
+              "name": "CDF坐标变换（w/o CDF warp）",
+              "setup": "未压缩重建，去掉CDF变换",
+              "result": "PSNR 19.53，SSIM 0.595，LPIPS 0.286；完整模型19.84 / 0.602 / 0.264",
+              "conclusion": "去掉后质量下降",
+              "status": "reported"
+            },
+            {
+              "name": "动态包围盒规则（压缩，QP22）",
+              "setup": "固定盒、逐帧盒、无时间一致性、跟踪盒四种变体",
+              "result": "Fixed box 4.17 MB / 17.75 dB；Per-frame box 5.84 MB / 19.50 dB；w/o temp. cons. 5.28 MB / 19.45 dB；Tracked box 4.62 MB / 19.52 dB",
+              "conclusion": "逐帧盒质量与跟踪盒相当但码流更大；固定盒更小但质量下降；时间一致性同时改善质量和尺寸；跟踪盒在尺寸与质量间折中最好",
+              "status": "reported"
+            },
+            {
+              "name": "动态掩码（VLM提议、阴影、膨胀/腐蚀、去掉掩码）",
+              "setup": "动态区域PSNR，跨数据集平均",
+              "result": "w/o VLM proposals 24.00；w/o shadows 24.72；Dilate masks (8 px) 24.33；Erode masks (8 px) 20.34；w/o dyn. masks 16.41；Full model 24.87",
+              "conclusion": "去掉动态掩码损失8.46 dB；腐蚀比膨胀伤害更大；VLM提议和阴影掩码有帮助",
+              "status": "reported"
+            },
+            {
+              "name": "简单线性三平面预测器（附录A.3）",
+              "setup": "用单层线性映射替代完整预测器，去掉注意力块（0.63M对98.31M参数），pose-free，NVIDIA+TUM 15段与48段验证集",
+              "result": "NVIDIA+TUM：ΔPSNR −1.35，ΔSSIM −0.047，ΔLPIPS +0.092；验证集：ΔPSNR −1.49，ΔSSIM −0.051，ΔLPIPS +0.080",
+              "conclusion": "学习到的编码器和注意力块对质量是必要的",
+              "status": "reported"
+            },
+            {
+              "name": "跟踪引导插值（附录A.4）",
+              "setup": "与最近帧、图像交叉淡化、高斯交叉淡化、单侧运动四种规则比较，TUM pose-free与Everyday4D posed/pose-free的中间帧",
+              "result": "跟踪引导在每项指标上最好或持平；动态像素上比最近帧高2.7到5.5 dB，比图像交叉淡化高1.1到3.8 dB",
+              "conclusion": "跟踪对输入帧之间的运动渲染重要",
+              "status": "reported"
+            },
+            {
+              "name": "TTR的码率代价（附录A.5）",
+              "setup": "DyCheck、NVIDIA、TUM上六个QP，比较TTR与FF的尺寸和同尺寸PSNR",
+              "result": "同QP下TTR码流最多大12.5%（QP22）；同尺寸下QP22 +1.82 dB、QP27 +1.56 dB、QP32 +1.00 dB，QP37 −0.48 dB、QP42 −2.53 dB",
+              "conclusion": "TTR在论文使用的操作点（QP22–32）值得额外字节，粗量化下不划算",
+              "status": "reported"
+            },
+            {
+              "name": "上游误差敏感性（附录D.1）",
+              "setup": "在15段NVIDIA+TUM片段上注入相机旋转/中心误差、深度尺度/平移/噪声、掩码错误，不重训练",
+              "result": "0.5°旋转−0.19 dB全帧；5%中心误差−2.93 dB；10%深度噪声−3.27 dB；漏掉最大运动物体动态区域−6.06 dB；把静态物体标为运动物体+0.05 dB",
+              "conclusion": "对小幅相机和深度误差稳健，主要弱点是掩码漏掉运动物体",
+              "status": "reported"
+            },
+            {
+              "name": "运动物体数量分组（附录D.2）",
+              "setup": "Everyday4D按1、2、3+运动物体分组（16、5、9段）",
+              "result": "posed：23.80 / 24.76 / 24.23 PSNR；pose-free：21.65 / 20.51 / 24.54 PSNR",
+              "conclusion": "质量不随运动物体数量一致下降；论文称运动物体数量不是主要误差来源",
+              "status": "reported"
+            },
+            {
+              "name": "包围盒随远处主体膨胀（附录D.3）",
+              "setup": "在盒尺寸增长的片段上比较正常帧与膨胀帧的主体PSNR和动态kB",
+              "result": "Longboarder主体PSNR 32.13 / 30.35，动态kB 39.4 / 17.2；Dog with stray mask 26.37 / 21.61，52.8 / 16.8",
+              "conclusion": "盒变大时主体损失质量但字节下降；大盒消耗分辨率而非码率",
+              "status": "reported"
+            },
+            {
+              "name": "训练目标各项权重（如L_scale、L_bound、L_opacity等）的单独消融",
+              "setup": "材料未提供逐项去掉训练正则的消融实验",
+              "result": "材料未报告",
+              "conclusion": "无法判断各正则项的单独贡献",
+              "status": "not_reported"
+            },
+            {
+              "name": "HEVC编码器/量化参数选择的消融",
+              "setup": "材料给出QP22–42的率失真曲线，但未做编码器替换或量化位宽消融",
+              "result": "材料未报告",
+              "conclusion": "无法判断编码器选择对结果的影响",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：表4的未压缩重建消融显示，去掉动静分解损失最大（约1 dB），其余组件（逐点编码器、局部3D注意力、跨平面Transformer、CDF变换）各自去掉都使PSNR下降，说明这些设计不是冗余的。压缩消融显示跟踪盒在尺寸和质量之间取得最好折中：逐帧盒质量相当但码流大57%（附录A.2在推理时改盒规则），固定盒更小但质量下降。动态掩码消融显示去掉掩码损失8.46 dB，腐蚀比膨胀伤害更大，这与附录D.1“漏掉运动物体代价最大、把静态物体标为运动物体无害”一致。附录A.3的简单线性预测器比完整预测器低1.35到1.49 dB，说明学习到的编码器和注意力块是必要的。附录A.5显示TTR在QP22–32同尺寸下更好，但在QP37、QP42更差，说明TTR的收益有条件。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（据§5 Limitations与附录D）",
+          "items": [
+            "分割错误会传入重建：前景泄漏导致鬼影，过大的动态包围盒导致模糊。",
+            "大的静态区域可能丢失细节。",
+            "冻结骨干的位姿或深度错误会使锚点错位并产生双重几何，尤其在无纹理或遮挡场景。",
+            "方法依赖冻结的Pi3X、VLM+SAM 3和CoTracker3，上游错误不会被后续或TTR纠正。",
+            "输入帧间运动被假设为线性，非常快或非刚性运动、遮挡导致跟踪丢失会在中间时刻留下模糊或鬼影。",
+            "训练损失比较渲染与录制帧，不建模图像退化，因此不设计用于去除模糊、眩光、低光、雾、雨或水下色偏。",
+            "所有运动内容共享一个跟踪包围盒；远处主体或散布的运动物体会使盒变大，主体获得更少纹素而损失质量。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "Vamana4D把未标定随意单目视频前馈地转成紧凑4D表示，码流平均4.3 MB（16 Mbps，QP27，63帧30fps）。",
+            "在8个数据集-位姿设定中取得最低LPIPS，7个取得最高PSNR和SSIM；前馈对比中平均PSNR高1.2 dB，表示至少小113倍。",
+            "加TTR后在评估的逐场景基线中质量更高、尺寸更小（6.7 MB）、优化更快（9.8分钟）。",
+            "标准视频编码器可调码率；手机端播放启动0.5 s、51 fps；可扩展到128帧和超过1,250帧的流式变体。",
+            "提出Everyday4D基准（30段，19室外11室内），用于评估大相机和物体运动下的4D重建。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "前馈结果在QP27报告，TTR结果在QP22报告，跨表比较需注意码率不同。",
+            "pose-free设定下各方法用各自骨干估计目标相机，相机差异会影响分数；DyCheck上相机估计差异最大。",
+            "TTR的收益在QP22–32同尺寸下成立，在QP37、QP42不成立。",
+            "方法依赖冻结的Pi3X、VLM+SAM 3和CoTracker3；上游错误不被纠正。",
+            "所有运动内容共享一个跟踪包围盒，远处或散布的运动物体会使盒膨胀并损失主体分辨率。",
+            "输入帧间运动假设线性，快速或非刚性运动、遮挡跟踪丢失会留下模糊或鬼影。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告训练目标各正则项的单独消融，无法判断各自贡献。",
+            "材料未报告编码器替换或量化位宽选择的消融。",
+            "材料未给出相机和元数据在码流中的具体百分比（正文此处被截断）。",
+            "材料未报告在退化输入（模糊、眩光、低光、雾、雨、水下）上的表现。",
+            "材料未报告多包围盒或学习到的包围盒方案的实际效果，仅作为未来方向提及。",
+            "材料未报告与依赖已标定多视角的压缩方法（如V³、SAGA、D-FCGS）的直接对比。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "Vamana4D的贡献不是某个单点指标，而是把“前馈重建+可压缩三平面+跟踪对齐”放进同一个表示：在QP22–32的操作点上，它用约4–7 MB的码流换来了与大型前馈基线相当或更好的质量，代价是依赖上游几何与分割、且对快速非刚性运动和远处多运动物体敏感。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第1段",
+      "quote": "converts an unposed casual video into a compact representation averaging 4.3MB (16Mbps)",
+      "supports": "前馈码流平均4.3 MB（16 Mbps）"
+    },
+    {
+      "id": "S2",
+      "locator": "Figure 1 图注",
+      "quote": "Vamana4D surpasses the strongest baseline in each setting (posed and pose-free) by 1.2 dB in mean PSNR, while being at least $113\\times$ smaller.",
+      "supports": "前馈对比中平均PSNR高1.2 dB且至少小113倍"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要第1段",
+      "quote": "With test-time refinement, it achieves higher quality, smaller size, and faster optimization than all evaluated scene-specific baselines.",
+      "supports": "TTR后质量更高、尺寸更小、优化更快"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.3 第2段",
+      "quote": "We achieve the lowest LPIPS in all 8 dataset–pose settings and the highest PSNR and SSIM in 7 of them (Tab. 2).",
+      "supports": "8个设定中最低LPIPS、7个最高PSNR和SSIM"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 第2段",
+      "quote": "The exception is pose-free DyCheck, where FL4N’s [29] latent decoder fills gaps with smooth content, likely explaining its higher PSNR and SSIM.",
+      "supports": "pose-free DyCheck是唯一例外，论文归因于FL4N的平滑填补"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.5 第1段",
+      "quote": "At QP27, the feed-forward bitstream averages 4.3 MB per scene (16 Mbps) for a 63-frame clip at 30 fps.",
+      "supports": "QP27下63帧30fps片段平均4.3 MB"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.5 第1段",
+      "quote": "HEVC-coded triplanes account for 72% of the bitstream, followed by anchors (23%), decoder MLPs (4%), 2D tracks (1%)",
+      "supports": "码流构成：三平面72%、锚点23%、MLP 4%、2D跟踪1%"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.6 第1段",
+      "quote": "Playback starts in 0.5 s and runs at 51 fps (Fig. 8).",
+      "supports": "iPhone 16上播放启动0.5 s、51 fps"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.7 第1段",
+      "quote": "Removing static-dynamic decomposition prevents background reuse across frames and costs about 1 dB in novel-view PSNR.",
+      "supports": "去掉动静分解损失约1 dB"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.7 第1段",
+      "quote": "Removing dynamic masks costs 8.46 dB in dynamic-region PSNR.",
+      "supports": "去掉动态掩码损失8.46 dB"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.7 第1段",
+      "quote": "At QP22, per-frame boxes match the tracked box in quality but cost more storage, while a fixed box reduces size and quality.",
+      "supports": "逐帧盒质量相当但存储更大，固定盒更小但质量下降"
+    },
+    {
+      "id": "S12",
+      "locator": "§5 Limitations",
+      "quote": "Segmentation errors carry into the reconstruction: foreground leakage causes ghosting, and oversized dynamic boxes cause blur (Fig. 10a).",
+      "supports": "分割错误传入重建：前景泄漏导致鬼影，过大动态盒导致模糊"
+    },
+    {
+      "id": "S13",
+      "locator": "§5 Limitations",
+      "quote": "Pose or depth errors from the frozen backbone misalign anchors and create double geometry, especially in textureless or occluded scenes (Fig. 10c).",
+      "supports": "冻结骨干的位姿或深度错误导致锚点错位和双重几何"
+    },
+    {
+      "id": "S14",
+      "locator": "附录A.5 第2段",
+      "quote": "At the same size, TTR is still better up to QP32 (+1.82 dB at QP22) but worse at QP37 and QP42, where its fine detail does not survive quantization.",
+      "supports": "TTR在QP22–32同尺寸下更好，QP37、QP42更差"
+    },
+    {
+      "id": "S15",
+      "locator": "附录A.3 第2段",
+      "quote": "The simple predictor is 1.35 dB (NVIDIA + TUM) and 1.49 dB (validation set) lower in PSNR, with lower SSIM and higher LPIPS (Tab. 8).",
+      "supports": "简单线性预测器低1.35到1.49 dB"
+    },
+    {
+      "id": "S16",
+      "locator": "附录D.1 第2段",
+      "quote": "For the masks, removing the largest mover costs 6.06 dB on the dynamic region, while labelling a static object as a mover is harmless (Tab. 20)",
+      "supports": "漏掉最大运动物体动态区域损失6.06 dB，误标静态物体无害"
+    },
+    {
+      "id": "S17",
+      "locator": "附录D.3 第2段",
+      "quote": "The subject PSNR falls by 1.8 to 5.6 dB on the longboarder, dog and cyclist, because the subject covers only a small part of the planes (Fig. 17).",
+      "supports": "包围盒膨胀时主体PSNR下降1.8到5.6 dB"
+    },
+    {
+      "id": "S18",
+      "locator": "附录A.7 第2段",
+      "quote": "At these far-away test cameras every method is misregistered by 6 to 15 pixels, and under such offsets PSNR and SSIM favour blur",
+      "supports": "pose-free DyCheck上各方法错位6到15像素，PSNR/SSIM偏好模糊"
+    },
+    {
+      "id": "S19",
+      "locator": "附录A.9 第2段",
+      "quote": "Every method scores higher with estimated cameras (Tab. 14).",
+      "supports": "TUM上所有方法用估计相机都更高，不是本文特有"
+    },
+    {
+      "id": "S20",
+      "locator": "附录A.1 第2段",
+      "quote": "Generic Gaussian compressors therefore do not replace a representation that is designed for compression.",
+      "supports": "通用高斯压缩器不能替代为压缩设计的表示"
+    },
+    {
+      "id": "S21",
+      "locator": "附录D 第1段",
+      "quote": "Its quality therefore depends on their outputs, and errors in the anchors or in the static/dynamic split are not corrected later, also not by TTR.",
+      "supports": "上游错误不会被后续或TTR纠正"
+    },
+    {
+      "id": "S22",
+      "locator": "附录D 第2段",
+      "quote": "Motion between two input frames is assumed to be linear, so very fast or non-rigid motion, or tracks lost to occlusion, can leave blur or ghosting at in-between times.",
+      "supports": "帧间运动假设线性，快速或非刚性运动、遮挡跟踪丢失会留下模糊或鬼影"
+    },
+    {
+      "id": "S23",
+      "locator": "附录D 第3段",
+      "quote": "The training losses compare renderings with the recorded frames, and we do not model image degradations, so Vamana4D is not designed to remove them.",
+      "supports": "不建模图像退化，不设计用于去除退化"
+    },
+    {
+      "id": "S24",
+      "locator": "§4.1 第1段",
+      "quote": "At test time, our method reconstructs a new video in about 2 minutes, including dynamic segmentation.",
+      "supports": "测试时重建新视频约2分钟，含动态分割"
+    },
+    {
+      "id": "S25",
+      "locator": "§4.6 第2段",
+      "quote": "With Pi3X, we generalize to 128 input frames, the maximum that fits in GPU memory (Fig. 9, top).",
+      "supports": "用Pi3X可泛化到128帧"
+    },
+    {
+      "id": "S26",
+      "locator": "§4.6 第2段",
+      "quote": "Our streaming variant, built on LingBot-Map [10] and trained on 27-frame clips, reconstructs a video of over 1,250 frames at inference (Fig. 9, bottom).",
+      "supports": "流式变体可重建超过1,250帧"
+    },
+    {
+      "id": "S27",
+      "locator": "§4.2 第2段",
+      "quote": "We introduce Everyday4D, a benchmark of 30 clips (19 outdoor, 11 indoor).",
+      "supports": "Everyday4D为30段（19室外11室内）"
+    },
+    {
+      "id": "S28",
+      "locator": "§4.4 第1段",
+      "quote": "Against state-of-the-art scene-specific methods, our method with test-time refinement achieves the best metrics after compression, with the smallest representation and the fastest reconstruction (under 10 minutes, Tab. 3).",
+      "supports": "TTR后在逐场景基线中指标最好、表示最小、重建最快（10分钟内）"
+    },
+    {
+      "id": "S29",
+      "locator": "附录A.2 第2段",
+      "quote": "the plain per-frame box matches the quality of the tracked box but needs 57 % more dynamic bytes, because its box jumps every frame (Tab. 7).",
+      "supports": "逐帧盒质量相当但动态字节多57%"
+    },
+    {
+      "id": "S30",
+      "locator": "附录A.4 第2段",
+      "quote": "On the dynamic pixels, it improves over the nearest frame by 2.7 to 5.5 dB and over the image cross-fade by 1.1 to 3.8 dB.",
+      "supports": "跟踪引导插值在动态像素上比最近帧高2.7到5.5 dB，比图像交叉淡化高1.1到3.8 dB"
+    }
+  ],
+  "limits": [
+    "分割错误会传入重建：前景泄漏导致鬼影，过大的动态包围盒导致模糊（§5 Limitations）。",
+    "大的静态区域可能丢失细节（§5 Limitations）。",
+    "冻结骨干的位姿或深度错误会使锚点错位并产生双重几何，尤其在无纹理或遮挡场景（§5 Limitations）。",
+    "方法依赖冻结的Pi3X、VLM+SAM 3和CoTracker3，上游错误不会被后续或TTR纠正（附录D）。",
+    "输入帧间运动被假设为线性，非常快或非刚性运动、遮挡导致跟踪丢失会在中间时刻留下模糊或鬼影（附录D）。",
+    "训练损失比较渲染与录制帧，不建模图像退化，因此不设计用于去除模糊、眩光、低光、雾、雨或水下色偏（附录D）。",
+    "所有运动内容共享一个跟踪包围盒；远处主体或散布的运动物体会使盒变大，主体获得更少纹素而损失质量（附录D.3）。"
+  ],
+  "suggestedValidation": [
+    "在更多未参与训练的数据集和更长视频上复现前馈与TTR结果，确认4.3 MB码流和PSNR增益不是特定于所报四个数据集。",
+    "在QP22–42全范围报告率失真曲线，并验证TTR在QP32以上的收益边界是否与材料一致。",
+    "用独立的分割和跟踪模型替换VLM+SAM 3与CoTracker3，检验上游误差敏感性结论是否稳健。",
+    "在快速非刚性运动、遮挡和退化输入（模糊、眩光、低光）场景上做压力测试，量化失败程度。",
+    "验证多包围盒或学习到的包围盒方案能否缓解远处多运动物体导致的盒膨胀问题。",
+    "在真实移动网络带宽条件下测试手机端流式播放的码率自适应和延迟表现。",
+    "与依赖已标定多视角的压缩方法（如V³、SAGA、D-FCGS）在可比输入条件下做直接对比。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45341.txt",
+    "materialChars": 108064,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 34380,
+      "completion_tokens": 10361,
+      "total_tokens": 44741
+    },
+    "generatedAt": "2026-12-30T01:32:42.722Z"
+  }
+}

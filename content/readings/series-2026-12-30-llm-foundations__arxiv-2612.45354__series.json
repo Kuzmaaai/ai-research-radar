@@ -1,0 +1,601 @@
+{
+  "paperId": "arxiv-2612.45354",
+  "mode": "series",
+  "seriesId": "series-2026-12-30-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T01:36:36.338Z",
+  "deck": "本篇主线：用四个目标注意力头从KV缓存稀疏检索长程片段，增强并行投机草稿器。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "并行投机解码（parallel speculative decoding）让草稿器在一次前向中提出多个候选 token，再由目标模型并行验证，从而加速生成。但长上下文场景下，草稿器若要对全部历史隐藏状态做注意力，计算量随前缀长度线性增长；若只保留局部窗口，又会丢掉早期出现、后来复用的段落。论文用编码代理举例：函数签名在会话早期出现，几千 token 后才被调用，目标模型验证时能看到签名，而只看最近隐藏状态的草稿器只能盲猜参数。"
+        },
+        {
+          "type": "p",
+          "text": "论文先量化了这个问题：在 Qwen3.5-9B 上，用 2,048 token 局部窗口时，AgentLongBench 有 28.3% 的输出 token 属于“八 token 片段只在窗口外有匹配”的情况，LongSWE-Bench 为 22.8%。把窗口扩大八倍到 16,384，AgentLongBench 降到 2.6%，但 LongSWE-Bench 仍有 20.3%——说明单纯加窗口不划算。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它不训练新的检索器，而是利用目标模型已有的 KV 缓存和少量注意力头，在草稿开始前就定位可能复用的片段，把“长程记忆”以稀疏检索的方式接回并行草稿器。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于 LLM 基础中的长上下文投机解码方向，具体是并行草稿器（parallel drafter）的上下文条件化问题。问题签名是：并行投机草稿器以目标隐藏状态为条件，在一次前向中提出多个 token。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "已处理前缀（prompt 与已提交输出）的目标模型 KV 缓存、最近 W 个位置的目标隐藏状态、已知锚点 token x_a"
+            ],
+            [
+              "输出",
+              "一个草稿块：锚点加 B−1 个并行预测 token（主实验 B=8，即 1 个锚点 + 7 个预测）"
+            ],
+            [
+              "成功标准",
+              "目标模型验证后接受更多 token：平均接受长度（MAT）更高、单请求解码吞吐更高，且不改变目标分布（投机解码的验证规则保证）"
+            ],
+            [
+              "约束",
+              "每轮每草稿层最多读取 32 条检索 KV；检索头离线选定后固定；检索只使用锚点之前的前缀"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "与同方向其他工作相比，本篇的路线是“从目标 KV 缓存稀疏检索连续片段”，而不是扩大局部窗口或维护草稿器自己的全前缀缓存。材料没有提供同组其他论文，因此具体优劣需与其他篇的证据对照后再比较。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有并行草稿器（如 DFlash 2）只以最近 W 个位置的隐藏状态为条件。窗口越大越贵，窗口越小越容易漏掉早期复用的段落。论文的动机实验显示，即使把窗口从 2,048 扩到 16,384，LongSWE-Bench 上仍有 20.3% 的 token 只有窗口外匹配，说明“加窗口”不是高效解法。"
+        },
+        {
+          "type": "p",
+          "text": "另一类思路是复用目标 KV 缓存，但关键难点在于：并行草稿器在提出第一个 token 之前，如何知道缓存里哪些条目有用？如果对全部前缀做注意力，成本又回到 O(BT)。论文发现目标模型的一小部分注意力头会优先指向“后续 token 与即将续写匹配”的位置，而且这些查询在草稿开始前就已算好。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "局部窗口条件化（DFlash 2 等）：成本有界，但会排除只在窗口外出现的早期匹配段落；论文测得 2,048 窗口下 AgentLongBench 有 28.3% 的 token 只有远程匹配。",
+            "扩大局部窗口：成本线性增长；窗口扩大八倍后 LongSWE-Bench 仍有 20.3% 的远程匹配 token，收益递减。",
+            "直接复用目标 KV 缓存（如 LongSpec、H-Spec 等）：能拿到长程信息，但并行草稿器需要在提出第一个 token 前决定读哪些条目，全量注意力成本高。",
+            "依赖目标模型原生稀疏索引器（如 DFly2）：需要目标模型自带索引器；DSparse 不要求这一点，只用四个目标头打分。",
+            "精确后缀查找/检索式提议（SuffixDecoding、REST 等）：用检索到的 token 构造提议；当没有足够长的精确后缀匹配时无法提供帮助，而 DSparse 检索的是 KV 表示，可条件化神经草稿器。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "并行草稿器需要一个在提出第一个 token 之前就能定位长程相关片段、且成本不随前缀长度线性增长的机制；局部窗口会漏掉远程复用，全量注意力又太贵。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“草稿器看哪些前缀位置”这个环节，而不是改草稿器结构或训练目标。理由是：DFlash 2 的并行草稿主干和轻量路径选择器已经能工作，瓶颈在于局部窗口看不到远程段落；而目标模型在草稿开始前已经算好了注意力查询和 KV 缓存，可以直接借用。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "目标模型的部分注意力头会指向“后续 token 与即将续写匹配”的位置。用这些头在锚点前一个位置的查询去扫描前缀，取注意力峰值作为片段起点，再从目标 KV 缓存里取出连续片段，与局部上下文一起喂给草稿器。这样检索成本只花在少数头上，草稿器每层只多读最多 32 条 KV。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：复用目标模型已有的查询和 KV 缓存，不需要维护草稿器自己的全前缀缓存；四个头离线选定后固定，跨轮次和请求不变。代价：每轮仍需用四个头扫描前缀，成本 O(KTd_h)，短 prompt 上可能抵消接受长度收益（论文在短 prompt 上观察到 DSparse 解码更慢）。适用边界：依赖目标模型存在“续写检索头”这一经验现象；论文只在三个目标模型上验证，固定头与片段长度跨域迁移性仍开放。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "DSparse 在 DFlash 2 的并行草稿主干上增加稀疏 KV 检索。每轮草稿前，四个固定的目标注意力头用锚点前一个位置的查询扫描前缀，找到注意力峰值作为片段起点，从目标 KV 缓存取出连续片段；草稿器把检索到的 KV 与局部上下文、草稿块本身拼接，做联合注意力，一次前向预测 B−1 个 token。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键超参数",
+          "headers": [
+            "项目",
+            "设定"
+          ],
+          "rows": [
+            [
+              "草稿块",
+              "B=8 个槽位：槽 0 是已知锚点 x_a，槽 1–7 是掩码嵌入，并行预测 x_{a+1}…x_{a+7}"
+            ],
+            [
+              "局部窗口 W",
+              "Qwen3.5-9B 与 Kimi-Linear-48B-A3B 为 2,048；DeepSeek-V4.1-Flash 为 128"
+            ],
+            [
+              "检索头",
+              "K=4 个目标注意力头，离线按续写命中率选定，固定不变"
+            ],
+            [
+              "检索片段",
+              "每个头取一个峰值起点，连续 P=8 条 KV；每草稿层每轮最多 KP=32 条"
+            ],
+            [
+              "训练与推理",
+              "从目标生成轨迹采样锚点，监督 B−1 个掩码槽；训练和推理使用相同检索流程，只取锚点之前的前缀"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "一轮草稿的操作步骤",
+          "items": [
+            {
+              "title": "定位片段起点",
+              "text": "目标模型已输出锚点 x_a 但尚未处理它，最新查询来自位置 a−1。对每个选定的头 h，在排除前三个 sink 位置和查询自身后，取注意力峰值位置 j_h(a)=argmax_{3≤t<a−1} s_h(a−1,t)。四个头各得一个起点 j_1…j_4。"
+            },
+            {
+              "title": "收集连续 KV 片段",
+              "text": "每个峰值起点向后取最多 P=8 条连续 KV，只保留 j_i+r<a 的条目，保证片段完全在已处理前缀内。所有草稿层共享同一组源位置，但每层从配对的目标准层读取对应 KV，绕过草稿器自己的局部 KV 投影。"
+            },
+            {
+              "title": "对齐旋转位置",
+              "text": "检索到的键保留原始 RoPE 位置会带来远超局部训练窗口的查询-键偏移。DSparse 把片段内偏移 r 的键重新旋转到位置 a+r，使它与草稿槽 s 的相对偏移为 r−s，与源距离无关。"
+            },
+            {
+              "title": "联合注意力并行预测",
+              "text": "草稿块提供查询，键和值沿序列维拼接为 [检索 KV; 局部 KV; 块内 KV]，用同一个 softmax 归一化。掩码排除源位置 ≥a 的历史条目，并允许块内双向注意力。每个草稿槽可关注所有有效检索条目。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "j_h(a) = arg max_{3≤t<a−1} s_h(a−1, t)；\\tilde{k}_{j_i+r} = R_{a+r} k_{j_i+r}；K^{(ℓ)} = [K^{(ℓ)}_{ret}; K^{(ℓ)}_{local}; K^{(ℓ)}_{block}]",
+          "plain": "白话解释：第一个式子说，每个检索头在锚点前一个位置的查询，对前缀各位置打分，取最高分位置作为片段起点（跳过前三个 sink 位置和查询自身）。第二个式子说，把片段内第 r 个键的旋转位置从原始位置 j_i+r 改成 a+r，这样它与草稿槽 s 的相对偏移只取决于 r−s，不取决于源距离。第三个式子说，每层把检索 KV、局部 KV、块内 KV 拼在一起做一次联合注意力。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：编码代理调用早期函数签名",
+          "text": "假设会话开头第 100 个 token 附近定义了函数签名 `def solve(x, y):`，到第 5,000 个 token 时模型准备调用 `solve(`。锚点 x_a 是左括号，草稿器要预测参数。局部窗口只看最近 2,048 个 token，看不到第 100 个位置。DSparse 的四个检索头在位置 a−1 的查询中，某个头对第 100 个位置附近的注意力出现峰值，于是从目标 KV 缓存取出该位置起连续 8 条 KV。对齐 RoPE 后，片段内紧跟峰值的键（偏移 r=1）与第一个预测槽（s=1）对齐，草稿器就能参考签名里的参数名和类型来预测后续 token，而不是盲猜。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在三个目标模型上进行：Qwen3.5-9B、Kimi-Linear-48B-A3B、DeepSeek-V4.1-Flash。基线是共享草稿主干和训练目标的 DFlash 2，以及半自回归草稿器 DSpark。每个目标用约 800,000 条 Open-PerfectBlend 离线轨迹训练三个草稿器六个 epoch，草稿块 8 槽，DSparse 每个检索头取 8 条连续 KV。评测覆盖六个长上下文与代理基准：LongSpec（32K）、CodeSpan（64K）、LongSWE-Bench（128K）、SWE-bench Verified、AgentLongBench、MemoryAgentBench。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果：平均接受长度 MAT（τ=0 贪心 / τ=1 采样），几何平均跨六个基准",
+          "headers": [
+            "目标模型",
+            "草稿器",
+            "长上下文组",
+            "代理组",
+            "总体"
+          ],
+          "rows": [
+            [
+              "Qwen3.5-9B",
+              "DFlash 2",
+              "4.27/3.04",
+              "3.70/2.96",
+              "3.98/3.00"
+            ],
+            [
+              "Qwen3.5-9B",
+              "DSparse",
+              "4.73/3.29",
+              "4.43/3.27",
+              "4.58/3.28"
+            ],
+            [
+              "Kimi-Linear-48B-A3B",
+              "DFlash 2",
+              "3.74/2.42",
+              "3.03/2.54",
+              "3.36/2.48"
+            ],
+            [
+              "Kimi-Linear-48B-A3B",
+              "DSparse",
+              "4.44/2.61",
+              "3.75/2.94",
+              "4.08/2.77"
+            ],
+            [
+              "DeepSeek-V4.1-Flash",
+              "DFlash 2",
+              "3.14/2.62",
+              "3.08/2.86",
+              "3.11/2.74"
+            ],
+            [
+              "DeepSeek-V4.1-Flash",
+              "DSparse",
+              "3.57/2.84",
+              "3.58/3.15",
+              "3.57/2.99"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文报告：DSparse 在全部 18 个目标-基准组合上取得最高贪心 MAT；跨六个基准的几何平均 MAT 相对 DFlash 2 提升 15.1%（Qwen）、21.2%（Kimi）、14.9%（DeepSeek）。目标采样（τ=1）下提升幅度为 9.1%–11.7%。单请求解码吞吐在全部 18 个组合上高于 DFlash 2，平均解码加速相对自回归解码比 DFlash 2 高 11.5%–19.2%。在 Kimi 的 AgentLongBench 上，贪心 MAT 从 3.06 升到 4.88，解码加速从 1.08× 升到 1.59×；计入 prefill 后端到端加速从 1.10× 升到 1.25×。"
+        },
+        {
+          "type": "p",
+          "text": "增益分布不均：三个目标上贪心 MAT 相对增益最大的是 AgentLongBench（30.8%–59.3%），最小的是 MemoryAgentBench（4.2%–7.1%）。论文指出远程匹配比例在 AgentLongBench 上也更高。并发服务方面，在 1 到 32 并发请求的扫描中，DSparse 在全部 54 个目标-负载-并发组合上吞吐最高；32 并发时相对 DFlash 2 的吞吐增益从 Qwen+CodeSpan 的 2.2% 到 Kimi+AgentLongBench 的 62.6%。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "主表 MAT 是每个基准内“总输出 token / 总验证轮次”的几何平均，不是逐请求平均；逐请求等权结果在附录表 9，结论方向一致但数值不同。吞吐是并发 1、相同 GPU 上的相对自回归解码加速；端到端吞吐包含 prefill，优势会收窄。DeepSeek 使用原生推理且部分请求输出不同，比较也反映生成文本差异。短 prompt 上 DSparse 反而比 DFlash 2 慢（表 11）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持主结果：DSparse 在三个目标上贪心 MAT 与单请求解码吞吐均超过 DFlash 2，且增益在 AgentLongBench 最大。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "检索头选择：四个选定头 vs 64 头池化",
+              "setup": "Qwen3.5-9B，相同 100,000 训练样本六个 epoch，434 个请求，键放在草稿槽位",
+              "result": "选定 4 头 MAT 4.353，池化 64 头 4.311；检索查询-键比较次数为后者的 1/16",
+              "conclusion": "按续写命中率选四个头略优于池化，且计算更省",
+              "status": "reported"
+            },
+            {
+              "name": "键放置：槽位对齐 vs 窗口前端",
+              "setup": "同上；窗口前端变体还去除重复检索位置",
+              "result": "槽位对齐 4.353，窗口前端 4.309",
+              "conclusion": "槽位对齐更好，但比较混合了放置与去重两个因素",
+              "status": "reported"
+            },
+            {
+              "name": "无检索基线（DFlash 2）",
+              "setup": "同上，仅局部窗口",
+              "result": "MAT 3.766",
+              "conclusion": "所有检索变体都优于纯局部窗口基线",
+              "status": "reported"
+            },
+            {
+              "name": "保留原始旋转位置并过滤源",
+              "setup": "附录 D.1，同一 434 请求",
+              "result": "MAT 4.201",
+              "conclusion": "低于槽位对齐的 4.353，说明位置对齐有贡献",
+              "status": "reported"
+            },
+            {
+              "name": "与 DeepSeek 原生索引器对比（32 条预算）",
+              "setup": "DeepSeek，1,565 个 prompt，贪心解码",
+              "result": "DSparse 逐请求 MAT 比原生索引器高 5.87%，解码吞吐高 6.11%",
+              "conclusion": "在相同预算下 DSparse 的源选择+键放置+过滤组合更优；比较是组合效应",
+              "status": "reported"
+            },
+            {
+              "name": "检索片段内打乱 KV 顺序",
+              "setup": "Qwen，36 个请求，4,270 个固定锚点，三个随机种子",
+              "result": "准确率从 62.37% 降到 61.74%；在线逐请求 MAT 变化 −0.016（95% CI [−0.069, 0.035]）",
+              "conclusion": "片段内顺序信息对准确率影响很小，但缓存条目可能仍编码原位置线索",
+              "status": "reported"
+            },
+            {
+              "name": "用随机片段替换选定片段",
+              "setup": "同上，匹配可见长度与距离分箱",
+              "result": "准确率降到 53.91%，接近完全屏蔽检索 KV 的 53.48%",
+              "conclusion": "增益主要来自选对了片段，而不是任意远程 KV",
+              "status": "reported"
+            },
+            {
+              "name": "检索头数量 K 的消融（如 K=1,2,8）",
+              "setup": "材料未提供",
+              "result": "材料未提供",
+              "conclusion": "现有材料不足以判断",
+              "status": "missing_material"
+            },
+            {
+              "name": "片段长度 P 的消融",
+              "setup": "材料未提供",
+              "result": "材料未提供",
+              "conclusion": "现有材料不足以判断",
+              "status": "missing_material"
+            },
+            {
+              "name": "检索预算 32 条以外的扩展性消融",
+              "setup": "材料未提供",
+              "result": "材料未提供",
+              "conclusion": "现有材料不足以判断",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "机制分析进一步说明检索在哪里起作用。在 Qwen3.5-9B 的 95,703 个共享预测槽上，按匹配八 token 片段的位置分组：只有远程匹配的槽占 15.3%，DFlash 2 准确率 43.30%，DSparse 78.71%，提升 35.41 个百分点；只有局部匹配的槽提升仅 1.47 个百分点。论文计算远程匹配槽贡献了净正确预测增量的约 62%。这说明检索主要补的是局部窗口看不到的信息。"
+        },
+        {
+          "type": "p",
+          "text": "与精确后缀查找的对比也支持“检索 KV 而非复制 token”的路线：在 270 个代理请求上，精确后缀查找混合方案把解码吞吐从 348.5 提到 396.3 tokens/s，DSparse 达到 430.8 tokens/s，比混合方案高 8.7%。在 84.9% 没有合格后缀匹配的槽上，DSparse 仍把准确率从 45.49% 提到 51.96%。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "每层最多读 32 条检索条目，但定位它们需要用四个头扫描前缀；短 prompt 上接受长度收益可能抵不过扫描成本（表 11）。",
+            "主实验中检索头和片段长度固定；固定选择跨领域迁移性仍开放。",
+            "逐预测分析集中在 Qwen3.5-9B；干预实验只覆盖 36 个请求，且打乱缓存条目仍保留原上下文信息，无法确定草稿器多大程度依赖目标已编码的顺序信息。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "目标模型的一小部分注意力头能在草稿开始前定位“后续 token 与即将续写匹配”的位置；四个选定头在 23,781 个锚点上下一 token 命中率 55.04%，优于 128 头池化的 43.85% 和 64 头池化的 51.22%。",
+            "DSparse 在三个目标模型、六个长上下文与代理基准上，贪心 MAT 相对 DFlash 2 提升 14.9%–21.2%，单请求解码加速提升 11.5%–19.2%。",
+            "增益主要来自局部窗口外有匹配的预测：远程匹配槽准确率从 43.30% 升到 78.71%，贡献约 62% 的净正确预测增量。",
+            "检索 KV 表示在精确后缀查找失败时仍有效：84.9% 的槽没有合格后缀匹配，DSparse 在这些槽上仍提升准确率。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "目标模型存在可离线选定的续写检索头；论文在 Qwen3.5-9B、Kimi-Linear-48B-A3B、DeepSeek-V4.1-Flash 上验证。",
+            "长上下文或代理负载，且输出中确实存在窗口外复用的段落；短 prompt 上 DSparse 解码更慢。",
+            "检索预算固定为每层每轮最多 32 条 KV，片段长度 P=8，草稿块 B=8。",
+            "吞吐结论基于并发 1、相同 GPU 的相对自回归加速；端到端包含 prefill 时优势收窄。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "检索头数量 K、片段长度 P、检索预算的消融在材料中未提供，无法判断这些超参数的敏感度。",
+            "固定检索头与片段长度跨领域迁移性未验证。",
+            "机制分析集中在 Qwen3.5-9B，干预实验仅 36 个请求；草稿器对目标已编码顺序信息的依赖程度无法确定。",
+            "与同方向其他论文的比较需与其他篇的证据对照后再比较。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "DSparse 的启示是：并行草稿器的长程记忆不必靠扩大窗口，可以借用目标模型已有的检索头和 KV 缓存，在草稿前稀疏定位相关片段；但这份收益以目标模型存在可用检索头、且负载确实有远程复用为前提。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 主结果第 1 段",
+      "quote": "DSparse achieves the highest greedy MAT on all 18 target–benchmark pairs (Table 1).",
+      "supports": "DSparse 在全部 18 个目标-基准组合上贪心 MAT 最高。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 主结果第 1 段",
+      "quote": "geometric mean MAT exceeds that of DFlash 2 by 15.1% on Qwen, 21.2% on Kimi, and 14.9% on DeepSeek.",
+      "supports": "跨六个基准的几何平均 MAT 相对 DFlash 2 提升 14.9%–21.2%。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 主结果第 2 段",
+      "quote": "DSparse achieves higher decode throughput than DFlash 2 on all 18 target–benchmark pairs (Table 2).",
+      "supports": "DSparse 在全部 18 个组合上解码吞吐高于 DFlash 2。"
+    },
+    {
+      "id": "S4",
+      "locator": "§2.1 第 2 段",
+      "quote": "With a 2,048-token window, 28.3% of generated tokens on AgentLongBench and 22.8% on LongSWE-Bench have only remote matches.",
+      "supports": "局部窗口会漏掉大量只在窗口外有匹配的 token。"
+    },
+    {
+      "id": "S5",
+      "locator": "§2.2 第 4 段",
+      "quote": "the median hit rate among the 128 query heads in Qwen3.5-9B’s eight full-attention layers is 5.34%, while the best head reaches 48.31%",
+      "supports": "续写命中率集中在少数注意力头。"
+    },
+    {
+      "id": "S6",
+      "locator": "§2.2 第 5 段",
+      "quote": "taking one peak from each selected head yields a next-token match at 55.04% of anchors",
+      "supports": "四个选定头各取一个峰值，下一 token 命中率 55.04%，优于池化策略。"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.2 第 3 段",
+      "quote": "In our main experiments, P = B = 8, so each draft layer retrieves at most KP = 32 entries per round.",
+      "supports": "主实验每草稿层每轮最多检索 32 条 KV。"
+    },
+    {
+      "id": "S8",
+      "locator": "§3.3 第 1 段",
+      "quote": "We align each retrieved span with the draft block so that relative positions depend only on offsets within the span and block.",
+      "supports": "槽位对齐 RoPE 使相对位置只取决于片段内偏移和草稿槽偏移。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.4 表 3 及第 1 段",
+      "quote": "All retrieval variants in Table 3 outperform the window-only baseline, increasing MAT from 3.766 to between 4.309 and 4.353.",
+      "supports": "所有检索变体都优于纯局部窗口基线。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.4 第 2 段",
+      "quote": "selecting four heads by continuation hit rate yields slightly higher MAT than pooling attention across 64 heads (4.353 vs. 4.311) while requiring only one-sixteenth as many query–key comparisons for retrieval.",
+      "supports": "四个选定头略优于 64 头池化，且查询-键比较次数为 1/16。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.1 表 4 及第 1 段",
+      "quote": "With only remote matches, DSparse raises accuracy from 43.30% to 78.71%.",
+      "supports": "远程匹配槽上准确率大幅提升。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.1 第 1 段",
+      "quote": "These slots account for just 15.3% of predictions but approximately 62% of the net gain in correct predictions.",
+      "supports": "远程匹配槽贡献约 62% 的净正确预测增量。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.2 第 2 段",
+      "quote": "DSparse reaches 430.8 tokens/s, exceeding the hybrid by 8.7% and the best hybrid across nine thresholds by 8.3%",
+      "supports": "DSparse 吞吐超过精确后缀查找混合方案。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.2 第 3 段",
+      "quote": "At shared anchors, 84.9% of prediction slots lack a qualifying suffix match.",
+      "supports": "大多数预测槽没有合格后缀匹配，DSparse 仍能提升准确率。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.3 第 3 段",
+      "quote": "Accuracy falls to 53.91%, close to the 53.48% obtained by masking retrieved KV entirely.",
+      "supports": "随机替换片段后准确率接近完全屏蔽检索 KV，说明增益来自选对片段。"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.3 第 1 段",
+      "quote": "DSparse achieves the highest throughput across all 54 combinations of target, workload, and concurrency",
+      "supports": "并发扫描中 DSparse 在全部 54 个组合上吞吐最高。"
+    },
+    {
+      "id": "S17",
+      "locator": "附录 F 局限第 1 段",
+      "quote": "On short prompts, the improvement in acceptance can be too small to offset this cost (Table 11).",
+      "supports": "短 prompt 上检索扫描成本可能抵消接受长度收益。"
+    },
+    {
+      "id": "S18",
+      "locator": "附录 F 局限第 1 段",
+      "quote": "We fix the heads and span length within each main experiment. How well a fixed choice transfers across domains remains open.",
+      "supports": "固定检索头与片段长度的跨域迁移性未验证。"
+    },
+    {
+      "id": "S19",
+      "locator": "附录 F 局限第 2 段",
+      "quote": "Our analysis of individual predictions focuses on Qwen3.5-9B. The interventions cover 36 requests",
+      "supports": "机制分析集中在 Qwen，干预实验仅覆盖 36 个请求。"
+    },
+    {
+      "id": "S20",
+      "locator": "附录 D.2 表 13 及第 1 段",
+      "quote": "DSparse improves per-request MAT by 5.87% and decode throughput by 6.11% over the native indexer (Table 13).",
+      "supports": "相同 32 条预算下 DSparse 优于 DeepSeek 原生索引器。"
+    }
+  ],
+  "limits": [
+    "每层最多读 32 条检索条目，但定位它们需要用四个头扫描前缀；短 prompt 上接受长度收益可能抵不过扫描成本（表 11）。",
+    "主实验中检索头和片段长度固定；固定选择跨领域迁移性仍开放。",
+    "逐预测分析集中在 Qwen3.5-9B；干预实验只覆盖 36 个请求，且打乱缓存条目仍保留原上下文信息，无法确定草稿器多大程度依赖目标已编码的顺序信息。"
+  ],
+  "suggestedValidation": [
+    "在更多目标模型和不同领域（非代码、非代理）上验证固定检索头的迁移性，并测试按领域重新选头或在线选头的收益。",
+    "补充检索头数量 K、片段长度 P、检索预算（32 条以外）的消融，确认超参数敏感度与成本-收益拐点。",
+    "在短 prompt 与长 prompt 混合负载上测量端到端吞吐，验证扫描成本与接受长度收益的平衡条件。",
+    "扩大干预实验的请求规模，并设计能剥离目标已编码位置信息的干预，以更干净地衡量草稿器对检索 KV 顺序的依赖。",
+    "与同方向其他长上下文草稿方法在统一硬件、统一验证宽度和统一评测集下对照后再比较。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45354.txt",
+    "materialChars": 59171,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 18972,
+      "completion_tokens": 7890,
+      "total_tokens": 26862
+    },
+    "generatedAt": "2026-12-30T01:36:36.338Z"
+  }
+}

@@ -1,0 +1,657 @@
+{
+  "paperId": "arxiv-2612.45357",
+  "mode": "series",
+  "seriesId": "series-2026-12-30-agentic-ai",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T01:38:43.444Z",
+  "deck": "本篇主线：RISTO 分解式订单簿分词与日内状态记忆：表示与时间建模的受控消融",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "限价订单簿（LOB）中价方向预测是市场微观结构的经典问题，但信号噪声比低、非平稳、事件到达时间不规则。论文把问题拆成两个可独立检验的环节：输入表示（如何把一条订单簿事件编码成模型输入）和时间建模（如何利用同一交易日内跨窗口的历史）。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：作者用受控消融把“模型看到了什么”和“模型怎么编码”分开——固定下游 LSTM/Transformer 只换输入，固定 RISTO 只换记忆机制——并在区分度之外同时报告校准（ECE、MCE、Brier、NLL）、选择性预测和推理延迟。对交易系统而言，按置信度过滤或定仓位依赖校准，而论文指出校准在 LOB 预测中很少被报告。"
+        },
+        {
+          "type": "p",
+          "text": "实验基于 LOBSTER 数据，覆盖 AAPL、TSLA、NVDA 三个美股标的、94 个交易日（75 训练 / 9 验证 / 10 测试），事件时间视野 h∈{10,20,50,100}。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文属于“订单簿事件级中价方向预测”这条线，同时触及 agentic-ai / llm-foundations 方向下的 tokenizer 与 test-time 记忆主题。它要回答两个研究问题：RQ1，固定下游模型时，利用订单簿事件结构的分词器是否比扁平联合词表编码和原始订单簿张量在区分度与校准上更好；RQ2，日内上下文是否比定长序列模型更好，以及测试时训练（TTT）是否比更便宜的跨窗口状态带来额外收益。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定（输入、输出、成功标准）",
+          "headers": [
+            "维度",
+            "设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "事件流 e_i=(τ_i, m_i, B_i)：纳秒时间戳、LOBSTER 类型 1–4 的消息（type/side/price/size）、事件前 10 档订单簿"
+            ],
+            [
+              "输出",
+              "三分类标签 y_{i,h}：up / down / neutral，基于事件后中价 p_i 到 h 个事件后 p_{i+h} 的相对收益与对称死区 θ_h"
+            ],
+            [
+              "成功标准",
+              "区分度（macro-F1、MCC）、校准（ECE、MCE、Brier、NLL）、选择性预测（各置信阈值下的覆盖率与保留 macro-F1）、推理延迟"
+            ],
+            [
+              "窗口",
+              "不重叠的 T=512 事件窗口，每个窗口对最后一个事件做一次预测；一个交易日约 10^4 个窗口"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "标签阈值 θ_h 在训练日上按标的和视野校准，目标是三类等分；但中价以半跳步变动，短视野下大量样本中价不变，因此 h∈{10,20}（全部标的）以及 AAPL、NVDA 的 h=50 使用 θ_h=0，此时 neutral 仅表示中价未动，实际 neutral 占比在 h=10 达 68.5–79.1%。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在两处。表示侧：DeepLOB 类方法把订单簿当作标准化张量输入，完全丢弃消息流；LOBERT 把每条消息映射到扁平联合词表的一个 token，必须枚举字段组合而不是分别学习每个字段的效应；订单簿事件同时具有三个性质——事件是 type/side/price/size 的复合体、价格距离与订单量重尾、价格只有相对当前中价才有意义——现有方法没有同时处理这三者。时间侧：这些模型对每个固定窗口独立分类，丢弃同一交易日内更早的一切信息，而波动率聚集、订单流与流动性的长记忆意味着当前状态可能超出窗口。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "DeepLOB 类原始张量（[17]）：输入标准化 10 档订单簿 40 维向量，省略消息流，模型只看到订单簿状态而看不到改变它的事件。",
+            "LOBERT 联合词表（[9]）：每条消息一个 token，固定价格/成交量网格，价格从对手方最优报价度量，时间仅通过位置（连续时间 RoPE）进入；联合词表需枚举字段组合，且其词表在 2015 年其他股票数据上拟合。",
+            "注意力/卷积后继（[6][7][25]）：结构化 patch、掩码自注意力、双注意力 Transformer 等，多数只报告独立固定窗口上的 accuracy/F1，很少报告校准。",
+            "记忆增强序列模型（[26]–[37]）：外部记忆、快权重、线性递归、状态空间、测试时训练等，但尚未在 LOB 事件级预测上做受控比较。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有 LOB 预测既没有一种同时处理字段复合性、重尾分布和中价相对性的表示，也没有在相同保留范围下比较“固定形式状态”与“测试时参数适应”对日内上下文的贡献，且校准与推理成本很少被同时报告。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改两个环节而不是换更大的模型：输入表示和跨窗口记忆。理由来自受控消融的设计逻辑——固定下游模型只换输入，可以把表示差异归因于表示；固定 RISTO 只换记忆机制，可以把上下文差异归因于记忆。这样每个改动都有可检验的对照。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "RISTO 把每条事件拆成五个离散字段的独立嵌入表之和（22 个字段向量替代 768 行联合词表），价格和成交量用分位数分箱加有界箱内残差保留亚箱分辨率，价格以相对中价的带符号 tick 距离表示并用 PLGS 压缩，订单簿用共享逐档 MLP 加事件条件交叉注意力编码，事件间隔作为内容特征显式给出。记忆侧则把“跨窗口携带固定形式状态”（递归状态或窗口摘要缓存）与“推理时更新神经记忆参数”（TTT）分开比较。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：字段分解让罕见组合由各字段表共享训练样本；分位数分箱让每个嵌入行训练样本数相近；中价相对化让“+2.5 tick”在不同标的间同义。代价：RISTO 嵌入每 512 事件窗口 2.94 ms（LOBERT 1.16 ms），批量 LSTM 吞吐降约三分之一，峰值显存 2,394 MiB 对 986 MiB。适用边界：论文只研究事件时间短视野（h≤100），固定墙钟视野明确不在范围内；TTT 是否在墙钟视野下有用被留作开放问题。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "整体管线是 embedding → model → 线性三分类头。RISTO 负责把每条事件和事件前订单簿映射成 [B,T,D] 输入；下游模型在表示消融中是固定配置的 LSTM 或 Transformer，在记忆消融中是八种跨窗口机制之一。"
+        },
+        {
+          "type": "table",
+          "caption": "RISTO 输入输出",
+          "headers": [
+            "流",
+            "内容"
+          ],
+          "rows": [
+            [
+              "离散字段",
+              "side、message type、price bin、volume bin、round-lot flag，基数 (2,4,6,8,2)，各一张嵌入表求和"
+            ],
+            [
+              "连续通道",
+              "6 维：价格与成交量箱内残差、log 压缩事件间隔、PLGS 价差、超出最优买卖价的带符号距离"
+            ],
+            [
+              "订单簿",
+              "10 档 × 4 维（PLGS 后的买卖报价距中价 tick 距离与 log 量），共享逐档 MLP 后以事件为 query 做交叉注意力"
+            ],
+            [
+              "输出",
+              "事件嵌入 h_t ∈ R^D，经 RMS 归一化与残差相加后送入下游模型"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "RISTO 编码步骤",
+          "items": [
+            {
+              "title": "字段分解",
+              "text": "把事件拆成五个离散字段，各查一张嵌入表并相加得到 z_i；22 个字段向量替代 768 行联合词表，每个样本更新每张表的一行。"
+            },
+            {
+              "title": "分位数分箱与箱内残差",
+              "text": "价格和成交量箱边界取各标的训练数据分位数；再计算有界残差 u^p、u^v 表示值在箱内的位置，使粗箱仍保留亚箱分辨率。"
+            },
+            {
+              "title": "中价相对化与压缩",
+              "text": "消息价格和订单簿报价都以相对事件前中价的带符号 tick 距离表示，tick 距离用 PLGS 压缩（ν_s=10，ν_max=20），成交量用 log(1+v)。"
+            },
+            {
+              "title": "订单簿编码与融合",
+              "text": "10 档订单簿经共享逐档 MLP 后，以事件嵌入为 query、各档为 key/value 做交叉注意力；离散与连续嵌入 RMS 归一化后拼接、MLP 融合，再加订单簿编码残差并 RMS 归一化。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "z_i = e^{side}_{κ^{side}_i} + e^{type}_{κ^{type}_i} + e^{pb}_{κ^{pb}_i} + e^{vb}_{κ^{vb}_i} + e^{rd}_{κ^{rd}_i}",
+          "plain": "白话解释：每条事件的离散 token 是五个字段各自嵌入向量的和；κ^f_i 是字段 f 的离散码。因为相加，每个字段的效应不随其他字段改变，字段间交互留给后续非线性融合和注意力。"
+        },
+        {
+          "type": "formula",
+          "expression": "u^{p} = sign(Δ) · clip((|x| − c_k)/w_k, −1, 1)，其中 x = PLGS(Δ)",
+          "plain": "白话解释：Δ 是消息价格相对中价的带符号 tick 偏移，c_k 和 w_k 是所在价格箱的中心和半宽；残差幅度是值距箱中心的半宽数，符号是“中价侧 × 箱中心侧”的乘积，因此残差单独不能确定方向，需配合 side 字段和 BBO 相对特征。"
+        },
+        {
+          "type": "formula",
+          "expression": "PLGS(x) = sign(x)/ν_max · { |x|, |x|≤ν_s ; ν_s + log(1+|x|−ν_s), |x|>ν_s }，ν_s=10，ν_max=20",
+          "plain": "白话解释：对 tick 距离做分段压缩——10 tick 以内线性，超过后对数增长；与 LOBERT 的几何尾部不同，对数尾部不饱和，保留重尾信息。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一条 TSLA 限价卖单事件",
+          "text": "假设事件是 side=sell、type=1（提交）、价格在中价上方 3 tick、量 250 股、整手标志为真。RISTO 查五张表相加得离散嵌入；价格落在某个分位数箱内，残差给出它在箱内的相对位置；量在 log 空间算残差；事件间隔取 log 压缩；订单簿 10 档经共享 MLP 和以该事件为 query 的交叉注意力得到订单簿编码；三路融合成 h_t。下游 LSTM 在窗口内递归处理 512 条这样的事件，对最后一条输出三分类概率。若用状态 LSTM，窗口边界处隐藏/细胞状态被 detach 后带到下一窗口，但每个交易日开盘重置。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：表示消融固定 LSTM 或 Transformer 配置（d=256，Transformer 4 层，LSTM 2 层），只换输入；记忆消融固定 RISTO，比较八种模型，每个资产-视野单元用 16 次 TPE 调参后以 8 个种子重训。所有结果均为 12 个资产×视野单元、8 个种子的均值。"
+        },
+        {
+          "type": "table",
+          "caption": "记忆消融主结果（表 V，均值）",
+          "headers": [
+            "模型",
+            "macro-F1",
+            "MCC",
+            "ECE",
+            "MCE",
+            "Brier",
+            "NLL",
+            "ms/seq"
+          ],
+          "rows": [
+            [
+              "Transformer",
+              "0.487",
+              "0.257",
+              "0.032",
+              "0.085",
+              "0.566",
+              "0.937",
+              "6.9"
+            ],
+            [
+              "LSTM",
+              "0.484",
+              "0.257",
+              "0.037",
+              "0.076",
+              "0.569",
+              "0.942",
+              "8.2"
+            ],
+            [
+              "Stateful LSTM",
+              "0.495",
+              "0.269",
+              "0.025",
+              "0.062",
+              "0.557",
+              "0.920",
+              "8.3"
+            ],
+            [
+              "Memory-bank LSTM",
+              "0.493",
+              "0.264",
+              "0.031",
+              "0.075",
+              "0.556",
+              "0.919",
+              "9.4"
+            ],
+            [
+              "PMT-Pure",
+              "0.423",
+              "0.210",
+              "0.062",
+              "0.130",
+              "0.579",
+              "0.970",
+              "60.5"
+            ],
+            [
+              "PMT",
+              "0.442",
+              "0.232",
+              "0.065",
+              "0.114",
+              "0.570",
+              "0.949",
+              "62.5"
+            ],
+            [
+              "PMT-Recall",
+              "0.449",
+              "0.247",
+              "0.046",
+              "0.095",
+              "0.555",
+              "0.915",
+              "208.1"
+            ],
+            [
+              "PMT-Stacked",
+              "0.442",
+              "0.231",
+              "0.045",
+              "0.078",
+              "0.551",
+              "0.912",
+              "195.6"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "表示消融校准结果（表 III，均值）",
+          "headers": [
+            "表示",
+            "LSTM ECE",
+            "LSTM Brier",
+            "LSTM NLL",
+            "Transformer ECE",
+            "Transformer Brier",
+            "Transformer NLL"
+          ],
+          "rows": [
+            [
+              "RISTO (full)",
+              "0.039",
+              "0.576",
+              "0.952",
+              "0.037",
+              "0.572",
+              "0.949"
+            ],
+            [
+              "LOBERT",
+              "0.049",
+              "0.592",
+              "0.972",
+              "0.048",
+              "0.589",
+              "0.991"
+            ],
+            [
+              "raw (linear)",
+              "0.072",
+              "0.641",
+              "1.055",
+              "0.070",
+              "0.605",
+              "1.004"
+            ],
+            [
+              "raw + msg",
+              "0.072",
+              "0.635",
+              "1.032",
+              "–",
+              "–",
+              "–"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：记忆侧，状态 LSTM 把 macro-F1 从 0.484 提到 0.495、MCC 从 0.257 提到 0.269、ECE 从 0.037 降到 0.025，延迟 8.3 ms 对 8.2 ms（1.01×）；记忆库 LSTM 在 macro-F1/Brier/NLL 上与状态 LSTM 持平但 MCC/ECE/MCE 更差；四个 TTT 模型 macro-F1 0.423–0.449、ECE 0.045–0.065，均差于所有基线，延迟 60.5–208.1 ms（7–25×）。表示侧，RISTO 在 LSTM 上 ECE 0.039 对 LOBERT 0.049、raw 0.072；在置信度 0.6 以上各箱 macro-F1 领先 LOBERT 0.032–0.060（LSTM）和 0.035–0.052（Transformer）；raw+msg 恢复了 52–62% 的区分度领先但 ECE 仍为 0.072。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持“状态 LSTM 在区分度与校准上同时改善、TTT 模型更慢且校准更差”以及“RISTO 校准优于 LOBERT 和原始订单簿”的结论。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "所有数字是 12 个资产×视野单元、8 个种子的均值；表示消融用固定配置，其 RISTO 行与记忆消融的调参模型不同；校准未做温度缩放，且类别加权损失会把概率推向少数类，绝对 ECE 部分反映加权；不确定性只报告种子方差，未跨 10 个测试日做显著性检验；测试期只覆盖单一市场状态。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "RISTO − PLGS（线性缩放替代 PLGS）",
+              "setup": "LSTM 固定配置，其余 RISTO 组件不变",
+              "result": "ECE 0.039→0.052，MCE 0.081→0.124，Brier 0.576→0.601，NLL 0.952→0.992；置信度≥0.7 占比 13.1%→约 8.9%",
+              "conclusion": "PLGS 压缩对校准（尤其 MCE）和自信尾部有贡献",
+              "status": "reported"
+            },
+            {
+              "name": "RISTO raw-continuous（工程化连续特征换为原始 z-score 对应量）",
+              "setup": "LSTM 固定配置，参数量与 RISTO 相同",
+              "result": "ECE 0.039→0.053，MCE 0.081→0.112，Brier 0.576→0.597，NLL 0.952→0.986",
+              "conclusion": "连续通道的特征工程对校准有贡献，ECE 升幅最大",
+              "status": "reported"
+            },
+            {
+              "name": "RISTO − book（去掉订单簿编码器）",
+              "setup": "LSTM 固定配置，保留价差和 BBO 距离特征",
+              "result": "ECE 0.039→0.050，MCE 0.081→0.100，Brier 0.576→0.594，NLL 0.952→0.982；置信度 0.6–0.9 各箱 macro-F1 降 0.090–0.125",
+              "conclusion": "订单簿编码器对中高置信区间的区分度贡献最大",
+              "status": "reported"
+            },
+            {
+              "name": "raw (MLP) 容量对照",
+              "setup": "原始 40 维订单簿输入，两层 MLP 投影（152,576 参数）",
+              "result": "ECE 0.099 对 raw (linear) 0.072；置信度≥0.7 占比 2.6% 对 3.5%",
+              "conclusion": "投影容量不能替代分词",
+              "status": "reported"
+            },
+            {
+              "name": "raw + msg 信息匹配对照",
+              "setup": "原始订单簿加消息字段（z-score 价格、量、间隔、side、one-hot type）",
+              "result": "恢复 52–62% 的区分度领先，ECE 仍 0.072，Brier 0.635，NLL 1.032",
+              "conclusion": "区分度增益主要来自暴露消息流，校准增益主要来自编码方式",
+              "status": "reported"
+            },
+            {
+              "name": "记忆库 LSTM（检索缓存）",
+              "setup": "状态 LSTM 加最多 N∈{64,128,256} 个窗口摘要的 FIFO 缓存，交叉注意力读取",
+              "result": "macro-F1 0.493 对状态 LSTM 0.495，ECE 0.031 对 0.025，延迟 9.4 对 8.3 ms",
+              "conclusion": "显式检索增加延迟但不增加区分度，校准更差",
+              "status": "reported"
+            },
+            {
+              "name": "四个 TTT 神经记忆变体（PMT-Pure/PMT/PMT-Stacked/PMT-Recall）",
+              "setup": "RISTO 固定，推理时用自监督重建损失更新记忆 MLP 权重",
+              "result": "macro-F1 0.423–0.449，ECE 0.045–0.065，延迟 60.5–208.1 ms；仅 h=10 时 PMT-Stacked/PMT-Recall 的 MCC 0.326/0.323 高于状态 LSTM 0.309",
+              "conclusion": "短事件时间视野下 TTT 不划算；墙钟视野是否改善未定",
+              "status": "reported"
+            },
+            {
+              "name": "LOBERT 表示与日内记忆的组合",
+              "setup": "论文未做",
+              "result": "材料未报告",
+              "conclusion": "论文自述局限：session memory 未与 LOBERT 表示一起测试",
+              "status": "not_reported"
+            },
+            {
+              "name": "Transformer 上的 RISTO 留一消融与 raw 对照",
+              "setup": "论文只在 LSTM 上运行",
+              "result": "材料未报告",
+              "conclusion": "论文自述局限：tokenizer 对照和留一消融只在 LSTM 上运行",
+              "status": "not_reported"
+            },
+            {
+              "name": "墙钟视野下的 TTT 评估",
+              "setup": "论文明确将固定墙钟视野排除在范围外",
+              "result": "材料未报告",
+              "conclusion": "论文自述：墙钟视野是后续工作",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：表示侧，留一消融显示三个机制各自在其余两者存在时都有贡献——去掉任一个 ECE 从 0.039 升到 0.050–0.053，置信度≥0.7 占比从 13.1% 降到 8.7–9.4%，且每个单独移除的损失都超过 RISTO 相对 raw+msg 的全部领先，说明三者互补而非冗余。raw+msg 对照把“看到什么”和“怎么编码”分开：区分度增益主要来自暴露消息流，校准增益主要来自编码。记忆侧，状态 LSTM 在全部 12 个单元上 macro-F1 超过无状态 LSTM，在四个架构相同的单元上平均领先 0.007；检索缓存和 TTT 都没有在携带状态之上增加区分度。TTT 在 h=10 的 MCC 例外（0.326/0.323 对 0.309）和 PMT-Stacked/PMT-Recall 在 Brier/NLL 上的微弱领先（最多 0.006/0.008）主要来自 AAPL h=50 单元，去掉该单元后与记忆库 LSTM 持平。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "记忆消融在架构上受控但调参不受控：16 次试验对 TTT 更大的搜索空间覆盖最少，小差异可能部分反映调参努力。",
+            "tokenizer 对照和留一消融只在 LSTM 上运行，session memory 未与 LOBERT 表示一起测试。",
+            "研究使用事件时间和短视野，墙钟视野未探索；只覆盖三个流动性好的美股标的、单一数据提供方。",
+            "校准未做温度缩放，覆盖率比较针对未校准输出；类别加权损失使绝对校准误差部分反映加权，短视野不平衡时最明显。",
+            "报告的不确定性只有种子方差，不包含 10 个测试日间的变化；0.011 的 macro-F1 增益未做跨日显著性检验；测试期只覆盖单一市场状态。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "RISTO 在 LSTM 和 Transformer 下都是校准最好的表示：ECE 0.039/0.037，低于 LOBERT 的 0.049/0.048 和原始订单簿的 0.072/0.070。",
+            "RISTO 在置信度 0.6 以上比 LOBERT 更具区分度（LSTM 0.032–0.060，Transformer 0.035–0.052），在低置信度持平；代价是嵌入每窗口 2.94 ms 对 1.16 ms，批量吞吐降约三分之一。",
+            "暴露消息流贡献了相对原始订单簿的大部分区分度增益（raw+msg 恢复 52–62%），而校准增益主要来自编码方式（raw+msg 的 ECE 仍为 0.072）。",
+            "跨窗口携带递归状态使 LSTM 在全部 12 个资产-视野单元上 macro-F1 更高，聚合 ECE 从 0.037 降到 0.025，延迟仅 1.01×。",
+            "四个 TTT 神经记忆模型在短事件时间视野下 macro-F1 低 0.046–0.072、ECE 高于所有基线、延迟 7–25×；显式检索缓存不增加区分度。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "事件时间短视野 h∈{10,20,50,100}，窗口 T=512 事件，每个交易日重置状态。",
+            "三个流动性好的美股标的（AAPL、TSLA、NVDA），94 个交易日，单一数据提供方，单一市场状态。",
+            "校准指标基于未做温度缩放的原始置信度，且所有模型共享类别加权交叉熵损失。",
+            "表示消融使用固定配置而非逐单元调参；记忆消融每个单元 16 次调参、8 个种子。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "墙钟视野下 TTT 是否改善、状态记忆是否仍有价值——论文明确留作开放问题。",
+            "LOBERT 表示与日内记忆的组合效果未测试。",
+            "Transformer 上的 RISTO 留一消融和 raw 对照未运行。",
+            "0.011 的聚合 macro-F1 增益未做跨测试日显著性检验；测试期只覆盖单一市场状态。",
+            "与同方向其他工作的比较需与其他篇的证据对照后再比较，本篇材料不足以给出统一排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在事件时间短视野的 LOB 中价方向预测里，把事件结构编码进输入（RISTO）和把递归状态带过交易日（状态 LSTM）是便宜且一致的收益；推理时更新神经记忆参数（TTT）在 7–25× 延迟下没有换来区分度或校准，是否在墙钟视野下值得是开放问题。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§VII-C Finding M1 第 1 段",
+      "quote": "The stateful LSTM improves every aggregate measure over the stateless LSTM (Table V): macro-F1 $0.495$ against $0.484$ , MCC $0.269$ against $0.257$ , and the lowest ECE ( $0.025$ against $0.037$ ) and MCE of any model.",
+      "supports": "状态 LSTM 在区分度与校准上同时优于无状态 LSTM"
+    },
+    {
+      "id": "S2",
+      "locator": "§VII-C Finding M1 第 2 段",
+      "quote": "The TTT models reach aggregate macro-F1 $0.423$ – $0.449$ and MCC $0.210$ – $0.247$ , below every baseline; only at $h=10$ do PMT-Stacked and PMT-Recall reach the highest MCC of any model ( $0.326$ and $0.323$ against $0.309$ ).",
+      "supports": "TTT 模型聚合区分度低于所有基线，仅 h=10 的 MCC 例外"
+    },
+    {
+      "id": "S3",
+      "locator": "§VII-A Finding T1 第 1 段",
+      "quote": "RISTO places more predictions at or above confidence $0.7$ ( $13.1\\%$ vs. $11.7\\%$ on the LSTM, $14.0\\%$ vs. $12.9\\%$ on the Transformer) and has $20$ – $23\\%$ lower ECE",
+      "supports": "RISTO 比 LOBERT 更自信且 ECE 低 20–23%"
+    },
+    {
+      "id": "S4",
+      "locator": "§VII-A Finding T2 第 2 段",
+      "quote": "Raw $+$ msg recovers $52$ – $62\\%$ of RISTO’s in-bin lead over raw (linear) from $0.6$ upward and raises the share at or above $0.7$ to $10.2\\%$ , but closes none of the ECE gap ( $0.072$ )",
+      "supports": "区分度增益主要来自暴露消息流，校准增益主要来自编码"
+    },
+    {
+      "id": "S5",
+      "locator": "§VII-B Finding T3 第 1 段",
+      "quote": "Removing any one mechanism raises ECE from $0.039$ to $0.050$ – $0.053$ and worsens MCE, Brier score, and NLL (Table III).",
+      "supports": "RISTO 三个机制各自对校准有贡献"
+    },
+    {
+      "id": "S6",
+      "locator": "§VII-E Finding M3 第 1 段",
+      "quote": "The stateful LSTM takes $8.27$ ms per $512$ -event sequence, $1.01\\times$ the LSTM, and the retrieval cache adds $14\\%$ ; the TTT models take $7.3$ – $25\\times$ as long as the stateful LSTM (Table V).",
+      "supports": "携带状态几乎免费，TTT 慢 7–25 倍"
+    },
+    {
+      "id": "S7",
+      "locator": "§VII-A Finding T1 第 3 段",
+      "quote": "RISTO’s advantage costs inference time (Table IV): its embedding takes $2.94$ ms per window against LOBERT’s $1.16$ ms, and under batching, it cuts LSTM throughput by about a third and more than doubles peak memory.",
+      "supports": "RISTO 的推理成本代价"
+    },
+    {
+      "id": "S8",
+      "locator": "§IX Limitations 第 1 段",
+      "quote": "The memory ablation is controlled in architecture but not in tuning: 16 trials cover the TTT models’ larger search spaces least, so small differences may partly reflect tuning effort.",
+      "supports": "论文自述调参预算不均的局限"
+    },
+    {
+      "id": "S9",
+      "locator": "§IX Limitations 第 1 段",
+      "quote": "The tokenizer controls and leave-one-out run on the LSTM only, and session memory is not tested with the LOBERT representation.",
+      "supports": "论文自述表示消融只在 LSTM 上、记忆未与 LOBERT 组合"
+    },
+    {
+      "id": "S10",
+      "locator": "§IX Limitations 第 1 段",
+      "quote": "Reported uncertainty is seed variation only and does not capture variation across the 10 test days.",
+      "supports": "不确定性只报告种子方差，未跨测试日检验"
+    },
+    {
+      "id": "S11",
+      "locator": "§VII-D Finding M2 第 1 段",
+      "quote": "The stateful LSTM retains at least as many predictions as the LSTM at every threshold and is more discriminative at every threshold, by $0.016$ macro-F1 at $0.5$ rising to $0.042$ at $0.9$",
+      "supports": "状态 LSTM 在选择性预测各阈值上覆盖率不降且区分度更高"
+    },
+    {
+      "id": "S12",
+      "locator": "§VII-C Finding M1 第 1 段",
+      "quote": "The memory-bank LSTM matches the stateful LSTM on macro-F1, Brier score, and NLL and trails it on MCC, ECE, and MCE.",
+      "supports": "检索缓存不增加区分度且校准更差"
+    },
+    {
+      "id": "S13",
+      "locator": "§VIII Discussion 第 2 段",
+      "quote": "A plausible reason, which we do not test, is that a move over $10$ – $100$ events is driven mostly by the immediate state of the book, so day-long history has little to explain.",
+      "supports": "作者对 TTT 在短视野下无收益的推测（明确未检验）"
+    },
+    {
+      "id": "S14",
+      "locator": "§X Conclusion 第 1 段",
+      "quote": "Whether test-time learning becomes worthwhile at wall-clock horizons remains an open question.",
+      "supports": "墙钟视野下 TTT 是否有用是开放问题"
+    }
+  ],
+  "limits": [
+    "记忆消融在架构上受控但调参不受控：16 次试验对 TTT 更大的搜索空间覆盖最少，小差异可能部分反映调参努力。",
+    "tokenizer 对照和留一消融只在 LSTM 上运行，session memory 未与 LOBERT 表示一起测试。",
+    "研究使用事件时间和短视野，墙钟视野未探索；只覆盖三个流动性好的美股标的、单一数据提供方。",
+    "校准未做温度缩放，覆盖率比较针对未校准输出；类别加权损失使绝对校准误差部分反映加权，短视野不平衡时最明显。",
+    "报告的不确定性只有种子方差，不包含 10 个测试日间的变化；0.011 的 macro-F1 增益未做跨日显著性检验；测试期只覆盖单一市场状态。"
+  ],
+  "suggestedValidation": [
+    "在固定墙钟视野（如 1 秒、5 秒）下重跑记忆消融，检验 TTT 是否在更长目标跨度上带来区分度或校准收益。",
+    "在 Transformer 上运行 RISTO 留一消融和 raw 对照，检验表示结论是否依赖下游模型。",
+    "将 LOBERT 表示与状态 LSTM/记忆库 LSTM 组合，检验表示与记忆的交互。",
+    "对状态 LSTM 相对无状态 LSTM 的 macro-F1 增益做跨测试日的显著性检验，并扩展到更多市场状态和更多标的。",
+    "在温度缩放后重新评估校准与选择性预测覆盖率，分离校准方法与表示/记忆的贡献。",
+    "为 TTT 模型分配与基线相当的调参预算，排除调参不足对结论的影响。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45357.txt",
+    "materialChars": 191688,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 44671,
+      "completion_tokens": 8213,
+      "total_tokens": 52884
+    },
+    "generatedAt": "2026-12-30T01:38:43.444Z"
+  }
+}

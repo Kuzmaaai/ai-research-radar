@@ -1,0 +1,662 @@
+{
+  "paperId": "arxiv-2612.45349",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T01:28:55.402Z",
+  "deck": "这项工作改了什么：用BNF把汉语词内结构写成可计算树，LoRA微调让小模型学会记法却只部分学会选算子",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "汉语复合词的字面往往直接暴露构词逻辑：火车是“火”这一类别的“车”，计算则是两个近义语素的并列。心理语言学研究表明读者识别复合词时会分解并利用字义。但大语言模型并不显式表示这种结构：子词分词器把高频双字词存成单个 token，字与字之间的关系至多隐含在共现学到的嵌入里。论文用一对词点出问题：计算“to calculate”与算计“to scheme”共享同样的两个字、顺序相反，结构差异没有任何共现统计能显式表达。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文属于 LLM 基础方向（cs.CL），核心问题是：能否把一套显式的汉语词级形态学形式文法（SWWC-BNF）从提示词搬进一个小型开源模型的权重里，使其无需每次调用都附带规范就能工作。作者把上下文学习当作外部探针，把微调当作分阶段内化的路径，并明确声明这不是商业平台与开源权重的基准对比。"
+        },
+        {
+          "type": "p",
+          "text": "值得读的地方在于它把“记法”和“语义决策”拆开检验：微调后模型几乎完美地学会写树、应用实现规则，但在未见词上选择哪个算子（并列、偏正、动宾、主谓……）只有 53–55% 正确。这个对比直接指向子词分词隐藏了字义组合知识这一机制性问题，也解释了为什么专用 token、语素理由和更长训练都没有带来超出种子波动的收益。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作（IALP 2026）已经给出 v2 版算子清单与递归文法、可计算性的四操作定义（解析、验证、相似度、生成）、六个商业平台的上下文学习评估，以及带人工核验的 3,000 词标注。但前作只把文法当作单次提示的外部工具，没有回答它能否进入权重；标注流程在最后 1,000 词上一致率跌到 82.6%，暴露出 v2 的覆盖边界；上下文评估每个平台只答一次、定性判分，无法说明可靠应用的程度。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "SWPC-BNF（字级）：把六书编码成递归文法，在 3,866 个汉字与部件上验证，并在 LLM 上做上下文评估；但只到字级，不涉及词内关系。",
+            "SWWC-BNF v2（IALP 2026）：18 个算子，六个商业平台从单次提示学会文法并答对八类案例；但只是提示层的外部探针，未检验权重内化，且标注在低频词上一致率下降。",
+            "Gong 等（ACL 2021）：把 30,000 多词标注为 11 类关系标签的依存树并训练解析器；但目标是依存树而非带方向标记、语用层和词汇化标记的生成式文法，分析器也不是通用 LLM。",
+            "子字分词与字形/拼音嵌入（Si 等；Sun 等）：试图在词以下暴露结构；但论文选择不改分词器，而是把结构作为显式记法先放进提示、再放进权重。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "前作证明了商业大模型能从一次提示里学会 SWWC-BNF，但没有回答：一个小型开源模型能否把文法内化进权重，以及内化后究竟学会了什么、还差什么。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是分阶段内化：先把 v2.2 完整形式化（29 个算子、四层、方向标记 / 与 ‡ 的重新定义、实现函数 ρ），再用带人工核验的 2,997 词金库加 AI 生成的补充词表构造 8,016 条三语训练样本，把记法符号映射到 Gemma 4 E4B 词表中 44 个保留的未使用槽位，用 LoRA 微调，并在三个测试集上与“仅规则”“规则加两个示例”等上下文基线做受控对比。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文把“写对记法”和“选对算子”当作两个可分离的能力来测。因为实现规则是机械的（给定树就能算出词），而选算子是语义判断；只有把两者分开，才能看出微调到底补上了哪一块、哪一块仍受限于训练数据里没有的字义知识。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "结论只覆盖一个模型（Gemma 4 E4B，4.5B 有效参数）、一种配方（LoRA rank 16）、一个词级文法；补充词表、倒序对和语素义项由 AI 助手生成、仅做机械校验，Cases 测试集的参考答案也来自它；V03 只有 42 个计分项，差异很少显著；论文明确不把商业平台与开源权重当作平台对比。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "SWWC-BNF v2.2 把每个复合词写成一棵树：叶子是汉字，内部节点是算子。四条原则是：产生式递归（每个算子都是 BNF 规则，嵌套无界）、显式方向（/ 与 ‡ 记录两个论元的书写顺序，一个算子加一对论元就能描述山河与河山）、结构与语用分离（体貌与语气模式如找一找、去不去单独成层）、歧义容忍与词汇化（算计这类非组合义标为 LEX，模板失败标为 UNF 并给 ALT）。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（以分析任务为例）",
+          "headers": [
+            "环节",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "一个汉语词（如 朋友），问题用纯文本写出表达式"
+            ],
+            [
+              "输出（直接格式）",
+              "朋友 = CO-SYN/<朋,友>，算子 token 紧跟等号"
+            ],
+            [
+              "输出（语素格式）",
+              "先逐层写出各部分的字、词类与义项及关系，最后才给表达式"
+            ],
+            [
+              "记法 token",
+              "44 个 <|swwc:…|> 形式：33 个算子、2 个方向、5 个分隔符、4 个保留未用"
+            ],
+            [
+              "训练规模",
+              "8,016 条训练、276 条验证；11 个任务；英语一半、中文与葡语各四分之一"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "构造金库与补充词表",
+              "text": "从 3,000 词标注集中取通过文法检查的 2,997 词作为人工核验金库；用 AI 助手补 578 个词和 131 个倒序对（70 个简单倒序、61 个陷阱），并从动词表机械派生 377 个形式（V一V、V来V去、V不V、AABB）。金库与补充词表重叠时以金库为准（31 词）。"
+            },
+            {
+              "title": "按词切分并做泄漏检查",
+              "text": "按词而非按问题切分，成对词与同一动词的所有形式留在同一侧；10% 金库词、12% 补充词进测试。V03 测试涉及的 59 个词与表达式从训练中排除；被留出的词只能作为更长词的未分解叶子出现，数据集构建器在发现训练表达式分析了留出词时停止（开发中抓到 3 处真实泄漏）。"
+            },
+            {
+              "title": "把记法映射到保留词表槽位",
+              "text": "Gemma 4 E4B 词表有 262,144 项，其中 6,227 个保留未用 token。取 44 个改名为 SWWC token，词表大小与普通文本分词不变（已核验）；这 44 行以各自嵌入表的均值初始化，是唯一被训练的嵌入行。"
+            },
+            {
+              "title": "LoRA 微调",
+              "text": "rank 16、α=32、dropout 0.05，覆盖每层注意力的 q/k/v/o 与 MLP 的 gate/up/down，不含视觉与音频塔；连同 44 行 token 共 3550 万可训练参数（0.44%）。损失只算回答 token 的交叉熵（含回合结束 token）。三 epoch（1,503 步）、AdamW、学习率 2×10⁻⁴、余弦衰减、5% 预热、有效批 16；单张 A100 80GB，一次运行 1.5–1.9 小时，峰值 49–57GB。"
+            },
+            {
+              "title": "按文法解析并计分",
+              "text": "每个回答用 §3.2 的文法解析，与参考答案逐项比较；主指标是项准确率（一个词、对、表达式或空格的每个字段都完全正确）。辅以表达式逐字出现、顶层算子族与方向、带标签括号 F1、陷阱检测、良构性，以及接受 CO‡<A,B>=CO/<B,A> 的 ‡ 等价分。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "ρ(op/) = ρ(A) ρ(B),  ρ(op‡) = ρ(B) ρ(A);  ρ(RED/) = ρ(A)ρ(A),  ρ(RED2/) = ρ(A)ρ(A)ρ(B)ρ(B),  ρ(TRY/) = ρ(A)ρ(P)ρ(A),  ρ(REP/>) = ρ(A)ρ(P)ρ(A)ρ(Q),  ρ(DISJ/) = ρ(A)ρ(N)ρ(A),  ρ(PRA/) = ρ(LEX[T]) = ρ(T)",
+          "plain": "白话解释：ρ 是把树读成词的函数。叶子字符读成自己；拼接类算子按方向标记决定先读 A 还是先读 B（/ 正序，‡ 反序）；重叠类算子把 A 读两遍，RED2 把 A、B 各读两遍；语用算子把 A 夹着语素 P 或否定 N 读；PRA 包装和 LEX 标记不改变读出的词。一个表达式良构，当且仅当每个节点用已知算子、论元数正确、方向允许；它生成词 w，当且仅当 ρ(t)=w。两个检查都是机械的。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：老哥们儿",
+          "text": "老哥们儿“old buddies”写成 SUF/<PRE/<老,SUF/<哥,们>>,儿>：最内层 SUF/<哥,们> 把“们”作后缀加到“哥”上得哥们；PRE/<老,…> 把“老”作前缀加到哥们上得老哥们；最外层 SUF/<…,儿> 加“儿”得老哥们儿。ρ 从叶子按方向读出，正好还原这个词。在微调后的模型里，语素格式的两个种子（三 epoch 与六 epoch 各两个）写出了这个三层表达式，与六个商业平台一致；直接格式的两个运行写成 SUF/<PRE/<老,哥>,们,儿>，论元数错误。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：三个测试集。Gold 有 264 题（692 个计分项），来自留出的人工核验金库词，含分析（124 题）、验证（60）、解码（40）、StructKey（40）；其分析任务覆盖 207 个留出词、336 个计分项，其中 95% 是双字词、72% 是 CO 或 MH。Cases 有 274 题（622 项），按 V03 八类案例格式、用留出的补充词构造，参考答案来自 AI 生成的补充词表。V03 是原始测试，13 题 42 项，每项值 2.4 个百分点。基线 B0 只给问题，Rules only 加完整规范系统提示，B1 再加两个同任务示例；微调条件 B2（纯文本记法）、Direct（SWWC token 直接格式）、Morphemes（token 加语素理由）各训练三个种子。"
+        },
+        {
+          "type": "table",
+          "caption": "三个测试集上的项准确率（%），末检查点；括号内为计分项数",
+          "headers": [
+            "条件",
+            "V03 (42)",
+            "Cases (622)",
+            "Gold (692)"
+          ],
+          "rows": [
+            [
+              "B0：只给问题",
+              "0.0",
+              "0.0",
+              "0.0"
+            ],
+            [
+              "Rules only",
+              "2.4",
+              "4.8",
+              "6.9"
+            ],
+            [
+              "B1：规则 + 2 个示例",
+              "38.1",
+              "35.4",
+              "35.7"
+            ],
+            [
+              "B2：纯文本记法",
+              "55.6 ± 1.4",
+              "84.1 ± 0.3",
+              "67.1 ± 0.2"
+            ],
+            [
+              "Direct：SWWC token",
+              "56.3 ± 2.7",
+              "86.1 ± 1.1",
+              "66.7 ± 1.9"
+            ],
+            [
+              "Morphemes：token + 理由",
+              "61.1 ± 3.6",
+              "85.0 ± 0.5",
+              "64.3 ± 1.4"
+            ],
+            [
+              "六 epoch Direct（单种子）",
+              "54.8",
+              "85.4",
+              "66.9"
+            ],
+            [
+              "六 epoch Morphemes",
+              "60.3 ± 1.4",
+              "85.0 ± 1.5",
+              "65.5 ± 1.8"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：未训练的 Gemma 4 E4B 完全不会这套记法，只给问题一项都答不对，写的是散文、临时记法或词性串；给完整规范也只到 2.4–6.9%。两个示例带来大幅提升，B1 在三个集上到 35–38%，比仅规则在 Gold 上高 28.8 个百分点（[23.9,33.5]）。微调进一步把 Gold 推到 64.3–67.1%，Direct 比 B1 高 31.0 个百分点（[26.3,35.6]），在 264 题中 160 题更好、21 题更差。但微调学到的东西不均衡：记法本身容易（微调模型 98–100% 的表达式良构，B1 也有 94–98%）；实现规则几乎学会（Gold 解码从 71.0% 升到 98.3%，不生成目标词的表达式从 8% 降到 1–2%）；算子族错误从 48% 降到 25–27%，但 Gold 分析任务仍只有 53–55% 正确，因为 95% 是双字词、选算子是语义判断。Cases 上分析达 75–81%，因为长词多遵循词缀、重叠、语用等形式模式。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "支持“微调显著优于上下文基线，但语义选算子只部分学会”这一核心结论。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "Gold 的参考答案人工核验，是泛化的主指标；Cases 的参考答案来自 AI 生成的补充词表，V03 的参考答案是本项目的提案且部分条目可争议（动心方向、模板词星航师与小木师），42 项使差异很少显著。Gold 有 26 个验证项（Cases 7 个）的参考答案只给一种修正，可能把正确答案判错；去掉它们后 Direct 相对 B1 在 Gold 上仍是 31.0 个百分点。微调条件是三个种子的均值±标准差，基线是单次确定性运行。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "专用 token（B2 纯文本 vs Direct SWWC token）",
+              "setup": "同一微调数据与配方，记法分别写成纯文本与 44 个专用 token；三 epoch、三种子",
+              "result": "B2−Direct：V03 −0.8 pp（[−5.8,+5.1]），Gold +0.4 pp（[−2.2,+3.0]），仅 Cases −2.0 pp（p=0.009）；token 不缩短记法（金库表达式 7.3 vs 7.4 token）；5,510 个 token 回答中 11 个把算子写成孟加拉词，1,653 个纯文本回答中 0 个",
+              "conclusion": "专用 token 对准确率无实质影响，也无效率收益，且与一种罕见失败模式相关",
+              "status": "reported"
+            },
+            {
+              "name": "语素理由（Morphemes vs Direct）",
+              "setup": "回答先逐层写各部分的字、词类与义项及关系，最后给表达式；参考答案长 28%（训练）/34%（测试）；三 epoch、三种子",
+              "result": "Morphemes−Direct：V03 +4.8 pp（[−3.1,+11.8]），Cases −1.1 pp（[−3.4,+1.2]），Gold −2.4 pp（[−5.8,+1.0]）；理由改变错误位置而非错误数量，产生更多抄写错误和仅 LEX 标记错误的表达式",
+              "conclusion": "语素理由不提高准确率；理由质量受限于 AI 标注的义项表",
+              "status": "reported"
+            },
+            {
+              "name": "更长训练（六 epoch vs 三 epoch）",
+              "setup": "Morphemes 六 epoch 三种子、Direct 六 epoch 单种子；验证准确率在 epoch 2 后稳定在 75–79%，验证损失在 epoch 1.5–1.9 后上升",
+              "result": "六 epoch Morphemes−三 epoch Morphemes：Gold +1.2 pp（[−1.8,+4.0]），Cases 0.0 pp，V03 −0.8 pp；训练时间翻倍；单种子会误以为有 2.5 pp 增益",
+              "conclusion": "更长训练无收益，模型对参考 token 过度自信但回答不变差；缺的是训练数据里没有的信息",
+              "status": "reported"
+            },
+            {
+              "name": "检查点选择（末检查点 vs 验证集最佳）",
+              "setup": "在 164 项固定验证样本上选最佳检查点，与末检查点比较；13 次运行中仅 2 次选中末检查点",
+              "result": "Gold 上 last−selected 为 −0.2 到 +2.2 pp；15 次比较中末检查点 13 次相等或更好",
+              "conclusion": "按验证准确率选检查点有向上偏差，论文固定报告末检查点",
+              "status": "reported"
+            },
+            {
+              "name": "复制验证器（copy verifier）",
+              "setup": "检查回答中每个请求词，在第一个错字处截断、插入正确字、让模型继续；只约束字与顺序，不约束算子",
+              "result": "恢复 99–100% 的单字扰动；三测试集合并最多加 0.8 pp（六 epoch Morphemes），B2 少于 0.1 pp；Gold 上 Morphemes +1.0 pp（[+0.3,+1.9]），六 epoch 版 +1.3 pp（[+0.6,+2.1]）",
+              "conclusion": "收益小，因为字恢复后模型仍常选错算子",
+              "status": "reported"
+            },
+            {
+              "name": "种子多数投票",
+              "setup": "对三 epoch 三种子的回答逐项多数投票，无多数时取第一个种子；推理成本三倍",
+              "result": "加 0.4 到 3.2 pp；仅在 Cases 上对 Direct 与 Morphemes 显著；Gold 上 B2 68.2、Direct 68.1、Morphemes 64.7",
+              "conclusion": "作为独立系统报告，不改变主要结论",
+              "status": "reported"
+            },
+            {
+              "name": "文法约束解码（XGrammar）",
+              "setup": "论文称已用 XGrammar 实现，预期消除复制错误但不消除算子族错误",
+              "result": "材料未报告任何实测数字",
+              "conclusion": "属于下一步工作，不能当作已验证的消融结果",
+              "status": "not_reported"
+            },
+            {
+              "name": "人工标注者间一致率研究",
+              "setup": "计划让两位人工标注者独立分析 100 个 Gold 词，估计任务上限",
+              "result": "材料称已准备，未报告结果",
+              "conclusion": "任务上限未知，属于后续验证",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：这些消融共同指向一个解释——微调补上的是记法与实现规则，而算子选择受限于训练数据里没有的字义知识。专用 token 不缩短记法，LoRA 用纯文本也能学会记法；语素理由依赖 AI 标注的义项，遇到未见词时模型自己写的义项会错（如把多种里的“种”注成“to plant”），算子跟着错；验证准确率在第二个 epoch 后稳定，说明缺的是信息而非更多遍数。错误分析进一步显示，算子族错误占所有错误的 56–62%，且与未训练模型 B1 的混淆模式高度重合（CO→MH 最常见，SUF→MH、VO→CO 也在前列）；标注流程中人工复核也发现 CO 与 CO-SYN 混淆，说明部分剩余错误可能来自标注本身而非模型。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "上下文评估每个平台只做一次定性会话，无法说明可靠应用的程度。",
+            "补充词表、倒序对和语素义项由 AI 助手生成、仅做机械校验，且它们同时是 Cases 测试集的参考答案；论文以人工核验的 Gold 为主指标。",
+            "V03 的参考答案是本项目的提案，部分条目可争议（动心的方向、模板词星航师与小木师），42 项使差异很少显著。",
+            "33 个验证项的参考答案只给一种修正，可能把正确答案判错；去掉它们不改变对比。",
+            "只微调了一个模型、一个规模、一种配方；六 epoch 的 Direct 运行只有一个种子。",
+            "尚不知道人工标注者对算子的一致程度，任务上限未知。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "SWWC-BNF v2.2 用 29 个算子、四层结构把汉语复合词写成可解析、可验证、可比较、可生成的树，方向标记 / 与 ‡ 在字级与词级共用。",
+            "小型开源模型 Gemma 4 E4B 无法仅从规则学会文法（2.4–6.9%），两个示例可到 35–38%，LoRA 微调在不到两 GPU 小时内把人工核验留出词上的项准确率提到 64–67%。",
+            "微调几乎完美学会记法与实现规则（解码 98.3%，良构 98–100%），但只在部分程度上学会算子选择（Gold 分析 53–55%）。",
+            "专用 token、语素理由和更长训练都不带来超出种子波动的收益；专用 token 与一种罕见失败模式相关。",
+            "主要错误是算子族混淆，且与未训练模型及人工标注中的混淆模式一致。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型与配方：Gemma 4 E4B（4.5B 有效参数）、LoRA rank 16、三 epoch、44 个保留词表槽位；结论不外推到其他规模或配方。",
+            "主指标是人工核验的 Gold 集；Cases 与 V03 的参考答案分别来自 AI 补充词表和作者提案，差异常不显著。",
+            "训练数据含 AI 生成补充词表，其义项表是语素理由的来源；金库与补充词表重叠时以金库为准。",
+            "论文不把商业平台的上下文表现与开源权重微调当作平台对比。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "人工标注者对算子的一致程度未知，任务上限未知（已准备 100 词研究但未报告）。",
+            "文法约束解码（XGrammar）已实现但未报告实测结果；预期消除复制错误而不消除算子族错误。",
+            "可分离词（离合词）、RED-DEG 的子类、ABB 词等边界在 v2.2 中仍未定论。",
+            "更大模型、偏好优化、字级 SWPC-BNF 与词级整合、紧凑词表能生成多少现有汉语词表，均属后续方向。",
+            "六 epoch Direct 只有单种子；多数投票作为独立系统报告，未改变主要结论。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在 8,016 条样本和不到两 GPU 小时的 LoRA 微调后，小模型学会了 SWWC-BNF 的记法与实现规则，却只部分学会选算子——难的不是写树，而是判断两个语素之间到底是什么关系。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§7.1 表 7.1",
+      "quote": "On Gold, the three fine-tuned variants reach 64.3–67.1%.",
+      "supports": "微调后人工核验留出词上的项准确率区间"
+    },
+    {
+      "id": "S2",
+      "locator": "§7.1 表 7.1 后正文",
+      "quote": "The direct format beats B1 by 31.0 pp ( $[26.3,35.6]$ ): it is better on 160 of the 264 questions and worse on 21",
+      "supports": "微调相对规则加示例基线的提升幅度与配对比较"
+    },
+    {
+      "id": "S3",
+      "locator": "§7.1 表 7.1",
+      "quote": "B1: rules + 2 worked examples 38.1 35.4 36.2 35.7",
+      "supports": "两个示例使上下文基线达到 35–38%"
+    },
+    {
+      "id": "S4",
+      "locator": "§7.1 表 7.1",
+      "quote": "Rules only 02.4 04.8 05.0 06.9",
+      "supports": "仅给规则时小模型几乎不会文法"
+    },
+    {
+      "id": "S5",
+      "locator": "§7.1 表 7.1",
+      "quote": "B2: plain-text notation 55.6 $\\pm$ 1.4 84.1 $\\pm$ 0.3 84.7 $\\pm$ 0.2 67.1 $\\pm$ 0.2",
+      "supports": "纯文本记法微调与专用 token 条件表现接近"
+    },
+    {
+      "id": "S6",
+      "locator": "§7.1 表 7.1",
+      "quote": "Direct: SWWC tokens 56.3 $\\pm$ 2.7 86.1 $\\pm$ 1.1 87.0 $\\pm$ 0.9 66.7 $\\pm$ 1.9",
+      "supports": "专用 token 直接格式的均值与标准差"
+    },
+    {
+      "id": "S7",
+      "locator": "§7.1 表 7.1",
+      "quote": "Morphemes: tokens + rationale 61.1 $\\pm$ 3.6 85.0 $\\pm$ 0.5 87.4 $\\pm$ 0.5 64.3 $\\pm$ 1.4",
+      "supports": "语素理由格式的均值与标准差"
+    },
+    {
+      "id": "S8",
+      "locator": "§7.1 表 7.1",
+      "quote": "LoRA fine-tuning, six epochs Direct (one seed) 54.8 85.4 86.0 66.9",
+      "supports": "六 epoch 直接格式单种子结果"
+    },
+    {
+      "id": "S9",
+      "locator": "§7.1 表 7.1",
+      "quote": "Morphemes (three seeds) 60.3 $\\pm$ 1.4 85.0 $\\pm$ 1.5 87.5 $\\pm$ 1.6 65.5 $\\pm$ 1.8",
+      "supports": "六 epoch 语素格式三种子结果"
+    },
+    {
+      "id": "S10",
+      "locator": "§7.1 表 7.2",
+      "quote": "B1 $-$ rules only V03 $+35.7$ $[+17.8,+56.1]$ 10 / 1 0.012",
+      "supports": "两个示例相对仅规则的配对差异与显著性"
+    },
+    {
+      "id": "S11",
+      "locator": "§7.1 表 7.2",
+      "quote": "Direct $-$ B1 V03 $+18.3$ $[+1.2,+31.3]$ 6 / 2 0.29",
+      "supports": "V03 上微调相对 B1 的差异不显著"
+    },
+    {
+      "id": "S12",
+      "locator": "§7.1 表 7.2",
+      "quote": "B2 $-$ Direct V03 $-0.8$ $[-5.8,+5.1]$ 1 / 2 1.00",
+      "supports": "专用 token 与纯文本在 V03 上无差异"
+    },
+    {
+      "id": "S13",
+      "locator": "§7.1 表 7.2",
+      "quote": "Morphemes $-$ Direct V03 $+4.8$ $[-3.1,+11.8]$ 4 / 1 0.38",
+      "supports": "语素理由在 V03 上的差异不显著"
+    },
+    {
+      "id": "S14",
+      "locator": "§7.1 表 7.2",
+      "quote": "Morphemes, 6 epochs V03 $-0.8$ $[-10.5,+11.5]$ 3 / 5 0.73 $-$ Morphemes",
+      "supports": "六 epoch 相对三 epoch 在 V03 上无收益"
+    },
+    {
+      "id": "S15",
+      "locator": "§7.1 “What fine-tuning teaches” 段",
+      "quote": "On Gold, decoding rises from 71.0% to 98.3%",
+      "supports": "微调几乎学会实现规则"
+    },
+    {
+      "id": "S16",
+      "locator": "§7.1 “What fine-tuning teaches” 段",
+      "quote": "On Gold, 95% of the words have two characters and the operator is a semantic decision, and analysis drops to 53–55%.",
+      "supports": "Gold 分析任务上算子选择只部分学会"
+    },
+    {
+      "id": "S17",
+      "locator": "§7.1 “What fine-tuning teaches” 段",
+      "quote": "The notation itself is easy: 98–100% of the expressions written by fine-tuned models are well formed, but so are 94–98% of B1’s.",
+      "supports": "记法本身容易，良构性不是区分条件"
+    },
+    {
+      "id": "S18",
+      "locator": "§7.2 “Dedicated tokens” 段",
+      "quote": "In 11 of the 5,510 answers written with tokens, and in none of the 1,653 without, the model wrote a Bengali word where an operator should be",
+      "supports": "专用 token 与一种罕见失败模式相关"
+    },
+    {
+      "id": "S19",
+      "locator": "§7.3 “Training length and checkpoint selection” 段",
+      "quote": "Validation accuracy levels off after epoch 2 at 75–79% and stays there through six epochs",
+      "supports": "更长训练无收益，验证准确率饱和"
+    },
+    {
+      "id": "S20",
+      "locator": "§8 表 8",
+      "quote": "Wrong operator family 170 (51%) 161 (48%) 257 (25%) 275 (27%) 266 (26%)",
+      "supports": "算子族错误是最大错误类，微调后仍占 25–27%"
+    },
+    {
+      "id": "S21",
+      "locator": "§8 “Operator confusions” 段",
+      "quote": "The untrained B1 makes largely the same confusions.",
+      "supports": "微调模型与未训练模型的混淆模式高度重合"
+    },
+    {
+      "id": "S22",
+      "locator": "§8 “Copy errors and a verifier” 段",
+      "quote": "On Gold, it adds $+1.0$ pp to the morpheme format ( $[+0.3,+1.9]$ ) and $+1.3$ pp to its six-epoch version ( $[+0.6,+2.1]$ ).",
+      "supports": "复制验证器收益很小"
+    },
+    {
+      "id": "S23",
+      "locator": "§5.3 “SWWC tokens in reserved vocabulary slots” 段",
+      "quote": "With Gemma’s tokenizer, a gold-bank expression takes 7.3 tokens on average with SWWC tokens and 7.4 as plain text.",
+      "supports": "专用 token 不缩短记法"
+    },
+    {
+      "id": "S24",
+      "locator": "§5.4 “Fine-tuning and answer formats” 段",
+      "quote": "Together with the 44 token rows, this gives 35.5 million trainable parameters, 0.44% of the model.",
+      "supports": "LoRA 可训练参数规模"
+    },
+    {
+      "id": "S25",
+      "locator": "§5.4 “Fine-tuning and answer formats” 段",
+      "quote": "A run takes 1.5 to 1.9 hours, including validation, and peaks at 49–57 GB of GPU memory.",
+      "supports": "单次微调的时间与显存成本"
+    },
+    {
+      "id": "S26",
+      "locator": "§4.1 “A 3,000-word annotated set” 段",
+      "quote": "After the revision, the agreement between two LLM annotators (Qwen and Yuanbao) rose from 74.6% to 96.1%.",
+      "supports": "v2.2 修订后标注一致率提升"
+    },
+    {
+      "id": "S27",
+      "locator": "§4.1 “A 3,000-word annotated set” 段",
+      "quote": "The last round (words 2,501–3,000) fell to 82.6%.",
+      "supports": "低频词上标注一致率下降，暴露覆盖边界"
+    },
+    {
+      "id": "S28",
+      "locator": "§3.2 公式 (2)",
+      "quote": "$\\rho(\\texttt{op/})=\\rho(A)\\,\\rho(B),\\qquad\\rho(\\texttt{op}\\ddagger\\texttt{})=\\rho(B)\\,\\rho(A).$",
+      "supports": "实现函数按方向标记决定读出顺序"
+    },
+    {
+      "id": "S29",
+      "locator": "§3.1 表 3.1",
+      "quote": "河山 = CO $\\ddagger$ <山,河>",
+      "supports": "方向标记 ‡ 记录书写顺序的示例"
+    },
+    {
+      "id": "S30",
+      "locator": "§7.4 “The V03 test case by case” 段",
+      "quote": "No fine-tuned run gets any of its three trap pairs right.",
+      "supports": "微调模型在陷阱对上完全失败，与商业平台形成差距"
+    },
+    {
+      "id": "S31",
+      "locator": "§9 “Limitations” 段",
+      "quote": "The in-context evaluation was a single qualitative session per platform (Section 4.2).",
+      "supports": "论文自述局限：上下文评估为单次定性会话"
+    },
+    {
+      "id": "S32",
+      "locator": "§9 “Limitations” 段",
+      "quote": "We fine-tuned one model of one size with one recipe, and the six-epoch direct run has a single seed.",
+      "supports": "论文自述局限：单一模型、单一配方、单种子"
+    },
+    {
+      "id": "S33",
+      "locator": "§9 “Limitations” 段",
+      "quote": "Finally, we do not yet know how far human annotators agree on the operator of a word, so the ceiling of the task is unknown.",
+      "supports": "论文自述局限：任务上限未知"
+    },
+    {
+      "id": "S34",
+      "locator": "§10 “Conclusion and Next Steps” 段",
+      "quote": "We have implemented it with XGrammar; we expect it to remove copy errors but not wrong operator families",
+      "supports": "文法约束解码已实现但未报告实测结果"
+    },
+    {
+      "id": "S35",
+      "locator": "§7.1 表 7.1 后正文",
+      "quote": "In 26 validation items of Gold (and 7 of Cases), the expression to check is RED/<X>, such as RED/<智>, which generates the non-word 智智.",
+      "supports": "部分验证项参考答案只给一种修正，可能误判"
+    },
+    {
+      "id": "S36",
+      "locator": "§7.1 表 7.1 后正文",
+      "quote": "Majority voting over the three seeds, item by item, adds 0.4 to 3.2 pp",
+      "supports": "多数投票收益有限"
+    },
+    {
+      "id": "S37",
+      "locator": "§7.3 “Training length and checkpoint selection” 段",
+      "quote": "The selected checkpoint was the last one in only 2 of the 13 runs, and it was not better on the test sets.",
+      "supports": "按验证准确率选检查点有偏差"
+    },
+    {
+      "id": "S38",
+      "locator": "§5.2 “Tasks and splits” 段",
+      "quote": "The final split has 8,016 training and 276 validation examples.",
+      "supports": "训练与验证样本规模"
+    },
+    {
+      "id": "S39",
+      "locator": "§5.1 “Complementary lexicon” 段",
+      "quote": "The linguistic analyses, however, were not verified by humans (Section 9).",
+      "supports": "补充词表未经人工核验"
+    },
+    {
+      "id": "S40",
+      "locator": "§7.1 表 7.1 后正文",
+      "quote": "For reference, always answering CO-SYN/<A,B> gets 30.7% of the Gold analyses right, and always naming CO-SYN gets 22.5% of StructKey.",
+      "supports": "常数猜测基线，用于判断模型是否真的学会选算子"
+    }
+  ],
+  "limits": [
+    "上下文评估每个平台只做一次定性会话，无法说明可靠应用的程度。",
+    "补充词表、倒序对和语素义项由 AI 助手生成、仅做机械校验，且它们同时是 Cases 测试集的参考答案；论文以人工核验的 Gold 为主指标。",
+    "V03 的参考答案是本项目的提案，部分条目可争议（动心的方向、模板词星航师与小木师），42 项使差异很少显著。",
+    "33 个验证项的参考答案只给一种修正，可能把正确答案判错；去掉它们不改变对比。",
+    "只微调了一个模型、一个规模、一种配方；六 epoch 的 Direct 运行只有一个种子。",
+    "尚不知道人工标注者对算子的一致程度，任务上限未知。"
+  ],
+  "suggestedValidation": [
+    "在更多模型规模与配方上复现微调结果，检验 64–67% 与 53–55% 的分离是否稳定。",
+    "报告 XGrammar 文法约束解码的实测结果，验证其是否消除复制错误而不消除算子族错误。",
+    "完成两位人工标注者独立分析 100 个 Gold 词的一致率研究，估计任务上限。",
+    "用人工核验的词典义项替换 AI 生成的语素义项表，重新检验语素理由格式。",
+    "为 CO 与 MH、SUF 与 MH、CO 与 CO-SYN 等高频混淆构造对比对，检验针对性数据能否提升算子选择。",
+    "对 V03 的可争议条目（动心方向、模板词）做专家复核并扩大测试项数，使差异可检验。",
+    "检验多数投票与复制验证器组合后的系统级收益是否值得三倍推理成本。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45349.txt",
+    "materialChars": 74458,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 21507,
+      "completion_tokens": 9912,
+      "total_tokens": 31419
+    },
+    "generatedAt": "2026-12-30T01:28:55.402Z"
+  }
+}

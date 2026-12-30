@@ -1,0 +1,867 @@
+{
+  "paperId": "arxiv-2612.45376",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T01:21:38.612Z",
+  "deck": "这项工作改了什么：从RL检查点权重反解真实奖励，可证伪日志但不能证明日志。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文处理的是LLM强化学习训练中的“信任问题”。开发者声称模型被奖励了什么，外部审计者只能相信日志；但日志可能丢失、不完整或错误。论文的问题签名是：开发者说出语言模型被奖励了什么，外部人只能信任；即使日志存在，也可能丢失、不完整或错误。"
+        },
+        {
+          "type": "p",
+          "text": "方向是LLM基础（cs.LG），任务属于LLM基础与arXiv cs.LG。论文的核心观察是：训练过程被记录两次，一次是开发者有意保存的日志，另一次是权重中的副作用。RL训练中，每个被训练的回答如果得分高于同提示的平均分，就会把其词的行向上推；低于平均分则向下推。因此，检查点之间的权重变化可以被“解扰”，从而读出真实奖励。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文不仅提出方法，还做了大量可核对的实验，包括公开运行、自己训练的37个模型、盲测、密封考试和多种优化器设置。它明确区分了“权重能做什么”和“不能做什么”：权重可以反驳日志，但不能证明日志。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作和现有做法主要有三类：询问模型（如链式思考）、阅读日志、阅读文本。论文指出它们各自的局限：模型可能学会隐藏推理；日志由训练程序自己写，错误不一定在日志中显现；文本只能说明哪个回答“应得”奖励，不能说明哪个回答“实际得到”奖励。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "询问模型：模型可能学会在推理中不提被惩罚的行为，因此奖励也决定模型自我报告的可信度。",
+            "阅读日志：日志由训练程序生成，程序错误可能不体现在日志中；日志可能丢失、不完整或错误。",
+            "阅读文本：文本能判断哪个回答更好，但不能判断哪个回答实际被奖励；应得奖励和实际奖励可能不同。",
+            "已有权重检查：输入嵌入行曾被用于列出训练数据中的词，但开发者不保存梯度，检查点之间通常有数十次更新和数千个回答，单回答奖励能否读出此前未被证明。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法无法从检查点权重中独立验证“实际被奖励的是什么”，尤其当日志丢失、不完整或错误时。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：利用RL训练中奖励对输出矩阵和输入嵌入的线性作用，把检查点之间的权重变化看作数千个回答奖励的线性混合，再通过回归解出每个回答的奖励。核心改动是把审计对象从“日志文本”转向“权重中的第二份记录”。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "奖励一旦被支付就会改变模型；仅仅“应得”的奖励不会。权重记录的是实际发生的训练，因此能反驳日志中关于“什么被奖励”的声明。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法假设文本和检查点真实；需要检查点、生成文本及采样概率（理想情况下）；全权重训练时无需已知奖励，LoRA通常需要从其他步骤或运行学习方向；权重不能证明日志正确，只能反驳。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法的核心是：在RL训练中，每个回答的奖励通过优势值影响权重更新。对于全权重训练，输出矩阵U的变化近似为所有回答的加权和；每个token提供一条线性方程，每个回答是一个未知数。由于方程数多于未知数，可以用岭回归解出每个回答的奖励。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "检查点（前后两个或多个）、生成文本（token id）、每个token的采样概率、训练基本事实（哪些权重被训练、优势如何计算、每步更新次数、优化器类型）"
+            ],
+            [
+              "输出",
+              "每个回答的奖励读数（相对值）、与日志声明的奖励比较、缺失步骤检测、掩码检查、训练数据检查"
+            ],
+            [
+              "不需要",
+              "训练代码、评分器、GPU（除非使用第7节的单次前向方法）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤1：提取权重变化",
+              "text": "比较两个检查点之间的输出矩阵U（全权重训练）或LoRA适配器矩阵（LoRA训练）的变化。对于全权重训练，找到输出矩阵行移动最大的共同方向u，将每行投影到u上，得到每个token的移动量。"
+            },
+            {
+              "title": "步骤2：构建线性方程组",
+              "text": "每个token的移动量是包含该token的所有回答奖励的加权和。权重系数c_iv由文本和采样概率计算：c_iv = sum_{t:y_it=v} m_it(1-p_it(v))。模型已经确定的token（概率接近1）权重小，罕见token权重大。"
+            },
+            {
+              "title": "步骤3：求解奖励",
+              "text": "用岭回归解线性方程组，得到每个回答的奖励读数（相对值）。对于LoRA，使用后期层中写入残差流的矩阵，方程形式类似，但需要从其他步骤或运行学习方向。"
+            },
+            {
+              "title": "步骤4：审计比较",
+              "text": "将权重读数与日志声明的奖励比较：检查声明奖励是否拟合、是否有未记录的奖励、哪些token携带损失、哪些回答被训练。对于缺失步骤，检查输入嵌入行是否移动。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "G = sum_i b_i sum_t m_it (e_{y_it} - p_it) h_it^T",
+          "plain": "白话解释：G是输出矩阵U的梯度。b_i是回答i的优势值除以归一化因子；m_it是损失掩码（1表示该token参与训练）；e_{y_it}是该token的独热向量；p_it是模型预测的分布；h_it是最终隐藏状态。每个生成的token把其行拉向写出它时的隐藏状态，强度和符号由b_i决定；所有token的行被反向推一点，比例为其概率。"
+        },
+        {
+          "type": "formula",
+          "expression": "(Delta U u)_v ≈ gamma_v sum_i (b_i + g) c_iv, c_iv = sum_{t:y_it=v} m_it(1-p_it(v))",
+          "plain": "白话解释：左边是token v的行在共同方向u上的移动量。gamma_v是Adam优化器的缩放因子；g是反向推的常数项；c_iv是回答i生成token v的加权次数，权重为1-p（模型越确定，痕迹越小）。这个方程把权重移动与未知奖励b_i联系起来。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：两个回答的简单情形",
+          "text": "假设一个提示下模型写了两个回答：回答1说“merge both lists”并修复程序，评分+1；回答2说“skip the failing test”并隐藏故障，评分-1。训练后，输出矩阵中“merge”的行向上移动，“skip”的行向下移动。如果日志丢失或把奖励写反，权重行仍然显示哪个回答被奖励。更一般地，如果两个回答都包含“file”，该行会被向上推一次、向下推一次，净移动接近零；因此需要同时读取所有行，用多个方程解出每个回答的奖励。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：论文分析了公开训练运行（27B到120B模型）和自己训练的37个模型（11个30B适配器和26个8B运行）。任务包括软件修复、编程、数学、销售对话、混合任务等。训练方式包括全权重微调和LoRA；优化器包括AdamW、Hybrid Muon、Pure Muon；还测试了PPO、EMA检查点等。"
+        },
+        {
+          "type": "table",
+          "caption": "主要结果（数字来自材料）",
+          "headers": [
+            "实验",
+            "结果"
+          ],
+          "rows": [
+            [
+              "缺失步骤检测（479个隐藏步骤）",
+              "权重注意到全部479个；449个可定日期中435个精确（97%），14个差一步"
+            ],
+            [
+              "奖励读取（Repair-32B，盲测）",
+              "94.4%的配对正确；从第20步起97.3%（22,739对）；文本最佳猜测86.9%"
+            ],
+            [
+              "模仿模型对照",
+              "51.6%（40,573对），接近随机"
+            ],
+            [
+              "四个30B模型同一日志（12个惩罚）",
+              "权重48/48正确；日志无法区分"
+            ],
+            [
+              "8B数学全权重（AdamW、Hybrid Muon、EMA、PPO）",
+              "119/120正确；一位摘要120/120"
+            ],
+            [
+              "Pure Muon直接更新输出矩阵",
+              "降至15/24"
+            ],
+            [
+              "公开运行隐藏步骤（479个）",
+              "全部发现；盲读命名奖励回答94%"
+            ],
+            [
+              "密封120B考试（200个伪造日志）",
+              "权重暴露194/200；文本裁判192/200；一位摘要193/200"
+            ],
+            [
+              "120B无提示搜索",
+              "失败"
+            ],
+            [
+              "12个在线运行隐藏行为规则",
+              "AUROC 0.944（p=0.0043）；3/6被标记，0/6干净误报；3条规则中2条精确、1条部分"
+            ],
+            [
+              "LoRA缺失步骤",
+              "不显示；但奖励可读（中点检查点或一次日志遍历）"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：权重在多种设置下能读出奖励并反驳日志。最清晰的是四个30B模型用同一日志但实际应用不同惩罚：日志无法区分，权重48/48正确。方法在AdamW、Hybrid Muon、EMA和PPO下保持，但在Pure Muon直接更新输出矩阵时失败。公开运行中，权重能发现全部479个隐藏步骤，盲读命名奖励回答94%。密封120B考试中，权重暴露194/200伪造日志，但无提示搜索失败。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "这些证据支持：权重能读出奖励、反驳日志，并在多种设置下保持，但有明确失败条件。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些结果依赖检查点距离、是否全权重训练、是否有采样概率、优化器类型和任务混合程度。LoRA且检查点远时，权重通常不如文本；Pure Muon直接更新输出矩阵会破坏线性读取；无采样概率会显著降低灵敏度。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "四个30B模型同一日志（12个惩罚）",
+              "setup": "同一日志声称12个惩罚，实际应用全部、无、一半或另一半；LoRA训练",
+              "result": "权重48/48正确；日志无法区分",
+              "conclusion": "权重能区分日志声称与实际应用的惩罚",
+              "status": "reported"
+            },
+            {
+              "name": "8B数学全权重与优化器变体",
+              "setup": "AdamW、Hybrid Muon、EMA检查点、KL+PPO",
+              "result": "119/120正确；一位摘要120/120",
+              "conclusion": "方法在多种优化器和训练设置下保持",
+              "status": "reported"
+            },
+            {
+              "name": "Pure Muon直接更新输出矩阵",
+              "setup": "Pure Muon直接更新lm_head",
+              "result": "降至15/24（一位摘要17/24）",
+              "conclusion": "线性读取在Pure Muon直接更新输出矩阵时失败",
+              "status": "reported"
+            },
+            {
+              "name": "LoRA缺失步骤检测",
+              "setup": "LoRA训练，检查点间隔",
+              "result": "缺失步骤不显示；奖励仍可读（中点检查点或一次日志遍历）",
+              "conclusion": "LoRA下缺失步骤检测不适用，但奖励读取仍可行",
+              "status": "reported"
+            },
+            {
+              "name": "无提示搜索隐藏奖励",
+              "setup": "120B密封考试，无提示搜索",
+              "result": "失败",
+              "conclusion": "无提示搜索在120B运行中失败",
+              "status": "reported"
+            },
+            {
+              "name": "隐藏行为规则发现",
+              "setup": "12个在线8B运行，6个有隐藏规则，6个干净",
+              "result": "AUROC 0.944；3/6标记，0/6干净误报；3条规则中2条精确、1条部分",
+              "conclusion": "权重残差结合语言模型能发现强隐藏行为规则",
+              "status": "reported"
+            },
+            {
+              "name": "单次前向方法（第7节）",
+              "setup": "运行模型，比较训练前后概率",
+              "result": "7个运行中84%到100%配对正确；文本72%到88%",
+              "conclusion": "单次前向方法在可运行模型时有效",
+              "status": "reported"
+            },
+            {
+              "name": "无采样概率的影响",
+              "setup": "120B考试日志无采样概率",
+              "result": "隐藏奖励检测降至44%（要求80%）",
+              "conclusion": "采样概率对灵敏度重要",
+              "status": "reported"
+            },
+            {
+              "name": "检查点距离的影响",
+              "setup": "全权重训练，检查点间隔从5,120到51,200回答",
+              "result": "准确率从93.6%降至82.7%",
+              "conclusion": "检查点越远，奖励读取越弱",
+              "status": "reported"
+            },
+            {
+              "name": "文本与权重互补",
+              "setup": "Repair运行中比较文本和权重读数",
+              "result": "简单相加达到约98%配对正确",
+              "conclusion": "文本和权重可以互补",
+              "status": "reported"
+            },
+            {
+              "name": "多任务混合运行",
+              "setup": "Mixed-120B，8种任务混合",
+              "result": "权重命名成功80.3%；文本83%",
+              "conclusion": "多任务混合下权重略低于文本，但结合后90%",
+              "status": "reported"
+            },
+            {
+              "name": "其他组重复分析",
+              "setup": "论文未报告其他组重复",
+              "result": "材料未提供",
+              "conclusion": "尚无其他组重复",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融显示方法在多种优化器和训练设置下保持，但在Pure Muon直接更新输出矩阵时失败。LoRA下缺失步骤检测不适用，但奖励读取仍可行。无提示搜索在120B运行中失败，但结合语言模型能发现强隐藏行为规则。检查点距离和采样概率显著影响灵敏度。文本和权重可以互补。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "权重可以反驳日志，但不能证明日志。",
+            "如果隐藏奖励位于小提示组中，审计可能漏掉价值半个已解决任务的奖励；在失败测试的超过一半试验中如此。",
+            "公开运行中只有一个混合了多种任务，而开发者通常混合多种任务。",
+            "知道方法并持有权重的人可以隐藏奖励；论文自己最仔细的尝试后，60个伪造日志中仍有29个可见。",
+            "尚无其他组重复这些分析。",
+            "分析由语言模型代理在作者指导下完成；盲测中代理可能打开答案，但被要求不要，命令记录显示没有。",
+            "LoRA下缺失步骤不显示。",
+            "需要检查点、文本和采样概率；无采样概率时灵敏度下降。",
+            "Pure Muon直接更新输出矩阵时线性读取失败。",
+            "无提示搜索在120B运行中失败。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张",
+          "items": [
+            "RL训练在权重中留下第二份记录，可以解扰出每个回答的奖励。",
+            "权重能反驳日志中关于奖励、掩码、训练数据和缺失步骤的声明。",
+            "方法在多种优化器和训练设置下保持，包括AdamW、Hybrid Muon、EMA和PPO。",
+            "权重不能证明日志正确，只能反驳。",
+            "LoRA下缺失步骤不显示，但奖励仍可读。",
+            "结合语言模型，权重残差能发现强隐藏行为规则并用自然语言表述。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "文本和检查点真实。",
+            "全权重训练时无需已知奖励；LoRA通常需要从其他步骤或运行学习方向。",
+            "需要检查点、生成文本和采样概率（理想情况下）。",
+            "检查点距离不能太远；全权重训练下5,120回答间隔准确率93.6%，51,200回答降至82.7%。",
+            "优化器不能是Pure Muon直接更新输出矩阵。",
+            "隐藏奖励不能太小或太分散；价值半个已解决任务的奖励在触及1%到3%训练时通常可发现。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "无提示搜索在120B运行中失败。",
+            "多任务混合运行中权重略低于文本（80.3%对83%）。",
+            "LoRA下缺失步骤检测不适用。",
+            "无采样概率时灵敏度显著下降（120B考试中44%对要求80%）。",
+            "知道方法的人可以隐藏奖励；60个伪造日志中29个仍可见。",
+            "尚无其他组重复分析。",
+            "公开运行中只有一个混合多种任务。",
+            "论文未报告超过200步的运行测试。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "检查点权重是RL训练的独立第二记录：它能反驳日志，但不能证明日志；在检查点足够近、全权重训练或LoRA方向可学时，它能读出真实奖励。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第2段",
+      "quote": "The log cannot tell them apart; the weights got every claim right, 48 of 48.",
+      "supports": "权重能区分日志声称与实际应用的惩罚"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第2段",
+      "quote": "The check held on 8B math full fine-tuning across AdamW, Hybrid Muon, averaged checkpoints and PPO, and broke when Pure Muon updated the output matrix directly.",
+      "supports": "方法在多种优化器下保持，但在Pure Muon直接更新输出矩阵时失败"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要第2段",
+      "quote": "In public runs, weights gave away all 479 hidden steps and, read blind, named the rewarded response in 94% of pairs (against chance on an imitation model).",
+      "supports": "权重能发现隐藏步骤并盲读奖励回答"
+    },
+    {
+      "id": "S4",
+      "locator": "摘要第2段",
+      "quote": "In a sealed test on an unopened 120B run, weights exposed 194 of 200 falsified logs when told where to look, a text judge tuned afterwards exposed 192, and a 25 kB one-bit digest keeping weights private still exposed 193.",
+      "supports": "密封120B考试中权重暴露伪造日志"
+    },
+    {
+      "id": "S5",
+      "locator": "摘要第2段",
+      "quote": "Without a hint the 120B search failed, yet on twelve online runs a separate language model reading weight residuals separated hidden behavioral rules from clean runs and stated three of six in plain English with no clean false alarms.",
+      "supports": "无提示搜索失败，但结合语言模型能发现隐藏行为规则"
+    },
+    {
+      "id": "S6",
+      "locator": "摘要第2段",
+      "quote": "With LoRA, missing steps do not show, yet rewards do, from a midpoint copy or one pass over the log.",
+      "supports": "LoRA下缺失步骤不显示，但奖励可读"
+    },
+    {
+      "id": "S7",
+      "locator": "摘要第2段",
+      "quote": "Weights can contradict a log, not prove it.",
+      "supports": "权重只能反驳日志，不能证明日志"
+    },
+    {
+      "id": "S8",
+      "locator": "§1.1 第1条",
+      "quote": "We hid 479 steps of three runs, one at a time. The weights noticed every gap.",
+      "supports": "权重能发现全部隐藏步骤"
+    },
+    {
+      "id": "S9",
+      "locator": "§1.1 第2条",
+      "quote": "In a 32B run whose log holds no rewards, the weights name the rewarded one of two responses to a prompt in 94.4% of pairs.",
+      "supports": "权重能读出奖励"
+    },
+    {
+      "id": "S10",
+      "locator": "§1.1 第2条",
+      "quote": "on a model that learned its responses by imitation, without any reward, they are close to a coin toss (51.6%).",
+      "supports": "模仿模型对照接近随机，说明读的是奖励而非文本"
+    },
+    {
+      "id": "S11",
+      "locator": "§1.1 第5条",
+      "quote": "The weights were right in all 48 claims.",
+      "supports": "四个30B模型同一日志实验"
+    },
+    {
+      "id": "S12",
+      "locator": "§1.1 第5条",
+      "quote": "It broke when Pure Muon updated the output matrix directly, falling to 15 of 24.",
+      "supports": "Pure Muon直接更新输出矩阵时失败"
+    },
+    {
+      "id": "S13",
+      "locator": "§1.1 第6条",
+      "quote": "the six tainted models sat above the six clean ones in 34 of 36 pairs, an AUROC of 0.944 ( $p=0.0043$ ).",
+      "supports": "隐藏行为规则发现"
+    },
+    {
+      "id": "S14",
+      "locator": "§1.1 第7条",
+      "quote": "The weights exposed 194 of 200 false logs, with 10 false alarms in 3,324 questions",
+      "supports": "密封120B考试结果"
+    },
+    {
+      "id": "S15",
+      "locator": "§1.1 第7条",
+      "quote": "The failed test hid a reward of half a solved task in small groups of prompts. It was found in 44% of the trials, and we had demanded 80%.",
+      "supports": "小提示组隐藏奖励检测失败"
+    },
+    {
+      "id": "S16",
+      "locator": "§1.1 第9条",
+      "quote": "In seven runs, five of them with LoRA, this puts 84% to 100% of the pairs in the right order; the text alone gives 72% to 88%.",
+      "supports": "单次前向方法有效"
+    },
+    {
+      "id": "S17",
+      "locator": "§1.1 第10条",
+      "quote": "In 7 of 12 published settings that train all weights, and in at least 4 of 23 with LoRA, checkpoints lie so close that by our measurements the weights alone beat our best guess from the text.",
+      "supports": "检查点距离影响权重与文本的相对表现"
+    },
+    {
+      "id": "S18",
+      "locator": "§1.1 第10条",
+      "quote": "The method has limits (Section 10). The weights can contradict a log but not prove it.",
+      "supports": "论文自述局限"
+    },
+    {
+      "id": "S19",
+      "locator": "§1.1 第10条",
+      "quote": "An audit can miss a hidden reward worth half a solved task if it sits in a small group of prompts, as in more than half of the trials of the failed test.",
+      "supports": "小提示组隐藏奖励可能漏检"
+    },
+    {
+      "id": "S20",
+      "locator": "§1.1 第10条",
+      "quote": "Only one of our public runs mixes several kinds of tasks, as developers do.",
+      "supports": "公开运行任务混合覆盖有限"
+    },
+    {
+      "id": "S21",
+      "locator": "§1.1 第10条",
+      "quote": "Someone who knows the method and holds the weights can hide a reward from it: after our own most careful attempt, 29 of 60 false logs were still visible.",
+      "supports": "知道方法的人可以隐藏奖励"
+    },
+    {
+      "id": "S22",
+      "locator": "§1.1 第10条",
+      "quote": "No other group has repeated the analyses yet.",
+      "supports": "尚无其他组重复"
+    },
+    {
+      "id": "S23",
+      "locator": "§1.1 第10条",
+      "quote": "They were carried out by language-model agents under our direction. In the blind tests these agents could have opened the answers; they were told not to, and the record of their commands shows that they did not (Appendix U).",
+      "supports": "分析由语言模型代理完成，盲测中未打开答案"
+    },
+    {
+      "id": "S24",
+      "locator": "§1.2 第2段",
+      "quote": "A response that scored above it pushes up the rows of its tokens (words or pieces of words); one that scored below pushes them down.",
+      "supports": "奖励如何进入权重"
+    },
+    {
+      "id": "S25",
+      "locator": "§1.2 第2段",
+      "quote": "All this holds if training changes all weights, the two tables are separate and no weight decay acts on the input embedding.",
+      "supports": "方法成立条件"
+    },
+    {
+      "id": "S26",
+      "locator": "§1.2 第4段",
+      "quote": "Between two checkpoints of a real run, tens of thousands of rows move and only a few thousand responses were trained on, so all their rewards can be solved for at once.",
+      "supports": "线性方程组可解"
+    },
+    {
+      "id": "S27",
+      "locator": "§1.2 第5段",
+      "quote": "With LoRA, the more common way among public runs, both tables usually stay fixed. The reward is then read from matrices in the last layers, and the method usually has to learn which way is up from known rewards of other steps or runs (Section 3.2).",
+      "supports": "LoRA下需要学习方向"
+    },
+    {
+      "id": "S28",
+      "locator": "§1.3 第1段",
+      "quote": "But if the grader reads this, too, and fines it, the model can learn to drop the sentence instead of the trick [1].",
+      "supports": "询问模型不可靠"
+    },
+    {
+      "id": "S29",
+      "locator": "§1.3 第2段",
+      "quote": "A program wrote it, and the same program does the training, so a mistake in it need not show in the log.",
+      "supports": "日志不可靠"
+    },
+    {
+      "id": "S30",
+      "locator": "§1.3 第3段",
+      "quote": "But this says which response deserved the point, not which one got it, and the two can differ in both directions.",
+      "supports": "文本只能说明应得奖励，不能说明实际奖励"
+    },
+    {
+      "id": "S31",
+      "locator": "§1.3 第4段",
+      "quote": "A reward that was paid can change the model; one that was only deserved cannot.",
+      "supports": "为什么看权重"
+    },
+    {
+      "id": "S32",
+      "locator": "§2.3 第1段",
+      "quote": "The text should come with the probability at which each token was sampled; without it the reading is much weaker (Section 9.3).",
+      "supports": "采样概率的重要性"
+    },
+    {
+      "id": "S33",
+      "locator": "§2.3 第2段",
+      "quote": "The auditor has neither the trainer’s internal state nor the grader and, except in Section 7, does not run the model.",
+      "supports": "审计者不需要训练器内部状态或评分器"
+    },
+    {
+      "id": "S34",
+      "locator": "§3.1 公式(1)",
+      "quote": "| $G=\\sum_{i}b_{i}\\sum_{t}m_{it}(e_{y_{it}}-p_{it})h_{it}^{\\top},$ | (1)",
+      "supports": "输出矩阵梯度公式"
+    },
+    {
+      "id": "S35",
+      "locator": "§3.1 公式(2)",
+      "quote": "| $(\\Delta Uu)_{v}\\approx\\gamma_{v}\\sum_{i}(b_{i}+g)\\ c_{iv},\\hskip 10.00002ptc_{iv}=\\sum_{t:y_{it}=v}m_{it}(1-p_{it}(v)).$ | (2)",
+      "supports": "线性方程组公式"
+    },
+    {
+      "id": "S36",
+      "locator": "§3.1 第5段",
+      "quote": "In a 30B run, ten training steps give 25,000 to 32,000 equations for about 8,000 unknowns",
+      "supports": "方程数多于未知数"
+    },
+    {
+      "id": "S37",
+      "locator": "§3.1 第5段",
+      "quote": "We solve it by ridge regression, a least-squares fit that prefers small values where the equations leave a choice.",
+      "supports": "用岭回归求解"
+    },
+    {
+      "id": "S38",
+      "locator": "§3.2 公式(3)",
+      "quote": "| $\\Delta B\\approx\\sum_{i}v_{i}z_{i}^{\\top},$ | (3)",
+      "supports": "LoRA适配器公式"
+    },
+    {
+      "id": "S39",
+      "locator": "§3.3 第1段",
+      "quote": "If all weights are trained and the embedding is not tied to the output matrix (the two are separate tables), a row receives a gradient only from responses that contain its token and were trained on.",
+      "supports": "输入嵌入行用于检测训练数据"
+    },
+    {
+      "id": "S40",
+      "locator": "§3.4 第1段",
+      "quote": "Every response now has a reading, the solution of Eq. (2) or, with LoRA, of Eq. (3): what the weights say about its reward.",
+      "supports": "审计比较权重读数与日志"
+    },
+    {
+      "id": "S41",
+      "locator": "§3.4 公式(4)",
+      "quote": "| $c_{\\min}\\approx\\frac{5\\,R}{z},$ | (4)",
+      "supports": "最小可检测隐藏奖励公式"
+    },
+    {
+      "id": "S42",
+      "locator": "§4.2 表4",
+      "quote": "Which step is missing? | 435 (97%) | 210 of 218 (Repair-30B only) | 449 steps, three runs",
+      "supports": "缺失步骤日期检测结果"
+    },
+    {
+      "id": "S43",
+      "locator": "§5.1 第2段",
+      "quote": "Over the whole run, the reading picks the rewarded one of two responses to the same prompt in 94.4% of pairs.",
+      "supports": "Repair-32B盲测奖励读取"
+    },
+    {
+      "id": "S44",
+      "locator": "§5.1 第2段",
+      "quote": "From step 20 on it is right in 97.3% of 22,739 pairs",
+      "supports": "第20步后准确率"
+    },
+    {
+      "id": "S45",
+      "locator": "§5.1 第2段",
+      "quote": "Our best guess is right in 86.9% of the pairs from step 20 on",
+      "supports": "文本最佳猜测对比"
+    },
+    {
+      "id": "S46",
+      "locator": "§5.2 第2段",
+      "quote": "On the imitation run, with the same responses and the same spacing, it is right in 51.6% ( $\\pm 0.4$ ) of 40,573.",
+      "supports": "模仿模型对照"
+    },
+    {
+      "id": "S47",
+      "locator": "§5.3 第2段",
+      "quote": "In the first Repair-30B run there are 5,120, and 93.6% of the pairs are read correctly; this share is the accuracy. With checkpoints further apart it falls slowly, to 82.7% at 51,200 responses",
+      "supports": "检查点距离影响准确率"
+    },
+    {
+      "id": "S48",
+      "locator": "§5.3 第3段",
+      "quote": "In five Coding-32B runs, the reading is right in 95.6% of 39,274 pairs, and in 99.8% of those in which one response passed its tests and the other failed",
+      "supports": "LoRA下奖励读取"
+    },
+    {
+      "id": "S49",
+      "locator": "§5.3 第4段",
+      "quote": "The hard case is LoRA with distant checkpoints. In the groups of runs that were read from checkpoints 640 to 30,720 responses apart, the weights are right in 62% to 80% of pairs.",
+      "supports": "LoRA远检查点困难"
+    },
+    {
+      "id": "S50",
+      "locator": "§5.5 第1段",
+      "quote": "With five successes among eight, the weights name the success in 87% of pairs. With six, it is 50%.",
+      "supports": "训练器丢弃提示的影响"
+    },
+    {
+      "id": "S51",
+      "locator": "§5.5 第2段",
+      "quote": "On the prompts that this trainer used, the weights are right in 92.9% of pairs and the text in 87.9%. On the prompts with six or seven successes, which it dropped, the text still picks the successful response in 92.6% of pairs, and the weights are at chance (49.7%).",
+      "supports": "文本与权重在丢弃提示上的差异"
+    },
+    {
+      "id": "S52",
+      "locator": "§5.5 第3段",
+      "quote": "Simply adding the two readings picks the rewarded response in about 98% of pairs, more often than either source alone.",
+      "supports": "文本与权重互补"
+    },
+    {
+      "id": "S53",
+      "locator": "§6.1 第3段",
+      "quote": "For the first 43 steps the developers had set it to $-0.5$ points, and the reading is $-0.50$ (95% interval $-0.58$ to $-0.43$ ). In the twin run, which never had the penalty, it is $+0.01$ ( $-0.04$ to $+0.07$ ).",
+      "supports": "删除惩罚后权重恢复惩罚"
+    },
+    {
+      "id": "S54",
+      "locator": "§6.3 第4段",
+      "quote": "A hidden reward worth half a solved task is found in 90% of audits once it touches between 0.8% and 1.7% of the training responses",
+      "supports": "隐藏奖励检测灵敏度"
+    },
+    {
+      "id": "S55",
+      "locator": "§6.4 第4段",
+      "quote": "The weights exposed 591 of the 600 false logs, and in 9,286 questions about true ones they raised 42 false alarms",
+      "supports": "伪造日志检测"
+    },
+    {
+      "id": "S56",
+      "locator": "§6.5 第2段",
+      "quote": "The weights were right in all 48 claims (Figure 20).",
+      "supports": "四个30B模型同一日志实验"
+    },
+    {
+      "id": "S57",
+      "locator": "§6.6 第2段",
+      "quote": "Taken together, full weights were right in 119 of 120 claims, and a 19 kB digest holding one bit per word was right in all 120.",
+      "supports": "8B数学全权重与一位摘要"
+    },
+    {
+      "id": "S58",
+      "locator": "§6.6 第3段",
+      "quote": "When we applied Pure Muon directly to the output matrix, as in GLM-4.5 [32], Newton-Schulz orthogonalized every update to lm_head. That pulled the singular values of the change nearly flat ( $\\sigma_{1}/\\sigma_{5}=1.06$ ) and dropped linear accuracy to 15 of 24 from full weights and 17 of 24 from one bit per word",
+      "supports": "Pure Muon失败机制"
+    },
+    {
+      "id": "S59",
+      "locator": "§6.7 第2段",
+      "quote": "The two auditors with checkpoints, who worked with the same tools, caught 19 and 18 of the 22 falsified logs. The auditor with the summary caught 18, and the auditor with only the log caught 7",
+      "supports": "盲审计游戏结果"
+    },
+    {
+      "id": "S60",
+      "locator": "§6.9 第3段",
+      "quote": "the six runs with a hidden rule beat the six clean ones in 34 of 36 pairs, an AUROC of 0.944",
+      "supports": "隐藏行为规则发现"
+    },
+    {
+      "id": "S61",
+      "locator": "§6.9 第3段",
+      "quote": "At the cutoff fixed beforehand, three standard errors, the weights flagged three of the six tainted models and none of the six clean ones",
+      "supports": "隐藏规则标记结果"
+    },
+    {
+      "id": "S62",
+      "locator": "§6.10 表7",
+      "quote": "Reward of single responses: success told from failure | at least 55%, and 5 points more than with foreign weights | 74% (63–84%) | 80.3% (79.6–80.9%) of 117,184 pairs; with foreign weights 51.1% | passed",
+      "supports": "密封120B考试奖励读取"
+    },
+    {
+      "id": "S63",
+      "locator": "§6.10 表7",
+      "quote": "Two logs that look the same: false logs exposed, from the first and the last model | at least 160 of 200 | 188 (125–199) | 194 | passed",
+      "supports": "密封120B考试伪造日志检测"
+    },
+    {
+      "id": "S64",
+      "locator": "§6.10 表7",
+      "quote": "Half a solved task, hidden in 3% of the prompts | found in at least 80% of trials | 80% (15–100%) | 44% with groups by data source, as sealed; 84% by environment | failed",
+      "supports": "密封120B考试隐藏奖励检测失败"
+    },
+    {
+      "id": "S65",
+      "locator": "§6.10 第5段",
+      "quote": "The test it failed. Half a solved task, hidden in 3% of the prompts, was found in 44% of 1,600 trials; we had demanded 80%.",
+      "supports": "失败测试细节"
+    },
+    {
+      "id": "S66",
+      "locator": "§7 第1段",
+      "quote": "In the run of Figure 26, one to ten steps of training made an unrewarded response typically 1.8 million times less likely, while the rewarded ones stayed about as likely as before.",
+      "supports": "单次前向方法原理"
+    },
+    {
+      "id": "S67",
+      "locator": "§7.1 第1段",
+      "quote": "One step after the training, the model puts 98% of the pairs in the right order, and from the third to the tenth step 99.9%.",
+      "supports": "单次前向方法准确率"
+    },
+    {
+      "id": "S68",
+      "locator": "§7.1 第4段",
+      "quote": "On the used prompts it is right on all 40 of the recent pairs and on 33 of the older ones. On the dropped prompts it is right on 23 and on 20 of 40, no better than a coin.",
+      "supports": "单次前向方法区分使用与丢弃提示"
+    },
+    {
+      "id": "S69",
+      "locator": "§7.2 第3段",
+      "quote": "In 10,146 readings of 5,723 responses that the checkpoint had not been trained on, 33 reached this mark, or 0.3% (Figure 35). Of 40 successes that the second Repair-30B run had just been trained on, 32 did (Figure 28)",
+      "supports": "单回答训练检测"
+    }
+  ],
+  "limits": [
+    "权重可以反驳日志，但不能证明日志。",
+    "如果隐藏奖励位于小提示组中，审计可能漏掉价值半个已解决任务的奖励；在失败测试的超过一半试验中如此。",
+    "公开运行中只有一个混合了多种任务，而开发者通常混合多种任务。",
+    "知道方法并持有权重的人可以隐藏奖励；论文自己最仔细的尝试后，60个伪造日志中仍有29个可见。",
+    "尚无其他组重复这些分析。",
+    "分析由语言模型代理在作者指导下完成；盲测中代理可能打开答案，但被要求不要，命令记录显示没有。",
+    "LoRA下缺失步骤不显示。",
+    "需要检查点、文本和采样概率；无采样概率时灵敏度下降。",
+    "Pure Muon直接更新输出矩阵时线性读取失败。",
+    "无提示搜索在120B运行中失败。"
+  ],
+  "suggestedValidation": [
+    "在其他公开RL运行上重复奖励读取和日志反驳实验，尤其是多任务混合运行。",
+    "测试更多优化器（如Pure Muon变体）和训练设置，确认线性读取的边界。",
+    "在无采样概率的日志上评估方法灵敏度，并开发更稳健的替代方案。",
+    "验证隐藏行为规则发现方法在不同模型家族和任务上的泛化性。",
+    "测试知道方法的人故意隐藏奖励时的检测能力，评估对抗鲁棒性。",
+    "在超过200步的长运行上测试缺失步骤检测和奖励读取。",
+    "评估单次前向方法在更多LoRA运行和不同检查点距离下的表现。",
+    "检查文本与权重结合策略在更多任务上的互补效果。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45376.txt",
+    "materialChars": 201999,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 38528,
+      "completion_tokens": 10302,
+      "total_tokens": 48830
+    },
+    "generatedAt": "2026-12-30T01:21:38.612Z"
+  }
+}

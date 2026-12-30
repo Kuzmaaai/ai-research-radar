@@ -1,0 +1,678 @@
+{
+  "paperId": "arxiv-2612.45342",
+  "mode": "series",
+  "seriesId": "series-2026-12-30-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T01:37:55.505Z",
+  "deck": "本篇主线：用RoPE低频带衰减测长程依赖，为长上下文预训练选数据",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "长上下文建模是大模型的核心能力之一，而扩展上下文窗口的常见做法是在长序列上做继续预训练。但论文指出一个现实问题：很多长文档并不包含跨远距离位置的有意义依赖，单纯把训练序列拉长并不能可靠地提升长上下文能力。真正需要的是那些“必须用到远处信息才能准确预测”的文档，它们才能提供更强的长上下文训练信号。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它没有停留在“给文档打个长程依赖分”的表层做法，而是先追问一个更基础的问题：模型内部哪些组件在功能上参与了远距离信息的选择？作者把 RoPE 的频率带作为观察窗口，提出一个距离分辨的度量 FSG，发现长距离下低频带主导注意力选择，并且这个活跃低频区的边界可以由 RoPE 配置和距离尺度近似预测。然后把这个机制直接变成数据筛选工具 RoPE-Filter。"
+        },
+        {
+          "type": "p",
+          "text": "从串讲角度看，这篇工作属于“长上下文数据选择”这条线，但它选择的切入点是位置编码的频率机制，而不是文档级或模型级的可观测信号。它依赖的假设是：低频 RoPE 带在长距离上承担了主要的信息选择功能，因此只削弱长距离交互中的低频贡献，就能有针对性地破坏模型对远处信息的利用，而相对困惑度上升幅度可以反映文档的长程依赖强度。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于 LLM 基础方向下的长上下文预训练数据选择。具体任务设定是：给定一个长文档候选池（论文用 SlimPajama-627B 的 ArXiv、Book、CommonCrawl 三个域，各构造 10B token 的长文档池），用一个打分模型给每篇文档打分，然后按分数保留 top 1.6B token 的长文档，与固定的 0.4B 短文档按 8:2 混合成 2B token 的训练集，再用 Llama-3-8B-Base 做继续预训练，最后在长上下文基准上评估。"
+        },
+        {
+          "type": "table",
+          "caption": "任务输入、输出与成功标准",
+          "headers": [
+            "环节",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "长文档候选池（每域 10B token），打分模型（主实验为 Qwen3-8B-Base 经 YaRN 扩展到 64K）"
+            ],
+            [
+              "输出",
+              "每篇文档的分数 S(X)，按分数选 top 1.6B token 长文档"
+            ],
+            [
+              "成功标准",
+              "用选中数据继续预训练后，在 HELMET、LongBench v2、RULER、MRCR-v2、AA-LCR、LongProc 六个长上下文基准上的 Overall 分数高于现有开源选择方法，且短上下文能力不明显退化"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文强调 RoPE-Filter 是 training-free 的：不需要训练额外的打分器，也不需要针对每个模型做探测，只需要知道打分模型的 RoPE 配置和距离尺度，就能算出要衰减的低频带。这一点决定了它的适用边界：它依赖打分模型使用 RoPE，并且依赖低频带在长距离上主导这一观察在目标模型上成立。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有长上下文数据选择方法大致分几类，但论文认为它们都没有直接揭示模型内部哪些机制在利用远距离信息。用 LLM 做打分是常见做法，但估计的是文档级或模型级的可观测信号；基于注意力的方法依赖注意力分数的绝对大小，重复的局部模式也可能产生持续高分，即使它们并不反映有意义的长程依赖；基于长短窗口信号差异的方法估计的是扩展上下文的贡献，同样没有定位到具体机制。"
+        },
+        {
+          "type": "list",
+          "title": "前作路线及其局限",
+          "items": [
+            "通用预训练数据选择（语言识别、去重、启发式规则、模型质量分）：提升通用语料质量，但选择标准不直接衡量远距离 token 是否对下一 token 预测有贡献。",
+            "语言学指标（连贯性、衔接性、复杂度）：可能无法完全对齐 LLM 的内部机制。",
+            "基于注意力的方法（如 LongAttn、LADM）：主要依赖注意力分数的绝对大小，重复局部模式可能产生高分，不反映真正长程依赖。",
+            "基于长短上下文信号差异的方法（如 LongFilter）：估计扩展上下文的贡献，但没有定位到模型内部具体哪个组件在利用远距离信息。",
+            "RoPE 频率机制研究：已有工作分析不同频率带的功能角色，但主要看绝对注意力幅度，没有系统研究 RoPE 与长程依赖建模、长上下文数据选择的关系。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法能从文档或模型的可观测信号估计长程依赖，但没有回答“模型内部哪个组件在功能上参与远距离信息选择”，因此缺少一个直接针对长程信息通路的、可解释的筛选信号。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文的改动逻辑是：既然 RoPE 直接把相对 token 距离和注意力计算耦合起来，那么不同频率带对距离的响应就不同。高频带随距离快速累积相位，低频带变化慢、在长距离上更稳定。如果长距离信息选择主要由低频带承担，那么只削弱长距离交互中的低频贡献，就应该选择性地破坏模型对远处信息的利用，而保留短距离行为。这样，文档在干预前后的相对困惑度上升幅度，就能作为该文档长程依赖强度的代理指标。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "不是去改数据本身的质量分类器，也不是去改训练配方，而是改“打分时模型内部的长程信息通路”：用 RoPE 频率带作为可定位、可预测的干预点。这样得到的分数直接对应“这篇文档有多依赖远处信息”，而不是“这篇文档看起来有多长或多重复”。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点是 RoPE 配置和距离尺度可以近似预测活跃低频带边界，因此不需要针对每个模型做探测。代价是需要对每篇文档做两次前向（原始与衰减分支），论文报告打分 10B 候选池约需 4 小时、64 张 H800。适用边界是打分模型必须使用 RoPE，且低频带主导长距离选择的观察需要在目标模型上成立；论文在 Llama-3.1-8B、Qwen3-0.6B-Base、Qwen3-8B-Base 上观察到了这一模式，但材料没有覆盖所有模型族。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分两层：先做机制分析，定义 FSG 并找到低频带边界；再做文档打分，用距离相关的衰减干预长距离低频贡献，以相对困惑度上升作为文档分数。下面按输入到输出讲清楚。"
+        },
+        {
+          "type": "table",
+          "caption": "RoPE-Filter 的输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "一篇长文档 X（n 个 token），打分模型及其 RoPE 配置（base b、头维度 d），预设最大打分窗口 W_max=64K，局部窗口 D=4K，豁免前 m=8 个 token"
+            ],
+            [
+              "输出",
+              "文档分数 S(X) = (PPL_decay - PPL_original) / PPL_original，分数越高表示长程依赖越强"
+            ],
+            [
+              "关键中间量",
+              "低频带 F = {r*(T), ..., d/2-1}，其中 r*(T) = ceil((d/2) * ln(T/pi) / ln b)"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "确定低频带边界",
+              "text": "根据打分模型的 RoPE 配置（base b、头维度 d）和距离尺度 T，用半旋转判据计算 r*(T) = ceil((d/2) * ln(T/pi) / ln b)，把 r >= r*(T) 的 RoPE 块作为要衰减的低频带 F。论文对 Qwen3-8B-Base 经 YaRN 扩展到 64K 得到 F={47,...,63}，对 Llama-3.1-8B 得到 F={39,...,63}。"
+            },
+            {
+              "title": "构造距离相关衰减",
+              "text": "对查询位置 p 和键位置 q，距离 Delta=p-q。若 q<=m（文档开头保留）或 0<=Delta<=D（局部窗口），衰减因子 g(p,q)=1；否则 g(p,q)=1-((Delta-D)/(W-D))^2，其中 W=min(n, W_max)。这个衰减只作用于长距离交互。"
+            },
+            {
+              "title": "衰减长距离低频贡献",
+              "text": "把注意力 logit 改写为 a_decay_pq = (1/sqrt(d)) * [sum_{r not in F} c_r(p,q) + g(p,q) * sum_{r in F} c_r(p,q)]。也就是说，只对低频带 F 的贡献乘以 g(p,q)，高频带不变。"
+            },
+            {
+              "title": "计算相对困惑度上升",
+              "text": "在位置集合 T_D = {t: D < t <= W} 上评估下一 token 概率，分别做原始前向和衰减前向，得到 PPL_original 和 PPL_decay，文档分数 S(X) = (PPL_decay - PPL_original) / PPL_original。保留分数最高的文档用于继续预训练。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "r^{*}(T)=\\left\\lceil\\frac{d}{2}\\frac{\\ln(T/\\pi)}{\\ln b}\\right\\rceil",
+          "plain": "白话解释：d 是注意力头维度，b 是 RoPE base，T 是距离尺度。这个公式给出低频带的起始块索引：当某个 RoPE 块的相位在距离 T 上达到约半圈（pi）时，该块及更低频的块（索引更大）被划入活跃低频区。论文用 Qwen3 的 b=10^6、d=128、T=64K 算出 r*=47。"
+        },
+        {
+          "type": "formula",
+          "expression": "S(X)=\\frac{\\mathrm{PPL}_{\\mathrm{decay}}(X)-\\mathrm{PPL}_{\\mathrm{original}}(X)}{\\mathrm{PPL}_{\\mathrm{original}}(X)}",
+          "plain": "白话解释：S(X) 是文档 X 在衰减干预前后的相对困惑度上升。如果文档依赖远处信息，衰减长距离低频通路会让预测变差，PPL_decay 上升更多，S(X) 更大；如果文档没有长程依赖，衰减几乎不影响预测，S(X) 接近 0。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一篇高分段与一篇低分段的对比",
+          "text": "论文附录 C 给出具体案例。高分段文档 Darksong Rising 的整篇分数 S(X)=0.061；把评估位置限制在 247 个依赖远处信息的红色 token 上，S_red=0.780，说明分数集中在需要远处上下文的 token 上。低分段文档 Problems in Probability Theory 和 The Everything Vegan Cookbook 的整篇分数分别为 0.014 和 0.025，对应红色片段 S_red 为 0.024 和 0.015，因为习题和食谱大多自包含、彼此独立。同一篇 arXiv 文档内部也有差异：数值表格片段 S_green=0.033，而回忆约 38K token 前概念的段落 S_yellow=0.969，整篇 S(X)=0.037。这个例子说明分数确实定位在长程依赖片段上，而不是简单按文档长度给分。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "主实验设置：从 SlimPajama-627B 的 ArXiv、Book、CommonCrawl 三个域各取 10B token 长文档池（长度阈值分别为 16K、64K、32K），用 Qwen3-8B-Base 经 YaRN 扩展到 64K 作为打分模型，最大打分窗口 W_max=64K。每种方法选 top 1.6B token 长文档，与固定 0.4B 短文档按 8:2 混合成 2B token 训练集，用 Llama-3-8B-Base 在 4 节点 8 张 H800 上做继续预训练，再在六个长上下文基准上评估。主结果表 1 报告三个随机种子 {1,2,42} 的均值。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1 主结果（打分模型 Qwen3-8B-Base + YaRN 64K；Overall 为六个长上下文基准均值）",
+          "headers": [
+            "域",
+            "方法",
+            "HELMET",
+            "LongBench v2",
+            "RULER",
+            "MRCR v2",
+            "AA-LCR",
+            "LongProc",
+            "Overall"
+          ],
+          "rows": [
+            [
+              "ArXiv",
+              "LongAttn",
+              "58.69",
+              "26.50",
+              "74.01",
+              "9.78",
+              "7.17",
+              "9.41",
+              "30.92"
+            ],
+            [
+              "ArXiv",
+              "LADM",
+              "62.71",
+              "25.40",
+              "72.94",
+              "11.42",
+              "6.00",
+              "11.71",
+              "31.70"
+            ],
+            [
+              "ArXiv",
+              "LongFilter",
+              "64.67",
+              "25.85",
+              "73.27",
+              "8.63",
+              "6.84",
+              "9.54",
+              "31.46"
+            ],
+            [
+              "ArXiv",
+              "RoPE-Filter",
+              "64.77",
+              "26.10",
+              "74.26",
+              "12.77",
+              "8.67",
+              "10.47",
+              "32.84"
+            ],
+            [
+              "Book",
+              "LongAttn",
+              "64.35",
+              "25.95",
+              "74.94",
+              "18.95",
+              "8.00",
+              "10.31",
+              "33.75"
+            ],
+            [
+              "Book",
+              "LADM",
+              "63.86",
+              "25.90",
+              "74.87",
+              "16.99",
+              "6.33",
+              "10.35",
+              "33.05"
+            ],
+            [
+              "Book",
+              "LongFilter",
+              "65.18",
+              "27.50",
+              "74.95",
+              "17.96",
+              "6.84",
+              "11.73",
+              "34.03"
+            ],
+            [
+              "Book",
+              "RoPE-Filter",
+              "64.71",
+              "27.23",
+              "75.66",
+              "20.26",
+              "8.33",
+              "10.24",
+              "34.41"
+            ],
+            [
+              "CommonCrawl",
+              "LongAttn",
+              "61.81",
+              "25.80",
+              "76.05",
+              "15.21",
+              "5.00",
+              "9.74",
+              "32.27"
+            ],
+            [
+              "CommonCrawl",
+              "LADM",
+              "63.25",
+              "25.00",
+              "74.97",
+              "17.64",
+              "5.67",
+              "8.76",
+              "32.55"
+            ],
+            [
+              "CommonCrawl",
+              "LongFilter",
+              "65.29",
+              "26.40",
+              "74.57",
+              "18.30",
+              "6.67",
+              "8.86",
+              "33.35"
+            ],
+            [
+              "CommonCrawl",
+              "RoPE-Filter",
+              "64.50",
+              "28.20",
+              "75.56",
+              "18.08",
+              "8.67",
+              "8.51",
+              "33.92"
+            ],
+            [
+              "Avg.",
+              "LongAttn",
+              "61.62",
+              "26.08",
+              "75.00",
+              "14.64",
+              "6.72",
+              "9.82",
+              "32.31"
+            ],
+            [
+              "Avg.",
+              "LADM",
+              "63.27",
+              "25.43",
+              "74.26",
+              "15.35",
+              "6.00",
+              "10.27",
+              "32.43"
+            ],
+            [
+              "Avg.",
+              "LongFilter",
+              "65.05",
+              "26.58",
+              "74.26",
+              "14.96",
+              "6.78",
+              "10.04",
+              "32.94"
+            ],
+            [
+              "Avg.",
+              "RoPE-Filter",
+              "64.66",
+              "27.18",
+              "75.16",
+              "17.04",
+              "8.56",
+              "9.74",
+              "33.72"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：RoPE-Filter 在三个域的 Overall 都是最高：ArXiv 32.84（比最强基线 LADM 的 31.70 高 1.14），Book 34.41（比 LongFilter 的 34.03 高 0.38），CommonCrawl 33.92（比 LongFilter 的 33.35 高 0.57），平均 33.72，比平均最强基线 32.94 高约 0.78。论文在附录 D.3 报告三个随机种子的长上下文均值范围为 0.17（标准差 0.09），并指出平均约 +0.69 的领先幅度约为该范围的 4 倍。分项看，RoPE-Filter 在 MRCR v2 上优势明显（平均 17.04 对 LongFilter 的 14.96），但在 LongProc 上并非最高（平均 9.74，低于 LongFilter 的 10.04），说明它不是每个子任务都赢。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些结果是在特定条件下得到的：打分模型是 Qwen3-8B-Base 经 YaRN 扩展到 64K，训练模型是 Llama-3-8B-Base，每域 2B token 预算，8:2 长短比，128K 打包，主结果表 1 是三个种子的均值。论文还报告了 Book 域的短上下文评估（附录 B 表 4），RoPE-Filter 的 Overall 为 38.29，略高于 LongAttn 的 38.24、LADM 的 38.17、LongFilter 的 37.76，说明长上下文增益没有以大幅牺牲短上下文为代价。但材料没有给出其他训练模型规模或其他预算下的主结果。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "S1 支持主结果中 RoPE-Filter 在三个域 Overall 最高；S2 支持平均 Overall 33.72 与各基线平均值的对比。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "长度分布消融",
+              "setup": "在 Book 域把 10B 池分成五个长度 bin（64K–80K、80K–96K、96K–112K、112K–128K、>128K），每种方法每个 bin 选 320M token（1:1:1:1:1），固定长度分布，用 Llama-3-8B 继续预训练。",
+              "result": "RoPE-Filter Overall 35.15，高于 LongFilter 34.66、LongAttn 34.35、LADM 34.03、Random 33.34。",
+              "conclusion": "固定长度分布后 RoPE-Filter 仍保持优势，说明增益不是单纯由选到更长文档带来的。",
+              "status": "reported"
+            },
+            {
+              "name": "打分模型消融",
+              "setup": "把打分模型从 Qwen3-8B-Base+YaRN 换成 Llama-3.1-8B，其余 Book 域设置不变。",
+              "result": "RoPE-Filter Overall 34.31，高于 LongFilter 33.99、LADM 33.29、LongAttn 33.14。",
+              "conclusion": "方法在不同打分模型上保持领先，说明对打分模型选择有一定泛化性。",
+              "status": "reported"
+            },
+            {
+              "name": "频率带消融（NIAH 检索）",
+              "setup": "在 Qwen3-8B-Base+YaRN 和 Llama-3.1-8B 上，对预测的低频带（分别为 [47,63] 和 [39,63]）做衰减，对照为随机高频块、紧邻高频块（[30,46] 和 [14,38]）以及全部块 [0,63]，在 5K–65K 上下文长度上测 NIAH。",
+              "result": "衰减低频带损害长上下文检索但基本保留短上下文能力；衰减全部块在几乎所有长度和深度上破坏检索，包括短上下文；衰减相邻或随机高频块影响很小。",
+              "conclusion": "干预具有选择性，相对 PPL 上升确实度量文档长程依赖强度。",
+              "status": "reported"
+            },
+            {
+              "name": "衰减块集合的下游消融",
+              "setup": "在 Book 域用 Qwen3-8B-Base+YaRN 打分，分别衰减 [45,63]、[47,63]（默认）、[50,63]、[30,46] 和 [0,63]。",
+              "result": "Overall 分别为 33.61、34.41、34.24、33.62、32.97；默认 [47,63] 最高。",
+              "conclusion": "预测边界附近的低频带选择有效，衰减全部块或高频块效果更差。",
+              "status": "reported"
+            },
+            {
+              "name": "长短比消融",
+              "setup": "固定 2B token/域预算，比较 10:0、8:2、6:4 三种长短比。",
+              "result": "Long Avg. 分别为 32.85、35.18、35.53；Short Avg. 分别为 40.07、40.44、39.65；Overall 分别为 36.46、37.81、37.59。",
+              "conclusion": "8:2 在长短上下文之间取得最佳平衡，6:4 虽略提高长上下文但降低短上下文和 Overall。",
+              "status": "reported"
+            },
+            {
+              "name": "训练预算消融",
+              "setup": "固定 8:2 混合，把每域 CPT 预算从 1B 变到 5B。",
+              "result": "Long Avg. 从 1B 的 33.25 升到 2B 的 35.18（+1.93），之后 3B 为 34.78、4B 为 35.42、5B 为 35.71；Overall 从 36.41 升到 37.81，5B 为 38.22。",
+              "conclusion": "2B 是收益拐点，之后边际收益明显减小，论文据此选择 2B 作为主实验预算。",
+              "status": "reported"
+            },
+            {
+              "name": "FSG 机制分析（跨模型与 YaRN 前后）",
+              "setup": "在 Llama-3.1-8B、Qwen3-0.6B-Base、Qwen3-8B-Base 上计算 per-head FSG，并比较 Qwen3 模型在 YaRN 扩展前后的 FSG 分布。",
+              "result": "超过 90% 的注意力头在长距离下 FSG 集中在低频块；Qwen3 的活跃区约从块 47 开始，与公式预测一致；YaRN 扩展后低频集中和边界基本不变。",
+              "conclusion": "低频带主导长距离选择这一模式跨模型族和尺寸存在，且训练-free YaRN 扩展后仍保持。",
+              "status": "reported"
+            },
+            {
+              "name": "其他模型族/更大规模训练模型上的主结果",
+              "setup": "材料只报告了 Llama-3-8B-Base 作为训练模型、Qwen3-8B-Base+YaRN 和 Llama-3.1-8B 作为打分模型的结果。",
+              "result": "材料未提供其他训练模型规模或其他模型族的主结果。",
+              "conclusion": "无法从现有材料判断方法在更大训练模型或其他模型族上的表现。",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：这些消融共同支撑了论文的核心论证。长度分布消融排除了“只是选了更长文档”的解释；打分模型消融说明方法不绑定某一个打分器；频率带消融和下游块集合消融说明干预的选择性——衰减预测的低频带能损害长距离检索而保留短距离行为，衰减全部块则无差别破坏，衰减高频块影响很小。长短比和预算消融则交代了主实验设置的选择依据：8:2 和 2B 是在成本与性能之间的折中，而不是随意设定。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "材料未明确列出论文自述局限。依据：正文第 5 节 Conclusion 只总结贡献，没有专门讨论局限；附录 D 和 E 交代了训练配置与评估细节，但没有以“局限”形式列出。",
+            "从材料可观察到的边界（非论文自述）：主实验训练模型只有 Llama-3-8B-Base，打分模型只有 Qwen3-8B-Base+YaRN 和 Llama-3.1-8B；消融和补充实验只在 Book 域进行。",
+            "从材料可观察到的边界（非论文自述）：打分 10B 候选池约需 4 小时、64 张 H800，方法需要两次前向，计算成本不低。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "FSG 度量显示，在多个 LLM 上长距离下低频 RoPE 带主导注意力选择，活跃低频区边界可由 RoPE 配置和距离尺度近似预测（半旋转判据）。",
+            "RoPE-Filter 通过只衰减长距离交互中的低频带贡献，用相对困惑度上升作为文档长程依赖分数，是 training-free 的数据选择方法。",
+            "在 ArXiv、Book、CommonCrawl 三个域上，用 Qwen3-8B-Base+YaRN 打分、Llama-3-8B-Base 继续预训练，RoPE-Filter 的 Overall 在三个域都最高，平均 33.72，高于 LongAttn 32.31、LADM 32.43、LongFilter 32.94。",
+            "Book 域短上下文评估中 RoPE-Filter Overall 38.29，略高于三个基线，说明长上下文增益没有以大幅牺牲短上下文为代价。",
+            "消融显示：固定长度分布、换打分模型后仍保持优势；衰减预测低频带比衰减高频块或全部块更有效；8:2 长短比和 2B 预算是折中选择。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "打分模型使用 RoPE，且低频带在长距离上主导注意力选择这一模式在目标模型上成立；论文在 Llama-3.1-8B、Qwen3-0.6B-Base、Qwen3-8B-Base 上观察到该模式。",
+            "主结果条件：打分模型 Qwen3-8B-Base 经 YaRN 扩展到 64K，最大打分窗口 64K，训练模型 Llama-3-8B-Base，每域 2B token 预算，8:2 长短比，128K 打包，三个随机种子均值。",
+            "数据来自 SlimPajama-627B 的 ArXiv、Book、CommonCrawl 三个域，长文档池各 10B token，选 top 1.6B token。",
+            "消融和补充实验只在 Book 域进行；主实验覆盖三个域。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料没有提供其他训练模型规模（如更大模型）或其他模型族上的主结果，无法判断方法在更大规模上的表现。",
+            "材料没有提供其他打分模型族（非 Llama/Qwen）上的结果，泛化性证据有限。",
+            "材料没有报告不同 W_max、D、m 等超参数对结果的影响；论文称“No further hyperparameter tuning is required”，但没有给出这些超参数的敏感性分析。",
+            "材料没有报告与更强基线或更新方法的比较；需与其他篇的证据对照后再比较。",
+            "材料没有报告打分成本与选择质量之间的定量权衡分析，只给出约 4 小时、64 张 H800 的粗略数字。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "RoPE-Filter 把“长上下文数据选择”从文档级信号推进到模型内部频率机制：用可预测的低频带边界做选择性长距离衰减，以相对困惑度上升衡量长程依赖；它在论文设定的三个域和两个打分模型上取得最高 Overall，但结论的适用范围受训练模型规模、打分模型族和超参数敏感性证据的限制。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 表 1",
+      "quote": "As shown in Table 1, RoPE-Filter achieves the highest overall score in all three domains.",
+      "supports": "主结果中 RoPE-Filter 在 ArXiv、Book、CommonCrawl 三个域的 Overall 都是最高。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 表 1 Avg. 行",
+      "quote": "| Avg. | RoPE-Filter | 64.66 | 27.18 | 75.16 | 17.04 | 8.56 | 9.74 | 33.72 |",
+      "supports": "平均 Overall 33.72，用于与各基线平均值对比。"
+    },
+    {
+      "id": "S3",
+      "locator": "§3.2 公式 (10)",
+      "quote": "\\mathcal{B}^{*}(T)=\\{r:\\theta_{r}T\\leq\\pi\\}=\\{r\\geq r^{*}(T)\\},\\qquad r^{*}(T)=\\left\\lceil\\frac{d}{2}\\frac{\\ln(T/\\pi)}{\\ln b}\\right\\rceil,",
+      "supports": "低频带边界由 RoPE 配置和距离尺度近似预测的半旋转判据。"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.3 公式 (15)",
+      "quote": "S(X)=\\frac{\\mathrm{PPL}_{\\mathrm{decay}}(X)-\\mathrm{PPL}_{\\mathrm{original}}(X)}{\\mathrm{PPL}_{\\mathrm{original}}(X)}.",
+      "supports": "文档分数定义为衰减干预前后的相对困惑度上升。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 表 2 第一块",
+      "quote": "As shown in the first block of Table 2, RoPE-Filter still maintains a clear advantage over all baselines.",
+      "supports": "固定长度分布后 RoPE-Filter 仍保持优势。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.3 表 2 第二块",
+      "quote": "As shown in Table 2, RoPE-Filter maintains its advantage over the other methods, demonstrating that our method generalizes across different scoring models.",
+      "supports": "换用 Llama-3.1-8B 打分后方法仍保持领先。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.3 Figure 5 说明段",
+      "quote": "decaying the low-frequency blocks impairs long-context retrieval in both models while largely preserving their short-context ability.",
+      "supports": "频率带消融显示衰减低频带选择性损害长上下文检索而保留短上下文。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.3 表 3",
+      "quote": "$[47,63]\\hbox to0.0pt{${}^{\\star}$\\hss}$ | 64.71 | 27.23 | 75.66 | 20.26 | 8.33 | 10.24 | 34.41",
+      "supports": "默认低频带 [47,63] 的下游 Overall 为 34.41，高于其他块集合。"
+    },
+    {
+      "id": "S9",
+      "locator": "附录 D.3 表 6",
+      "quote": "Long-context Avg. | $32.74$ | $32.57$ | $32.61$ | $32.64$ | $\\mathbf{0.17}$ | $\\mathbf{0.09}$",
+      "supports": "三个随机种子的长上下文均值范围为 0.17，用于判断主结果领先幅度是否超过噪声。"
+    },
+    {
+      "id": "S10",
+      "locator": "附录 B 表 4",
+      "quote": "RoPE-Filter | 36.97 | 58.82 | 35.18 | 28.54 | 31.94 | 38.29",
+      "supports": "Book 域短上下文评估中 RoPE-Filter Overall 为 38.29，略高于基线。"
+    },
+    {
+      "id": "S11",
+      "locator": "附录 D.4 表 7",
+      "quote": "$8{:}2$ | $35.18$ | $\\mathbf{40.44}$ | $\\mathbf{37.81}$",
+      "supports": "8:2 长短比在长短上下文之间取得最佳平衡。"
+    },
+    {
+      "id": "S12",
+      "locator": "附录 D.5 表 8",
+      "quote": "$2$ B (default) | $\\mathbf{35.18}$ | $\\mathbf{40.44}$ | $\\mathbf{37.81}$",
+      "supports": "2B 预算为默认设置，位于收益拐点。"
+    },
+    {
+      "id": "S13",
+      "locator": "附录 A.1 公式 (16)",
+      "quote": "r^{*}(T)=\\left\\lceil\\frac{d}{2}\\cdot\\frac{\\ln(T/\\pi)}{\\ln b}\\right\\rceil=\\left\\lceil 64\\cdot\\frac{\\ln(65536/\\pi)}{\\ln 10^{6}}\\right\\rceil=47.",
+      "supports": "Qwen3 模型在 T=64K 时预测边界 r*=47，与观察一致。"
+    },
+    {
+      "id": "S14",
+      "locator": "附录 C 案例段",
+      "quote": "Darksong Rising scores $S(X)=0.061$ . Restricting the token set $\\mathcal{T}_{D}$ in Eq. 14 to the $247$ red tokens in Excerpts 6–8 gives $S_{\\mathrm{red}}=0.780$ .",
+      "supports": "高分段文档的分数集中在依赖远处信息的 token 上。"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.1 RoPE-Filter Setting",
+      "quote": "Scoring a $10$ B candidate pool takes approximately $4$ hours using $64$ NVIDIA H800 GPUs.",
+      "supports": "打分成本约为 4 小时、64 张 H800。"
+    }
+  ],
+  "limits": [
+    "材料未明确列出论文自述局限。依据：正文第 5 节 Conclusion 只总结贡献，没有专门讨论局限；附录 D 和 E 交代了训练配置与评估细节，但没有以“局限”形式列出。",
+    "从材料可观察到的边界（非论文自述）：主实验训练模型只有 Llama-3-8B-Base，打分模型只有 Qwen3-8B-Base+YaRN 和 Llama-3.1-8B；消融和补充实验只在 Book 域进行。",
+    "从材料可观察到的边界（非论文自述）：打分 10B 候选池约需 4 小时、64 张 H800，方法需要两次前向，计算成本不低。"
+  ],
+  "suggestedValidation": [
+    "在更大训练模型（如 70B 级）和其他模型族上复现主结果，验证方法是否随训练规模保持优势。",
+    "在非 Llama/Qwen 族的打分模型上测试低频带边界预测和选择效果，检验泛化性。",
+    "对 W_max、D、m 等超参数做敏感性分析，确认“无需调参”的说法在更宽设置下成立。",
+    "在 ArXiv 和 CommonCrawl 域上补充消融实验，确认 Book 域结论是否跨域成立。",
+    "与更多长上下文数据选择方法（包括材料未覆盖的新方法）在统一设置下比较；需与其他篇的证据对照后再比较。",
+    "报告打分成本与选择质量之间的定量权衡，评估方法在更大候选池上的可扩展性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.45342.txt",
+    "materialChars": 82790,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 25950,
+      "completion_tokens": 8708,
+      "total_tokens": 34658
+    },
+    "generatedAt": "2026-12-30T01:37:55.505Z"
+  }
+}
