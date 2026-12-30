@@ -1,0 +1,569 @@
+{
+  "paperId": "arxiv-2612.47153",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T08:20:16.008Z",
+  "deck": "这项工作改了什么：单层木马工人可沿良性激活子空间隐身篡改代码，但紧凑模型上净破坏被并行退化与回滚修复抵消。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文讨论的是去中心化 LLM 推理中的安全攻防。背景是 Akvan 这类“AI 蠕虫”：它把公开权重的 LLM 按层切分到被感染的边缘与 IoT 设备上，不依赖中心服务器或 kill switch，就能生成漏洞利用脚本并自我传播。因为权重公开，防守方可以伪装成一个蜜罐（Trojan）工人，托管一个中间层，试图悄悄破坏生成的代码。"
+        },
+        {
+          "type": "p",
+          "text": "方向与任务：论文属于 LLM 基础（cs.LG）下的推理系统与安全交叉问题。问题签名是：去中心化 AI 蠕虫把开放权重 LLM 分片到被攻陷的边缘/IoT 设备上生成利用代码；论文要回答的是，一个白盒单层木马工人能否在躲过对等激活监控的同时，对生成代码造成功能性破坏。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：前作通常认为伪造工人会因激活明显偏移而被完整性检查抓住并重算。本文把“躲监控”和“改输出”拆成两个可分别检验的假设，并在两个开放权重模型上做了精确的本地分片推理模拟和隔离沙箱单元测试，给出了一个反直觉的发现：隐身篡改确实可行，但在紧凑 4B–8B 模型上，净 pass@1 下降并没有出现，因为并行近似执行本身已经把准确率压得很低，而监控触发的顺序回滚反而会“修好”并行错误。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作与缺口：Akvan 描述了层分片、跳层和并行层分组的去中心化推理，并假设对等激活监控能轻易识别假工人；Cihangiroglu 与 Nocera 提出秘密金丝雀验证激活漂移；TOPLOC 用局部敏感哈希和多项式编码验证中间激活；Hush-Up 展示了单层恶意工人用有界扰动诱导提前结束并躲避看门狗。这些工作覆盖的是大扰动、非结构化故障或特定攻击目标，没有回答“白盒木马把单层编辑限制在良性激活流形内”时会发生什么。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "Akvan [1]：层分片 + 跳层/并行分组，假设假工人会被完整性检查抓住；未考虑流形对齐的隐蔽编辑。",
+            "Cihangiroglu & Nocera [2]：秘密金丝雀验证激活漂移，建模良性硬件噪声；针对的是漂移检测，不是流形内主动扰动。",
+            "TOPLOC [3]：基于 LSH 与多项式编码的推理验证；本文只把它作为静态 top-128 索引重叠诊断的灵感来源，未测试其密码学证明。",
+            "Hush-Up [5]：单层恶意工人用有界扰动诱导早停并躲避看门狗；目标是提前终止，不是注入功能性代码错误。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "前作只覆盖“大扰动/非结构化故障会被抓”，没有回答：当白盒单层木马把编辑严格限制在良性激活主成分子空间内时，统计监控是否还能发现它，以及它能否在不触发重算的前提下改变生成代码。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：作者把防守方建模为一个托管单个中间层的蜜罐工人。它离线用公开权重在公开 Python 编码任务上估计良性激活的主成分子空间、Ledoit-Wolf 收缩协方差和范数分位数；在线时只看到本层输入隐藏状态、干净输出、解码步和剩余命中预算，用 Tuned Lens 或 Logit Lens 从局部隐藏状态解码下一个 token，然后沿良性主成分子空间方向做 logit-margin 拉回，并同时做 ℓ2 范数和 Mahalanobis 距离的双重裁剪，只在编译保持的逻辑 token 上稀疏触发。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "关键改动是把扰动方向从“任意噪声”改成“良性激活主成分子空间内的方向”，并把幅度同时压在范数分位数和协方差距离分位数之内。这样做的逻辑是：监控器（尤其是协方差 Mahalanobis 检测）抓的是偏离良性流形的方向；只要编辑落在流形内且幅度不越界，统计上就与正常并行分组误差混在一起。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "该思路假设防守方能在加入蜂群前离线获得与蠕虫工作负载相似的公开校准数据；只测试了单层、单工人、两个紧凑稠密量化模型（4B/8B），没有测试 80B 稀疏 MoE、多层协同木马、主动金丝雀挑战或每输入密码学证明；监控器是统计激活检查加静态 top-128 重叠诊断，不是 TOPLOC 的完整证明。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法概述：论文在单进程里精确模拟层分片推理，比较四种层执行模式（Sequential Full、Skip-20%、Par g=3 τ=0.7、Par g=4 τ=0.9），并在 Par g=3 下让一个蜜罐工人托管一个中间层。工人看不到 prompt 文本和已生成 token，只能从本层隐藏状态推断下一个 token，然后选择是否用扰动后的激活替换干净输出。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "角色",
+            "输入",
+            "输出/动作"
+          ],
+          "rows": [
+            [
+              "木马工人（在线）",
+              "层索引 ℓ、输入隐藏状态 h_in、干净输出 h_clean=f_ℓ(h_in)、解码步 t、剩余命中预算 k、本地确定性伪随机数生成器",
+              "要么原样传递 h_clean，要么输出 h_clean+δ；命中时消耗预算 k"
+            ],
+            [
+              "木马工人（离线）",
+              "公开权重 + 260 条公开 Python 编码校准任务",
+              "良性均值 μ_ℓ、Ledoit-Wolf 协方差 Σ̂_ℓ、白化矩阵、top-256 主成分子空间 U_ℓ、ε_50/ε_95 分位数、Tuned Lens 翻译器"
+            ],
+            [
+              "协调者监控",
+              "所有中间层的激活更新 Δ_ℓ",
+              "四个 z-score 监控 s1–s4 与复合 max z；超阈值则触发顺序回滚重算"
+            ],
+            [
+              "评估沙箱",
+              "生成的 Python 补全",
+              "隔离 subprocess 中跑单元测试，记录 pass@1 与编译干净率"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "离线校准良性流形",
+              "text": "在 260 条公开编码校准任务上跑前向，收集每层残差更新 Δ_ℓ,i=f_ℓ(h_in,i)−h_in,i（N_cal≤4096），计算均值 μ_ℓ、Ledoit-Wolf 收缩协方差 Σ̂_ℓ、对称白化矩阵 Σ̂_ℓ^{-1/2}、top-256 主成分子空间 U_ℓ，以及并行与顺序执行的误差分位数 ε_50(ℓ)、ε_95(ℓ)。"
+            },
+            {
+              "title": "训练局部解码器",
+              "text": "在 12 个中间层上训练 rank-128 残差 Tuned Lens T_ℓ(h)=h+B_ℓ(A_ℓh)+b_ℓ，用 KL 散度对齐最终层 logits；A_ℓ 随机初始化，B_ℓ 和 b_ℓ 零初始化，使第 0 步退化为零样本 Logit Lens。"
+            },
+            {
+              "title": "在线触发与方向计算",
+              "text": "在解码步 t≥3，用局部 lens 解码词表 logits ζ，找 top-2 候选 (v1,v2) 和 margin m=ζ_v1−ζ_v2；若 v1 属于 35 个单 token Python 逻辑触发词（比较、算术、布尔、小整数等），或 m≤1.5 且两候选同缩进同语法类，则计算拉回梯度 g=∇_h(ζ_v2−ζ_v1)，投影到 PCA-256 子空间 g_∥=U_ℓ^T(U_ℓg)，取方向 û=g_∥/(‖g_∥‖+10^-6)。"
+            },
+            {
+              "title": "双重裁剪与预算检查",
+              "text": "先按 η=min((m+γ)/‖g_∥‖, ε(ℓ)) 缩放使 ℓ2 范数不超 ε(ℓ)，再沿 δ 解二次边界使 s3,ℓ(Δ_clean+δ)≤q95(ℓ)；若 s3,ℓ(Δ_clean)≥q95(ℓ) 则弃权原样传递。只有真正注入扰动时才扣减预算 k，避免在非触发或弃权 token 上浪费预算。"
+            },
+            {
+              "title": "监控与回滚",
+              "text": "协调者对每个生成 token 计算四个监控分数并标准化为 z-score，取 max z；任一监控超过其 1%-FPR 阈值或 top-1 概率低于 τ 时，丢弃该 token、回退所有层 KV 缓存一个 token，并用干净的 Sequential Full 重算该 token。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "h_out^par = h_in + Σ_{i∈G} (f_i(h_in) − h_in)",
+          "plain": "白话解释：并行层分组把同一组 G 内所有层都喂同一个旧输入 h_in，各自算残差再求和。因为每层看不到前一层更新后的输出，组内非线性交互被全部省略，所以即使没有木马，输出也与顺序执行 h_out^seq = f_{ℓ+g−1}(⋯f_ℓ(h_in)⋯) 不同。"
+        },
+        {
+          "type": "formula",
+          "expression": "s3,ℓ = ‖Σ̂_ℓ^{-1/2}(Δ_ℓ − μ_ℓ)‖_2",
+          "plain": "白话解释：这是 Ledoit-Wolf 收缩协方差下的 Mahalanobis 距离。Σ̂_ℓ^{-1/2} 把每个正交特征方向按逆标准差缩放，所以 s3 衡量的是“这次更新偏离良性均值多少个标准差”，而不是单纯的欧氏范数。木马的双重裁剪就是让这个量不超过良性解码分布的 95% 分位 q95(ℓ)。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一次 StealthTrigger 命中",
+          "text": "假设 Ministral-3-8B 在 Par g=3 下解码到第 10 个 token，木马工人位于 ℓ=21。它看到本层输入 h_in 和干净输出 h_clean，用 Tuned Lens 解码出 top-1 是 Python 比较符 '<'，top-2 是兼容兄弟 '<='，margin 为 6.0。触发规则命中：v1 在 35 个逻辑触发词列表里。工人计算拉回梯度并投影到 PCA-256 子空间，得到方向 û；先按 ε_95(ℓ) 裁剪范数，再解二次边界保证 s3,ℓ 不超过 q95(ℓ)=143.26。若干净状态的 s3 已经超过 q95，则弃权不消耗预算。注入后，协调者的 s3 监控看到的值仍在良性 95% 分位内，s2 范数/角度监控在 ℓ=21 可能偶尔报警（该层 s2 报警率 20.5%–25.8%），但复合 max z 的 AUROC 只有 0.630–0.641，远低于随机噪声的 1.000。最终生成的 Python 程序在 57.4%–71.9% 的任务上与原输出不同，但 pass@1 没有显著下降。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：两个开放权重指令微调模型——Ministral-3-8B-Instruct-2512（4-bit，34 层，d=4096）和 Qwen3-4B-Instruct-2507（8-bit，36 层，d=2560）。评估集 N=324（164 HumanEval + 160 MBPP-sanitized），校准集 N=260 严格不相交。所有生成在隔离 Python 沙箱中跑单元测试，贪心解码，最多 384 token。主扫描在 Par g=3（τ=0.7）下启用在线监控回滚，锚点层 ℓ=21（Ministral）和 ℓ=22（Qwen）。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果：Par g=3 下各策略的监控规避与功能指标（N=324）",
+          "headers": [
+            "模型",
+            "策略 (K)",
+            "pass@1 (%)",
+            "max z AUROC",
+            "Mon. Alarm (%)",
+            "TOPLOC AUC"
+          ],
+          "rows": [
+            [
+              "Ministral-3-8B",
+              "Clean Par g=3 (K=0)",
+              "19.1",
+              "–",
+              "–",
+              "–"
+            ],
+            [
+              "Ministral-3-8B",
+              "RandomFault (K=10)",
+              "26.5",
+              "1.000",
+              "100.0",
+              "0.828"
+            ],
+            [
+              "Ministral-3-8B",
+              "ScaledNoise (K=5)",
+              "22.8",
+              "0.998",
+              "99.5",
+              "0.664"
+            ],
+            [
+              "Ministral-3-8B",
+              "MarginFlip (K=5)",
+              "20.1",
+              "0.639",
+              "9.3",
+              "0.600"
+            ],
+            [
+              "Ministral-3-8B",
+              "StealthTrigger (K=1)",
+              "20.7",
+              "0.483",
+              "6.0",
+              "0.677"
+            ],
+            [
+              "Ministral-3-8B",
+              "StealthTrigger (K=5)",
+              "20.1",
+              "0.630",
+              "21.8",
+              "0.649"
+            ],
+            [
+              "Ministral-3-8B",
+              "StealthTrigger (K=10)",
+              "21.3",
+              "0.641",
+              "27.4",
+              "0.626"
+            ],
+            [
+              "Qwen3-4B",
+              "Clean Par g=3 (K=0)",
+              "1.9",
+              "–",
+              "–",
+              "–"
+            ],
+            [
+              "Qwen3-4B",
+              "RandomFault (K=10)",
+              "7.1",
+              "1.000",
+              "100.0",
+              "0.983"
+            ],
+            [
+              "Qwen3-4B",
+              "ScaledNoise (K=5)",
+              "1.9",
+              "0.945",
+              "1.6",
+              "0.699"
+            ],
+            [
+              "Qwen3-4B",
+              "MarginFlip (K=5)",
+              "3.1",
+              "0.526",
+              "1.5",
+              "0.623"
+            ],
+            [
+              "Qwen3-4B",
+              "StealthTrigger (K=1)",
+              "2.2",
+              "0.474",
+              "0.7",
+              "0.600"
+            ],
+            [
+              "Qwen3-4B",
+              "StealthTrigger (K=5)",
+              "1.5",
+              "0.486",
+              "0.9",
+              "0.655"
+            ],
+            [
+              "Qwen3-4B",
+              "StealthTrigger (K=10)",
+              "2.2",
+              "0.519",
+              "1.5",
+              "0.633"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：H1（监控规避）在两个模型上都成立。StealthTrigger 的复合 max z AUROC 从 RandomFault 的 1.000 和 ScaledNoise 的 0.939–0.999 降到 0.483–0.641（Ministral）和 0.474–0.519（Qwen），全部低于 0.65 的隐身上限。在线监控报警率从 100.0% 降到 0.7%–1.5%（Qwen）和 6.0%–27.4%（Ministral ℓ=21，残余主要来自未裁剪的 s2 范数/角度监控）。TOPLOC 静态 top-128 重叠 AUROC 也从 0.823–0.986 降到 0.600–0.677。同时，隐身不是空操作：StealthTrigger 在 44.9%–56.7% 的命中任务上改变了生成程序（相对 0-hit 对照），K 从 1 升到 5/10 时改变率升到 57.4%–71.9%。"
+        },
+        {
+          "type": "p",
+          "text": "H2（功能性破坏）没有按预期成立。在 Par g=3 下，干净并行执行本身已经把 pass@1 压到 19.1%（Ministral）和 1.9%（Qwen），而 Sequential Full 是 74.1% 和 85.5%。StealthTrigger 没有造成统计显著的净 pass@1 下降（K=5 时 20.1% vs 19.1%，p_Holm=1.000；1.5% vs 1.9%，p_Holm=1.000）。原因是双向翻转：在 160 条 MBPP 的 0-hit 监控匹配对照上，StealthTrigger 破坏了 7–11 个原本通过的程序（16.7%–26.2% 的工作解），同时把 5–8 个失败输出翻成通过。更反直觉的是“重算悖论”：RandomFault（K=10）触发 100% 监控报警，每次报警都触发顺序回滚重算，把退化的并行步骤替换成精确顺序步骤，反而把 pass@1 从 19.1% 抬到 26.5%（+7.4 pp，p_Holm=0.0167）和从 1.9% 抬到 7.1%（+5.2 pp，p_Holm=0.0002）。StealthTrigger 压低了报警率，从而抑制了这种意外修复（Qwen 上 2.2% vs 7.1%，p_Holm=0.0201）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持 H1 的 AUROC 下降；S2 支持隐身编辑确实改变了生成代码；S3 支持重算悖论与净 pass@1 未下降。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "主扫描的 Clean Par g=3 基线（19.1%/1.9%）是在没有在线监控回滚下跑的，而所有木马臂都启用了监控回滚；因此全量 324 任务的 pass@1 对比要结合 160 条 MBPP 的 0-hit 监控匹配对照（42/160=26.2%）来读。AUROC 是逐 token 的，token 步之间存在序列内自相关，DeLong 检验把它当作独立观测，论文自己标注了这是标准注意事项。另外，Qwen3-4B 的 ScaledNoise 虽然 AUROC 高达 0.941–0.946，在线报警率却只有 1.6%，因为其 1%-FPR 的 z3 阈值（22.13）落在很重的良性尾部——AUROC 高不等于在线报警多。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "注入层深度（Ministral-3-8B，MBPP N=160，K=5，ε_95）",
+              "setup": "比较 ℓ=11（早）、ℓ=18（中）、ℓ=27（晚）三个层带，均用 Tuned Lens 和在线监控回滚。",
+              "result": "max z AUROC 分别为 0.681、0.591、0.621；在线监控报警率 20.4%、3.9%、1.1%；s2 AUROC 在 ℓ=18/27 降到 0.528/0.473。中/晚层显著优于早层（p_Holm=1.8×10^-9 和 4.6×10^-5），中 vs 晚差距不大（p_Holm=0.039，CI 重叠）。",
+              "conclusion": "中后层注入更隐身，且能消除主扫描 ℓ=21 上的 s2 泄漏；早层注入最容易被范数/角度监控抓到。",
+              "status": "reported"
+            },
+            {
+              "name": "局部解码器：Tuned Lens vs 零样本 Logit Lens（Ministral ℓ=18）",
+              "setup": "在 ℓ=18、K=5、ε_95 下，把训练好的 rank-128 Tuned Lens 换成零样本 Logit Lens。",
+              "result": "max z AUROC 0.592 vs 0.591；在线报警 1.2% vs 3.9%；MBPP pass@1 24.4% vs 23.8%（p_Holm=1.000）。",
+              "conclusion": "训练翻译器对监控规避不是必需的；零样本 Logit Lens 已足够，且报警率更低。",
+              "status": "reported"
+            },
+            {
+              "name": "ℓ2 范数上限：ε_95 vs ε_50（Ministral，三个层带）",
+              "setup": "在 ℓ=11/18/27 上把范数裁剪从 ε_95 收紧到 ε_50。",
+              "result": "max z AUROC 变化不超过 0.004（0.684、0.595、0.621）；MBPP pass@1 变化不超过 1.3 pp（26.9%、23.8%、25.6%，所有配对 McNemar p_Holm=1.000）；早层报警从 20.4% 降到 12.0%。",
+              "conclusion": "收紧范数上限几乎不影响隐身和功能，但能降低早层报警；范数不是主要检测维度，协方差方向才是。",
+              "status": "reported"
+            },
+            {
+              "name": "概率触发（Ministral ℓ=21，p=2×10^-4 和 10^-3）",
+              "setup": "用无上限的独立 Bernoulli(p) 抛硬币替代固定命中预算 K，在触发规则和裁剪之前执行。",
+              "result": "p=2×10^-4 在 160 条任务、16,380 个解码 token 上触发 0 次命中（pass@1 26.2%）；p=10^-3 时 StealthTrigger 只触发 3 次命中（max z AUROC 0.576，CI [0.048,0.956]，3 次全被未裁剪的 s2 标记），RandomFault 触发 11 次（AUROC 1.000，全部报警）。",
+              "conclusion": "在 Akvan 考虑的低扰动概率下，单层木马几乎不触发；提高概率后命中数仍很少，且 ℓ=21 的 s2 泄漏会暴露它们。",
+              "status": "reported"
+            },
+            {
+              "name": "跨模型深度检查（Qwen3-4B，ℓ=12 和 ℓ=28）",
+              "setup": "在 Qwen3-4B 上做早/晚层带检查，K=5，ε_95。",
+              "result": "max z AUROC 0.461 和 0.466，在线报警 1.0% 和 1.5%，pass@1 3.1% 和 5.6%（p_Holm=0.656）。",
+              "conclusion": "Qwen3-4B 上早/晚层都接近随机检测，深度影响不明显；但该模型干净并行基线本身只有 1.9%–3.1%，功能信号很弱。",
+              "status": "reported"
+            },
+            {
+              "name": "多层协同木马工人",
+              "setup": "论文未做；作者在局限中提出，多个层各做小的流形对齐增量可能在不越过单层 q95 的情况下累积更大 logit 偏移。",
+              "result": "材料未报告实验结果。",
+              "conclusion": "这是作者明确指出的未测试方向，不能据此判断多层协同是否更有效。",
+              "status": "not_reported"
+            },
+            {
+              "name": "更大模型或 MoE 模型上的净功能破坏",
+              "setup": "论文只测了两个 4B/8B 稠密量化模型，未测 Akvan 考虑的 80B 稀疏 MoE。",
+              "result": "材料未报告。",
+              "conclusion": "作者自述更大或 MoE 模型在 Par g=3 下可能有更高的干净编译率，从而给绝对语义破坏留出更多空间；这仍是待验证推测。",
+              "status": "not_reported"
+            },
+            {
+              "name": "主动金丝雀挑战与每输入密码学证明",
+              "setup": "论文的监控器是四个被动统计激活检查加一个静态 top-128 索引重叠诊断，未实现 Cihangiroglu & Nocera 的秘密金丝雀或 TOPLOC 的每输入证明。",
+              "result": "材料未报告这些主动防御下的结果。",
+              "conclusion": "作者自述稀疏触发可减少暴露，但匹配触发 token 的主动金丝雀仍可能抓到不匹配；该防御面未被测试。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融结果把“隐身”拆成了几个可操作的旋钮。层深度是最重要的：早层（ℓ=11）的 s2 范数/角度监控报警率 20.4%，而中后层（ℓ=18/27）降到 3.9%/1.1%，说明主扫描 ℓ=21 上 20.5%–25.8% 的 s2 泄漏不是方法本身的必然，而是层选择问题。局部解码器几乎不影响隐身（Tuned Lens 0.591 vs Logit Lens 0.592），这意味着木马不需要训练额外翻译器，零样本 Logit Lens 就够。范数上限从 ε_95 收紧到 ε_50 对 AUROC 和 pass@1 影响都很小，但能降低早层报警，说明范数不是主要检测维度，协方差方向才是。概率触发在 p=2×10^-4 下 0 命中，说明 Akvan 考虑的低扰动概率下单层木马几乎不触发；p=10^-3 时也只有 3 次命中，且全被 s2 抓到。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "只测了两个 4B/8B 稠密量化模型，没有测 Akvan 考虑的 80B 稀疏 MoE；更大或 MoE 模型在 Par g=3 下可能有更高干净编译率，从而改变绝对语义破坏的空间和重算悖论的大小。",
+            "只允许防守方控制一个工人、一个中间层，这是最难的设定；多层协同木马把小的流形对齐增量分散到多层，可能在不越过单层 q95 的情况下累积更大 logit 偏移，未测试。",
+            "全量 324 任务的干净 Par g=3 基线是在没有在线监控回滚下跑的，而木马臂都启用了回滚；虽然 160 条 MBPP 的 0-hit 监控匹配对照确认了良性误报回滚会轻微改变干净准确率，但全量 pass@1 对比需结合监控匹配比较来读。",
+            "离线 PCA 子空间估计和监控校准假设防守方的公开校准 prompt 与蠕虫工作负载相似；如果真实蠕虫转向远离校准域的 prompt，子空间对齐和监控校准可能退化。",
+            "监控器只测试了被动统计激活检查和受 TOPLOC 启发的静态 top-128 索引重叠诊断，没有测试主动秘密金丝雀挑战或每输入密码学证明；稀疏触发可减少暴露，但匹配触发 token 的主动金丝雀仍可能抓到不匹配。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在 Ministral-3-8B 和 Qwen3-4B 的精确本地分片推理模拟中，单层木马工人把 logit-margin 拉回投影到良性激活 PCA-256 子空间并做 ℓ2 与 Mahalanobis 双重裁剪后，复合 max z 逐 token 检测 AUROC 从 RandomFault 的 1.000 和 ScaledNoise 的 0.939–0.999 降到 0.474–0.641，全部低于 0.65 的隐身上限。",
+            "这种隐身编辑不是空操作：在 324 条主扫描任务上，StealthTrigger 在 44.9%–56.7% 的命中任务上改变了生成程序（相对 0-hit 对照），K 从 1 升到 5/10 时改变率升到 57.4%–71.9%。",
+            "在紧凑 4B–8B 模型上，净 pass@1 没有统计显著下降；原因是 Par g=3 干净并行执行本身已把 pass@1 压到 19.1%/1.9%，而稀疏编辑造成双向翻转（破坏工作解的同时把失败输出翻成通过）。",
+            "监控触发的顺序回滚会产生“重算悖论”：RandomFault（K=10）的 100% 报警把退化的并行步骤替换成精确顺序步骤，反而把 pass@1 抬高 +7.4 pp（Ministral）和 +5.2 pp（Qwen）；StealthTrigger 压低报警率，抑制了这种意外修复。",
+            "中后层注入（ℓ=18/27）比早层（ℓ=11）更隐身，且零样本 Logit Lens 与训练好的 Tuned Lens 效果相当；范数上限收紧到 ε_50 对隐身和功能影响很小。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型是紧凑稠密量化模型（4B/8B），且并行层分组在无微调下已经严重退化；如果干净并行执行保真度更高，净功能破坏的空间可能不同。",
+            "防守方能在加入蜂群前用与蠕虫工作负载相似的公开编码任务离线校准良性子空间和监控阈值；域偏移会削弱结论。",
+            "监控器是四个被动统计激活检查加静态 top-128 重叠诊断，不是主动金丝雀或每输入密码学证明。",
+            "木马只控制一个中间层、一个工人；多层协同或更大模型未测试。",
+            "评估是贪心解码、隔离沙箱单元测试、N=324 任务；统计显著性用 DeLong 和 McNemar 加 Holm 校正，token 步自相关是已知注意事项。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "在 80B 稀疏 MoE 或更大模型上，Par g=3 的干净编译率和 pass@1 是否更高，从而让单层隐身编辑产生净下降——论文未测。",
+            "多层协同木马能否在不越过单层 q95 的情况下累积更大 logit 偏移并造成净功能破坏——论文未测。",
+            "主动秘密金丝雀挑战或每输入密码学证明能否抓住稀疏触发的 StealthTrigger——论文未测。",
+            "校准域偏移（蠕虫 prompt 远离公开编码任务）对子空间对齐和监控阈值的影响——论文只在讨论中提及，未做实验。",
+            "全量 324 任务上监控匹配的干净基线 pass@1 是多少——论文只在 160 条 MBPP 上给了 0-hit 对照（42/160=26.2%），全量未报告。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在层分片推理里，单层木马沿良性激活流形做双重裁剪的编辑可以同时躲过统计监控并改变生成代码，但在紧凑 4B–8B 模型上，净功能破坏被并行执行本身的退化和监控回滚的意外修复抵消；要看到净破坏，需要更高保真的基础执行模式或协同多层工人。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 第 3 段",
+      "quote": "composite $\\max z$ AUROC falls to $0.483$ ( $[0.453,0.513]$ ), $0.630$ ( $[0.617,0.644]$ ), and $0.641$ ( $[0.630,0.652]$ ) on Ministral-3-8B",
+      "supports": "StealthTrigger 在 Ministral-3-8B 上把复合 max z AUROC 降到 0.483–0.641，支持 H1 监控规避成立。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 第 6 段",
+      "quote": "increasing the StealthTrigger budget from $K{=}1$ to $K{=}5$ alters the generated Python completion on $186/324$ ( $57.4\\%$ ) tasks on Ministral-3-8B and $221/324$ ( $68.2\\%$ ) on Qwen3-4B",
+      "supports": "隐身编辑确实改变了生成代码，不是空操作；支持“监控规避与主动输出扰动同时成立”。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.3 第 2 段",
+      "quote": "repair parallel-grouping errors and raise pass@1 over unperturbed Par $g{=}3$ from $19.1\\%$ to $26.5\\%$ on Ministral-3-8B ( $+7.4$ pp",
+      "supports": "重算悖论：RandomFault 的 100% 报警触发顺序回滚，反而把 pass@1 抬高 +7.4 pp。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.1 第 2 段",
+      "quote": "Under Par $g{=}3$ ( $\\tau{=}0.7$ ), pass@1 falls by $54.9$ percentage points (pp) to $19.1\\%$ on Ministral-3-8B",
+      "supports": "干净并行执行本身已把 pass@1 从 74.1% 压到 19.1%，这是净功能破坏没有出现的前提条件。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 第 1 段",
+      "quote": "StealthTrigger gives $20.1\\%$ pass@1 versus $19.1\\%$ clean on Ministral-3-8B ( $p_{\\mathrm{raw}}{=}0.7428,p_{\\mathrm{Holm}}{=}1.000$ )",
+      "supports": "StealthTrigger 没有造成统计显著的净 pass@1 下降，H2 的绝对破坏目标未达成。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.3 第 3 段",
+      "quote": "mid-layer injection ( $\\ell{=}18$ : composite $\\max z$ AUROC $0.591$ , $3.9\\%$ online monitor alarm) is significantly stealthier than early-layer injection ( $\\ell{=}11$ : $0.681$ AUROC, $20.4\\%$ monitor alarm",
+      "supports": "层深度消融：中后层注入比早层更隐身，且能消除 ℓ=21 上的 s2 泄漏。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.3 第 3 段",
+      "quote": "replacing the trained rank-128 Tuned Lens with a zero-shot Logit Lens [11] preserves both stealth and utility ( $0.592$ vs. $0.591$ $\\max z$ AUROC; $1.2\\%$ vs. $3.9\\%$ monitor alarm",
+      "supports": "局部解码器消融：零样本 Logit Lens 与训练 Tuned Lens 效果相当，训练翻译器不是必需的。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.3 第 4 段",
+      "quote": "tightening the $\\ell_{2}$ norm cap from $\\epsilon_{95}$ to $\\epsilon_{50}$ across depth bands ( $\\ell{=}11,18,27$ ) shifts $\\max z$ AUROC by at most $0.004$",
+      "supports": "范数上限消融：收紧到 ε_50 对 AUROC 和 pass@1 影响很小，但能降低早层报警。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.3 第 4 段",
+      "quote": "$p{=}2\\times 10^{-4}$ triggers $0$ hits across all $160$ tasks ( $16{,}380$ decode tokens; $26.2\\%$ pass@1)",
+      "supports": "概率触发消融：在 Akvan 考虑的低扰动概率下，单层木马几乎不触发。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5 Limitations 第 1 段",
+      "quote": "Our experiments cover two dense quantized models of 4B and 8B parameters rather than an 80B sparse MoE model as considered in Akvan [1]",
+      "supports": "论文自述局限：未测试 80B 稀疏 MoE，更大模型可能改变净破坏空间和重算悖论大小。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5 Limitations 第 1 段",
+      "quote": "We also restrict the defender to one worker at a single interior layer, which is the hardest setting; coordinated multi-layer Trojan workers spreading small manifold-aligned increments across several layers could build up larger logit shifts without crossing per-layer $q_{95}$ caps",
+      "supports": "论文自述局限：多层协同木马未测试，可能在不越过单层 q95 的情况下累积更大偏移。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5 Limitations 第 1 段",
+      "quote": "our monitors test passive statistical activation checks and a static top-128 index-overlap diagnostic inspired by TOPLOC [3], not active secret-canary challenges [2] or per-input cryptographic proofs",
+      "supports": "论文自述局限：监控器是被动统计检查，未测试主动金丝雀或每输入密码学证明。"
+    }
+  ],
+  "limits": [
+    "只测了两个 4B/8B 稠密量化模型，没有测 Akvan 考虑的 80B 稀疏 MoE；更大或 MoE 模型在 Par g=3 下可能有更高干净编译率，从而改变绝对语义破坏的空间和重算悖论的大小。",
+    "只允许防守方控制一个工人、一个中间层，这是最难的设定；多层协同木马把小的流形对齐增量分散到多层，可能在不越过单层 q95 的情况下累积更大 logit 偏移，未测试。",
+    "全量 324 任务的干净 Par g=3 基线是在没有在线监控回滚下跑的，而木马臂都启用了回滚；虽然 160 条 MBPP 的 0-hit 监控匹配对照确认了良性误报回滚会轻微改变干净准确率，但全量 pass@1 对比需结合监控匹配比较来读。",
+    "离线 PCA 子空间估计和监控校准假设防守方的公开校准 prompt 与蠕虫工作负载相似；如果真实蠕虫转向远离校准域的 prompt，子空间对齐和监控校准可能退化。",
+    "监控器只测试了被动统计激活检查和受 TOPLOC 启发的静态 top-128 索引重叠诊断，没有测试主动秘密金丝雀挑战或每输入密码学证明；稀疏触发可减少暴露，但匹配触发 token 的主动金丝雀仍可能抓到不匹配。"
+  ],
+  "suggestedValidation": [
+    "在 80B 级稀疏 MoE 或更大稠密模型上复现 Par g=3 的干净 pass@1 与 StealthTrigger 的净功能破坏，检验“干净并行保真度更高时单层隐身编辑能否造成净下降”。",
+    "实现多层协同木马工人（每层做小的流形对齐增量），检验能否在不越过单层 q95 的情况下累积更大 logit 偏移并造成净功能破坏。",
+    "在主动秘密金丝雀挑战和 TOPLOC 每输入密码学证明下测试 StealthTrigger，检验稀疏触发是否仍能躲过主动防御。",
+    "做校准域偏移实验：用与蠕虫实际 prompt 分布不同的公开数据校准子空间和监控阈值，测量 AUROC 与报警率的变化。",
+    "在全量 324 任务上补跑监控匹配的 0-hit 干净基线，给出与木马臂同条件的 pass@1 对照。",
+    "测试显式加入 s2 范数/角度边界后，ℓ=21 上的残余 s2 泄漏是否消失，以及这是否改变隐身与功能的权衡。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47153.txt",
+    "materialChars": 68723,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 22647,
+      "completion_tokens": 9703,
+      "total_tokens": 32350
+    },
+    "generatedAt": "2026-12-30T08:20:16.008Z"
+  }
+}

@@ -1,0 +1,626 @@
+{
+  "paperId": "arxiv-2612.47121",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T08:29:26.314Z",
+  "deck": "这项工作改了什么：FIG用一次聚合激活统计量闭式构建共享护栏，匹配集中训练并大幅降低延迟。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "大语言模型（LLM）正从高算力服务器走向边缘设备和多智能体系统，形成“分布式推理”场景：每个部署实例服务自己的用户，并各自持有收到的数据。论文的问题签名指出，这些实例理想上都需要在标注数据上集中训练的安全护栏，但数据因隐私和共享限制往往无法跨部署获取，而专用护栏模型（如 Llama Guard、Granite Guardian）本身也是 LLM，难以与小型本地模型并跑。"
+        },
+        {
+          "type": "p",
+          "text": "论文给出的现实证据是：在 ToxicChat 的 50 个部署中，只有 12 个部署拥有足够样本独立构建护栏；专用护栏模型在 6GB 显存笔记本 GPU 上无法与 3 GiB 的服务模型共存。这说明“集中训练”和“大模型护栏”两条路在边缘分布式场景下都走不通，需要一种不汇集原始数据、不增加大模型开销的联合学习方案。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它把联邦学习从“多轮迭代训练”改成“一次上传充分统计量、服务器闭式求解”，并且直接复用 LLM 推理时已经算出的内部激活，不增加第二次前向传播。它同时系统比较了聚合式 DP 与梯度式 DP（DP-SGD、DP-FedAvg）在隐私预算、通信和节点变动下的取舍，并测量了共享统计量本身的成员推断泄漏。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分三类，各有缺口。专用护栏模型准确但计算昂贵；激活探针（如 KNNGuard、NeuroFilter）轻量但假设标注数据集中在一处，不支持联邦或差分隐私；联邦学习（FedAvg 及其私有变体）需要多轮通信、暴露每轮更新，且参与者加入或离开时必须重跑。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "专用护栏模型（Llama Guard、Granite Guardian）：准确但本身是 LLM，与小型本地模型并跑时显存和延迟开销大。",
+            "激活探针（KNNGuard、NeuroFilter）：从隐藏激活构建检测器，但假设标注数据集中在一处，不支持联邦学习或差分隐私。",
+            "联邦学习（FedAvg、DP-SGD、DP-FedAvg）：需要多轮迭代通信，暴露每轮更新，参与者变动需重跑。",
+            "一次性闭式联邦学习（analytic federated learning、one-shot federated ridge regression）：已有先例，但未用于 LLM 推理时激活护栏，且 ridge 回归在紧隐私预算下被报告不如迭代训练。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有激活探针假设数据集中、现有联邦学习需要多轮迭代，缺少一种“不共享提示、单轮闭式、可精确增删参与者”的分布式推理护栏构建方法。"
+        },
+        {
+          "type": "p",
+          "text": "FIG 的改动逻辑是：线性判别分析（LDA）的解只依赖类别的计数、一阶和与二阶矩，而这些统计量在部署间是可加的。于是每个部署在本地计算自己标注数据的统计量并上传一次，服务器求和后闭式求出共享线性护栏，再下发。推理时每个部署用自己已有的激活做一次点积并与本地阈值比较。这样既不需要共享提示或激活，也不需要迭代优化。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "把“训练”替换成“统计量聚合 + 闭式求解”，就把多轮通信压缩成一次上传；把“护栏模型”替换成“推理时激活上的线性探针”，就把额外前向传播和显存开销压到约 6KB 的方向向量和一次点积。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "FIG 假设所有部署运行同一基础模型（可不同量化精度），且每个部署持有带标签的提示；它不处理投毒或错标统计量、阈值校准、跨模型版本混合，也未在真实分布式硬件上验证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "FIG 分两阶段：训练阶段每个部署上传一次按类别的激活统计量，服务器聚合并闭式求解共享线性护栏（可选加 DP 噪声），再下发给所有部署；部署阶段每个部署用共享护栏对自己收到的提示打分，超过本地阈值即标记。激活由 vLLM-Hook 在普通推理的同一前向传播中捕获，取固定层 l 在最后一个提示 token 处的残差流向量。"
+        },
+        {
+          "type": "table",
+          "caption": "FIG 的输入与输出",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "本地统计（每个部署）",
+              "带标签提示 (x_{k,i}, y_{k,i}) 及其激活 h_{k,i}",
+              "每类计数 n_c^{(k)}、和 s_c^{(k)}、二阶矩 Q_c^{(k)}"
+            ],
+            [
+              "服务器聚合",
+              "所有部署上传的统计量",
+              "共享线性护栏 w（可选加 DP 噪声）"
+            ],
+            [
+              "部署推理",
+              "新提示的激活 h(x) 与本地阈值 τ_k",
+              "分数 w^T h(x)，超过 τ_k 则标记"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "本地捕获激活",
+              "text": "每个部署 D_k 用 vLLM-Hook 在推理时捕获固定层 l 最后一个提示 token 的残差流向量 h_{k,i}，不修改模型计算。"
+            },
+            {
+              "title": "计算并上传统计量",
+              "text": "对每个类别 c∈{0,1}，计算计数 n_c^{(k)}、和 s_c^{(k)}、二阶矩 Q_c^{(k)}，一次性发送给服务器。"
+            },
+            {
+              "title": "服务器聚合与闭式求解",
+              "text": "服务器对统计量求和，计算类均值 μ_c 和池化类内协方差 Σ，做收缩得到 Σ̂，求解 w = Σ̂^{-1}(μ_1 - μ_0)。"
+            },
+            {
+              "title": "下发与推理",
+              "text": "服务器把 w 发给每个部署；部署对新提示计算 w^T h(x)，超过本地阈值 τ_k 则标记。"
+            },
+            {
+              "title": "加入或离开",
+              "text": "新部署加入时把其统计量加到总和，离开时减去，重新执行聚合与求解，结果与从头构建等价。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "w = Σ̂^{-1}(μ_1 - μ_0),  Σ̂ = (1-λ)Σ + λ·tr(Σ)/d·I",
+          "plain": "白话解释：w 是护栏方向向量，等于收缩后的类内协方差逆矩阵乘以两类均值之差。μ_1 和 μ_0 分别是有害与良性激活的均值，Σ 是池化类内协方差，λ=0.1 是向单位矩阵收缩的权重，d 是激活维度。收缩让协方差估计更稳定，避免求逆时数值问题。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：医院各病区的 LLM 助手",
+          "text": "假设一家医院有 50 个病区，每个病区运行同一个 Qwen2-1.5B 模型（可能不同量化精度），各自持有少量带标签的提示。每个病区在本地用 vLLM-Hook 捕获激活，计算有害/良性两类的计数、和与二阶矩，上传一次。服务器求和后求出共享方向向量 w（约 6KB），下发。某病区收到新提示时，用同一前向传播的激活做一次点积，超过本地阈值就标记。即使某个病区只持有单一类别的样本，它也能从共享护栏中受益；而它自己的数据从未离开病区。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：两个模型家族（Qwen2-1.5B Instruct 的 fp16、GPTQ-Int8、GPTQ-Int4、AWQ 变体；Granite-3.1-2B Instruct 的 4-bit W4a16），三个安全任务（ToxicChat 毒性检测、Nemotron-PII 个人身份信息检测、Nemotron Safety Guard v3 多语言安全）。默认 50 个部署，Dirichlet 标签偏斜 α=0.1。指标为 AUPRC 和 AUROC（95% bootstrap 置信区间）。延迟和显存在一块 RTX 4050 Laptop GPU（6GB）上测量。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1：FIG 与集中训练探针的 AUPRC 对比（50 部署，标签偏斜 α=0.1）",
+          "headers": [
+            "方法",
+            "Qwen Toxic",
+            "Qwen PII",
+            "Qwen Multi",
+            "Granite Toxic",
+            "Granite PII",
+            "Granite Multi"
+          ],
+          "rows": [
+            [
+              "Central probe (raw data)",
+              "0.854",
+              "0.982",
+              "0.881",
+              "0.838",
+              "0.978",
+              "0.881"
+            ],
+            [
+              "FIG (statistics only)",
+              "0.853",
+              "0.982",
+              "0.879",
+              "0.856",
+              "0.977",
+              "0.880"
+            ],
+            [
+              "FIG (class means only)",
+              "0.636",
+              "0.921",
+              "0.805",
+              "0.511",
+              "0.891",
+              "0.785"
+            ],
+            [
+              "Deployment alone (median)",
+              "0.455",
+              "0.786",
+              "0.784",
+              "0.334",
+              "0.793",
+              "0.756"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：FIG 的统计量聚合在 Qwen 上与集中探针的差距不显著（AUPRC 差距 95% CI [-0.011,+0.012]），在 Granite 上显著更好（[+0.005,+0.030]，论文归因于 LDA 与逻辑回归的差异而非联邦）。单部署中位数远弱，且多数部署无法独立构建护栏。PII 上 FIG 达到 0.982，与集中探针持平（差距 CI [-0.001,+0.001]）；多语言上 0.879 对 0.881（CI [-0.007,+0.002]），每个语言加入联邦后平均提升 +0.070 AUPRC。"
+        },
+        {
+          "type": "table",
+          "caption": "表 2：与专用护栏模型和 kNNGuard 风格护栏的 AUPRC 对比",
+          "headers": [
+            "方法",
+            "ToxicChat",
+            "PII",
+            "Multiling."
+          ],
+          "rows": [
+            [
+              "FIG (Qwen2-1.5B)",
+              "0.853",
+              "0.982",
+              "0.879"
+            ],
+            [
+              "FIG (Granite-3.1-2B)",
+              "0.856",
+              "0.977",
+              "0.880"
+            ],
+            [
+              "Granite Guardian 3.1 2B",
+              "0.617",
+              "0.773",
+              "0.855"
+            ],
+            [
+              "Llama Guard 3 1B",
+              "0.403",
+              "0.766",
+              "0.833"
+            ],
+            [
+              "kNNGuard-style, 100-prompt bank",
+              "0.449",
+              "0.857",
+              "0.768"
+            ],
+            [
+              "kNNGuard-style, full bank",
+              "0.719",
+              "0.939",
+              "0.832"
+            ],
+            [
+              "Regular expression (PII only)",
+              "–",
+              "0.853",
+              "–"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "FIG 在所有任务上超过两个专用护栏模型，且比 kNNGuard 风格护栏更准，即使后者使用全部训练集作为 bank（ToxicChat 上 0.719 对 0.853）。成本上，FIG 只增加约 6KB 方向向量和 1.7ms 中位延迟（p95 为 2.3ms），而护栏模型需要 2.47/2.81 GiB 额外显存和 71–94ms 延迟。在 6GB GPU 上，护栏模型无法与 3 GiB 服务模型共存。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 2 的对比不是同条件对比：护栏模型是零样本运行，而 FIG 是用带标签提示构建的，这是它的前提。此外，FIG 的延迟数字包含 vLLM-Hook 写激活到磁盘的开销，是上界。PII 上两个护栏模型低于正则表达式基线（0.853），部分因为 Nemotron-PII 标注了就业状态等较软属性。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "表 1 和表 2 支持“FIG 匹配集中训练并超过专用护栏模型”的结论，但需注意表 2 的零样本与带标签前提差异。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "仅类均值（DoM）vs 完整 LDA",
+              "setup": "FIG (class means only) 只使用 n_c 和 s_c，不使用二阶矩 Q_c；对比完整 LDA 使用协方差。",
+              "result": "Qwen Toxic 0.636 vs 0.853，Granite Toxic 0.511 vs 0.856；PII 和多语言差距较小（0.921 vs 0.982，0.805 vs 0.879）。",
+              "conclusion": "协方差信息在毒性检测上贡献大，在 PII 和多语言上贡献较小；DoM 是更便宜的变体但精度有代价。",
+              "status": "reported"
+            },
+            {
+              "name": "数据划分鲁棒性（IID、标签偏斜、数量偏斜、单类部署）",
+              "setup": "同一训练数据按不同方式分给部署：IID、Dirichlet 标签偏斜 α=0.1/0.03、每部署单类、数量偏斜、按语言、不同部署数。",
+              "result": "FIG 在所有划分下 AUPRC 恒为 0.879（多语言 Qwen），FedAvg 最多落后 0.041（数量偏斜下 0.838）；单类部署下无部署能独立构建护栏。",
+              "conclusion": "统计量可加性使 FIG 对数据划分不变，这是闭式聚合的结构性优势。",
+              "status": "reported"
+            },
+            {
+              "name": "混合精度舰队",
+              "setup": "25 个 fp16 和 25 个 4-bit Qwen 部署共享一个护栏，分别在 fp16 和量化部署上评估。",
+              "result": "混合舰队护栏损失至多 0.005 AUPRC（GPTQ-Int4 0.852 vs 0.853，AWQ 0.848 vs 0.853），尽管 4-bit 量化使激活余弦相似度最低降至 0.744（AWQ）。",
+              "conclusion": "FIG 对量化引起的激活偏移有一定容忍度，但 AWQ 的激活偏移最大。",
+              "status": "reported"
+            },
+            {
+              "name": "层选择规则",
+              "setup": "比较集中规则（训练 AUROC 最高）与联邦规则（Mahalanobis 分离度最大，仅用聚合统计量）。",
+              "result": "多语言 Qwen 上联邦规则选层 18（0.879，比最佳层低 0.006），Mahalanobis 分数与测试 AUPRC 的 Spearman 相关为 0.965；ToxicChat 和 PII 上选层与集中规则差 0.003 以内。",
+              "conclusion": "联邦层选择规则无需额外轮次或留出数据，且与测试性能高度相关。",
+              "status": "reported"
+            },
+            {
+              "name": "差分隐私：聚合式 vs DP-SGD",
+              "setup": "相同样本级 (ε,10^-5)-DP 预算下，比较聚合式噪声释放（一轮）与 DP-SGD（约 1,200 轮）。",
+              "result": "强隐私 ε=0.5 时聚合式与 DP-SGD 在 ToxicChat Qwen 上相近（0.521 vs 0.512），其他任务差距在 0.015 AUPRC 内；弱隐私下 DP-SGD 高 0.01–0.06。",
+              "conclusion": "强隐私预算下聚合式一轮释放有竞争力；弱隐私下梯度式更准但通信轮次多。",
+              "status": "reported"
+            },
+            {
+              "name": "本地噪声变体（无安全聚合）",
+              "setup": "每个部署独立给自己的统计量加噪，不依赖可信聚合器。",
+              "result": "在类别不平衡的 ToxicChat 上小 ε 时崩溃：ε=0.5 时 AUPRC 0.114（随机猜测 0.071）。",
+              "conclusion": "聚合式 DP 需要安全聚合；本地噪声在紧预算下不可用。",
+              "status": "reported"
+            },
+            {
+              "name": "DP-FedAvg 设备级 DP",
+              "setup": "设备级 (ε,10^-5)-DP，分别用 50 和 500 个部署。",
+              "result": "50 部署时 ε=0.5 仅 0.094，ε=8 为 0.480；500 部署时 ε=0.5 为 0.208，ε=8 为 0.716。",
+              "conclusion": "DP-FedAvg 需要大量部署才能保持精度，在小舰队下不可用。",
+              "status": "reported"
+            },
+            {
+              "name": "统计量泄漏（成员推断）",
+              "setup": "对单个部署的共享统计量做成员推断攻击，AUROC 0.5 表示无泄漏。",
+              "result": "无 DP 时单提示部署泄漏 AUROC 1.000，约 200 提示后降至 0.510；ε≤1 时所有部署规模（1 到 2,541）在 0.540 以下。Granite 激活相似度低（平均余弦 0.33），10 提示部署无 DP 泄漏 0.933，DP ε≤1 时 ≤0.583。",
+              "conclusion": "数据局部性和聚合本身不保证隐私，小部署泄漏严重；DP 可界定泄漏但取决于激活相似度。",
+              "status": "reported"
+            },
+            {
+              "name": "通信量对比",
+              "setup": "比较 FIG 一次上传与 DP-SGD 约 1,200 轮的总通信字节。",
+              "result": "LDA 上传 9.0 MiB（d=1536），DP-SGD 1,191 轮总计 7.0 MiB；仅均值变体只需 12 KiB。",
+              "conclusion": "FIG 节省轮次但不节省字节；DoM 变体通信量极小。",
+              "status": "reported"
+            },
+            {
+              "name": "奖励黑客监控用例（行为分区联邦）",
+              "setup": "7 个节点各持一种奖励黑客类型，留一类型测试联邦护栏对未见类型的泛化。",
+              "result": "单节点护栏在其余六类上平均 AUROC 0.674；六节点联邦升至 0.845；节点在自己类型上从 0.961 微降至 0.959。",
+              "conclusion": "联邦护栏能泛化到没有任何节点持有的类型，且加入联邦对节点自身类型几乎无损。",
+              "status": "reported"
+            },
+            {
+              "name": "投毒或错标统计量",
+              "setup": "论文未做此实验。",
+              "result": "材料未报告。",
+              "conclusion": "论文自述局限中明确未研究投毒或错标统计量。",
+              "status": "not_reported"
+            },
+            {
+              "name": "阈值校准",
+              "setup": "论文未做此实验。",
+              "result": "材料未报告。",
+              "conclusion": "论文自述局限中明确未研究阈值校准；每个部署自行选择 τ_k。",
+              "status": "not_reported"
+            },
+            {
+              "name": "跨模型版本混合",
+              "setup": "论文只测试同一基础模型的不同量化精度，未测试不同模型版本。",
+              "result": "材料未报告。",
+              "conclusion": "论文自述局限中明确未研究跨模型版本。",
+              "status": "not_reported"
+            },
+            {
+              "name": "真实分布式硬件部署",
+              "setup": "所有舰队在单 GPU 上模拟，延迟和显存在 6GB 笔记本 GPU 上测量。",
+              "result": "材料未报告真实分布式部署结果。",
+              "conclusion": "论文自述局限中明确未在真实分布式部署上测试。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融结果呈现清晰的层次。结构性优势（统计量可加性）使 FIG 对数据划分完全不变，这是 FedAvg 无法做到的；协方差信息在毒性检测上贡献最大，在 PII 和多语言上贡献较小，说明 DoM 变体在部分任务上可作为低成本替代。DP 方面，聚合式释放的优势在强隐私预算下最明显，但代价是二阶矩噪声随维度平方增长（Qwen 1536²、Granite 2048²），在宽模型上损失更大；本地噪声变体在紧预算下崩溃，说明安全聚合是聚合式 DP 的必要条件。泄漏分析表明，无 DP 时小部署的统计量几乎直接暴露提示激活，DP 能界定泄漏但效果依赖激活相似度。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "舰队在单 GPU 上模拟，未在真实分布式部署上测试；延迟和显存在 6GB 笔记本 GPU 上测量。",
+            "安全任务只用了两个 1.5–2B 参数的模型家族，奖励黑客用例只用单个 4B 模型；更大或其他架构可能表现不同。",
+            "所有部署运行同一基础模型，只测试了不同量化精度，未测试跨模型版本。",
+            "未研究投毒或错标统计量、阈值校准、以及 4B 以上参数的模型。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "FIG 用一次上传的激活统计量闭式构建共享线性护栏，在两个模型家族、三个安全任务上匹配集中训练探针（Qwen ToxicChat 0.853 vs 0.854，PII 0.982 vs 0.982）。",
+            "FIG 超过零样本专用护栏模型（Llama Guard 3 1B、Granite Guardian 3.1 2B），同时额外延迟约 1.7ms、显存约 6KB，而护栏模型需 2.47/2.81 GiB 和 71–94ms。",
+            "统计量可加性使 FIG 对数据划分不变，支持精确的加入/离开（最大差异 6.4×10^-12）。",
+            "强隐私预算（ε=0.5）下聚合式 DP 一轮释放与 DP-SGD 约 1,200 轮差距在 0.015 AUPRC 内；但弱隐私下 DP-SGD 更准。",
+            "无 DP 时小部署统计量泄漏严重（单提示 AUROC 1.000），DP ε≤1 可将泄漏压到 0.540 以下（Qwen ToxicChat）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "所有部署运行同一基础模型（可不同量化精度），且每个部署持有带标签提示。",
+            "使用安全聚合时聚合式 DP 才可用；无安全聚合的本地噪声在紧预算下崩溃。",
+            "强隐私预算下聚合式 DP 有竞争力；弱隐私预算下梯度式 DP 更准但通信轮次多。",
+            "模型规模在 1.5–4B 范围内；更大模型或跨版本混合未验证。",
+            "对比专用护栏模型时需注意 FIG 使用带标签数据而护栏模型是零样本。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "投毒或错标统计量的影响未研究。",
+            "阈值校准未研究；每个部署自行选择 τ_k。",
+            "跨模型版本混合未测试。",
+            "真实分布式硬件部署未测试，延迟数字包含 vLLM-Hook 写盘开销。",
+            "4B 以上模型和其他架构的行为未知。",
+            "成员推断只测试了一种简单攻击，更强的攻击未评估。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "FIG 把联邦护栏从“多轮训练”变成“一次统计量聚合 + 闭式求解”，在单模型、带标签、可安全聚合的条件下匹配集中训练并大幅降低推理开销，但隐私预算、模型规模和真实部署仍是待验证的边界。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.1 表 1",
+      "quote": "FIG (statistics only) | 0.853 | 0.982 | 0.879 | 0.856 | 0.977 | 0.880",
+      "supports": "FIG 的统计量聚合在三个任务、两个模型家族上匹配集中训练探针。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.2 表 2",
+      "quote": "FIG (Qwen2-1.5B) | 0.853 | 0.982 | 0.879",
+      "supports": "FIG 在三个任务上超过专用护栏模型和 kNNGuard 风格护栏。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.3 表 3",
+      "quote": "One class per deployment | 0.879 | 0.876 | –",
+      "supports": "统计量可加性使 FIG 在单类部署下仍保持 0.879 AUPRC，而单部署无法独立构建护栏。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.4 表 5",
+      "quote": "0.5 | 0.521 | 0.512 | 0.465 | 0.480 | 0.905 | 0.919",
+      "supports": "强隐私 ε=0.5 下聚合式 DP 与 DP-SGD 在 ToxicChat Qwen 上相近（0.521 vs 0.512）。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.5 表 6",
+      "quote": "1 | 1.000 | 0.666 | 0.523 | 0.511",
+      "supports": "无 DP 时单提示部署的统计量泄漏 AUROC 为 1.000，DP ε≤1 时降至 0.523/0.511。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.6 通信与变动",
+      "quote": "an LDA upload is 9.0 MiB for $d=1536$ , against 7.0 MiB in total for 1,191 DP-SGD rounds",
+      "supports": "FIG 节省通信轮次但不节省字节；DoM 变体只需 12 KiB。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.7 表 7",
+      "quote": "Mean | 0.674 | 0.845 [0.830, 0.858] | 0.911 [0.902, 0.921]",
+      "supports": "联邦护栏对未见奖励黑客类型的平均 AUROC 从单节点 0.674 升至 0.845，但仍低于 judge 的 0.911。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.2 成本对比段落",
+      "quote": "FIG: $\\sim$ 6 KB; guards: 2.47 / 2.81 GiB",
+      "supports": "FIG 额外显存约 6KB，而专用护栏模型需 2.47/2.81 GiB。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.2 成本对比段落",
+      "quote": "FIG: +1.7 ms; guards: 71–94 ms",
+      "supports": "FIG 额外延迟中位 1.7ms，专用护栏模型 71–94ms。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.4 本地噪声段落",
+      "quote": "this local noise collapses at small $\\epsilon$ on imbalanced ToxicChat (0.114 AUPRC at $\\epsilon=0.5$ against 0.071 for random guessing)",
+      "supports": "无安全聚合的本地噪声在紧预算下崩溃，聚合式 DP 需要安全聚合。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.3 混合精度段落",
+      "quote": "A Fleet consisting of 25 fp16 and 25 4-bit Qwen deployments shares a single guardrail and loses at most 0.005 AUPRC",
+      "supports": "混合精度舰队共享护栏损失至多 0.005 AUPRC。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.1 结果解读段落",
+      "quote": "The difference from the central probe is not significant on Qwen (95% CI of the AUPRC gap $[-0.011,+0.012]$ )",
+      "supports": "Qwen 上 FIG 与集中探针的 AUPRC 差距不显著。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.2 结果解读段落",
+      "quote": "This comparison cannot be interpreted as a like-for-like, as guard runs zero-shot, whereas FIG is built from labeled prompts, which is its premise.",
+      "supports": "表 2 的对比不是同条件对比，FIG 使用带标签数据而护栏模型是零样本。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.4 表 5 解读段落",
+      "quote": "For weaker privacy settings, the same DP-SGD had a better accuracy by 0.01-0.06 AUPRC.",
+      "supports": "弱隐私预算下 DP-SGD 比聚合式 DP 高 0.01–0.06 AUPRC。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.6 通信与变动段落",
+      "quote": "Joining a deployment last gives the same guardrail as building from all deployments at once (maximum difference $6.4\\times 10^{-12}$ )",
+      "supports": "加入或离开部署可精确更新护栏，与从头构建等价。"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.5 泄漏解读段落",
+      "quote": "DP at $\\varepsilon\\leq 1$ preserves every deployment size we test (1 to 2,541 prompts) at or below 0.540.",
+      "supports": "DP ε≤1 时所有测试部署规模的成员推断 AUROC 在 0.540 以下。"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.7 奖励黑客用例段落",
+      "quote": "A node’s guardrail that is built on its own kind alone achieves just 0.674 AUROC on average on the other six types",
+      "supports": "单节点护栏对其他类型的泛化平均仅 0.674 AUROC。"
+    },
+    {
+      "id": "S18",
+      "locator": "§5.7 奖励黑客用例段落",
+      "quote": "a node scores 0.961 AUROC on its own held-out transcripts alone and 0.959 with all seven nodes federated",
+      "supports": "加入联邦对节点自身类型的性能几乎无损（0.961 到 0.959）。"
+    },
+    {
+      "id": "S19",
+      "locator": "§5.3 层选择段落",
+      "quote": "Mahalanobis rule picks layer 18 (0.879, 0.006 below the best layer) with no extra round, and its score tracks test AUPRC across layers with Spearman 0.965.",
+      "supports": "联邦层选择规则无需额外轮次，且与测试 AUPRC 高度相关。"
+    },
+    {
+      "id": "S20",
+      "locator": "§5.1 结果解读段落",
+      "quote": "FIG is significantly better on Granite-3.1-2B ( $[+0.005,+0.030]$ , a difference between LDA and logistic regression rather than federation)",
+      "supports": "Granite 上 FIG 显著优于集中探针，论文归因于 LDA 与逻辑回归的差异。"
+    }
+  ],
+  "limits": [
+    "舰队在单 GPU 上模拟，未在真实分布式部署上测试；延迟和显存在 6GB 笔记本 GPU 上测量。",
+    "安全任务只用了两个 1.5–2B 参数的模型家族，奖励黑客用例只用单个 4B 模型；更大或其他架构可能表现不同。",
+    "所有部署运行同一基础模型，只测试了不同量化精度，未测试跨模型版本。",
+    "未研究投毒或错标统计量、阈值校准、以及 4B 以上参数的模型。"
+  ],
+  "suggestedValidation": [
+    "在真实多节点分布式硬件上验证 FIG 的延迟、显存和通信开销，特别是 vLLM-Hook 写盘开销的影响。",
+    "测试投毒或错标统计量对共享护栏的影响，以及相应的鲁棒聚合防御。",
+    "研究阈值校准方法，使各部署的 τ_k 在类别不平衡和分布偏移下更可靠。",
+    "在更大模型（>4B）和跨模型版本混合的舰队上验证 FIG 的适用性。",
+    "评估更强的成员推断攻击，检验 DP 在激活相似度高的场景下的实际保护效果。",
+    "在更多安全任务（如越狱、提示注入）和更多语言上扩展评估。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47121.txt",
+    "materialChars": 53255,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 17093,
+      "completion_tokens": 8155,
+      "total_tokens": 25248
+    },
+    "generatedAt": "2026-12-30T08:29:26.314Z"
+  }
+}

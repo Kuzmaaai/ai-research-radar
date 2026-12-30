@@ -1,0 +1,561 @@
+{
+  "paperId": "arxiv-2612.47137",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T08:23:48.706Z",
+  "deck": "这项工作改了什么：uFedProto用无监督原型对比对齐，把联邦原型学习从分类扩展到非IID负荷回归预测。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "能源负荷预测是电力系统可靠、经济运行的基础。论文开篇给出两个经济动机：预测误差每增加1%，每年可能带来约1000万美元的额外运营成本；Xcel Energy在把预测误差从15.7%降到12.2%后报告节省了250万美元。与此同时，智能电表、传感器和IoT设备让能源数据越来越分散，集中式训练需要把敏感数据汇聚到中心服务器，带来隐私与可扩展性问题。"
+        },
+        {
+          "type": "p",
+          "text": "联邦学习（FL）让多个客户端在不共享原始数据的前提下协同训练共享模型，FedAvg是最常用的做法：客户端本地SGD，服务器做模型平均。但在能源负荷场景中，客户端数据往往强烈非独立同分布（non-IID）——家庭规模、电器使用、入住率和季节行为不同，导致消费曲线和分布形状差异明显。论文在Dataset 1上用曲线、密度图和箱线图展示了19户家庭的异质性，并称Dataset 2和Dataset 3也观察到类似模式。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它把“交换类级原型而非完整模型参数”这一在分类FL中已被证明有效的思路，迁移到连续输出的回归任务——能源负荷预测。分类原型依赖离散类别标签来定义“每个类的平均嵌入”，而负荷预测的目标是连续值，没有类别可依。uFedProto要回答的是：没有类别标签时，原型从哪里来、怎么对齐、对齐后是否真的在non-IID回归上带来稳定收益。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把前作分成两条线。第一条是面向non-IID的联邦优化与表示对齐方法：FedAvg是参数平均基线；FedProx用近端项约束客户端漂移；FedBN把批归一化统计量留在本地以缓解特征分布偏移；MOON用对比正则减少表示漂移；SCAFFOLD用控制变量校正更新偏差；DFA先联邦训练全局模型再对目标家庭做本地微调。第二条是联邦原型学习：FedProto交换类原型而非梯度，FedProc用对比正则对齐本地嵌入与全局原型，FedNTProto进一步处理数据与模型异质性。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（按论文叙述）",
+          "items": [
+            "FedAvg：non-IID下收敛慢且不稳定，通信开销高。",
+            "FedProx / SCAFFOLD：在参数空间约束客户端漂移，依赖参数级聚合，通信成本高。",
+            "FedBN：保留本地BN统计量，仍以参数交换为主。",
+            "MOON：表示级对比正则，但仍是参数级联邦框架。",
+            "DFA：联邦全局训练加本地适配，依赖参数级聚合，未探索表示级对齐。",
+            "FedProto / FedProc / FedNTProto：原型学习在分类上有效，但依赖离散类标签定义原型和对齐目标，无法直接用于连续输出的回归。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有联邦原型学习方法都靠离散类标签定义原型，而能源负荷预测是连续输出的回归任务，因此“无标签原型 + 表示对齐”在联邦回归中尚缺研究。"
+        },
+        {
+          "type": "p",
+          "text": "uFedProto的改动逻辑是：保留“客户端算本地原型、服务器聚合全局原型、客户端用全局原型正则本地表示”的骨架，但把原型的定义从“类内样本嵌入均值”换成“按最近全局原型聚类后的嵌入均值”，对齐目标从“类标签交叉熵”换成“与最近全局原型的对比正则”。这样原型不再需要类别标签，只依赖编码器学到的潜在表示结构。服务器只交换低维原型向量和每个原型的样本计数，而不是完整模型参数，因此同时获得通信压缩和模型异质性支持。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "分类原型学习的瓶颈不在“交换原型”本身，而在“原型由类标签定义”。把原型定义改成无监督的聚类中心，就把这套机制从分类解锁到回归；对比正则则负责把本地嵌入拉向最近的全局原型、推离其他原型，防止原型塌缩。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文的设定是：客户端各自持有带预测目标的历史负荷序列，做监督回归；原型本身无监督，但预测头仍用MAE监督。原型交换不提供形式化隐私保证，也不必然比FedAvg更强；原型数K需要按数据异质性调参；本地数据极少的客户端可能效果变差。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "uFedProto把监督负荷预测和无监督原型学习放在同一个本地目标里。服务器维护K个全局原型；每个客户端有编码器和预测网络，编码器把输入窗口映射到d维潜在嵌入，预测网络从嵌入输出未来h步负荷。本地训练时，总损失 = 监督MAE + λ × 对比正则；对比正则把每个嵌入拉向余弦相似度最高的全局原型、推离其余原型。每轮本地训练结束后，客户端再做一次前向传播，把嵌入按最近全局原型分组，算每组的均值作为本地原型，连同每组样本数发给服务器；服务器按样本数加权平均得到新的全局原型。"
+        },
+        {
+          "type": "table",
+          "caption": "输入、输出与关键符号",
+          "headers": [
+            "项目",
+            "含义"
+          ],
+          "rows": [
+            [
+              "客户端输入",
+              "本地多元时间序列 $\\mathbf{X^{i}}\\in\\mathbb{R}^{m_{i}\\times n\\times f}$，滑动窗口切成样本 $\\mathbf{X}_{j}\\in\\mathbb{R}^{n\\times f}$"
+            ],
+            [
+              "预测目标",
+              "后续 $h$ 小时负荷 $\\mathbf{y}_{j}\\in\\mathbb{R}^{h}$；实验取 $n=168$、$h=24$、stride=1、$f=5$"
+            ],
+            [
+              "编码器输出",
+              "潜在嵌入 $\\mathbf{z}_{j}\\in\\mathbb{R}^{d}$，用于预测和原型对齐"
+            ],
+            [
+              "预测网络输出",
+              "$\\hat{\\mathbf{y}}_{j}$，与 $\\mathbf{y}_{j}$ 算MAE"
+            ],
+            [
+              "服务器维护",
+              "全局原型矩阵 $\\mathbf{P}^{(g)}\\in\\mathbb{R}^{d\\times K}$，每轮广播给客户端"
+            ],
+            [
+              "客户端回传",
+              "本地原型 $\\mathbf{P}_{i}^{(l)}$ 和每个原型的样本计数 $|D_{i,k}|$"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "一轮训练的操作步骤",
+          "items": [
+            {
+              "title": "服务器初始化全局原型",
+              "text": "在d维潜在空间随机采样K个向量，并各自归一化到单位长度（式2）。第一轮直接广播给客户端。"
+            },
+            {
+              "title": "客户端本地训练",
+              "text": "对每个样本：编码器输出 $\\mathbf{z}_{j}$，预测网络输出 $\\hat{\\mathbf{y}}_{j}$，算MAE监督损失（式3）；把 $\\mathbf{z}_{j}$ 归一化后与所有全局原型算内积，取最大者为最近原型 $k_{j}^{*}$（式5）；算对比损失（式6）；总损失为 $\\mathcal{L}_{S}+\\lambda\\mathcal{L}_{C}$（式7），梯度下降更新编码器和预测网络。"
+            },
+            {
+              "title": "客户端构造本地原型",
+              "text": "本地训练结束后，用最终编码器对本地数据再做一次前向传播，把每个嵌入按最近全局原型分组到 $D_{i,k}$，对每组求均值得到本地原型 $\\mathbf{p}_{i,k}^{(l)}$（式8），并记录 $|D_{i,k}|$。"
+            },
+            {
+              "title": "服务器加权聚合",
+              "text": "对每个原型索引k，按各客户端 $|D_{i,k}|$ 加权平均本地原型，得到新的全局原型（式9）。代入式8后等价于对所有客户端中分到该原型的嵌入求总均值（式10）。"
+            },
+            {
+              "title": "广播并重复",
+              "text": "更新后的全局原型广播给所有客户端，进入下一轮，直到收敛。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}(\\mathbf{X}_{j},\\mathbf{y}_{j})=\\mathcal{L}_{S}(\\mathbf{X}_{j},\\mathbf{y}_{j})+\\lambda\\mathcal{L}_{C}(\\mathbf{X}_{j})$，其中 $\\mathcal{L}_{C}(\\mathbf{X}_{j})=-\\log\\frac{\\exp\\left(\\mathbf{z}_{j}^{\\top}\\mathbf{p}_{k_{j}^{*}}^{(g)}/\\tau\\right)}{\\sum_{k=1}^{K}\\exp\\left(\\mathbf{z}_{j}^{\\top}\\mathbf{p}_{k}^{(g)}/\\tau\\right)}$",
+          "plain": "白话解释：总损失是预测误差加一个对比正则。对比正则是一个K类“软分类”的负对数似然：把归一化嵌入 $\\mathbf{z}_{j}$ 与最近全局原型 $\\mathbf{p}_{k_{j}^{*}}^{(g)}$ 的余弦相似度除以温度 $\\tau$ 当作正确类得分，与所有K个原型的得分做softmax。最小化它，就是让嵌入和最近原型更像、和其他原型更不像。$\\lambda$ 控制这项正则的权重，$\\tau$ 控制相似度分布的尖锐程度。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一户家庭的24小时负荷预测",
+          "text": "假设某客户端是一户家庭，输入是过去168小时（7天）的5个特征（历史消费、小时、星期、月内日、月份），输出是未来24小时负荷。编码器把这段窗口压成一个d维向量 $\\mathbf{z}$。服务器当前有K=12个全局原型。训练时，$\\mathbf{z}$ 归一化后与12个原型算内积，假设第5个原型相似度最高，则 $k^{*}=5$；对比损失要求 $\\mathbf{z}$ 更靠近第5个原型、远离其余11个。预测头从 $\\mathbf{z}$ 输出24个值，与真实负荷算MAE。一轮结束后，该家庭把分到第5个原型的嵌入求均值，作为自己的第5个本地原型，连同样本数发给服务器；服务器把各家庭分到第5个原型的本地原型按样本数加权平均，得到新的第5个全局原型。下一轮，这个更“共享”的原型再回来指导该家庭的表示学习。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验用三个真实能源数据集：Dataset 1是加拿大伦敦某配电公司19户家庭48个月小时级数据；Dataset 2是100户家庭7个月小时级数据；Dataset 3来自BDG2，随机选100栋非住宅建筑、24个月、每栋至少99%观测覆盖。每个家庭/建筑是一个客户端。输入窗口168小时、预测24小时、步长1，5个特征；按时间顺序70%训练、30%测试，Min-Max归一化只用训练部分估计。指标是RMSE、MAE、SMAPE。所有FL方法最多200轮全局通信、每轮3个本地epoch；用贝叶斯优化对每个方法独立调参，预算150次试验；骨干网络为LSTM、TCN、Transformer。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果摘录：Dataset 2 与 Dataset 3 的 MAE / RMSE / SMAPE（数字来自表II、表III）",
+          "headers": [
+            "数据集/骨干",
+            "方法",
+            "MAE",
+            "RMSE",
+            "SMAPE"
+          ],
+          "rows": [
+            [
+              "Dataset 2 / LSTM",
+              "FedAvg",
+              "0.17",
+              "0.23",
+              "22.82"
+            ],
+            [
+              "Dataset 2 / LSTM",
+              "MOON",
+              "0.13",
+              "0.17",
+              "15.29"
+            ],
+            [
+              "Dataset 2 / LSTM",
+              "DFA",
+              "0.13",
+              "0.15",
+              "15.13"
+            ],
+            [
+              "Dataset 2 / LSTM",
+              "uFedProto",
+              "0.11",
+              "0.13",
+              "13.39"
+            ],
+            [
+              "Dataset 2 / TCN",
+              "FedAvg",
+              "0.16",
+              "0.22",
+              "21.56"
+            ],
+            [
+              "Dataset 2 / TCN",
+              "MOON",
+              "0.12",
+              "0.14",
+              "14.65"
+            ],
+            [
+              "Dataset 2 / TCN",
+              "DFA",
+              "0.11",
+              "0.13",
+              "14.96"
+            ],
+            [
+              "Dataset 2 / TCN",
+              "uFedProto",
+              "0.09",
+              "0.12",
+              "12.65"
+            ],
+            [
+              "Dataset 2 / Transformer",
+              "FedAvg",
+              "0.21",
+              "0.25",
+              "24.01"
+            ],
+            [
+              "Dataset 2 / Transformer",
+              "MOON",
+              "0.14",
+              "0.16",
+              "18.26"
+            ],
+            [
+              "Dataset 2 / Transformer",
+              "uFedProto",
+              "0.12",
+              "0.14",
+              "15.56"
+            ],
+            [
+              "Dataset 3 / LSTM",
+              "SCAFFOLD",
+              "0.18",
+              "0.21",
+              "3.81"
+            ],
+            [
+              "Dataset 3 / LSTM",
+              "uFedProto",
+              "0.15",
+              "0.18",
+              "3.21"
+            ],
+            [
+              "Dataset 3 / TCN",
+              "SCAFFOLD",
+              "0.16",
+              "0.22",
+              "3.67"
+            ],
+            [
+              "Dataset 3 / TCN",
+              "uFedProto",
+              "0.13",
+              "0.19",
+              "3.16"
+            ],
+            [
+              "Dataset 3 / Transformer",
+              "SCAFFOLD",
+              "0.14",
+              "0.16",
+              "2.91"
+            ],
+            [
+              "Dataset 3 / Transformer",
+              "uFedProto",
+              "0.11",
+              "0.13",
+              "2.79"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文的解读是：在Dataset 1和Dataset 2上，uFedProto在所有骨干和所有指标上取得最低误差；MOON和SCAFFOLD在个别骨干上有竞争力，但跨骨干不一致。Dataset 3上uFedProto同样在三种骨干上取得FL方法中最低误差。表IV用TCN骨干、5个随机种子报告均值±标准差：Dataset 1上uFedProto为 $0.124\\pm 0.008$ MAE，SCAFFOLD为 $0.153\\pm 0.004$，DFA为 $0.159\\pm 0.005$；Dataset 2上uFedProto为 $0.090\\pm 0.003$，SCAFFOLD为 $0.126\\pm 0.011$，DFA为 $0.112\\pm 0.005$；Dataset 3上uFedProto为 $0.127\\pm 0.006$，SCAFFOLD为 $0.164\\pm 0.010$，DFA为 $0.241\\pm 0.011$。统计检验方面，TCN逐客户端MAE的Friedman检验在Dataset 1为 $\\chi^{2}=59.87$、$p=1.29\\times 10^{-11}$，Dataset 2为 $\\chi^{2}=389.08$、$p=6.69\\times 10^{-82}$；Wilcoxon符号秩加Holm校正后，uFedProto相对六个基线的校正p值在Dataset 1为 $1.9\\times 10^{-5}$ 到 $5.3\\times 10^{-5}$，Dataset 2为 $1.9\\times 10^{-17}$ 到 $3.1\\times 10^{-17}$。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持“Dataset 2上uFedProto在三种骨干上取得最低误差”的表格数字；S2支持“Dataset 3上uFedProto在FL方法中最低”的表格数字；S3支持“5个随机种子下均值更低且标准差较小”的稳定性结论。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字是在特定设定下取得的：三个数据集、三种骨干、最多200轮全局通信、每轮3个本地epoch、贝叶斯优化150次试验独立调参、K在Dataset 1/3取12、Dataset 2取36。表II/III是单次主结果，表IV才是5种子均值±标准差；统计检验只在TCN骨干、逐客户端MAE上做，论文未报告其他骨干的显著性检验。另外，表II中Central在部分格子低于uFedProto（如Dataset 1 LSTM的MAE 0.18 vs 0.13是uFedProto更低，但Dataset 2 Transformer Central MAE 0.18 vs uFedProto 0.12也是uFedProto更低；需逐格核对，不能笼统说“全面超过集中式”）。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "对比正则损失（去掉后退化为本地训练）",
+              "setup": "表VI：uFedProto vs Local training，Dataset 1和Dataset 2，LSTM/TCN/Transformer，报告RMSE和SMAPE。论文说明去掉对比损失后，原型聚合、最近原型查找和通信都不再发生，等价于各客户端只用本地数据训练。",
+              "result": "Dataset 1：uFedProto RMSE/SMAPE为0.17/18.61（LSTM）、0.15/16.43（TCN）、0.19/17.61（Transformer）；Local为0.21/22.78、0.19/20.87、0.22/21.56。Dataset 2：uFedProto为0.13/13.39、0.12/12.65、0.14/15.56；Local为0.24/20.11、0.26/22.12、0.26/24.56。",
+              "conclusion": "对比正则及其带动的原型聚合与交换是uFedProto性能的关键来源；去掉后所有骨干、两个数据集上误差都上升，Dataset 2差距尤其明显。",
+              "status": "reported"
+            },
+            {
+              "name": "原型数量K的敏感性",
+              "setup": "Fig. 10：Dataset 1上改变K，观察三种骨干的RMSE和SMAPE。",
+              "result": "三种骨干都在K=12取得最低RMSE和SMAPE；更小（K=6）和更大（K≥24）都导致性能下降。",
+              "conclusion": "K控制共享潜在表示的粒度：太小把多样表示压进同一原型，太大则每个原型支撑样本不足。K需要按客户端异质性调参。",
+              "status": "reported"
+            },
+            {
+              "name": "对比正则权重λ的敏感性",
+              "setup": "Fig. 11：Dataset 1上改变λ，观察三种骨干的RMSE和SMAPE。",
+              "result": "λ从0.01增到0.1时性能改善；λ≥0.5时RMSE和SMAPE一致变差；λ=0.1在所有模型上取得最佳平衡。",
+              "conclusion": "适度的对比正则有助原型对齐和表示稳定，过大权重会过度约束嵌入、限制拟合本地消费模式。",
+              "status": "reported"
+            },
+            {
+              "name": "模型异质性（mh-uFedProto）",
+              "setup": "表V、Fig. 9：Dataset 1，TCN和Transformer骨干，40%客户端分配更小模型（TCN从4层减到2或3层，Transformer从2层减到1层），其余60%保持全尺寸。",
+              "result": "TCN：uFedProto MAE/RMSE/SMAPE为0.12/0.15/16.43，mh-uFedProto为0.14/0.19/18.83；Transformer：uFedProto为0.16/0.19/17.61，mh-uFedProto为0.19/0.21/20.11。论文称mh-uFedProto相对表II基线仍保持竞争力。",
+              "conclusion": "原型交换不要求客户端架构一致，模型异质下性能有温和下降但仍可用；这是支持异构设备部署的证据，不是“无代价”。",
+              "status": "reported"
+            },
+            {
+              "name": "通信开销对比",
+              "setup": "表VII：比较各方法参数规模、收敛轮数和总通信量（千/百万参数单位）。",
+              "result": "FedAvg在LSTM/TCN/Transformer上总通信量为16M/70M/402M；uFedProto为0.24M/0.23M/0.37M。论文称总通信成本降低约98%。",
+              "conclusion": "只交换原型向量而非完整模型参数，带来数量级通信压缩；但uFedProto的收敛轮数（80/150/120）并不总少于基线，压缩来自每轮传输量而非轮数。",
+              "status": "reported"
+            },
+            {
+              "name": "原型初始化方式（random vs orthogonal）",
+              "setup": "表I把“Prototype initialization”列为uFedProto的搜索空间{random, orthogonal}，但正文未报告两种初始化的对比结果。",
+              "result": "材料未给出random与orthogonal的对比数字或结论。",
+              "conclusion": "现有材料不足以判断初始化方式的影响；不能据此说该设计无效或未做。",
+              "status": "missing_material"
+            },
+            {
+              "name": "软分配、固定/自适应原型更新、加权/非加权聚合等替代策略",
+              "setup": "论文在结论中把这些列为未来工作，正文未做对应消融。",
+              "result": "材料未报告这些替代策略的实验结果。",
+              "conclusion": "论文没有做这些消融，不能推断其效果。",
+              "status": "not_reported"
+            },
+            {
+              "name": "隐私机制（安全聚合、差分隐私）的消融",
+              "setup": "论文在讨论中说明原型交换不提供形式化隐私保证，安全聚合和差分隐私可作为补充机制，但未做实验。",
+              "result": "材料未报告加入隐私机制后的精度/通信实验。",
+              "conclusion": "隐私与精度的权衡未被实测，属于论文自述的未来工作。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "把消融放在一起看：对比正则是最关键的组件，去掉后退化为本地训练，误差在所有骨干和两个数据集上明显上升；K和λ都存在明确的甜点区（Dataset 1上K=12、λ=0.1），说明原型对齐不是“越强越好”，而是要在表示粒度和本地拟合之间平衡。模型异质性实验显示原型交换确实允许客户端用更小模型参与，但mh-uFedProto相对统一模型有温和的性能下降，这是容量代价而非免费收益。通信表显示压缩来自每轮只传原型，而不是收敛更快——uFedProto的轮数在部分骨干上反而更多。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（来自讨论与结论）",
+          "items": [
+            "原型数K需要调参：Dataset 1和Dataset 3最优K=12，Dataset 2最优K=36；重复调K可能带来部署开销，未来才探索自适应分裂/合并。",
+            "对本地数据极少的客户端可能效果较差。",
+            "原型交换不提供形式化隐私保证，也不必然比FedAvg更强；本地原型是潜在表示的聚合，可能保留客户端分布的统计信息，原型计数也提供类似样本计数的聚合信息。",
+            "引入额外计算：每个嵌入与K个原型比较需 $\\mathcal{O}(Kd)$，本地训练后额外一次前向传播构造原型约需 $\\mathcal{O}(m_{i}Kd)$，服务器聚合需 $\\mathcal{O}(N_{c}Kd)$。",
+            "未来工作包括自适应原型选择、原型利用与潜在塌缩研究、软分配/固定与自适应更新/加权与非加权聚合的比较、真实联邦环境下的端到端部署延迟评估、更广泛数据集评估和形式化隐私分析。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "uFedProto用无监督原型学习把联邦原型学习从分类扩展到连续输出的负荷回归：原型由最近全局原型分组后的嵌入均值定义，不依赖类标签。",
+            "在三个真实能源数据集、LSTM/TCN/Transformer三种骨干上，uFedProto在表II/III中取得FL方法中最低的MAE/RMSE/SMAPE；TCN骨干5种子均值也低于SCAFFOLD和DFA。",
+            "对比正则损失是关键组件：去掉后退化为本地训练，误差明显上升（表VI）。",
+            "原型交换支持模型异质性：40%客户端用更小模型时mh-uFedProto仍有竞争力，但相对统一模型有温和下降（表V）。",
+            "只交换原型向量使总通信量相对基线降低约98%（表VII）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "客户端持有带预测目标的历史负荷序列，做监督回归；原型无监督但预测头用MAE监督。",
+            "数据是论文所用的三个数据集及其non-IID划分；输入窗口168小时、预测24小时、5个特征、70/30时间顺序划分。",
+            "训练预算为最多200轮全局通信、每轮3个本地epoch，各方法独立贝叶斯优化150次试验。",
+            "K按数据异质性选取（Dataset 1/3为12，Dataset 2为36），λ在0.1–0.4、τ在0.05–0.1附近调优。",
+            "统计显著性结论只在TCN骨干、逐客户端MAE上报告。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "原型初始化random vs orthogonal的对比结果未在正文报告（材料列为搜索空间但无结果）。",
+            "软分配、固定/自适应原型更新、加权/非加权聚合等替代策略未做消融，论文列为未来工作。",
+            "隐私机制（安全聚合、差分隐私）未做实验，原型交换的隐私风险只有定性讨论。",
+            "端到端部署延迟、真实联邦环境下的系统开销未评估。",
+            "其他骨干（LSTM、Transformer）上的统计显著性检验未报告；表II/III为单次主结果，稳定性主要靠表IV的TCN 5种子。",
+            "本地数据极少的客户端表现只有定性提醒，没有对应实验。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "uFedProto的贡献不是发明新原型，而是把“原型由类标签定义”换成“原型由无监督聚类中心定义”，从而让联邦原型对齐在non-IID负荷回归上可用；它的收益依赖K和λ的调参，代价是额外本地计算和仍需调参的原型数。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§V-A 表II Dataset 2 行",
+      "quote": "uFedProto | 0.13 | 0.17 | 18.61 | 0.12 | 0.15 | 16.43 | 0.16 | 0.19 | 17.61 | 0.11 | 0.13 | 13.39 | 0.09 | 0.12 | 12.65 | 0.12 | 0.14 | 15.56",
+      "supports": "Dataset 2上uFedProto在LSTM/TCN/Transformer三种骨干上的MAE/RMSE/SMAPE数字，支持“取得最低误差”的表格结论。"
+    },
+    {
+      "id": "S2",
+      "locator": "§V-A 表III uFedProto 行",
+      "quote": "uFedProto | 0.15 | 0.18 | 3.21 | 0.13 | 0.19 | 3.16 | 0.11 | 0.13 | 2.79",
+      "supports": "Dataset 3上uFedProto在三种骨干上的MAE/RMSE/SMAPE数字，支持“FL方法中最低误差”的结论。"
+    },
+    {
+      "id": "S3",
+      "locator": "§V-A 表IV Dataset 1 TCN 行",
+      "quote": "uFedProto | $\\mathbf{0.124\\pm 0.008}$ | $\\mathbf{0.150\\pm 0.006}$ | $\\mathbf{16.358\\pm 0.319}$",
+      "supports": "5个随机种子下uFedProto的均值±标准差，支持“均值更低且标准差较小”的稳定性结论。"
+    },
+    {
+      "id": "S4",
+      "locator": "§V-D1 表VI Dataset 1 行",
+      "quote": "uFedProto | 0.17 | 18.61 | 0.15 | 16.43 | 0.19 | 17.61",
+      "supports": "去掉对比正则退化为本地训练后误差上升，支持“对比正则是关键组件”的消融结论。"
+    },
+    {
+      "id": "S5",
+      "locator": "§V-C 表V",
+      "quote": "mh-uFedProto | 0.14 | 0.19 | 18.83 | 0.19 | 0.21 | 20.11",
+      "supports": "模型异质变体相对统一uFedProto有温和性能下降，支持“支持异构但有容量代价”的结论。"
+    },
+    {
+      "id": "S6",
+      "locator": "§VI 讨论 表VII 段",
+      "quote": "This leads to an approximately 98% reduction in total communication cost across all architectures while maintaining strong forecasting performance.",
+      "supports": "原型交换带来约98%总通信成本降低的论文主张。"
+    },
+    {
+      "id": "S7",
+      "locator": "§V-D2 原型数量K段",
+      "quote": "All three backbone models achieve their lowest RMSE and SMAPE at $K=12$ , while both smaller ( $K=6$ ) and larger ( $K\\geq 24$ ) values lead to reduced performance.",
+      "supports": "K存在甜点区、需要按异质性调参的敏感性结论。"
+    },
+    {
+      "id": "S8",
+      "locator": "§V-D3 λ敏感性段",
+      "quote": "Overall, $\\lambda=0.1$ provides the best balance between supervised prediction and prototype regularization for all models, highlighting the importance of appropriately tuning $\\lambda$ to ensure global prototype alignment.",
+      "supports": "λ过大过小都变差、λ=0.1为最佳平衡的敏感性结论。"
+    },
+    {
+      "id": "S9",
+      "locator": "§VI 讨论 隐私段",
+      "quote": "Prototype exchange in uFedProto does not provide a formal privacy guarantee or necessarily stronger privacy than conventional FedAvg.",
+      "supports": "论文自述隐私局限：原型交换不提供形式化隐私保证。"
+    },
+    {
+      "id": "S10",
+      "locator": "§VI 讨论 局限段",
+      "quote": "One limitation of uFedProto is the need to tune the number of prototypes $K$ .",
+      "supports": "论文自述局限：K需要调参，可能带来部署开销。"
+    }
+  ],
+  "limits": [
+    "原型数K需要调参：Dataset 1和Dataset 3最优K=12，Dataset 2最优K=36；重复调K可能带来部署开销，自适应分裂/合并留作未来工作。",
+    "对本地数据极少的客户端可能效果较差。",
+    "原型交换不提供形式化隐私保证，也不必然比FedAvg更强；本地原型和原型计数可能保留客户端分布的统计信息。",
+    "引入额外计算：每个嵌入与K个原型比较需O(Kd)，本地训练后额外前向传播构造原型约需O(m_i Kd)，服务器聚合需O(N_c Kd)。",
+    "论文自述未来工作包括自适应原型选择、原型利用与潜在塌缩研究、软分配/固定与自适应更新/加权与非加权聚合比较、真实联邦环境端到端部署延迟评估、更广泛数据集评估和形式化隐私分析。"
+  ],
+  "suggestedValidation": [
+    "在更多数据集和更多客户端规模上复现K的甜点区，验证K=12/36是否随异质性稳定变化，并测试自适应分裂/合并策略。",
+    "补做原型初始化random vs orthogonal的对比实验，确认初始化对收敛和最终精度的影响。",
+    "在LSTM和Transformer骨干上补做逐客户端统计显著性检验，确认TCN上的显著性结论是否跨骨干成立。",
+    "测试软分配、固定/自适应原型更新、加权/非加权聚合等替代策略，判断当前硬分配和加权平均是否最优。",
+    "在真实联邦部署环境中测量端到端延迟和系统开销，验证O(Kd)与额外前向传播的实际代价。",
+    "加入安全聚合或差分隐私后重新评估精度与通信，量化隐私机制带来的性能损失。",
+    "构造本地数据极少的客户端场景，验证论文关于“可能效果较差”的定性提醒。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47137.txt",
+    "materialChars": 102383,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 27356,
+      "completion_tokens": 7818,
+      "total_tokens": 35174
+    },
+    "generatedAt": "2026-12-30T08:23:48.706Z"
+  }
+}

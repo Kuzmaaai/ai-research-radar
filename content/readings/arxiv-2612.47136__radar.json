@@ -1,0 +1,568 @@
+{
+  "paperId": "arxiv-2612.47136",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T08:24:50.379Z",
+  "deck": "这项工作改了什么：冻结4D感知模型提供查询锚定的运动证据，免训练提升VLM运动理解",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "视频理解的核心难点之一是运动：物体往哪走、是否加速、是否旋转、相机本身怎么动。论文的问题签名直指这一点——尽管视频理解已有进展，视觉语言模型（VLM）仍难以理解和推理运动。材料在附录B中把这一能力拆成具体判断：判断轮子是否加速，需要比较连续时间区间内走过的距离，单帧外观读不出来。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文报告了五个近期VLM在运动基准上的基线水平——TOMATO上五模型基线准确率在25.61%到37.60%之间，ChaChaBench十二选一相机运动题在18.67%到35.67%之间（附录B）。这说明运动理解不是个别模型的短板，而是跨模型家族的普遍缺口。论文的切入点是：不训练VLM，而是让一个冻结的4D感知模型（L4P）测量运动，再把测量结果组织成VLM能读的显式证据。"
+        },
+        {
+          "type": "p",
+          "text": "方向与任务：本文属于VLM方向的视频问答研究，评测覆盖五个运动与时间推理基准（TOMATO、VLM4D、TVBench、ChaChaBench、CameraBench），涉及物体动力学、动作序列和视角变化三类任务。论文的贡献声明是：一个免训练框架、一种把几何测量锚定到查询所指对象及其时间变化的grounding设计、以及在五个基准和五个VLM上的评测与分析。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分三路，各自留下缺口。第一路用运动中心或几何感知的监督训练VLM（如4DP-QA、MASS），需要改模型参数、换骨干要重训；第二路在推理时做视觉提示（MaP在帧上叠加点轨迹，MotionSight用视觉聚光和运动模糊），把运动画成图，但不给可读的数值；第三路用工具或专家模型做空间推理，或做时空grounding（TranSTR、GroundMoRe），但材料指出这些方法“without relating them to geometric measurements”——没有把查询所指对象与几何测量连起来。"
+        },
+        {
+          "type": "list",
+          "title": "前作与局限（据材料§1、§2）",
+          "items": [
+            "运动/几何监督微调（4DP-QA、MASS等）：改变模型，需为每个骨干重复训练。",
+            "视觉提示（MaP、MotionSight、See&Trek）：在帧上画轨迹或聚光，运动以图像形式呈现，非显式数值。",
+            "工具/专家模型（ViSRA、Think3D等）：调用外部模块回答视觉查询。",
+            "时空grounding（TranSTR、GroundMoRe、Motion-o）：定位对象或时刻，但未与几何测量关联。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "缺的是把几何信息同时锚定到“查询所指的对象”和“该对象随时间的空间变化”上的grounding——没有它，测量不知道测的是谁、测的是哪段。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：保持VLM冻结，引入一个冻结的4D感知模型（L4P）预测点轨迹、深度和相机射线。VLM自己先做查询grounding（识别对象、时间参照、运动属性），再在视频中定位对象并随时间重新定位；在对象框内初始化四个点，由L4P跨帧跟踪；据此测量位移、速度、平面内旋转、深度变化和相机运动；最后把与查询相关的测量写成带对象名、时间跨度、方向和数值的显式语句，与原始视频一起交给VLM作答。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的改动逻辑是：VLM缺的不是视觉输入，而是把“场景如何变化”变成可推理的显式依据。它把测量放在推理时、把grounding交给VLM自己、把感知交给冻结模型，因此不需要训练数据，换骨干无需重训——材料称同一框架未加修改地用于五个VLM。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "证据依赖VLM预测的框和感知模型的预测；材料报告了失败案例：证据正确（公交车各区间均向右，总位移25.4%图像宽度）但VLM仍答“left”，跟随视觉印象。此外，测量有可见性、点数、覆盖率、拟合等阈值，不满足则省略该测量；相机位姿按短重叠片段各自保留参考系，不拼成全局轨迹。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法总览（§3、图2）：框架分三块——查询grounding与点对应、物体与相机运动测量、运动证据构造与作答。4D感知模型冻结，预测点轨迹、深度和相机射线；VLM负责查询grounding、对象定位、时间grounding和最终作答。整个流程免训练，VLM与感知模型使用同样的32个采样帧。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "查询grounding",
+              "查询文本（不含选项）",
+              "对象、时间参照、运动属性"
+            ],
+            [
+              "对象/时间grounding",
+              "采样视频+查询",
+              "对象框（首帧及等间隔后续帧）、时间跨度"
+            ],
+            [
+              "点初始化与跟踪",
+              "对象框、L4P",
+              "每点每帧的归一化位置、相机相对深度、可见性"
+            ],
+            [
+              "运动测量",
+              "跟踪点、相机射线与深度",
+              "位移、路径长度、速度、深度比、平面内旋转、相机平移/旋转"
+            ],
+            [
+              "证据构造与作答",
+              "测量、查询、原始视频",
+              "显式运动证据语句、最终答案"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "查询grounding",
+              "text": "VLM读查询，识别所指对象、时间参照（如“视频开头”或某事件）和运动属性（如旋转）。只用查询文本、不用答案选项，因此只指定“观察什么”，不预测答案。"
+            },
+            {
+              "title": "对象与时间grounding",
+              "text": "VLM在对象可见的一帧预测边界框作为跟踪起点，再在等间隔的后续帧重新定位同一对象；时间参照解析为时间跨度，无时间参照则用整段视频；查询关于相机本身时不grounding对象，直接用相机测量。"
+            },
+            {
+              "title": "点初始化与跨帧对应",
+              "text": "在对象框内按式(1)取四个空间分离的点（α、β各取0.35和0.65），由冻结L4P跨帧跟踪，得到归一化图像位置、相机相对深度和可见性；两帧都可见且坐标有限的点构成公共点集C_i(s,t)。"
+            },
+            {
+              "title": "运动测量",
+              "text": "位移取公共点位移的逐坐标中位数；速度用相邻帧路径长度之和除以同一批帧对覆盖的时长；深度变化用终点/起点深度比的中位数；旋转用相似变换拟合点构型得到平面内角度；相机运动由射线和深度恢复相对位姿，平移按片段中位深度归一化。"
+            },
+            {
+              "title": "证据构造与作答",
+              "text": "按查询grounding识别的运动属性选择相关测量，每条语句写明对象、时间跨度、方向和数值，组成有序证据E_q，与原始视频V和查询q一起交给VLM作答。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$p_{i}(\\alpha,\\beta)=\\begin{bmatrix}x_{i}+\\alpha w_{i}\\\\ y_{i}+\\beta h_{i}\\end{bmatrix}$",
+          "plain": "白话：对象i的框左上角为(x_i,y_i)、宽高为(w_i,h_i)（均按图像尺寸归一化），α、β各取0.35和0.65，在框内固定位置放四个跟踪点。点的位移描述图像中的移动，点构型的变化支持旋转估计。"
+        },
+        {
+          "type": "formula",
+          "expression": "$d_{i}(s,t)=\\operatorname*{median}_{j\\in\\mathcal{C}_{i}(s,t)}(p_{ij,t}-p_{ij,s})$；$v_{i}(I)=\\frac{L_{i}(I)}{\\sum_{t\\in\\mathcal{T}_{i}(I)}(\\tau_{t+1}-\\tau_{t})}$",
+          "plain": "白话：位移d是两帧公共点位移的逐坐标中位数，水平/垂直分量表示左右/上下；速度v是路径长度L（相邻帧位移长度之和）除以同一批帧对覆盖的秒数。回到原点的物体净位移可为0但速度非0，所以速度用路径长度而非净位移。"
+        },
+        {
+          "type": "formula",
+          "expression": "$(\\lambda^{*},R^{*},\\mathbf{t}^{*})=\\argmin_{\\lambda,R,\\mathbf{t}}\\sum_{j\\in\\mathcal{C}_{i}(s,t)}\\|\\bar{p}_{ij,t}-\\lambda R\\bar{p}_{ij,s}-\\mathbf{t}\\|_{2}^{2}$",
+          "plain": "白话：先把归一化坐标做纵横比校正（乘diag(1,H/W)），再拟合相似变换：λ是点间距缩放，R是二维旋转矩阵，t是平移。R*给出平面内角度atan2(R*_21,R*_11)，正角为顺时针（图像坐标向右向下增长）；至少三个对应点才拟合。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\widetilde{c}_{t}=(R_{t_{0}}^{c})^{\\top}(c_{t}-c_{t_{0}})/\\bar{D}$，$\\widetilde{R}_{t}^{c}=(R_{t_{0}}^{c})^{\\top}R_{t}^{c}$",
+          "plain": "白话：相机位姿在每个短重叠片段内相对其首帧t0表示；平移按片段中位预测深度D̄归一化，单位为场景深度；相对旋转给出相对初始视角的pan、tilt、roll。各片段保留自己的参考系和时间戳，不拼成全局轨迹。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：篮球速度模式（附录C.2记录）",
+          "text": "TOMATO问题问篮球速度的模式。Qwen3-VL-8B的grounding给出对象“basketball”、锚定采样帧0、时间跨度0.00–5.97s。证据列出整段位移“right 66.1 percent width; up 4.1 percent height”和路径速度11.18 percent image/s，以及四个局部区间：0.00–1.53s速度27.52、1.53–3.07s速度12.07、3.07–4.62s速度3.35、4.62–5.97s速度0.61（均为percent image/s）。基线答“速度恒定”，同一VLM读证据后答“减速”，正确。这个例子说明：整段测量给总量，局部区间给变化趋势，两者缺一不可。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置（§4.1）：五个作答骨干——Qwen2.5-VL-7B、Qwen3-VL-4B/8B、InternVL3-14B、MiniCPM-V4.5-8B；4D感知用冻结L4P；每个骨干自己做查询、对象、时间grounding和证据引导作答。五个基准：TOMATO（运动方向、旋转、速度/频率变化、轨迹模式）、VLM4D（平移、旋转、透视）、TVBench（动作计数、时序、定位）、ChaChaBench与CameraBench（相机运动）。多选题报选项准确率，CameraBench报macro AP和pooled binary accuracy。基线：Baseline直接看视频；MaP叠加CoTracker3点轨迹作视觉提示；LLoVi用同一骨干做片段描述再作答；SFT用约15K运动问答与描述样本微调（LoRA，seed 42）。所有方法用32帧。"
+        },
+        {
+          "type": "table",
+          "caption": "表1（节选）：Qwen3-VL-8B与InternVL3-14B在五个基准上的结果（%）",
+          "headers": [
+            "骨干",
+            "方法",
+            "ChaCha Acc.",
+            "CameraBench mAP",
+            "TOMATO Acc.",
+            "TVBench Acc.",
+            "VLM4D Acc."
+          ],
+          "rows": [
+            [
+              "Qwen3-VL-8B",
+              "Baseline",
+              "35.67",
+              "36.10",
+              "31.40",
+              "52.52",
+              "55.95"
+            ],
+            [
+              "Qwen3-VL-8B",
+              "MaP",
+              "32.67",
+              "35.51",
+              "32.61",
+              "50.11",
+              "57.05"
+            ],
+            [
+              "Qwen3-VL-8B",
+              "LLoVi",
+              "29.33",
+              "27.39",
+              "22.71",
+              "44.08",
+              "46.81"
+            ],
+            [
+              "Qwen3-VL-8B",
+              "SFT",
+              "37.17",
+              "39.03",
+              "37.40",
+              "53.11",
+              "57.65"
+            ],
+            [
+              "Qwen3-VL-8B",
+              "Ours",
+              "70.00",
+              "60.99",
+              "40.09",
+              "56.05",
+              "59.91"
+            ],
+            [
+              "InternVL3-14B",
+              "Baseline",
+              "25.83",
+              "33.57",
+              "37.60",
+              "63.76",
+              "58.76"
+            ],
+            [
+              "InternVL3-14B",
+              "SFT",
+              "26.33",
+              "37.45",
+              "43.67",
+              "65.53",
+              "63.22"
+            ],
+            [
+              "InternVL3-14B",
+              "Ours",
+              "65.67",
+              "60.78",
+              "48.65",
+              "63.81",
+              "59.03"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：论文报告框架在五个骨干、五个基准上均优于Baseline。摘要给出的跨模型平均：TOMATO准确率从31.27%到40.15%，CameraBench macro AP从33.70%到60.21%。以Qwen3-VL-8B为例，TOMATO从31.40%到40.09%，ChaChaBench从35.67%到70.00%，CameraBench macro AP从36.10%到60.99%。免训练的框架在TOMATO和VLM4D上超过使用额外训练数据的SFT（40.09%对37.40%，59.91%对57.65%）。但并非处处领先：InternVL3-14B上Ours的TVBench为63.81%，低于Baseline的63.76%？——材料表格显示63.81对63.76略高，但低于SFT的65.53%；VLM4D为59.03%，低于Baseline的58.76%？——材料显示59.03高于58.76但低于SFT的63.22%。材料§4.2的表述是“improves over Baseline for all five backbones on all benchmarks”，但表1中InternVL3-14B的VLM4D（59.03对58.76）和TVBench（63.81对63.76）仅略高于Baseline，且低于SFT。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "所有方法用32帧；SFT额外用了约15K训练样本并更新参数，而Ours免训练；每个骨干自己做grounding，无更强外部模型辅助。推理时间（表2，Qwen3-VL-8B单GPU）：Ours在TOMATO 4.89s、TVBench 2.91s、VLM4D 8.17s，Baseline约0.5s，MaP为11.24/16.57/5.53s，LLoVi均超16s。Ours比Baseline慢约6–16倍，但比LLoVi快、比MaP在两个基准上快。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "支持“跨五个骨干和五个基准均有提升”以及“免训练框架平均超过视觉提示与监督微调”的结论。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "证据来源：仅grounding vs 无幅值 vs 场景网格点 vs 完整证据",
+              "setup": "TOMATO全部1,484题，五个骨干；Grounding only保留grounding结果去掉测量，No magnitude隐藏幅值，Scene-grid tracks用固定场景网格点替代对象点（表3）",
+              "result": "Qwen3-VL-8B：35.18 / 37.80 / 36.93 / 40.09；五个骨干上完整证据均最高",
+              "conclusion": "增益来自测量本身，而非grounding附带的上下文；去掉测量在所有骨干上降准确率",
+              "status": "reported"
+            },
+            {
+              "name": "测量 vs VLM自写描述",
+              "setup": "Qwen3-VL-8B，TOMATO全部1,484题；用同一VLM写的运动描述替代测量（图4c）",
+              "result": "Baseline 31.40，仅grounding 35.18，VLM描述34.84，完整证据40.09，测量+描述39.35",
+              "conclusion": "测量提供了VLM从grounding或自描述中得不到的信息",
+              "status": "reported"
+            },
+            {
+              "name": "对象定位扰动与场景网格替代",
+              "setup": "350道使用对象轨迹测量的题；框平移25%或50%宽高后再跟踪；或换成固定场景网格点（图4b）",
+              "result": "47.14 → 45.71（25%）→ 43.71（50%）；场景网格点降至33.71",
+              "conclusion": "证据容忍中等定位误差，但跟踪点不再属于对象时准确率骤降",
+              "status": "reported"
+            },
+            {
+              "name": "对象是否随时间重新定位",
+              "setup": "Qwen3-VL-8B；仅首帧定位一次 vs 随时间重新定位（表4）",
+              "result": "TOMATO 36.52 vs 40.09；TVBench 52.15 vs 56.05；VLM4D 55.45 vs 59.91",
+              "conclusion": "随时间跟随对象是证据有效性的必要条件",
+              "status": "reported"
+            },
+            {
+              "name": "幅值与局部区间",
+              "setup": "Qwen3-VL-8B，TOMATO；隐藏位移/速度/旋转幅值只留方向；或只保留最长跨度测量（图4a、表5）",
+              "result": "40.09 → 37.80（无幅值）→ 36.93（无局部区间）",
+              "conclusion": "幅值和局部区间都贡献；局部区间比时间标签更重要",
+              "status": "reported"
+            },
+            {
+              "name": "局部区间 vs 时间标签",
+              "setup": "五个骨干，TOMATO全部1,484题；去掉局部区间、去掉每条测量的时间标签、两者都去（表5）",
+              "result": "Qwen3-VL-8B：36.93 / 38.48 / 36.39 / 完整40.09；五个骨干顺序一致",
+              "conclusion": "测量运动如何随时间变化比标注测量时间更重要",
+              "status": "reported"
+            },
+            {
+              "name": "证据表达形式",
+              "setup": "ChaChaBench，五个骨干，相机测量固定只改措辞：带符号约定数值 vs 仅方向词 vs 方向词+幅值（表6）",
+              "result": "Qwen3-VL-8B：49.33 / 32.17 / 70.00；所有骨干方向词+幅值最高",
+              "conclusion": "方向用词、幅值保留时VLM利用最好；带符号数值次之，仅方向词最差",
+              "status": "reported"
+            },
+            {
+              "name": "各证据组件对不同题型的作用",
+              "setup": "Qwen3-VL-8B，TOMATO按题型拆分（图4d）",
+              "result": "速度/频率题：38.10 → 24.76（无幅值）→ 23.33（无局部区间）；轨迹形状/趋势题：41.70 → 37.22（无局部区间）→ 40.36（无幅值）；旋转题变化1–2点",
+              "conclusion": "不同运动属性依赖不同测量组件，证据选择需按查询属性",
+              "status": "reported"
+            },
+            {
+              "name": "相机运动测量单独消融",
+              "setup": "材料未提供仅去掉相机测量或仅去掉物体测量的独立消融",
+              "result": "材料未报告",
+              "conclusion": "无法判断相机与物体测量各自的独立贡献",
+              "status": "not_reported"
+            },
+            {
+              "name": "4D感知模型替换或冻结与否的消融",
+              "setup": "材料只使用冻结L4P，未比较其他感知模型或微调感知模型",
+              "result": "材料未报告",
+              "conclusion": "无法判断对感知模型选择的敏感性",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的主线是“测量从哪来、测谁、怎么表达”。来源上，仅grounding（35.18%）和VLM自写描述（34.84%）都远低于完整证据（40.09%），说明增益不是额外上下文而是测量本身。测谁上，框平移25%/50%只降1.4/3.4个点，但换成场景网格点骤降到33.71%，且五个骨干一致——证据必须来自查询所指对象。时间上，只定位一次比随时间重新定位低3.6–4.5个点；去掉局部区间比去掉时间标签降得更多，说明“运动如何变化”比“何时测的”更关键。表达上，方向词+幅值（70.00%）远高于带符号数值（49.33%）和仅方向词（32.17%），说明几何信息如何组织成语言对推理影响很大。题型拆分进一步显示：速度/频率题同时需要幅值和局部区间，轨迹题主要依赖局部区间，旋转题对两者都不敏感。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（据材料§5、附录B、附录C）",
+          "items": [
+            "证据依赖VLM预测的框和感知模型预测；材料报告失败案例：证据正确但VLM仍跟随视觉印象答错。",
+            "测量有可见性、点数、覆盖率、拟合等阈值，不满足则省略该测量，可能丢失信息。",
+            "相机位姿按短重叠片段各自保留参考系，不拼成全局轨迹。",
+            "评测限于视频问答基准；向场景布局、物体交互等其他感知输出的扩展留作未来工作。",
+            "材料未报告对感知模型选择、相机/物体测量独立贡献的消融。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "免训练框架把冻结4D感知模型的几何测量组织成查询锚定的显式运动证据，可提升VLM运动理解。",
+            "五个骨干、五个基准上均优于Baseline；跨模型平均TOMATO 31.27%→40.15%，CameraBench macro AP 33.70%→60.21%。",
+            "免训练框架平均超过视觉提示（MaP、LLoVi）和使用额外训练数据的SFT。",
+            "增益依赖测量来源（查询所指对象）、随时间跟随对象、保留幅值与局部区间、以及方向词+幅值的表达形式。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "所有方法用32帧；SFT额外用约15K训练样本并更新参数，Ours免训练。",
+            "每个骨干自己做grounding，无更强外部模型辅助；4D感知固定为冻结L4P。",
+            "推理时间比Baseline慢约6–16倍（表2），但比LLoVi快、比MaP在两个基准上快。",
+            "证据与原始视频一起输入，而非替代视频。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告相机测量与物体测量的独立消融，无法判断各自贡献。",
+            "材料未比较其他4D感知模型或微调感知模型的效果。",
+            "失败案例显示证据正确时VLM仍可能答错，证据利用的可靠性边界未量化。",
+            "评测限于视频问答基准，向其他感知输出的扩展未验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "冻结VLM不需要重训也能用几何测量推理，前提是测量锚定到查询所指对象、跟随其时间变化，并以方向词+幅值的形式写成显式证据。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第4句",
+      "quote": "Experiments across five video benchmarks and five VLMs demonstrate substantial gains in motion understanding and reasoning, outperforming visual prompting and supervised fine-tuning on average.",
+      "supports": "跨五个基准和五个VLM均有提升，平均超过视觉提示与监督微调"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第5句",
+      "quote": "Averaged over these models, accuracy increases from 31.27% to 40.15% on TOMATO, and macro AP on CameraBench increases from 33.70% to 60.21%.",
+      "supports": "跨模型平均的TOMATO准确率与CameraBench macro AP提升数字"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 表1 Qwen3-VL-8B行",
+      "quote": "Ours | 70.00 | 60.99 | 82.75 | 40.09 | 56.05 | 59.91",
+      "supports": "Qwen3-VL-8B上Ours在五个基准的具体结果"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.3 表3 Qwen3-VL-8B行",
+      "quote": "Qwen3-VL-8B | 35.18 | 37.80 | 36.93 | 40.09",
+      "supports": "仅grounding、无幅值、场景网格点均低于完整证据"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 对象定位扰动段",
+      "quote": "Shifting the predicted box by 25% or 50% of its width and height before tracking lowers accuracy from 47.14% to 45.71% and 43.71%.",
+      "supports": "证据容忍中等定位误差"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.3 对象定位扰动段",
+      "quote": "Replacing the object points with points on a fixed scene grid lowers it to 33.71%.",
+      "supports": "跟踪点不再属于对象时准确率骤降"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.3 表4",
+      "quote": "Once | 36.52 | 52.15 | 55.45",
+      "supports": "仅定位一次低于随时间重新定位（40.09/56.05/59.91）"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.3 表5 Qwen3-VL-8B行",
+      "quote": "Qwen3-VL-8B | 36.93 | 38.48 | 36.39 | 40.09",
+      "supports": "去掉局部区间比去掉时间标签降得更多"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.3 表6 Qwen3-VL-8B行",
+      "quote": "Qwen3-VL-8B | 49.33 | 32.17 | 70.00",
+      "supports": "方向词+幅值的表达形式最优"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.3 证据来源段",
+      "quote": "Providing only the grounding results without measurements reaches 35.18%, and replacing the measurements with a motion description written by the same VLM reaches 34.84%, compared with 31.40% for Baseline and 40.09% for the full evidence.",
+      "supports": "增益来自测量本身而非额外上下文"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.2 推理成本段",
+      "quote": "Our framework takes 4.89 s on TOMATO, 2.91 s on TVBench, and 8.17 s on VLM4D, compared with about 0.5 s for Baseline.",
+      "supports": "推理时间比Baseline慢但比LLoVi快"
+    },
+    {
+      "id": "S12",
+      "locator": "附录C.2 失败案例",
+      "quote": "The evidence supports option A. It states that the bus moves to the right in every interval, by 25.4% of the image width in total. The VLM nevertheless answers C, the same answer that it gives without the evidence.",
+      "supports": "证据正确时VLM仍可能跟随视觉印象答错"
+    },
+    {
+      "id": "S13",
+      "locator": "§3.1 点初始化",
+      "quote": "The fractions $\\alpha$ and $\\beta$ each take values $0.35$ and $0.65$ , placing four points at fixed interior locations.",
+      "supports": "四个跟踪点在对象框内的固定位置初始化"
+    },
+    {
+      "id": "S14",
+      "locator": "§3.2 相机运动",
+      "quote": "Each clip retains its own reference frame and timestamps, rather than joining independent pose estimates into a global trajectory.",
+      "supports": "相机位姿按片段保留参考系，不拼全局轨迹"
+    },
+    {
+      "id": "S15",
+      "locator": "附录B 公平性",
+      "quote": "Within each backbone, all methods answer from 32 frames.",
+      "supports": "所有方法使用32帧的公平比较条件"
+    }
+  ],
+  "limits": [
+    "证据依赖VLM预测的框和感知模型预测；材料报告失败案例：证据正确但VLM仍跟随视觉印象答错。",
+    "测量有可见性、点数、覆盖率、拟合等阈值，不满足则省略该测量，可能丢失信息。",
+    "相机位姿按短重叠片段各自保留参考系，不拼成全局轨迹。",
+    "评测限于视频问答基准；向场景布局、物体交互等其他感知输出的扩展留作未来工作。",
+    "材料未报告对感知模型选择、相机/物体测量独立贡献的消融。"
+  ],
+  "suggestedValidation": [
+    "在更多VLM家族和更大参数规模上复现，检验免训练框架的跨模型可迁移性。",
+    "替换4D感知模型（如其他点跟踪或几何恢复模型）或微调感知模型，检验对感知质量的敏感性。",
+    "设计独立消融分别去掉相机测量和物体测量，量化两类证据的各自贡献。",
+    "在证据正确但VLM答错的失败案例上分析原因，并测试提示或证据格式调整能否缓解。",
+    "在视频问答之外的感知输出（场景布局、物体交互）上验证同一“grounded evidence”原则。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47136.txt",
+    "materialChars": 68364,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 19488,
+      "completion_tokens": 7509,
+      "total_tokens": 26997
+    },
+    "generatedAt": "2026-12-30T08:24:50.379Z"
+  }
+}

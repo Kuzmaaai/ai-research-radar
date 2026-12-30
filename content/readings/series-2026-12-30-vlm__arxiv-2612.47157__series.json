@@ -1,0 +1,578 @@
+{
+  "paperId": "arxiv-2612.47157",
+  "mode": "series",
+  "seriesId": "series-2026-12-30-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T08:30:21.065Z",
+  "deck": "本篇主线：冻结LLaVA-Med编码器+联邦训练轻量分类头，在MIMIC上做14类胸病多标签分类，FedAvg最优。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "胸片（CXR）是全球最常做的诊断影像检查，但读片耗时、读者间差异大，临床工作量持续上升。论文把“自动多标签胸病分类”当作一个有临床价值的现实问题：一次检查往往同时对应多种共病（如肺炎、胸腔积液、心脏扩大、肺不张），所以需要同时预测多个标签，而不是二分类。"
+        },
+        {
+          "type": "p",
+          "text": "但真实部署卡在两件事上。第一，临床数据天然是多模态的：影像之外还有自由文本放射报告和结构化患者元数据（年龄、性别、入院类型等），只靠影像会丢掉报告里已经写明的信息。第二，患者隐私与法规（如HIPAA）使数据分散在各医院、难以集中；论文引用的MIMIC数据本身也要求去标识化后才能访问。因此“多模态融合”和“联邦训练”必须同时解决。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把两个变量拆开做受控对比：在同一个联邦框架、同一个分类头、同一份数据划分下，只换特征编码方式——独立单模态编码器（DenseNet-121 + BioBERT）对比医学视觉语言模型（LLaVA-Med）——并在七种联邦聚合策略上系统跑一遍。它回答的不是“能不能做”，而是“在隐私约束下，联合视觉-语言表示到底值多少”。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于“医学视觉-语言模型 + 联邦学习”这条线：把VLM当作特征提取器，把联邦学习当作训练骨架，落到一个具体的临床分类任务上。论文在相关工作里把自己与FedMLLM等通用医疗联邦MLLM区分开：它不做通用医疗问答，而是聚焦一个定义明确的14类胸病多标签分类任务。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "胸片图像（MIMIC-CXR-JPG）、自由文本放射报告（MIMIC-CXR）、结构化患者元数据（MIMIC-IV：年龄、性别、种族、婚姻状况、保险类型等，one-hot编码）"
+            ],
+            [
+              "输出",
+              "14个胸病条件的二值多标签向量：Atelectasis、Cardiomegaly、Consolidation、Edema、Enlarged Cardiomediastinum、Fracture、Lung Lesion、Lung Opacity、Pleural Effusion、Pneumonia、Pneumothorax、Pleural Other、Support Devices、No Finding"
+            ],
+            [
+              "标签来源",
+              "MIMIC-CXR-JPG自带的NegBio与CheXpert自动标注，仅保留两者一致的样本"
+            ],
+            [
+              "成功标准",
+              "客户端平均的micro F1、macro F1、AUROC；并与集中式训练参考值对比"
+            ],
+            [
+              "约束",
+              "原始影像与报告不离开本地站点，只上传分类头参数更新"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "需要特别记住一个任务层面的设定：两个编码管线都同时接收影像和报告，标签又是由同一份报告经NegBio/CheXpert自动标注得到的。论文在§6.3明确说这是“report-informed setting”，绝对分数应理解为该设定下的上界，而不是纯影像诊断的水平。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文在§2.3把缺口归纳为三条。第一，已有医疗多模态联邦工作没有系统评估“嵌入策略”的影响：联合训练的视觉-语言模型是否比独立训练的单模态编码器在融合后更好，缺少受控对比。第二，多数前作聚焦单病种或二分类，而真实胸片读片需要同时预测多个共病。第三，把结构化患者元数据与影像、文本一起放进联邦多标签设定，仍属探索不足。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限（据论文§2.2–2.3与表1、表2）",
+          "items": [
+            "通用多模态联邦学习（如Xiong等的co-attention框架、Zhao等的半监督自编码器方案）：证明了多模态联邦可行，但没有在医疗多标签胸病任务上评估嵌入策略的影响。",
+            "医疗联邦学习（如Agbley等的黑色素瘤检测、Xu等的FedMLLM）：验证了隐私保护下的协作训练，但前者是单任务、后者是通用医疗LLM，均未做“联合VLM vs 独立单模态编码器”的受控对比。",
+            "传统单模态特征提取（DenseNet-121 + BioBERT）：各自在单模态上有效，但不捕捉跨模态交互，对需要图像-语言联合推理的病症可能受限。",
+            "标准联邦聚合（FedAvg）：假设客户端统计相似，在subject-wise非IID划分下可能退化；论文正是要在这种划分下比较七种聚合策略。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "在隐私约束的联邦多标签胸病分类里，没人把“联合视觉-语言表示 vs 独立单模态表示”和“七种聚合策略”放在同一受控框架下系统比过——这篇论文补的就是这个受控基准。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文的改动逻辑是“只动一个环节，其余全部固定”。它没有去改聚合算法本身，也没有去微调大模型，而是把变量锁定在特征编码器上：同一个两层多标签分类头、同一份BCE损失、同一套subject-wise客户端划分、同样的本地轮数与学习率，只把输入表示从“DenseNet-121图像特征 + BioBERT文本特征 + 人口学MLP”换成“LLaVA-Med联合图像-文本特征 + 人口学MLP”。这样任何性能差异都可归因于嵌入方式。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改编码器而不是改聚合",
+          "text": "论文的观察是：在FedAvg下，LLaVA-Med相对基线的micro F1从94.03%升到98.53%、macro F1从90.11%升到97.63%，而聚合策略之间的差距只有零点几到几个点。作者据此判断“特征提取器的选择比聚合方法的选择更重要”。所以它把主要精力放在证明联合VLM表示的价值上，聚合策略则作为第二个受控维度被系统扫一遍。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：冻结LLaVA-Med，每个站点只做一次离线推理得到嵌入，之后只训练轻量分类头，绕开了在临床硬件上微调数十亿参数模型的不现实。代价：编码器不更新，表示能力上限被预训练模型锁死；且两个管线都吃报告，标签又来自报告，绝对分数是report-informed上界。适用边界：报告已可得的回顾性场景（编码、审计、队列构建）；纯影像诊断、缺失模态、模糊标签不在本文结论覆盖范围内。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "MLLM-Fed-Health分三阶段：本地一次性特征提取、联邦训练轻量分类头、服务器端聚合。核心设计是“冻结编码器 + 只训头”，使每轮通信量只与分类头参数量成正比，与编码器规模无关。"
+        },
+        {
+          "type": "table",
+          "caption": "两条编码管线的输入输出对照",
+          "headers": [
+            "管线",
+            "图像",
+            "文本",
+            "元数据",
+            "拼接后的表示"
+          ],
+          "rows": [
+            [
+              "LLaVA-Med（联合）",
+              "与报告一起送入冻结LLaVA-Med",
+              "同左，联合编码",
+              "辅助MLP编码",
+              "$Z_i=[z_{\\text{VL}}\\|z_{\\text{demo}}]$"
+            ],
+            [
+              "基线（独立）",
+              "冻结DenseNet-121",
+              "冻结BioBERT",
+              "辅助MLP编码",
+              "$Z_i^{\\text{base}}=[z_{\\text{img}}\\|z_{\\text{txt}}\\|z_{\\text{demo}}]$"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "阶段1：本地特征提取",
+              "text": "每个客户端拿到公开预训练权重（LLaVA-Med或DenseNet-121+BioBERT），以推理模式对自己的全部检查跑一次，得到固定长度嵌入；人口学属性由辅助MLP本地编码后拼接。原始影像与报告不出站点，编码器此后不再更新。"
+            },
+            {
+              "title": "阶段2：联邦训练分类头",
+              "text": "服务器广播全局头$W_{\\text{global}}^{(t)}$；每个客户端从它初始化本地头，在自己的嵌入表上跑$E$个本地epoch的minibatch SGD，损失为14类BCE。FedProx加近端项，SCAFFOLD用控制变量修正每步梯度。轮末回传更新$\\Delta W_k$、样本数$N_k$、步数$\\tau_k$（SCAFFOLD另传$\\Delta c_k$）。"
+            },
+            {
+              "title": "阶段3：服务器聚合",
+              "text": "服务器按七种规则之一合并更新：FedAvg直接加权平均；FedProx/FedNova/SCAFFOLD在本地目标或更新归一化上干预；FedAdam/FedYogi/FedAdagrad把聚合更新当作服务器伪梯度做动量与自适应缩放。跑满$T$轮后在各客户端留出测试集上评估并取客户端平均。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}_{\\text{BCE}}(W_k)=-\\frac{1}{N_k}\\sum_{i=1}^{N_k}\\sum_{c=1}^{C}\\left[y_{i,c}\\log\\hat{y}_{i,c}+(1-y_{i,c})\\log(1-\\hat{y}_{i,c})\\right]$",
+          "plain": "白话：对本地$N_k$个样本、14个标签逐个算二元交叉熵再平均。$y_{i,c}$是第$i$个样本第$c$个病的真实0/1标签，$\\hat{y}_{i,c}=\\sigma(f_{\\text{head}}(Z_i;W_k))$是分类头输出的概率。因为一个样本可以同时有多个病，所以每个标签独立算一次BCE，而不是softmax互斥。"
+        },
+        {
+          "type": "formula",
+          "expression": "$W_{\\text{global}}^{(t+1)}=\\sum_{k=1}^{|K|}\\frac{N_k}{N_{\\text{total}}}W_k^{(t+1)}$",
+          "plain": "白话：FedAvg按各客户端样本数加权平均本地头参数。样本多的站点权重大。论文指出它假设客户端统计相似，在subject-wise非IID划分下可能退化，这正是要比较七种聚合的原因。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个肺炎+胸腔积液样本在联邦里走一遍",
+          "text": "假设某医院客户端k有一个检查：胸片显示双下肺渗出，报告写“bilateral pleural effusion and pneumonia”，患者65岁男性。阶段1：LLaVA-Med把图像和报告联合编码成$z_{\\text{VL}}$，MLP把年龄性别编码成$z_{\\text{demo}}$，拼成$Z_i$；基线则分别用DenseNet-121和BioBERT得到$z_{\\text{img}}$、$z_{\\text{txt}}$再拼。阶段2：本地头对14个标签各输出一个概率，Pneumonia和Pleural Effusion两个位置的真实标签为1，其余为0，BCE损失同时惩罚这14个位置。阶段3：客户端把$\\Delta W_k$和$N_k$上传，服务器按FedAvg加权平均；若用SCAFFOLD，还会用$c_k-c_{\\text{global}}$修正本地梯度方向，并把$\\Delta c_k$一起上传。注意：因为报告里已经写了这两个病名，标签也来自报告，这个样本对两个管线都是“可读”的——这正是论文强调的report-informed设定。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：数据来自MIMIC-CXR-JPG、MIMIC-CXR、MIMIC-IV，经NegBio与CheXpert标注一致过滤后，训练集224,355样本、测试集3,269样本（表4中集中式训练规模记为222,554）。数据按subject-ID划分到5个客户端，防止同一患者跨客户端泄漏，形成非IID分布。七种聚合策略在相同划分、轮数、本地epoch、batch size、本地学习率下各跑一次标准配置，不做逐方法调参。"
+        },
+        {
+          "type": "table",
+          "caption": "表5（客户端平均联邦性能，%）与表4集中式参考",
+          "headers": [
+            "方法",
+            "基线 Micro F1",
+            "基线 Macro F1",
+            "基线 AUROC",
+            "LLaVA-Med Micro F1",
+            "LLaVA-Med Macro F1",
+            "LLaVA-Med AUROC"
+          ],
+          "rows": [
+            [
+              "Centralized",
+              "94.8258",
+              "91.7414",
+              "86.9276",
+              "99.5770",
+              "99.5670",
+              "99.8748"
+            ],
+            [
+              "FedAvg",
+              "94.0329",
+              "90.1122",
+              "89.2545",
+              "98.5307",
+              "97.6306",
+              "98.6827"
+            ],
+            [
+              "FedProx",
+              "–",
+              "–",
+              "–",
+              "98.0811",
+              "97.1809",
+              "98.2320"
+            ],
+            [
+              "FedNova",
+              "–",
+              "–",
+              "–",
+              "98.0303",
+              "97.1303",
+              "98.1835"
+            ],
+            [
+              "SCAFFOLD",
+              "94.1528",
+              "90.2021",
+              "89.2607",
+              "98.4234",
+              "97.5125",
+              "98.6718"
+            ],
+            [
+              "FedAdam",
+              "–",
+              "–",
+              "–",
+              "89.6581",
+              "82.6337",
+              "67.1370"
+            ],
+            [
+              "FedYogi",
+              "–",
+              "–",
+              "–",
+              "98.3785",
+              "97.3590",
+              "98.3922"
+            ],
+            [
+              "FedAdagrad",
+              "–",
+              "–",
+              "–",
+              "96.2166",
+              "93.8507",
+              "93.0628"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：第一，表示方式的影响远大于聚合方式。在FedAvg下，LLaVA-Med相对基线micro F1从94.03%升到98.53%、macro F1从90.11%升到97.63%、AUROC从89.25%升到98.68%；macro F1增益最大，说明联合表示对类别不平衡更敏感。第二，联邦训练保留了大部分集中式性能但未完全追平：LLaVA-Med最优的FedAvg比集中式低1.05（micro F1）、1.94（macro F1）、1.19（AUROC）个百分点，macro F1差距更大，提示subject-wise划分对稀有标签影响更大。第三，聚合策略上FedAvg在LLaVA-Med上最好，SCAFFOLD在基线上最好（94.15% vs 94.03% micro F1）；FedProx与FedNova略低（约98.0–98.1% micro F1），FedAdagrad明显更弱（96.22% micro F1、93.06% AUROC），FedAdam最差（89.66% micro F1、67.14% AUROC）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持“LLaVA-Med在FedAvg下取得最优联邦结果”的结论；S2支持“SCAFFOLD是基线最优”的结论；S3支持“FedAdam在该配置下最差”的结论。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些绝对分数是在三个条件下得到的：(1) report-informed——两个管线都吃报告，标签也来自报告，所以是上界而非纯影像诊断水平；(2) 高置信标签——只保留NegBio与CheXpert一致的样本，模糊病例被排除；(3) 单次运行、无逐方法调参——作者自己说只有几个点的差异才值得解读，零点几的差距需要多种子才能分辨。此外表5中基线在FedProx/FedNova/FedAdam/FedYogi/FedAdagrad下的数值标为“–”，材料未在正文给出，需看图4。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "嵌入策略对比（LLaVA-Med vs DenseNet-121+BioBERT）",
+              "setup": "同一联邦框架、同一两层分类头、同一subject-wise划分，只换编码器",
+              "result": "FedAvg下micro F1 98.53% vs 94.03%，macro F1 97.63% vs 90.11%，AUROC 98.68% vs 89.25%；集中式下同样LLaVA-Med更高",
+              "conclusion": "联合视觉-语言表示在所有可比条件下都优于独立单模态表示，且macro F1增益最大",
+              "status": "reported"
+            },
+            {
+              "name": "七种聚合策略对比",
+              "setup": "相同划分、轮数、本地epoch、batch size、本地学习率，各用单一标准配置不调参",
+              "result": "LLaVA-Med上FedAvg最优（98.53% micro F1），FedYogi次之（98.38%），FedProx/FedNova约98.0–98.1%，FedAdagrad 96.22%，FedAdam 89.66%；基线上SCAFFOLD最优（94.15%）",
+              "conclusion": "更复杂的聚合没有可靠地超过FedAvg；FedAdam对配置敏感",
+              "status": "reported"
+            },
+            {
+              "name": "逐类F1分析",
+              "setup": "在14个标签上分别看F1（图2–5）",
+              "result": "LLaVA-Med所有标签接近1.0；基线最低为Pneumothorax约0.57，其次Pneumonia约0.84，Enlarged Cardiomediastinum/Consolidation/Edema约0.87–0.91",
+              "conclusion": "基线的macro F1差距主要来自少数弱标签",
+              "status": "reported"
+            },
+            {
+              "name": "图像单模态/文本单模态消融",
+              "setup": "分别只用影像或只用报告",
+              "result": "论文明确说这是“下一步计划”，本文未做",
+              "conclusion": "无法从本文分离各模态贡献，绝对分数是report-informed上界",
+              "status": "not_reported"
+            },
+            {
+              "name": "缺失模态处理",
+              "setup": "某些客户端缺少报告或影像",
+              "result": "论文在结论中列为未来工作",
+              "conclusion": "本文未覆盖模态缺失场景",
+              "status": "not_reported"
+            },
+            {
+              "name": "多种子重复实验",
+              "setup": "多次随机种子",
+              "result": "论文自述结果为单次运行",
+              "conclusion": "零点几的差异无法判定显著性",
+              "status": "not_reported"
+            },
+            {
+              "name": "编码器微调/参数高效微调（如LoRA）",
+              "setup": "更新编码器参数",
+              "result": "论文列为未来工作，本文编码器全部冻结",
+              "conclusion": "冻结编码器的表示上限未被检验",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：这组消融的主线很清楚——在受控条件下，换编码器带来的增益（macro F1约7.5个点）远大于换聚合策略带来的增益（最优与次优之间不到1个点）。但要注意两个“饱和/代价”信号：一是FedAvg已经足够好，说明在该划分下客户端漂移没有严重到需要SCAFFOLD/FedProx来纠正；二是FedAdam的崩溃（AUROC 67.14%）提示自适应服务器优化器对学习率与epsilon敏感，论文把它归因于配置不匹配而非FedOpt方法本身不行。另外，基线在联邦下的AUROC（89.26%）高于集中式（86.93%）而macro F1更低，作者解释为排序能力更好但阈值化后的逐标签性能未完全恢复，也可能反映集中式基线调参有限。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（§6.3与§7）",
+          "items": [
+            "report-informed设定：两个管线都接收报告，标签也来自报告，绝对分数是上界，不是纯影像诊断水平。",
+            "高置信标签过滤：只保留NegBio与CheXpert一致的样本，结论只适用于标签无歧义的检查。",
+            "单次运行、无逐方法调参：零点几的差异需要多种子才能分辨。",
+            "未做图像单模态/文本单模态消融，无法量化各模态贡献。",
+            "未处理缺失模态，未做参数高效微调（如LoRA）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在subject-wise非IID的5客户端联邦设定下，冻结LLaVA-Med联合编码在FedAvg下取得98.53% micro F1、97.63% macro F1、98.68% AUROC，优于DenseNet-121+BioBERT基线（94.03%/90.11%/89.25%）。",
+            "联合视觉-语言表示在所有可比条件下都优于独立单模态表示，macro F1增益最大。",
+            "七种聚合策略中，FedAvg在LLaVA-Med上最优，SCAFFOLD在基线上最优；更复杂的聚合没有可靠地超过FedAvg，FedAdam在该配置下不稳定。",
+            "联邦训练保留了大部分集中式性能，LLaVA-Med最优结果距集中式约1–2个百分点。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "报告已可得且标签由报告自动标注（report-informed），适用于回顾性编码、审计、队列构建等场景。",
+            "标签经NegBio与CheXpert一致性过滤，只覆盖无歧义检查。",
+            "编码器冻结、只训轻量分类头，且各聚合策略用单一标准配置不调参。",
+            "数据来自MIMIC数据库家族，按subject-ID划分到5个客户端。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "纯影像诊断场景下的表现未知（图像单模态消融未做）。",
+            "各模态（影像、报告、元数据）的独立贡献未量化。",
+            "缺失模态、模糊标签、放射科医生核验标签下的表现未评估。",
+            "单次运行，零点几的差异是否显著未知；编码器微调或LoRA能否进一步提升未知。",
+            "与其他同方向工作的比较需与其他篇的证据对照后再比较，本篇材料不足以做跨论文排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在隐私约束的联邦多标签胸病分类里，先把编码器换成医学联合视觉-语言表示，比在聚合算法上做文章更划算；但这份收益是在“报告已可得、标签来自报告”的条件下测得的，不能直接外推到纯影像诊断。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第4句",
+      "quote": "FedAvg achieves the best performance with LLaVA-Med (98.53% micro F1, 97.63% macro F1, and 98.68% AUROC)",
+      "supports": "LLaVA-Med在FedAvg下取得最优联邦结果"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第4句",
+      "quote": "while SCAFFOLD achieves the best baseline performance (94.15% micro F1, 90.20% macro F1, and 89.26% AUROC)",
+      "supports": "SCAFFOLD是基线管线的最优聚合策略"
+    },
+    {
+      "id": "S3",
+      "locator": "§6.2 表5",
+      "quote": "FedAdam | – | – | – | 89.6581 | 82.6337 | 67.1370",
+      "supports": "FedAdam在该配置下性能最差"
+    },
+    {
+      "id": "S4",
+      "locator": "§6.2 表5",
+      "quote": "FedAvg | 94.0329 | 90.1122 | 89.2545 | 98.5307 | 97.6306 | 98.6827",
+      "supports": "FedAvg下LLaVA-Med与基线的完整对比数字"
+    },
+    {
+      "id": "S5",
+      "locator": "§6.3 Scope of the Findings 第1段",
+      "quote": "Because the labels are largely recoverable from the report, the absolute scores describe this setting and represent an upper bound for image-centered diagnosis",
+      "supports": "绝对分数是report-informed上界，不能外推到纯影像诊断"
+    },
+    {
+      "id": "S6",
+      "locator": "§6.3 Scope of the Findings 第3段",
+      "quote": "each was run with a single standard configuration and no per-method tuning",
+      "supports": "各聚合策略用单一标准配置、不做逐方法调参"
+    },
+    {
+      "id": "S7",
+      "locator": "§7 Conclusion",
+      "quote": "Because the labels derive from report text that LLaVA-Med also receives, samples were filtered for labeler agreement, and results come from a single run, the absolute numbers should be interpreted cautiously.",
+      "supports": "论文自述局限：report-informed、标签过滤、单次运行"
+    },
+    {
+      "id": "S8",
+      "locator": "§6.2 Effect of the representation 段",
+      "quote": "This suggests that the choice of feature extractor mattered more than the choice of aggregation method.",
+      "supports": "编码器选择比聚合方法选择更重要"
+    },
+    {
+      "id": "S9",
+      "locator": "§6.2 Federated versus centralized 段",
+      "quote": "For LLaVA-Med, the best result (FedAvg) was 1.05, 1.94, and 1.19 points below centralized micro F1, macro F1, and AUROC, respectively.",
+      "supports": "联邦最优结果距集中式约1–2个百分点"
+    },
+    {
+      "id": "S10",
+      "locator": "§5 Dataset 第1段",
+      "quote": "After applying the agreement-based filtering, the final dataset comprises 224,355 training samples and 3,269 test samples.",
+      "supports": "数据集规模与标签一致性过滤"
+    },
+    {
+      "id": "S11",
+      "locator": "§6 Results 第1段",
+      "quote": "The data were partitioned across five clients using subject-ID-wise splitting, which prevents subject leakage and yields a non-IID setting",
+      "supports": "5客户端subject-wise非IID划分"
+    },
+    {
+      "id": "S12",
+      "locator": "§3.1.3 Local Head Training",
+      "quote": "each client $k$ freezes the feature extractors and optimizes only the parameters $W_{k}$ of a lightweight two-layer binary cross-entropy (BCE) classification head",
+      "supports": "冻结编码器、只训练轻量分类头的方法设计"
+    },
+    {
+      "id": "S13",
+      "locator": "§6.2 Per-class behavior 段",
+      "quote": "the lowest F1 is on Pneumothorax (approximately 0.57), followed by Pneumonia (approximately 0.84)",
+      "supports": "基线逐类F1的弱标签分析"
+    },
+    {
+      "id": "S14",
+      "locator": "§6.2 Aggregation methods 段",
+      "quote": "FedAvg gave the best LLaVA-Med result, indicating that client drift was not severe enough to defeat simple weighted averaging.",
+      "supports": "FedAvg足够好，客户端漂移不严重"
+    },
+    {
+      "id": "S15",
+      "locator": "§6.2 Aggregation methods 段",
+      "quote": "FedAdam performed worst (89.66% micro F1, 67.14% AUROC), which is consistent with a server learning rate or adaptive scaling poorly matched to this setting",
+      "supports": "FedAdam崩溃归因于配置不匹配而非方法本身"
+    }
+  ],
+  "limits": [
+    "report-informed设定：两个管线都接收报告，标签也来自报告，绝对分数是上界，不是纯影像诊断水平（§6.3、§7）。",
+    "高置信标签过滤：只保留NegBio与CheXpert一致的样本，结论只适用于标签无歧义的检查（§6.3）。",
+    "单次运行、无逐方法调参：零点几的差异需要多种子才能分辨（§6.3、§7）。",
+    "未做图像单模态/文本单模态消融，无法量化各模态贡献（§6.3、§7）。",
+    "未处理缺失模态，未做参数高效微调如LoRA（§7）。"
+  ],
+  "suggestedValidation": [
+    "补做图像单模态与文本单模态消融，量化影像、报告、元数据各自的贡献，检验report-informed上界与纯影像诊断的差距。",
+    "多种子重复实验，判断聚合策略之间零点几的差异是否显著。",
+    "在模糊标签与放射科医生核验标签上评估，检验结论对标签质量的敏感性。",
+    "模拟客户端缺失模态（只有影像或只有报告），检验框架在模态异质性下的鲁棒性。",
+    "对FedAdam等自适应服务器优化器做学习率与epsilon的敏感性扫描，区分配置问题与方法局限。",
+    "尝试编码器参数高效微调（如LoRA），检验冻结编码器是否构成表示上限。",
+    "与其他同方向工作对照时，需先对齐数据划分、标签过滤与是否report-informed等条件，再比较数字。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47157.txt",
+    "materialChars": 71439,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 20219,
+      "completion_tokens": 7108,
+      "total_tokens": 27327
+    },
+    "generatedAt": "2026-12-30T08:30:21.065Z"
+  }
+}

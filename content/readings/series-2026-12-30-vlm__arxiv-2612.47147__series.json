@@ -1,0 +1,603 @@
+{
+  "paperId": "arxiv-2612.47147",
+  "mode": "series",
+  "seriesId": "series-2026-12-30-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T08:30:52.535Z",
+  "deck": "本篇主线：让LLM直接写Python算物理并输出RGB帧，绕开3D引擎与扩散模型，提升物理一致性。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "视频生成模型（扩散、流匹配、自回归、统一多模态）已经能产出视觉上逼真的视频，但在物理基准上的评测反复显示它们仍难以保持物理一致性。论文开篇即把这一矛盾作为出发点：视觉真实感与物理正确性并不同步。"
+        },
+        {
+          "type": "p",
+          "text": "近期一条思路是把LLM引入生成回路，利用其物理、空间与具身推理能力。但论文指出两条既有路线各有硬伤：一是用LLM做提示增强与场景规划，文本级引导无法在神经视频模型内部强制精确的时空动力学；二是混合方法让LLM写Blender程序构建并动画化场景，再由扩散模型合成最终帧，但3D场景构建会扭曲几何或材质，下游扩散仍可能改动已规定的运动或背景细节。"
+        },
+        {
+          "type": "p",
+          "text": "论文的观察是：LLM不仅能写代码建模场景与物理动力学，还能直接输出结果RGB帧。如果让LLM写并执行Python代码直接计算场景动力学并输出原始RGB帧，就可以同时绕开3D代理失真与扩散先验阻尼两个瓶颈。这就是PixelWorld值得读的原因：它把“物理一致性”问题从神经解码器内部挪到了可执行程序层面，且无需训练。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于“物理一致性视频生成”这条线，具体路线是程序化视觉生成（programmatic visual generation）与LLM编码智能体的交叉：不训练任何视频模型，而是让通用LLM在隔离的Python工作区里写代码、执行、检查、修订，直接产出RGB帧。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "任务 τ=(q,X,s)：文本提示 q、可选视觉输入 X（I2V/具身视频的初始帧、编辑的源视频或图像、纯文本生成时为 ∅）、输出规格 s（分辨率 H×W、帧数 T、帧率）"
+            ],
+            [
+              "输出",
+              "可执行Python程序 P 及其直接输出的RGB帧序列 Y=(Y0,…,Y_{T-1})，Y_t∈{0,…,255}^{H×W×3}"
+            ],
+            [
+              "统一接口",
+              "T=1 时为静态图像；X 为初始帧时是I2V/具身视频；X 为源视频/图像时是编辑；X=∅ 时是纯文本生成"
+            ],
+            [
+              "成功标准",
+              "通过格式校验 Valid(Y;s)（输出格式、适用时的首帧一致性、工作区合规），并在各基准的官方或统一评测器上取得主指标分数"
+            ],
+            [
+              "覆盖范围",
+              "9个基准、3类任务族：物理视频生成与编辑、具身视频生成、物理图像生成与编辑；14个多模态LLM骨干"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "需要强调，这是一条“训练无关”的路线：论文没有训练任何模型，性能完全取决于现成LLM的编码与推理能力。因此它的成功标准不仅是分数，还包括在固定工作区、固定调用预算下能否稳定产出合法程序。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把现有做法卡住的地方归为两类。第一类是纯神经视频生成器：扩散、流匹配、自回归、统一模型视觉质量高，但物理基准评测显示持续存在物理错误，包括一般场景与具身场景。第二类是混合路线：LLM+3D引擎+扩散渲染，看似显式建模物理，但论文指出两个环节会破坏物理一致性——3D场景构建受建模粒度与灵活性限制，常扭曲几何或细粒度材质；即使仿真准确，下游扩散模型仍可能改动规定的运动或背景。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "纯神经视频生成器（扩散/流/自回归/统一模型）：视觉逼真，但物理基准上持续出现物理错误；论文在PCVE上观察到所有独立视频生成器得分低于零。",
+            "LLM提示增强与场景规划：文本级引导无法在神经视频模型内部强制精确的时空动力学。",
+            "LLM+3D引擎+扩散的混合管线（如VideoCoCo、Coda-DaVinci、Program2Video等）：3D场景构建会扭曲几何或材质，下游扩散渲染会改动已规定的运动或背景。",
+            "程序化视觉生成（SVG、CAD、脚本动画、合成环境）：多停留在符号图元或风格化/低分辨率域，未面向真实拍摄场景的原始RGB像素与物理动力学联合建模。",
+            "物理感知监督或偏好优化：仍通过学习到的神经解码器生成视频，未改变“动力学在权重里隐式表示”这一结构。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有路线要么把物理隐式塞进神经权重（难以强制），要么用3D代理+扩散两段式（代理失真+扩散阻尼），缺少一种在原始RGB像素空间里把动力学与外观统一、可执行、可审计的生成方式。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改的环节是“最终帧由谁产生”：不是改进扩散解码器，也不是改进3D场景构建，而是取消这两者，让LLM写的Python程序直接计算场景动力学并输出RGB数组。推演逻辑是：物理一致性的两个主要破坏源——3D代理的几何/材质失真和扩散先验对规定运动的阻尼——都发生在“仿真结果到最终像素”的转换环节；如果这个转换由可执行代码完成，且代码直接操作观测到的像素，两个破坏源就同时被移除。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“动力学表示”和“像素合成”合并进同一个可执行程序：动力学是代码里的数值状态更新，外观是代码里的像素分割、变换与合成。这样物理过程不再藏在网络权重里，而是显式写在控制流与状态更新中，既可恢复也可审计。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点与代价",
+          "text": "借力点：现成LLM的编码、多模态感知与科学推理能力；隔离工作区里NumPy/SciPy/OpenCV/Pillow即可实现运动学、几何投影与像素合成；有参考像素时可复用真实纹理。代价：无参考像素时需从零程序化合成几何、光照与纹理，视觉真实感明显落后于视频扩散；单帧参数估计存在歧义；执行延迟与移动相机、大范围遮挡仍是开放问题。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "该方法依赖“LLM能写出正确且可执行的物理程序”这一假设，且工作区禁用网络、预训练视觉/视频模型、MuJoCo/PyBullet、Blender等外部工具。因此它成立的条件是：任务可由Python数值计算与像素操作表达，且LLM骨干足够强；弱骨干在单帧输入上会明显掉分。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "PixelWorld是一个训练无关的编码智能体框架。给定任务 τ=(q,X,s)，LLM在隔离的离线Python工作区里迭代地写、执行、检查、修订程序，直到产出通过格式校验的RGB帧。工作区提供NumPy、SciPy、OpenCV、Pillow，但排除网络访问、预训练视觉/视频模型、MuJoCo/PyBullet等外部仿真器以及Blender等3D工具。"
+        },
+        {
+          "type": "formula",
+          "expression": "$P=\\mathcal{A}_{\\theta}(\\tau),\\qquad Y=\\mathrm{Exec}(P;\\tau),$",
+          "plain": "白话解释：给定任务 τ，LLM 驱动的编码智能体 A_θ 合成一个可执行 Python 程序 P；执行 P 得到 RGB 帧序列 Y=(Y0,…,Y_{T-1})，每帧是 H×W×3 的 0–255 整数数组。也就是说，最终像素不是由扩散模型采样出来的，而是由程序算出来的。"
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "构造任务与初始历史",
+              "text": "把任务表示为 τ=(q,X,s)：文本提示、可选视觉输入、输出规格（分辨率、帧数、帧率）。初始化对话历史 H={(q,X,s)}，程序 P 与输出 Y 置空。"
+            },
+            {
+              "title": "LLM采样动作：Edit / Exec / Inspect",
+              "text": "LLM根据历史采样动作 a。Edit 修改程序 P 并把动作加入历史；Exec 执行 P 得到候选帧 Y 与控制台日志并加入历史；Inspect 检查输入或渲染帧并把检查结果加入历史。"
+            },
+            {
+              "title": "循环直到预算耗尽或完成",
+              "text": "在输出token预算 B 内重复采样动作，直到会话结束。每次尝试最多 K 次（默认最多5次尝试/视频、1次/图像，每次最多1M输出token）。"
+            },
+            {
+              "title": "格式校验与返回",
+              "text": "用 Valid(Y;s) 检查输出格式、适用时的首帧一致性（Physics-IQ与World Models’ Last Exam要求第0帧与输入图像完全一致）以及工作区合规。通过则返回 (Y,P)，否则进入下一次尝试；全部失败则记为失败并按0分计。"
+            }
+          ]
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：机器人抓取火龙果放到盘子上",
+          "text": "输入是一张桌面照片和指令“把火龙果放到盘子上”。程序先把手和水果从输入帧中分割出来，并用周围像素重建被遮挡的桌面；每个时间步更新一个共享运动状态，对水果及其抓取点施加同一刚体变换，以在抬起和搬运过程中保持接触；然后按后手指、水果、前手指的顺序从后往前合成RGB层，使遮挡关系一致。观测到的表面纹理保持不变，而接触与深度顺序在代码中被显式强制。这个例子说明：物理约束（接触、遮挡）不是靠网络学出来的，而是写在程序的控制流里。"
+        },
+        {
+          "type": "p",
+          "text": "论文还报告了两种物理建模模式：显式物理仿真（先列方程并积分，再渲染像素，例如计算重力加速度并解3D接触冲量后再投影）与启发式图像空间合成（绕过控制方程，直接在像素空间参数化2D轨迹、掩码与波形，例如土豆落水）。强骨干更常用显式仿真，但在流体与可变形物体上会转向启发式合成，因为从零写连续介质求解器比刚体积分难得多。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验覆盖9个基准、3类任务族，评测14个多模态LLM骨干，并与独立视频生成器、图像扩散模型、混合管线以及受控基线（固定GPT-6.2-Sol、固定工作区与调用预算，把Python像素合成换成Blender 4.5或Blender+MiniMax H3 Turbo）比较。默认设置：High推理强度、720p、24 FPS，每个视频最多5次尝试取首个通过格式校验的会话输出，失败记0分。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果摘录（数字均来自材料表1、表2、表3）",
+          "headers": [
+            "基准",
+            "PixelWorld (GPT-6.3-Astra)",
+            "最强对比基线",
+            "说明"
+          ],
+          "rows": [
+            [
+              "Physics-IQ Verified ↑",
+              "60.46",
+              "FLUX 3 Large 51.11；GPT-6.2-Sol+Blender 42.36†",
+              "I2V；†省略第0帧像素保真门"
+            ],
+            [
+              "World Models’ Last Exam ↑",
+              "73.54",
+              "Claude+Blender+Seedance 2.5 65.52†",
+              "I2V"
+            ],
+            [
+              "PhyGenBench ↑",
+              "0.833",
+              "Video-Coder-9B+MiniMax H3 0.670；GPT-6.2-Sol+Blender 0.769",
+              "T2V；与Gemini Hydrogen并列0.833"
+            ],
+            [
+              "PCVE ↑",
+              "0.788",
+              "VideoPhysEdit+Wan-Move 0.492；GPT-6.2-Sol+Blender 0.323",
+              "V2V；独立视频生成器均低于0"
+            ],
+            [
+              "RBench ↑",
+              "0.439",
+              "MiniMax H3 0.325",
+              "具身视频；GPT-6.1-Sol评判"
+            ],
+            [
+              "RoboJudge ↑",
+              "4.110",
+              "MiniMax H3 3.716",
+              "具身视频"
+            ],
+            [
+              "WorldArena2 ↑",
+              "69.92",
+              "MiniMax H3 69.68",
+              "具身视频；本地11/15平均"
+            ],
+            [
+              "OmniPhys ↑",
+              "0.526",
+              "MiniMax H3 Image 0.438",
+              "物理图像生成"
+            ],
+            [
+              "PhyEditBench ↑",
+              "8.25",
+              "MiniMax H3 Image 7.60",
+              "物理图像编辑；GPT-6.1-Sol评判"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：在四个物理视频基准上，GPT-6.3-Astra的PixelWorld取得最高分，并在PhyGenBench上与Gemini Hydrogen并列。PCVE上的差距最尖锐：所有独立视频生成器得分低于零（即不如未编辑源视频），而14个LLM在像素编程下全部为正。受控比较中，像素编程在四个基准上一致优于Blender与Blender引导的扩散混合管线；下游扩散对Blender的前向生成分数有小幅提升，但在PCVE反事实编辑上反而降低（0.323→0.098）。具身视频上GPT-6.3-Astra在RBench与RoboJudge上超过MiniMax H3，在WorldArena2上仅以69.92对69.68微弱领先；GPT-6.2-Sol在RoboJudge上超过MiniMax H3，但在RBench与WorldArena2上落后，说明增益随骨干能力缩放。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持“GPT-6.3-Astra在四个物理视频基准上取得最高分、PCVE上独立生成器均低于零而像素编程全为正、受控比较中一致优于Blender与Blender引导扩散”的结论。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，带†的受控基线省略了第0帧像素保真门，与PixelWorld的完整校验不完全同条件；第二，WorldArena2只平均了15个指标中无需未公开真值视频的11个；第三，RBench与PhyEditBench由GPT-6.1-Sol统一评判，PhyGenBench用GPT-4o-based评测；第四，失败提交按0分计（如Hunyuan HY4在PCVE上通过率78.3%）；第五，默认协议不早停，成本与分数需一起看。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "受控管线对比：Python像素合成 vs Blender vs Blender+扩散",
+              "setup": "固定GPT-6.2-Sol、隔离工作区与调用预算，把Python像素合成替换为Blender 4.5直接渲染，或Blender渲染后再过MiniMax H3 Turbo LoRA",
+              "result": "四个物理视频基准上像素编程一致优于两者；Physics-IQ 52.71 vs 42.36† vs 47.16†；PCVE 0.729 vs 0.323 vs 0.098；下游扩散提升Blender前向分数但降低PCVE编辑分数",
+              "conclusion": "3D代理失真与扩散先验阻尼是两个可分离的瓶颈，直接RGB执行同时避开两者",
+              "status": "reported"
+            },
+            {
+              "name": "无视觉token的程序化感知",
+              "setup": "禁用Inspect，不向LLM传视觉token，输入图像/视频仅以磁盘上的NumPy RGB数组可访问",
+              "result": "GPT-6.3-Astra在Physics-IQ上58.41（w/o vision）vs 60.46（w/ vision），仍高于所有独立视频扩散基线；PCVE上0.815 vs 0.788略升；弱骨干在单帧输入上明显掉分（如GPT-6.2-Sol 47.21 vs 52.71）",
+              "conclusion": "强骨干可仅靠代码做程序化感知；该能力依赖定向几何测量而非探测次数（DeepSeek探测51.5次仍掉7.42 IoU）",
+              "status": "reported"
+            },
+            {
+              "name": "草稿后视觉自修订",
+              "setup": "离线重打分同一接受会话内首个有效草稿与最终修订提交",
+              "result": "物理精度主要在初稿中建立；后续视觉自修订增加大量API成本但总体提升边际；无真值时检查草稿会修复明显合成缝，也会扰动合理运动时序",
+              "conclusion": "默认不早停的协议存在效率改进空间；论文建议在首个有效草稿后停止",
+              "status": "reported"
+            },
+            {
+              "name": "推理强度与成本-精度前沿",
+              "setup": "在Physics-IQ上比较Low/Medium、High、Higher/Xhigh三档推理强度与每视频API成本",
+              "result": "从最低档到High在8个评估骨干中的7个上提升精度，GPT-6.2-Sol持平；超过High后回报因模型而异；轻量配置以更低每视频成本超过MiniMax H3与Seedance 2.5",
+              "conclusion": "前期推理投入比草稿后修订更有效；存在优于商业视频API的成本-精度前沿",
+              "status": "reported"
+            },
+            {
+              "name": "视觉真实感与程序长度",
+              "setup": "在PCVE、Physics-IQ、PhyGenBench上与50步MiniMax H3比较盲评真实感、配对PSNR与generate.py长度",
+              "result": "有参考像素时视觉质量有竞争力（PCVE PSNR 35.03 vs 21.26；Physics-IQ 23.26 vs 22.32），真实感接近；纯文本PhyGenBench上真实感明显落后（3.378 vs 4.672），程序长度在纯文本设置达到峰值",
+              "conclusion": "从零程序化合成高频自然纹理是纯程序化生成的关键瓶颈",
+              "status": "reported"
+            },
+            {
+              "name": "与通用LLM能力的缩放关系",
+              "setup": "将各骨干在四个物理视频基准上的平均分与MMMU-Pro、GPQA Diamond、Terminal-Bench 4.1的外部分数对照",
+              "result": "物理视频性能与多模态推理、科学推理、智能体编码三个维度均正相关",
+              "conclusion": "像素编程是复合能力任务，随通用基础模型能力提升而提升，无需任务特定训练",
+              "status": "reported"
+            },
+            {
+              "name": "输出分辨率与帧率敏感性",
+              "setup": "在Physics-IQ上改变输出分辨率（480p/720p/1080p）与帧率（12/24/48 FPS）",
+              "result": "GPT-6.2-Sol：480p 51.65、720p 52.71、1080p 54.27；12 FPS 52.86、24 FPS 52.71、48 FPS 53.74；其他骨干变化幅度较小",
+              "conclusion": "结果对输出规格不敏感，默认720p/24 FPS不是靠规格挑出来的",
+              "status": "reported"
+            },
+            {
+              "name": "组件级消融（如去掉Inspect、去掉首帧门、去掉工作区限制）",
+              "setup": "材料未提供逐组件移除的消融表",
+              "result": "材料未报告",
+              "conclusion": "现有材料不足以判断这些组件各自的独立贡献；需查看附录或代码发布后再判断",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的主线是“为什么直接RGB执行优于3D+扩散”。受控对比把两个瓶颈分离得很清楚：Blender代理重建在Physics-IQ的Inverse-MSE上大幅降低像素级保真（10.03 vs 像素编程42.70），下游扩散部分恢复外观但牺牲时空运动精度；在PCVE上扩散先验把不寻常的反事实轨迹拉回典型运动，导致编辑分数下降。程序审计进一步显示，强LLM基本消除了“缺失物理定律”的结构性错误，剩余主要瓶颈是单帧参数估计（GPT-6.3-Astra参数校准错误占比20.8%，结构性错误4.2%）。无视觉token实验说明程序化感知依赖定向几何测量而非探测次数。草稿后修订的边际收益与推理强度的正收益形成对比，指向“前期多想、少后期改”的效率方向。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "无参考像素时从零合成高频自然纹理需要大量程序化渲染代码，视觉真实感明显落后于视频扩散。",
+            "单帧参数歧义限制了前向预测精度。",
+            "移动相机、大范围遮挡与执行延迟仍是开放挑战。",
+            "默认协议不早停，草稿后视觉自修订增加成本而收益边际，存在效率改进空间。",
+            "物理结构与自然视觉外观对生成提出不同要求，二者尚未统一。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "像素编程（LLM写并执行Python直接输出RGB帧）是一种训练无关、无需外部物理引擎/3D渲染器/扩散模型的视频与图像生成范式。",
+            "在9个基准上，GPT-6.3-Astra的PixelWorld在主要指标上超过所有比较的扩散与混合基线；14个LLM在物理视频任务上广泛超过现有视频生成器。",
+            "在固定GPT-6.2-Sol的受控比较中，像素编程一致优于Blender与Blender引导的扩散。",
+            "生成的程序显式编码物理过程，可通过AST匿名化盲探恢复定性结果，并可区分结构性错误与参数校准错误。",
+            "强骨干在无视觉token时仍能通过代码做程序化感知并超过视频扩散基线。",
+            "物理视频性能与多模态推理、科学推理、智能体编码能力正相关。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "任务可由Python数值计算与像素操作表达，且工作区禁用网络、预训练视觉/视频模型、MuJoCo/PyBullet、Blender等外部工具。",
+            "LLM骨干足够强：弱骨干在单帧输入、程序化感知与显式仿真使用率上明显掉分。",
+            "有参考像素时视觉质量有竞争力；纯文本生成时视觉真实感落后于视频扩散。",
+            "受控基线带†省略第0帧像素保真门，WorldArena2只平均11/15指标，部分基准由LLM评判，失败记0分。",
+            "成本结论基于公开Standard API费率与每5秒片段商业报价，且默认协议不早停。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "组件级消融（逐项移除Inspect、首帧门、工作区限制等）在现有材料中未报告，无法判断各组件独立贡献。",
+            "移动相机、大范围遮挡、执行延迟与闭环具身控制的实时性未被解决。",
+            "纯文本生成的视觉真实感瓶颈（高频纹理程序化合成）未给出解决方案。",
+            "与同方向其他工作的相对位置需与其他篇的证据对照后再比较，本篇材料不足以做统一排名。",
+            "单帧参数估计歧义的缓解手段未在材料中给出。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "当物理一致性比照片级纹理更重要、且有参考像素可复用时，让LLM直接写可执行像素程序是一条无需训练、可审计、成本可控的路线；但纯文本从零合成自然外观仍是它的软肋。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.1 第1段",
+      "quote": "With GPT-6.3-Astra, PixelWorld achieves the top score across all four physical video benchmarks in Table 3.2, tying Gemini 4 Hydrogen (hereafter Gemini Hydrogen) on PhyGenBench and outperforming all standalone video generators and hybrid baselines.",
+      "supports": "GPT-6.3-Astra在四个物理视频基准上取得最高分，并在PhyGenBench上与Gemini Hydrogen并列。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.1 第3段",
+      "quote": "Every standalone video generator scores below zero, whereas pixel programming achieves positive Physical Editing Scores across all 14 evaluated LLMs.",
+      "supports": "PCVE上所有独立视频生成器得分低于零，而14个LLM在像素编程下全部为正。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.1 第4段",
+      "quote": "In controlled comparisons with GPT-6.2-Sol, pixel programming consistently outperforms both Blender and the Blender-guided diffusion hybrid across all four benchmarks, with downstream diffusion modestly improving Blender’s forward-generation scores while degrading counterfactual editing on PCVE.",
+      "supports": "受控比较中像素编程一致优于Blender与Blender引导扩散，且下游扩散降低PCVE编辑分数。"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.1 第1段",
+      "quote": "We define pixel programming as visual generation in which an LLM writes and executes Python code to compute scene dynamics and output raw RGB frames directly, without external physics engines, 3D renderers, or diffusion models.",
+      "supports": "像素编程的定义：LLM写并执行Python直接输出RGB帧，不依赖外部物理引擎、3D渲染器或扩散模型。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.1 公式(1)",
+      "quote": "$P=\\mathcal{A}_{\\theta}(\\tau),\\qquad Y=\\mathrm{Exec}(P;\\tau),$",
+      "supports": "方法的形式化：编码智能体合成程序P，执行P得到RGB帧序列Y。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.1 第3段",
+      "quote": "The isolated, offline Python workspace provides standard numerical and image-processing libraries including NumPy, SciPy, OpenCV, and Pillow, allowing programs to implement kinematics, geometric projection, and pixel compositing directly.",
+      "supports": "工作区提供NumPy/SciPy/OpenCV/Pillow，可直接实现运动学、几何投影与像素合成。"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.2 第1段",
+      "quote": "The synthesized program first segments the hands and fruit from the input frame and reconstructs the exposed tabletop from surrounding pixels.",
+      "supports": "贯穿例子：机器人抓取火龙果的程序先分割手与水果并重建桌面。"
+    },
+    {
+      "id": "S8",
+      "locator": "§6.1 第1段",
+      "quote": "In explicit physical simulation, the program formulates and integrates physical laws before rendering pixels.",
+      "supports": "像素编程存在显式物理仿真模式：先列方程并积分，再渲染像素。"
+    },
+    {
+      "id": "S9",
+      "locator": "§6.1 第2段",
+      "quote": "Stronger backbones use explicit physical simulation far more frequently overall, whereas weaker models often resort to coarse 2D keyframe interpolation even for rigid objects.",
+      "supports": "强骨干更常用显式仿真，弱骨干常退化为粗2D关键帧插值。"
+    },
+    {
+      "id": "S10",
+      "locator": "§6.2 第2段",
+      "quote": "These results indicate that generated programs encode physical processes directly in their numerical state updates and control flow.",
+      "supports": "生成的程序在数值状态更新与控制流中直接编码物理过程，可通过AST匿名化盲探恢复。"
+    },
+    {
+      "id": "S11",
+      "locator": "§6.2 第3段",
+      "quote": "Across rigid-body scenes, program audits further show that stronger LLMs largely eliminate missing-law errors, leaving single-frame parameter estimation as the primary remaining bottleneck (Appendix C.1).",
+      "supports": "强LLM基本消除缺失物理定律的结构性错误，单帧参数估计是剩余主要瓶颈。"
+    },
+    {
+      "id": "S12",
+      "locator": "§6.3 第2段",
+      "quote": "On PCVE counterfactual editing, where models must simulate altered attributes such as mass, friction, or restitution, downstream diffusion consistently lowers editing accuracy relative to Blender alone, consistent with the pretrained video prior pulling unusual counterfactual trajectories back toward typical motion.",
+      "supports": "下游扩散在PCVE上降低编辑精度，与预训练视频先验把反事实轨迹拉回典型运动的解释一致。"
+    },
+    {
+      "id": "S13",
+      "locator": "§6.4 第1段",
+      "quote": "As shown in Figure 7B, GPT-6.3-Astra retains strong physical accuracy under purely programmatic perception: it still outperforms all standalone video diffusion baselines on Physics-IQ and slightly improves over its vision-enabled counterpart on PCVE by numerically tracking object centroids across source frames.",
+      "supports": "无视觉token时GPT-6.3-Astra仍超过所有独立视频扩散基线，PCVE上略优于有视觉版本。"
+    },
+    {
+      "id": "S14",
+      "locator": "§6.4 第2段",
+      "quote": "Comparing inspection volume in Figure 7B confirms that pre-render probing count alone does not explain accuracy: several weaker models run fewer probes than GPT-6.3-Astra whereas DeepSeek-V4.1 runs over three times as many yet still drops sharply, indicating that programmatic perception depends on targeted geometric measurement rather than probing volume.",
+      "supports": "程序化感知依赖定向几何测量而非探测次数。"
+    },
+    {
+      "id": "S15",
+      "locator": "§6.5 第1段",
+      "quote": "Offline rescoring of the first valid draft against the final post-revision submission within each accepted session in Figure 8A shows that physical accuracy is largely established in the initial draft: subsequent visual self-revision adds substantial API cost across backbones while yielding only marginal aggregate improvement.",
+      "supports": "物理精度主要在初稿建立，草稿后视觉自修订增加成本但总体提升边际。"
+    },
+    {
+      "id": "S16",
+      "locator": "§6.5 第2段",
+      "quote": "Unlike post-draft revision, scaling upfront reasoning from the lowest tested tier to High improves physical accuracy on seven of eight evaluated backbones while remaining flat on GPT-6.2-Sol, with model-dependent returns beyond High.",
+      "supports": "前期推理强度从最低档到High在8个骨干中的7个上提升精度，GPT-6.2-Sol持平。"
+    },
+    {
+      "id": "S17",
+      "locator": "§6.6 第2段",
+      "quote": "Without reference pixels on text-only PhyGenBench, however, visual realism falls noticeably behind video diffusion, even though the physical process remains clear in examples such as laser scattering in milk and a melting candle in Figure 9B.",
+      "supports": "纯文本PhyGenBench上视觉真实感明显落后于视频扩散。"
+    },
+    {
+      "id": "S18",
+      "locator": "§6.7 第2段",
+      "quote": "Across all three panels, physical video performance scales positively with each capability dimension.",
+      "supports": "物理视频性能与多模态推理、科学推理、智能体编码三个能力维度均正相关。"
+    },
+    {
+      "id": "S19",
+      "locator": "§7 第2段",
+      "quote": "Single-frame parameter ambiguity also bounds forward prediction, while moving cameras, large disocclusions, and execution latency remain open challenges.",
+      "supports": "论文自述局限：单帧参数歧义、移动相机、大范围遮挡与执行延迟。"
+    },
+    {
+      "id": "S20",
+      "locator": "§4 第4段",
+      "quote": "By default, PixelWorld runs at High reasoning effort at 720p and 24 FPS and scores the final output of the first session passing format validation within up to five attempts per video or one attempt per image, with up to 1M output tokens per attempt; generation failures are scored as 0, while official benchmarks average over evaluator-scored items.",
+      "supports": "默认实验条件：High推理、720p/24 FPS、最多5次尝试、失败记0分。"
+    },
+    {
+      "id": "S21",
+      "locator": "§5.2 第1段",
+      "quote": "Across the action-conditioned robotic benchmarks in Table 5.1, GPT-6.3-Astra outperforms MiniMax H3 on RBench and RoboJudge and edges it out on WorldArena2.",
+      "supports": "具身视频上GPT-6.3-Astra在RBench与RoboJudge超过MiniMax H3，WorldArena2微弱领先。"
+    },
+    {
+      "id": "S22",
+      "locator": "§5.3 第1段",
+      "quote": "Across text-to-image physical reasoning on OmniPhys and physically grounded image editing on PhyEditBench (Table 5.1), six of seven LLMs surpass MiniMax H3 Image by explicitly coding geometry, optics, and localized edit masks.",
+      "supports": "物理图像任务上7个LLM中的6个超过MiniMax H3 Image。"
+    },
+    {
+      "id": "S23",
+      "locator": "§6.3 第1段",
+      "quote": "Operating directly on the observed RGB image allows PixelWorld to preserve the real surface texture and separate the two torn paper halves cleanly over time.",
+      "supports": "直接操作观测RGB图像可保留真实表面纹理并干净分离撕裂纸张。"
+    },
+    {
+      "id": "S24",
+      "locator": "§6.6 第2段",
+      "quote": "Figure 10B reflects this added procedural rendering burden through the length of the generated generate.py scripts: across all four model families, program length rises steadily from video-conditioned PCVE to image-conditioned Physics-IQ and peaks sharply on text-only PhyGenBench, where a single Python script must synthesize scene geometry, lighting, dynamics, and surface textures entirely from procedural primitives.",
+      "supports": "纯文本设置下程序长度达到峰值，反映从零程序化合成几何、光照、动力学与纹理的负担。"
+    }
+  ],
+  "limits": [
+    "无参考像素时从零合成高频自然纹理需要大量程序化渲染代码，视觉真实感明显落后于视频扩散。",
+    "单帧参数歧义限制了前向预测精度。",
+    "移动相机、大范围遮挡与执行延迟仍是开放挑战。",
+    "默认协议不早停，草稿后视觉自修订增加成本而收益边际，存在效率改进空间。",
+    "物理结构与自然视觉外观对生成提出不同要求，二者尚未统一。"
+  ],
+  "suggestedValidation": [
+    "在首个有效草稿后早停，验证能否在保持物理精度的同时显著降低每视频API成本。",
+    "在移动相机与大范围遮挡场景上补充评测，检验程序化像素合成是否仍能保持物理一致性。",
+    "对Inspect、首帧像素保真门、工作区限制等组件做逐项移除消融，量化各自独立贡献。",
+    "在纯文本生成设置下尝试程序化结构与学习视觉先验的耦合，验证能否缩小与视频扩散的真实感差距。",
+    "在闭环具身控制中测量执行延迟，验证像素编程是否满足实时性要求。",
+    "与同方向其他工作在同一基准与同一评测协议下对照后再比较相对位置。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47147.txt",
+    "materialChars": 92075,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 31036,
+      "completion_tokens": 8578,
+      "total_tokens": 39614
+    },
+    "generatedAt": "2026-12-30T08:30:52.535Z"
+  }
+}
