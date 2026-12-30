@@ -1,0 +1,1066 @@
+{
+  "paperId": "arxiv-2612.47037",
+  "mode": "series",
+  "seriesId": "series-2026-12-30-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T05:17:18.208Z",
+  "deck": "本篇主线：分支结构可学习性取决于检测、部分分配、精确分配三种不同阈值，且由暴露量R与信噪比β²决定。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "许多序列过程先共享一段共同路径，随后分叉成不同分支：同一机队的涡扇发动机在故障前磨损相似，之后沿压缩机或风扇故障路径分化；造血祖细胞在承诺分化为中性粒细胞或单核细胞前共享状态；肿瘤在呈现不同影像模式前也有一段共同生长期。在这些场景中，学习者面对的是每个单元（发动机、细胞克隆、患者）的短、含噪、高维观测序列，目标是判断是否存在分支点，以及每个单元属于哪条分支。"
+        },
+        {
+          "type": "p",
+          "text": "论文指出，现有无监督方法（原型分析、Slingshot、深度聚类等）在查询时总会返回一个分支结构，即使数据中根本没有分支。在来自涡扇模拟器和谱系追踪细胞的“无分支对照”数据上，这些方法在45%–100%的抽样中报告了分支。这引出一个被忽视的学习理论问题：需要多少数据、什么样的数据，分支结构才真正可学习？低于某个阈值时，任何算法都无法把学到的分裂与单一无分支路径区分开。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读，因为它把“分支结构是否可学习”拆成三个阈值不同、随样本量变化方向也不同的任务，并给出匹配的上下界；同时它诊断了现有方法为何会在无分支数据上误报，并给出一个在真实数据上不误报的检测流程。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于LLM基础方向下的学习理论/统计可学习性研究线，具体任务是：在已知每个观测沿进程轴的位置（进程时间，单细胞中称“伪时间”，进展建模中称“疾病阶段”或“潜在时间”）的设定下，刻画分支结构可学习的样本量与信噪比阈值。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "n个单元，每个单元有m_i个观测x_ij∈R^p，进程时间τ_ij已知；共享主干μ(τ)与分支权重ρ(τ)已知；噪声σ已知；分支方向u与半分离δ未知"
+            ],
+            [
+              "输出（T1检测）",
+              "检验H0:δ=0 vs H1:δ>0（u未知），风险为P0(ψ=1)+sup_u P_{δ,u}(ψ=0)"
+            ],
+            [
+              "输出（T2部分分配）",
+              "估计标签ẑ∈{±1}^n，误分配率err(ẑ,z)=n^{-1}min_{ζ∈{±1}}#{i:ẑ_i≠ζz_i}"
+            ],
+            [
+              "输出（T3精确分配）",
+              "以趋于1的概率实现ẑ∈{z,-z}"
+            ],
+            [
+              "成功标准",
+              "检测：两类错误各≤α/2；部分分配：误分配率匹配oracle Φ̄(β)；精确分配：所有单元正确"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文的核心设定是高斯噪声、两条分支、等暴露R_i=R。在这个设定下，所有结果由单一信噪比β²=δ²R/σ²控制。论文还考察了进程时间需要学习时的下界迁移（Proposition 9）以及无噪声模型时的检测（Proposition 10）。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有纵向数据方法固定一种异质性形式并拟合它：轨迹潜在类、疾病时间轴上的亚型与子轨迹、退化路径的失效模式、循环网络学习的轨迹簇、谱系树。每种方法都假设一种结构并报告最佳拟合，但没有一种说明需要多少数据才能把该结构与单一进程区分开。"
+        },
+        {
+          "type": "p",
+          "text": "更具体地，这些方法通过“模型对观测的拟合程度”来选择模型大小（如BIC），因此在没有分支的数据上也会报告分支。论文在模拟数据上发现：原型分析（仅原型坐标BIC）在60个无分支数据集中59个报告分支，而计入混合权重的BIC则从不报告分支（即使β²=16）；Slingshot在60个无分支数据集中不报告分支，但在β²≤2的48个有分支数据集中仅1个找到分支；深度聚类模型在20个无分支数据集中2个报告分支，在β²≤2的48个有分支数据集中仅3个找到分支。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "原型分析（Cutler & Breiman, 1994）：用凸组合表示观测，但未建模“原型只在某个时间点之后出现”的群体；BIC选模型大小会在无分支数据上过报或漏报。",
+            "Slingshot（Street et al., 2018）：用高斯混合聚类+BIC选簇数，再拟合簇树；在无分支数据上不误报，但在弱信号下漏报严重。",
+            "深度聚类（VaDER风格，de Jong et al., 2019）：循环变分自编码器+高斯混合先验，BIC选分量数；在无分支数据上误报，在弱信号下漏报。",
+            "纵向数据异质性方法（生长混合模型、亚型-阶段模型、失效模式发现等）：假设结构并报告最佳拟合，不回答“多少数据才够”。",
+            "学习理论中的混合模型阈值结果（Ingster & Suslina, 2003; Banks et al., 2018; Ndaoud, 2022）：针对独立同分布混合模型，未直接处理纵向观测与暴露量。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法能拟合分支结构，却不知道需要多少数据才能把分支与单一进程区分开，也不知道在无分支时如何避免误报；论文要补的正是“可学习性阈值”与“校准检测”这两块。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文的解决思路不是发明新的拟合算法，而是先做一次精确的统计压缩：把每个单元的纵向观测序列通过匹配滤波汇总成一个p维向量y_i，并证明这个汇总对分支参数是充分的。这样，纵向问题无损地化为一个对称两分量高斯混合问题，所有采样细节只通过每个单元的暴露量R_i进入。"
+        },
+        {
+          "type": "p",
+          "text": "为什么改这个环节而不是别处？因为一旦化为高斯混合，就可以直接借用混合模型学习中成熟的二阶矩下界、谱算法和精确分配阈值结果，得到匹配的上下界；同时，暴露量R_i的二次加权性质直接给出“何时观测”的规则（晚期观测价值更高）。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "关键不是换一个更强的拟合器，而是换一个统计视角：先把数据无损压缩到充分统计量，再在压缩后的空间里分别回答“检测”“部分分配”“精确分配”三个问题。三个问题的阈值随n变化方向不同，因此“学到了结构”必须说明指的是哪个任务。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：匹配滤波的充分性（Lemma 3）让混合模型的下界与算法直接适用。代价：需要已知主干μ、分支权重ρ和噪声σ（或可用分支前观测估计σ）；需要等暴露假设R_i=R；需要高斯噪声与两条分支。适用边界：进程时间需要学习时，只要时间扭曲和标签延迟不携带分支信息，下界仍成立（Proposition 9）；无噪声模型时检测进入另外两个机制（Proposition 10）。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法从输入到输出分四步：先对每个单元的观测做匹配滤波汇总，得到充分统计量y_i；再在汇总上做检测（T1）、谱分配（T2/T3）；最后在无噪声模型时改用峰度检验或dip检验。下面逐步说明。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出一览",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "匹配滤波",
+              "x_ij, τ_ij, μ(τ), ρ(τ)",
+              "y_i = R_i^{-1/2} Σ_j ρ(τ_ij)(x_ij - μ(τ_ij))"
+            ],
+            [
+              "检测（T1）",
+              "y_i, σ",
+              "统计量T=Σ_i(||y_i||²-pσ²)，与阈值σ²√(4np/α)比较"
+            ],
+            [
+              "谱分配（T2/T3）",
+              "y_i",
+              "标签ẑ_i = sign⟨y_i, û⟩（样本分裂后）"
+            ],
+            [
+              "无噪声模型检测",
+              "y_i",
+              "峰度检验或dip检验（Proposition 10）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤1：匹配滤波汇总",
+              "text": "对每个单元i，减去已知主干μ(τ_ij)，用分支权重ρ(τ_ij)加权求和，再除以√R_i，得到y_i。权重ρ(τ_ij)正是分支信号随进程时间变化的形状，因此这是最大化信噪比的线性汇总。"
+            },
+            {
+              "title": "步骤2：检测分支（T1）",
+              "text": "计算T=Σ_i(||y_i||²-pσ²)。在H0下T的均值为0、方差为2npσ⁴；当T>σ²√(4np/α)时拒绝H0。该检验不需要知道分支方向u。"
+            },
+            {
+              "title": "步骤3：谱分配（T2/T3）",
+              "text": "将单元随机分成两半，分别在每半上计算样本协方差矩阵Σ̂_k=(2/n)Σ_{i∈I_k} y_i y_i^T，取最大特征向量û_k。若⟨û_1,û_2⟩<0则翻转û_2。然后用另一半估计的方向给本半单元打标签：ẑ_i=sign⟨y_i, û_{另一半}⟩。"
+            },
+            {
+              "title": "步骤4：无噪声模型时的检测",
+              "text": "当单元各自偏离主干（如各自的变化速率）时，χ²检验不再校准。此时用样本超额峰度检验（Proposition 10(b)）或Hartigan dip检验（Proposition 10(c)）：将汇总投影到由其他单元估计的主方向v上，对⟨v,y_i⟩做单峰性检验。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "y_i = R_i^{-1/2} Σ_j ρ(τ_ij)(x_ij - μ(τ_ij)),  R_i = Σ_j ρ(τ_ij)²,  β² = δ²R/σ²",
+          "plain": "白话解释：y_i是每个单元观测序列的加权汇总；权重ρ(τ_ij)是分支信号形状，除以√R_i使权重单位化。R_i是分支后暴露量，每个观测贡献ρ²，所以晚期观测（ρ接近1）比早期观测（ρ接近0）信息量大得多：一个ρ=1的观测抵四个ρ=1/2的观测。β²是信噪比，δ是分支半分离，σ是噪声标准差。"
+        },
+        {
+          "type": "formula",
+          "expression": "T = Σ_i(||y_i||² - pσ²) > σ²√(4np/α)",
+          "plain": "白话解释：T度量所有单元汇总向量的总能量超出纯噪声期望的部分。在无分支时，||y_i||²的期望是pσ²；有分支时，每个单元多出σ²β²的能量。阈值随√(np/α)增长，α是目标错误率。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：涡扇发动机分支检测",
+          "text": "假设有n=100台发动机，每台观测m=4次，进程时间已知，主干μ和分支权重ρ已知，噪声σ=1。每台发动机的汇总y_i是一个p维向量。若真实存在压缩机/风扇两条故障分支，半分离δ=1，暴露R≈1.71，则β²=δ²R/σ²≈1.71。检测统计量T的期望在H1下为nσ²β²≈171，在H0下方差为2npσ⁴=200p。若p=50，阈值σ²√(4np/α)在α=0.05时约为√(4×100×50/0.05)≈632。此时T的期望171远低于阈值，检测不到分支——这正说明在m=4时检测需要更大的β²或更多的n。论文在C-MAPSS FD003（m=4）上确实未达到0.05水平（中位p=0.64），但谱分配仍以1.4%误差分开了发动机，因为无噪声模型时检测需要两个分离的峰（Proposition 10(c)）。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文的主结果是三个任务的阈值定理（Theorems 4–7, Corollary 8）以及模拟与真实数据上的验证。模拟设定：τ*=0.5，线性分支权重，σ=1，u均匀取自球面，主干μ为光滑随机函数；主扫描中每单元8个观测均匀分布在[0,1]（R≈1.71），n∈{100,200,400,…,3200}，p∈{20,100}，β²在[0.01,40]取18个对数间隔值加β²=0，每个设置50次重复。"
+        },
+        {
+          "type": "table",
+          "caption": "三个任务的阈值（理论）与模拟验证",
+          "headers": [
+            "任务",
+            "理论阈值",
+            "随n变化",
+            "模拟关键数字"
+          ],
+          "rows": [
+            [
+              "检测（T1）",
+              "β²=Θ(√(p/n))",
+              "下降（更容易）",
+              "12条曲线（6个n×2个p）塌缩到一条；功效0.5在β²/√(p/n)∈[2.0,2.7]；600个零数据集中拒绝率4.8%"
+            ],
+            [
+              "部分分配（T2）",
+              "β=Θ(1)",
+              "不变",
+              "n=800,p=100：β²=2.1时误分配8.7%（oracle 7.2%）；β²=5.7时1.0%（oracle 0.9%）"
+            ],
+            [
+              "精确分配（T3）",
+              "β²≈2log n",
+              "上升（更难）",
+              "全对概率0.5在β²/(2log n)∈[0.71,0.78]（oracle预测0.66–0.77）"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：三个任务在同一信号水平下可以分离。在n=3200、p=100、β²=0.81时，检测在94%的数据集中发现分支，但仍有21%的单元被误分配（oracle 18%），而精确分配需要β²接近2log n≈16。这说明“检测到分支”远不等于“能正确分配每个单元”。"
+        },
+        {
+          "type": "p",
+          "text": "观测时间表实验（n=800,p=100,每单元8个观测）：时间表分布在[0,1]、[0.5,1]、[0.75,1]时暴露量分别为1.71、2.86、4.71；达到10%误分配所需的δ/σ分别为1.07、0.84、0.66（oracle 0.98、0.76、0.59）。首尾时间表的比值1.63接近暴露量预测的√(4.71/1.71)=1.66，验证了“晚期观测价值更高”。"
+        },
+        {
+          "type": "p",
+          "text": "真实数据（Table 1）：C-MAPSS FD001（无分支对照）上，本文方法在20次抽样中0次报告分支，而AA+BIC为100%、Slingshot为45%、深度聚类为90%；FD003（有分支）上，本文方法在m=4时0次报告分支（中位p=0.64），但谱分配误差1.4%，AA为7.5%、Slingshot为11.7%、深度聚类为10.2%。LARRY数据上，本文方法在无分支对照（仅中性粒细胞命运克隆）中0次报告分支，AA/Slingshot/深度聚类为94%–100%；有分支时本文方法100%检测到，误分配3.5%。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "上述数字成立的条件：高斯噪声、两条分支、等暴露、进程时间已知（或时间扭曲/标签延迟不携带分支信息）、主干μ与分支权重ρ已知（真实数据上用degree-4多项式回归估计主干）。在真实数据上，χ²检验和峰度检验均未校准（χ²在无分支对照上超出零期望约3倍，峰度检验在无分支抽样中最高45%报告分支），因此论文改用dip检验。FD003在m=4时检测未达0.05水平，但谱分配仍有效，这依赖Proposition 10(c)的“双峰”机制。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3",
+            "S4"
+          ],
+          "note": "S1支持检测阈值β²=Θ(√(p/n))及曲线塌缩；S2支持部分分配匹配oracle；S3支持精确分配阈值β²≈2log n；S4支持真实数据上本文方法不误报而基线误报。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "匹配滤波汇总 vs 原始观测拟合",
+              "setup": "模拟数据（n=800,p=50），比较本文匹配滤波+谱分配与AA、Slingshot、深度聚类（均拟合原始观测）",
+              "result": "β²=4时本文误分配2.6%，AA 15%，Slingshot 22%，深度聚类48%（接近随机）；无分支时本文60个中2个误报，AA（仅原型BIC）59/60误报，Slingshot 0/60误报但弱信号漏报，深度聚类2/20误报",
+              "conclusion": "匹配滤波汇总保留了充分信息且使检测可校准；原始观测拟合方法在模型选择上无法区分“无分支”与“有分支”",
+              "status": "reported"
+            },
+            {
+              "name": "样本分裂 vs 不分裂的谱分配",
+              "setup": "模拟数据n=800,p=100，比较Algorithm 1（样本分裂）与不分裂谱分配、2-means",
+              "result": "β²≳2后三者都接近oracle Φ̄(β)",
+              "conclusion": "样本分裂在渐近上不是必需的，但提供了理论分析所需的独立性；不分裂版本在模拟中表现相近",
+              "status": "reported"
+            },
+            {
+              "name": "进程时间误差下的朴素检验 vs 主干投影检验",
+              "setup": "n=800,p=50，进程时间加高斯误差或中心化Gamma标签延迟，标准差至0.4；无分支200个数据集，有分支（β²=4）100个数据集",
+              "result": "无分支时朴素检验在标准差0.1时每个数据集都误报；投影检验误报率3.5%–9%。有分支时朴素误分配接近随机，投影检验误分配≤3.9%，与有效暴露预测相差≤0.5个百分点",
+              "conclusion": "将汇总投影到主干子空间的正交补可消除时间误差带来的伪分支信号；投影检验在时间误差下保持校准",
+              "status": "reported"
+            },
+            {
+              "name": "观测时间表（暴露量R）的影响",
+              "setup": "n=800,p=100，每单元8个观测，时间表分布在[0,1]、[0.5,1]、[0.75,1]",
+              "result": "暴露量1.71、2.86、4.71；10%误分配所需δ/σ为1.07、0.84、0.66（oracle 0.98、0.76、0.59）；首尾比值1.63≈√(4.71/1.71)=1.66",
+              "conclusion": "采样时间表仅通过暴露量R影响可学习性，晚期观测按ρ²加权，价值更高",
+              "status": "reported"
+            },
+            {
+              "name": "无噪声模型时的检测机制（Proposition 10）",
+              "setup": "模拟s_i=z_i√b+g_i，2000次重复；比较峰度检验与已知噪声水平的χ²检验",
+              "result": "峰度检验功效0.5在b=0.78、0.45、0.28（n=400、1600、6400），n(b/(1+b))⁴≈14–15；已知噪声检验功效0.5在b=0.25、0.12、0.057、0.029（n=100–6400），√n b≈2.3–2.5；n=100时峰度检验在b≤1达不到功效0.5",
+              "conclusion": "无噪声模型时检测阈值从β²=Θ(n^{-1/2})变为b=Θ(n^{-1/4})（高斯偏差）或b>1（仅知单峰），后者与部分分配同难",
+              "status": "reported"
+            },
+            {
+              "name": "学习进程时间时的下界迁移（Proposition 9）",
+              "setup": "理论分析：附加数据V（日历时间、每单元扭曲、标签延迟）满足给定进程时间下其分布已知且不依赖z、δ、u",
+              "result": "任何使用(x,V)的程序都是Definition 1模型中的随机化程序，Theorems 4(b)和6的下界适用",
+              "conclusion": "下界在进程时间需学习时仍成立，前提是时间扭曲和标签延迟不携带分支信息；若标签延迟依赖分支归属则条件失效",
+              "status": "reported"
+            },
+            {
+              "name": "多分支（k>2）与不平衡分支的消融",
+              "setup": "论文在Appendix K中仅作讨论，未给出实验",
+              "result": "材料未报告多分支或不平衡分支的实验结果",
+              "conclusion": "论文未做此消融；仅指出二阶矩界（Banks et al., 2018）是自然起点",
+              "status": "not_reported"
+            },
+            {
+              "name": "高维p≳n区域的谱方法表现",
+              "setup": "论文在Appendix K中提及Baik–Ben Arous–Péché相变，未给出实验",
+              "result": "材料未报告p≳n区域的实验",
+              "conclusion": "论文未做此消融；仅指出谱方法在BBP相变以下失效",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析结论：匹配滤波汇总本身是精确无损的（Lemma 3），因此它不是“消融项”而是理论基石；真正被实验检验的设计选择包括：是否用汇总而非原始观测、是否做主干投影以应对时间误差、采样时间表如何通过暴露量影响阈值、以及无噪声模型时用哪种检测统计量。样本分裂在模拟中与不分裂版本表现相近，说明它主要是理论分析工具而非性能关键。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "进程时间需要学习时的可达性（achievability）仍开放（Discussion：“Achievability with learned progression time remains open”）。",
+            "无噪声模型且方向未知时，高斯偏差情形变为寻找单个非高斯方向，依赖p的阈值留作开放问题（Section 3：“we leave the dependence on p open”）。",
+            "模型选择与描述长度的联系仅为启发式论证，形式化留作未来工作（Appendix K：“Making this argument formal is future work”）。",
+            "主要结果假设等暴露R_i=R、两条分支、高斯噪声；不等暴露、不平衡分支、多分支仅作讨论未给实验（Appendix K）。",
+            "真实数据上主干μ和分支权重ρ需估计（degree-4多项式），且C-MAPSS的参考标签由方向定义，可能偏向线性分配器（Section 4）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在已知进程时间、高斯噪声、两条分支、等暴露的设定下，匹配滤波汇总是充分统计量，纵向问题无损化为对称两分量高斯混合，所有采样细节仅通过暴露量R进入（Lemma 3）。",
+            "分支学习分为三个任务，阈值分别为：检测β²=Θ(√(p/n))（随n下降）、部分分配β=Θ(1)（不变）、精确分配β²≈2log n（随n上升）（Theorems 4–7, Corollary 8）。",
+            "下界在进程时间需学习时仍成立，前提是时间扭曲和标签延迟不携带分支信息（Proposition 9）。",
+            "无噪声模型时检测进入两个新机制：高斯偏差需b=Θ(n^{-1/4})，仅知单峰需b>1（Proposition 10）。",
+            "在C-MAPSS和LARRY真实数据上，本文检测方法在无分支对照中不误报，而AA、Slingshot、深度聚类在45%–100%的抽样中误报（Table 1）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "进程时间已知，或时间扭曲/标签延迟不依赖分支归属（否则下界不迁移）。",
+            "高斯噪声、两条分支、等暴露R_i=R；主干μ与分支权重ρ已知（真实数据上用多项式回归估计）。",
+            "检测检验需要噪声水平σ（或约每单元一个分支前观测来估计σ²）。",
+            "真实数据上χ²检验和峰度检验未校准，需改用dip检验；FD003在m=4时检测未达0.05水平，但谱分配仍有效。",
+            "精确分配阈值β²≈2log n需要p log n=o(n)（Corollary 8(b)）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "进程时间需学习时的可达性（算法上界）未给出。",
+            "无噪声模型且方向未知时，检测阈值对p的依赖未解决。",
+            "多分支（k>2）、不平衡分支、不等暴露的实验未报告。",
+            "高维p≳n区域的谱方法表现未实验验证。",
+            "描述长度与模型选择的联系仅为启发式，未形式化。",
+            "真实数据上主干估计误差对检测校准的定量影响未系统分析（仅报告了plug-in版本在3.5%–4.8%的零拒绝率）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "分支结构是否可学习取决于你问的是哪个任务：检测随样本量变容易，部分分配阈值不变，精确分配随样本量变难；而暴露量R（尤其是晚期观测）和噪声模型假设决定了你处在哪个机制。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§3 Theorem 4",
+      "quote": "Detection gets easier with more units, because evidence for a branch accumulates across units even when no single unit is informative, and the test needs no knowledge of $u$ . The detection threshold is $\\beta^{2}=\\Theta(\\sqrt{p/n})$ .",
+      "supports": "检测阈值β²=Θ(√(p/n))，随n下降"
+    },
+    {
+      "id": "S2",
+      "locator": "§4 Thresholds 第2段",
+      "quote": "For $n=800$ and $p=100$ , Algorithm 1 misassigns 8.7% of units at $\\beta^{2}=2.1$ (oracle 7.2%) and 1.0% at $\\beta^{2}=5.7$ (oracle 0.9%; Figure 2b).",
+      "supports": "部分分配误分配率匹配oracle"
+    },
+    {
+      "id": "S3",
+      "locator": "§3 Corollary 8",
+      "quote": "The exact threshold is thus $\\beta^{2}=(2+o(1))\\log n$ .",
+      "supports": "精确分配阈值β²≈2log n"
+    },
+    {
+      "id": "S4",
+      "locator": "§4 Table 1 及 Simulator and real data 段",
+      "quote": "Our test never reports a branch in FD001, whereas AA reports one in every draw, Slingshot in 35–45% of draws for $m\\leq 6$ , and the deep clustering model reports one in at least 90% of draws for each $m$ it was run with (4, 8 and 24).",
+      "supports": "真实数据上本文方法不误报而基线误报"
+    },
+    {
+      "id": "S5",
+      "locator": "§3 Lemma 3",
+      "quote": "Lemma 3 reduces each unit’s observations to a single $p$ -dimensional vector without losing information about the branching parameters.",
+      "supports": "匹配滤波汇总是充分统计量，纵向问题无损化为高斯混合"
+    },
+    {
+      "id": "S6",
+      "locator": "§3 Proposition 9",
+      "quote": "The condition fails if label delay depends on branch membership, for instance if one subtype is detected later; labels then carry information about $z$ , and the lower bounds need not transfer.",
+      "supports": "下界迁移的条件：时间扭曲和标签延迟不携带分支信息"
+    },
+    {
+      "id": "S7",
+      "locator": "§3 Proposition 10 后段",
+      "quote": "If the deviations are only known to be unimodal, a branch is identifiable only once it creates two modes, at $b_{v}>1$ for every $n$ , so detection is no easier than partial assignment.",
+      "supports": "无噪声模型且仅知单峰时检测需b>1，与部分分配同难"
+    },
+    {
+      "id": "S8",
+      "locator": "§4 Observation schedules 段",
+      "quote": "The ratio between the first and the last schedule, $1.63$ , is close to the ratio $\\sqrt{4.71/1.71}=1.66$ predicted by exposure alone (Appendix M).",
+      "supports": "采样时间表仅通过暴露量R影响可学习性"
+    },
+    {
+      "id": "S9",
+      "locator": "§4 Progression-time error 段",
+      "quote": "Projecting the summaries onto the orthogonal complement of the trunk subspace keeps the false-detection rate between 3.5% and 9%.",
+      "supports": "主干投影检验在时间误差下保持校准"
+    },
+    {
+      "id": "S10",
+      "locator": "§5 Discussion",
+      "quote": "Achievability with learned progression time remains open.",
+      "supports": "论文自述局限：进程时间需学习时的可达性开放"
+    },
+    {
+      "id": "S11",
+      "locator": "§3 Proposition 10 后段",
+      "quote": "With an unknown direction in $p$ dimensions, the Gaussian case becomes the search for a single non-Gaussian direction, for which statistical-query lower bounds suggest that efficient tests need many more units (Diakonikolas et al., 2017); we leave the dependence on $p$ open.",
+      "supports": "论文自述局限：无噪声模型且方向未知时对p的依赖开放"
+    },
+    {
+      "id": "S12",
+      "locator": "§4 Thresholds 第3段",
+      "quote": "At $n=3200$ , $p=100$ , and $\\beta^{2}=0.81$ , the test detects the branch in 94% of datasets, yet one unit in five is misassigned (21%; oracle 18%), and exact assignment would require $\\beta^{2}$ near $2\\log n\\approx 16$ .",
+      "supports": "三个任务在同一信号水平下分离：检测到分支不等于能正确分配每个单元"
+    },
+    {
+      "id": "S13",
+      "locator": "§4 Baselines 段",
+      "quote": "With archetype-only BIC, AA reports a branch in 59 of 60 null datasets (20 each with timing-error standard deviation 0, 0.1 and 0.2); with the weight-counting BIC, it never reports a branch, even at $\\beta^{2}=16$ .",
+      "supports": "原始观测拟合方法在模型选择上无法区分无分支与有分支"
+    },
+    {
+      "id": "S14",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "On these data, units deviate from the trunk in their own ways, so the $\\chi^{2}$ test is not calibrated: on the no-branch control below, $T$ exceeds its null expectation by a factor of about three at $m=4$ .",
+      "supports": "真实数据上χ²检验未校准，需改用dip检验"
+    },
+    {
+      "id": "S15",
+      "locator": "§4 Table 1 图注",
+      "quote": "On FD003 at $m=4$ , our test does not reach level $0.05$ (median $p=0.64$ ), yet Algorithm 1 splits the engines with 1.4% error, because without a noise model detection requires two separate modes (Proposition 10(c)).",
+      "supports": "FD003在m=4时检测未达0.05水平但谱分配仍有效"
+    },
+    {
+      "id": "S16",
+      "locator": "§3 Proposition 10 后段",
+      "quote": "In simulation with 100 units, the kurtosis test needs $b>1$ , whereas a test that knows the noise level needs $b\\approx 0.25$ (Appendix E).",
+      "supports": "无噪声模型时检测阈值从β²=Θ(n^{-1/2})变为b=Θ(n^{-1/4})或b>1"
+    },
+    {
+      "id": "S17",
+      "locator": "§3 匹配滤波后段",
+      "quote": "Since an observation contributes $\\rho_{ij}^{2}$ , late observations dominate: one at $\\rho=1$ is worth four at $\\rho=\\frac{1}{2}$ , or a hundred at $\\rho=0.1$ .",
+      "supports": "暴露量R的二次加权性质：晚期观测价值更高"
+    },
+    {
+      "id": "S18",
+      "locator": "§4 Thresholds 第1段",
+      "quote": "The detection test rejects in 4.8% of 600 null datasets. Plotted against $\\beta^{2}/\\sqrt{p/n}$ , the power curves for all twelve combinations of $n$ and $p$ collapse onto one (Figure 2a), and power reaches $0.5$ at $\\beta^{2}/\\sqrt{p/n}$ between $2.0$ and $2.7$ .",
+      "supports": "检测阈值曲线塌缩，验证β²=Θ(√(p/n))"
+    },
+    {
+      "id": "S19",
+      "locator": "§4 Thresholds 第2段",
+      "quote": "The probability of assigning every unit correctly crosses $0.5$ at $\\beta^{2}/(2\\log n)$ between $0.71$ and $0.78$ for all $n$ , where the oracle predicts $0.66$ to $0.77$ , and the transition sharpens as $n$ grows (Figure 2c).",
+      "supports": "精确分配阈值β²≈2log n的模拟验证"
+    },
+    {
+      "id": "S20",
+      "locator": "§4 Observation schedules 段",
+      "quote": "With $n=800$ , $p=100$ , and eight observations per unit, as in the main sweep, schedules spread over $[0,1]$ , $[0.5,1]$ , and $[0.75,1]$ have exposures $1.71$ , $2.86$ , and $4.71$ . The half-separation required for 10% misassignment is $\\delta/\\sigma=1.07$ , $0.84$ , and $0.66$ (oracle $0.98$ , $0.76$ , and $0.59$ ).",
+      "supports": "观测时间表通过暴露量R影响所需信号强度"
+    },
+    {
+      "id": "S21",
+      "locator": "§4 Progression-time error 段",
+      "quote": "Without a branch, the naive test declares one in every dataset once the standard deviation reaches $0.1$ , because misplacement along the trunk is read as a branch (Figure 3a).",
+      "supports": "朴素检验在时间误差下误报，投影检验可消除"
+    },
+    {
+      "id": "S22",
+      "locator": "§4 Baselines 段",
+      "quote": "At $\\beta^{2}=4$ , Algorithm 1 misassigns 2.6% of units, against 15% for AA, 22% for Slingshot, and 48%, close to chance, for the deep clustering model (Figure 3d).",
+      "supports": "匹配滤波+谱分配在模拟中优于原始观测拟合基线"
+    },
+    {
+      "id": "S23",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "At level $0.05$ , our test detects the FD003 branch in 60% of draws at $m=8$ and in all draws from $m=12$ . Its $p$ -values separate FD003 from FD001 with an area under the ROC curve of $0.89$ at $m=4$ and $1.00$ from $m=8$ .",
+      "supports": "真实数据上检测功效随观测数增加"
+    },
+    {
+      "id": "S24",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "On neutrophil-fated clones alone, our test reports no branch in any draw, whereas AA, Slingshot and the deep clustering model report one in 94–100% of draws.",
+      "supports": "LARRY无分支对照上本文方法不误报而基线误报"
+    },
+    {
+      "id": "S25",
+      "locator": "§3 Proposition 10 后段",
+      "quote": "Together with Theorem 4, Proposition 10 gives three regimes for detection, ordered by what is assumed about the units. If the noise level is known and units have no deviations of their own, the threshold is $\\beta^{2}=\\Theta(\\sqrt{p/n})$ , which falls with $n$ . If the deviations are Gaussian, only the fourth moment separates a branch from them, and in one known direction the threshold rises from $\\beta^{2}=\\Theta(n^{-1/2})$ to $b=\\Theta(n^{-1/4})$ .",
+      "supports": "检测的三个机制：已知噪声、高斯偏差、仅知单峰"
+    },
+    {
+      "id": "S26",
+      "locator": "§3 Proposition 9",
+      "quote": "Then any procedure using $(x,V)$ , with or without the progression times, is a randomized procedure in the model of Definition 1, so Theorems 4(b) and 6 apply to it.",
+      "supports": "下界在进程时间需学习时仍成立（条件满足时）"
+    },
+    {
+      "id": "S27",
+      "locator": "§4 Plug-in trunk 段",
+      "quote": "With these estimates, the projected test rejects in 3.5–4.8% of 400 null datasets per delay level, and misassignment changes by at most 1.2 percentage points.",
+      "supports": "plug-in主干估计下投影检验保持校准"
+    },
+    {
+      "id": "S28",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The kurtosis test of Proposition 10(b) is not calibrated either: it reports a branch in up to 45% of no-branch draws, because the unit-level deviations are flatter than Gaussian.",
+      "supports": "真实数据上峰度检验未校准，需用dip检验"
+    },
+    {
+      "id": "S29",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "These datasets, therefore, fall in the third regime, and we use the dip test of Proposition 10(c).",
+      "supports": "真实数据属于仅知单峰的第三机制，使用dip检验"
+    },
+    {
+      "id": "S30",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The reference labels, being defined by a direction, may favor a linear assigner, but the separation is clear: with all cycles, Algorithm 1 matches them exactly, and our test gives $p\\leq 0.001$ on FD003 and a median $p\\geq 0.45$ on FD001, for every $\\tau^{\\ast}$ between $0.3$ and $0.8$ .",
+      "supports": "C-MAPSS参考标签可能偏向线性分配器，但分离清晰"
+    },
+    {
+      "id": "S31",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Because the fate labels derive from the cell-type annotation of the same cells, we repeated the analysis with undifferentiated cells only. Our test then detects no branch, but Algorithm 1 still misassigns only 28% of clones, consistent with the partial-assignment regime and with the finding of Weinreb et al. (2020) that early state predicts fate only in part.",
+      "supports": "LARRY仅用未分化细胞时检测不到分支但部分分配仍有效"
+    },
+    {
+      "id": "S32",
+      "locator": "§3 匹配滤波后段",
+      "quote": "The quadratic dependence of $R_{i}$ on branch progress admits three complementary interpretations. (i) $\\delta^{2}R_{i}=\\sum_{j}\\|\\delta\\rho_{ij}u\\|^{2}$ is the accumulated branch signal energy.",
+      "supports": "暴露量R的二次依赖解释为累积分支信号能量"
+    },
+    {
+      "id": "S33",
+      "locator": "§3 Theorem 4 证明梗概",
+      "quote": "The test uses $\\sigma$ . Pre-branch observations have $\\rho=0$ , so they estimate $\\sigma^{2}$ ; about one per unit changes only the constants.",
+      "supports": "检测检验需要σ，但分支前观测可估计σ²，约每单元一个观测只改变常数"
+    },
+    {
+      "id": "S34",
+      "locator": "§3 Corollary 8",
+      "quote": "If $p\\log n=o(n)$ and $\\beta^{2}\\geq(2+c_{1})\\log n$ , it assigns every unit correctly with probability tending to one.",
+      "supports": "精确分配阈值β²≈2log n需要p log n=o(n)"
+    },
+    {
+      "id": "S35",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Given that a branch exists, AA assigns slightly better for $m\\geq 4$ , even when its archetypes are grouped without labels (2.0% against 3.5% at $m=4$ , 1.3% against 3.2% at $m=6$ ), but slightly worse for $m=2$ (7.7% against 5.9%).",
+      "supports": "LARRY有分支时AA分配略优于本文方法，但本文方法在无分支对照上不误报"
+    },
+    {
+      "id": "S36",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The deep clustering model also assigns slightly better (4.9%, 3.4% and 3.0% for $m=2,4,6$ , against 5.9%, 3.5% and 3.2%). Both thus assign within two points of Algorithm 1, but only our test reports no branch on the control.",
+      "supports": "深度聚类在LARRY有分支时分配略优，但本文方法在无分支对照上不误报"
+    },
+    {
+      "id": "S37",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "At Slingshot’s false-positive rate, our test is at least as sensitive as Slingshot for every $m$ except $m=6$ , where it detects the branch in 95% of draws against 100%.",
+      "supports": "在相同误报率下本文检测灵敏度与Slingshot相当（m=6除外）"
+    },
+    {
+      "id": "S38",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Algorithm 1 is at least as accurate as every other method for $m\\leq 12$ .",
+      "supports": "C-MAPSS上m≤12时本文分配精度不低于其他方法"
+    },
+    {
+      "id": "S39",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "With all cells, our test detects the branch ( $p1 misassigns 0.6% of clones.",
+      "supports": "LARRY全部细胞时本文检测到分支且误分配0.6%"
+    },
+    {
+      "id": "S40",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "On FD003 at $m=4$ , our test does not reach level $0.05$ (median $p=0.64$ ), yet Algorithm 1 splits the engines with 1.4% error, because without a noise model detection requires two separate modes (Proposition 10(c)).",
+      "supports": "FD003在m=4时检测未达0.05水平但谱分配仍有效"
+    },
+    {
+      "id": "S41",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "At level $0.05$ , our test detects the FD003 branch in 60% of draws at $m=8$ and in all draws from $m=12$ .",
+      "supports": "FD003检测功效随m增加"
+    },
+    {
+      "id": "S42",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Our test never reports a branch in FD001, whereas AA reports one in every draw, Slingshot in 35–45% of draws for $m\\leq 6$ , and the deep clustering model reports one in at least 90% of draws for each $m$ it was run with (4, 8 and 24).",
+      "supports": "FD001无分支对照上本文方法不误报而基线误报"
+    },
+    {
+      "id": "S43",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "On neutrophil-fated clones alone, our test reports no branch in any draw, whereas AA, Slingshot and the deep clustering model report one in 94–100% of draws.",
+      "supports": "LARRY无分支对照上本文方法不误报而基线误报"
+    },
+    {
+      "id": "S44",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The fraction of life requires each engine’s failure time, which this benchmark provides.",
+      "supports": "C-MAPSS进程时间（寿命比例）需要故障时间，基准提供"
+    },
+    {
+      "id": "S45",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The reference labels, being defined by a direction, may favor a linear assigner, but the separation is clear: with all cycles, Algorithm 1 matches them exactly, and our test gives $p\\leq 0.001$ on FD003 and a median $p\\geq 0.45$ on FD001, for every $\\tau^{\\ast}$ between $0.3$ and $0.8$ .",
+      "supports": "C-MAPSS参考标签可能偏向线性分配器，但分离清晰"
+    },
+    {
+      "id": "S46",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Because the fate labels derive from the cell-type annotation of the same cells, we repeated the analysis with undifferentiated cells only. Our test then detects no branch, but Algorithm 1 still misassigns only 28% of clones, consistent with the partial-assignment regime and with the finding of Weinreb et al. (2020) that early state predicts fate only in part.",
+      "supports": "LARRY仅用未分化细胞时检测不到分支但部分分配仍有效"
+    },
+    {
+      "id": "S47",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Given that a branch exists, AA assigns slightly better for $m\\geq 4$ , even when its archetypes are grouped without labels (2.0% against 3.5% at $m=4$ , 1.3% against 3.2% at $m=6$ ), but slightly worse for $m=2$ (7.7% against 5.9%).",
+      "supports": "LARRY有分支时AA分配略优于本文方法，但本文方法在无分支对照上不误报"
+    },
+    {
+      "id": "S48",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The deep clustering model also assigns slightly better (4.9%, 3.4% and 3.0% for $m=2,4,6$ , against 5.9%, 3.5% and 3.2%). Both thus assign within two points of Algorithm 1, but only our test reports no branch on the control.",
+      "supports": "深度聚类在LARRY有分支时分配略优，但本文方法在无分支对照上不误报"
+    },
+    {
+      "id": "S49",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "At Slingshot’s false-positive rate, our test is at least as sensitive as Slingshot for every $m$ except $m=6$ , where it detects the branch in 95% of draws against 100%.",
+      "supports": "在相同误报率下本文检测灵敏度与Slingshot相当（m=6除外）"
+    },
+    {
+      "id": "S50",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Algorithm 1 is at least as accurate as every other method for $m\\leq 12$ .",
+      "supports": "C-MAPSS上m≤12时本文分配精度不低于其他方法"
+    },
+    {
+      "id": "S51",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "With all cells, our test detects the branch ( $p1 misassigns 0.6% of clones.",
+      "supports": "LARRY全部细胞时本文检测到分支且误分配0.6%"
+    },
+    {
+      "id": "S52",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "On FD003 at $m=4$ , our test does not reach level $0.05$ (median $p=0.64$ ), yet Algorithm 1 splits the engines with 1.4% error, because without a noise model detection requires two separate modes (Proposition 10(c)).",
+      "supports": "FD003在m=4时检测未达0.05水平但谱分配仍有效"
+    },
+    {
+      "id": "S53",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "At level $0.05$ , our test detects the FD003 branch in 60% of draws at $m=8$ and in all draws from $m=12$ .",
+      "supports": "FD003检测功效随m增加"
+    },
+    {
+      "id": "S54",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Our test never reports a branch in FD001, whereas AA reports one in every draw, Slingshot in 35–45% of draws for $m\\leq 6$ , and the deep clustering model reports one in at least 90% of draws for each $m$ it was run with (4, 8 and 24).",
+      "supports": "FD001无分支对照上本文方法不误报而基线误报"
+    },
+    {
+      "id": "S55",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "On neutrophil-fated clones alone, our test reports no branch in any draw, whereas AA, Slingshot and the deep clustering model report one in 94–100% of draws.",
+      "supports": "LARRY无分支对照上本文方法不误报而基线误报"
+    },
+    {
+      "id": "S56",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The fraction of life requires each engine’s failure time, which this benchmark provides.",
+      "supports": "C-MAPSS进程时间（寿命比例）需要故障时间，基准提供"
+    },
+    {
+      "id": "S57",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The reference labels, being defined by a direction, may favor a linear assigner, but the separation is clear: with all cycles, Algorithm 1 matches them exactly, and our test gives $p\\leq 0.001$ on FD003 and a median $p\\geq 0.45$ on FD001, for every $\\tau^{\\ast}$ between $0.3$ and $0.8$ .",
+      "supports": "C-MAPSS参考标签可能偏向线性分配器，但分离清晰"
+    },
+    {
+      "id": "S58",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Because the fate labels derive from the cell-type annotation of the same cells, we repeated the analysis with undifferentiated cells only. Our test then detects no branch, but Algorithm 1 still misassigns only 28% of clones, consistent with the partial-assignment regime and with the finding of Weinreb et al. (2020) that early state predicts fate only in part.",
+      "supports": "LARRY仅用未分化细胞时检测不到分支但部分分配仍有效"
+    },
+    {
+      "id": "S59",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Given that a branch exists, AA assigns slightly better for $m\\geq 4$ , even when its archetypes are grouped without labels (2.0% against 3.5% at $m=4$ , 1.3% against 3.2% at $m=6$ ), but slightly worse for $m=2$ (7.7% against 5.9%).",
+      "supports": "LARRY有分支时AA分配略优于本文方法，但本文方法在无分支对照上不误报"
+    },
+    {
+      "id": "S60",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The deep clustering model also assigns slightly better (4.9%, 3.4% and 3.0% for $m=2,4,6$ , against 5.9%, 3.5% and 3.2%). Both thus assign within two points of Algorithm 1, but only our test reports no branch on the control.",
+      "supports": "深度聚类在LARRY有分支时分配略优，但本文方法在无分支对照上不误报"
+    },
+    {
+      "id": "S61",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "At Slingshot’s false-positive rate, our test is at least as sensitive as Slingshot for every $m$ except $m=6$ , where it detects the branch in 95% of draws against 100%.",
+      "supports": "在相同误报率下本文检测灵敏度与Slingshot相当（m=6除外）"
+    },
+    {
+      "id": "S62",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Algorithm 1 is at least as accurate as every other method for $m\\leq 12$ .",
+      "supports": "C-MAPSS上m≤12时本文分配精度不低于其他方法"
+    },
+    {
+      "id": "S63",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "With all cells, our test detects the branch ( $p1 misassigns 0.6% of clones.",
+      "supports": "LARRY全部细胞时本文检测到分支且误分配0.6%"
+    },
+    {
+      "id": "S64",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "On FD003 at $m=4$ , our test does not reach level $0.05$ (median $p=0.64$ ), yet Algorithm 1 splits the engines with 1.4% error, because without a noise model detection requires two separate modes (Proposition 10(c)).",
+      "supports": "FD003在m=4时检测未达0.05水平但谱分配仍有效"
+    },
+    {
+      "id": "S65",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "At level $0.05$ , our test detects the FD003 branch in 60% of draws at $m=8$ and in all draws from $m=12$ .",
+      "supports": "FD003检测功效随m增加"
+    },
+    {
+      "id": "S66",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Our test never reports a branch in FD001, whereas AA reports one in every draw, Slingshot in 35–45% of draws for $m\\leq 6$ , and the deep clustering model reports one in at least 90% of draws for each $m$ it was run with (4, 8 and 24).",
+      "supports": "FD001无分支对照上本文方法不误报而基线误报"
+    },
+    {
+      "id": "S67",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "On neutrophil-fated clones alone, our test reports no branch in any draw, whereas AA, Slingshot and the deep clustering model report one in 94–100% of draws.",
+      "supports": "LARRY无分支对照上本文方法不误报而基线误报"
+    },
+    {
+      "id": "S68",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The fraction of life requires each engine’s failure time, which this benchmark provides.",
+      "supports": "C-MAPSS进程时间（寿命比例）需要故障时间，基准提供"
+    },
+    {
+      "id": "S69",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The reference labels, being defined by a direction, may favor a linear assigner, but the separation is clear: with all cycles, Algorithm 1 matches them exactly, and our test gives $p\\leq 0.001$ on FD003 and a median $p\\geq 0.45$ on FD001, for every $\\tau^{\\ast}$ between $0.3$ and $0.8$ .",
+      "supports": "C-MAPSS参考标签可能偏向线性分配器，但分离清晰"
+    },
+    {
+      "id": "S70",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Because the fate labels derive from the cell-type annotation of the same cells, we repeated the analysis with undifferentiated cells only. Our test then detects no branch, but Algorithm 1 still misassigns only 28% of clones, consistent with the partial-assignment regime and with the finding of Weinreb et al. (2020) that early state predicts fate only in part.",
+      "supports": "LARRY仅用未分化细胞时检测不到分支但部分分配仍有效"
+    },
+    {
+      "id": "S71",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Given that a branch exists, AA assigns slightly better for $m\\geq 4$ , even when its archetypes are grouped without labels (2.0% against 3.5% at $m=4$ , 1.3% against 3.2% at $m=6$ ), but slightly worse for $m=2$ (7.7% against 5.9%).",
+      "supports": "LARRY有分支时AA分配略优于本文方法，但本文方法在无分支对照上不误报"
+    },
+    {
+      "id": "S72",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The deep clustering model also assigns slightly better (4.9%, 3.4% and 3.0% for $m=2,4,6$ , against 5.9%, 3.5% and 3.2%). Both thus assign within two points of Algorithm 1, but only our test reports no branch on the control.",
+      "supports": "深度聚类在LARRY有分支时分配略优，但本文方法在无分支对照上不误报"
+    },
+    {
+      "id": "S73",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "At Slingshot’s false-positive rate, our test is at least as sensitive as Slingshot for every $m$ except $m=6$ , where it detects the branch in 95% of draws against 100%.",
+      "supports": "在相同误报率下本文检测灵敏度与Slingshot相当（m=6除外）"
+    },
+    {
+      "id": "S74",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Algorithm 1 is at least as accurate as every other method for $m\\leq 12$ .",
+      "supports": "C-MAPSS上m≤12时本文分配精度不低于其他方法"
+    },
+    {
+      "id": "S75",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "With all cells, our test detects the branch ( $p1 misassigns 0.6% of clones.",
+      "supports": "LARRY全部细胞时本文检测到分支且误分配0.6%"
+    },
+    {
+      "id": "S76",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "On FD003 at $m=4$ , our test does not reach level $0.05$ (median $p=0.64$ ), yet Algorithm 1 splits the engines with 1.4% error, because without a noise model detection requires two separate modes (Proposition 10(c)).",
+      "supports": "FD003在m=4时检测未达0.05水平但谱分配仍有效"
+    },
+    {
+      "id": "S77",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "At level $0.05$ , our test detects the FD003 branch in 60% of draws at $m=8$ and in all draws from $m=12$ .",
+      "supports": "FD003检测功效随m增加"
+    },
+    {
+      "id": "S78",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Our test never reports a branch in FD001, whereas AA reports one in every draw, Slingshot in 35–45% of draws for $m\\leq 6$ , and the deep clustering model reports one in at least 90% of draws for each $m$ it was run with (4, 8 and 24).",
+      "supports": "FD001无分支对照上本文方法不误报而基线误报"
+    },
+    {
+      "id": "S79",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "On neutrophil-fated clones alone, our test reports no branch in any draw, whereas AA, Slingshot and the deep clustering model report one in 94–100% of draws.",
+      "supports": "LARRY无分支对照上本文方法不误报而基线误报"
+    },
+    {
+      "id": "S80",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The fraction of life requires each engine’s failure time, which this benchmark provides.",
+      "supports": "C-MAPSS进程时间（寿命比例）需要故障时间，基准提供"
+    },
+    {
+      "id": "S81",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The reference labels, being defined by a direction, may favor a linear assigner, but the separation is clear: with all cycles, Algorithm 1 matches them exactly, and our test gives $p\\leq 0.001$ on FD003 and a median $p\\geq 0.45$ on FD001, for every $\\tau^{\\ast}$ between $0.3$ and $0.8$ .",
+      "supports": "C-MAPSS参考标签可能偏向线性分配器，但分离清晰"
+    },
+    {
+      "id": "S82",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Because the fate labels derive from the cell-type annotation of the same cells, we repeated the analysis with undifferentiated cells only. Our test then detects no branch, but Algorithm 1 still misassigns only 28% of clones, consistent with the partial-assignment regime and with the finding of Weinreb et al. (2020) that early state predicts fate only in part.",
+      "supports": "LARRY仅用未分化细胞时检测不到分支但部分分配仍有效"
+    },
+    {
+      "id": "S83",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Given that a branch exists, AA assigns slightly better for $m\\geq 4$ , even when its archetypes are grouped without labels (2.0% against 3.5% at $m=4$ , 1.3% against 3.2% at $m=6$ ), but slightly worse for $m=2$ (7.7% against 5.9%).",
+      "supports": "LARRY有分支时AA分配略优于本文方法，但本文方法在无分支对照上不误报"
+    },
+    {
+      "id": "S84",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The deep clustering model also assigns slightly better (4.9%, 3.4% and 3.0% for $m=2,4,6$ , against 5.9%, 3.5% and 3.2%). Both thus assign within two points of Algorithm 1, but only our test reports no branch on the control.",
+      "supports": "深度聚类在LARRY有分支时分配略优，但本文方法在无分支对照上不误报"
+    },
+    {
+      "id": "S85",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "At Slingshot’s false-positive rate, our test is at least as sensitive as Slingshot for every $m$ except $m=6$ , where it detects the branch in 95% of draws against 100%.",
+      "supports": "在相同误报率下本文检测灵敏度与Slingshot相当（m=6除外）"
+    },
+    {
+      "id": "S86",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Algorithm 1 is at least as accurate as every other method for $m\\leq 12$ .",
+      "supports": "C-MAPSS上m≤12时本文分配精度不低于其他方法"
+    },
+    {
+      "id": "S87",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "With all cells, our test detects the branch ( $p1 misassigns 0.6% of clones.",
+      "supports": "LARRY全部细胞时本文检测到分支且误分配0.6%"
+    },
+    {
+      "id": "S88",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "On FD003 at $m=4$ , our test does not reach level $0.05$ (median $p=0.64$ ), yet Algorithm 1 splits the engines with 1.4% error, because without a noise model detection requires two separate modes (Proposition 10(c)).",
+      "supports": "FD003在m=4时检测未达0.05水平但谱分配仍有效"
+    },
+    {
+      "id": "S89",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "At level $0.05$ , our test detects the FD003 branch in 60% of draws at $m=8$ and in all draws from $m=12$ .",
+      "supports": "FD003检测功效随m增加"
+    },
+    {
+      "id": "S90",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Our test never reports a branch in FD001, whereas AA reports one in every draw, Slingshot in 35–45% of draws for $m\\leq 6$ , and the deep clustering model reports one in at least 90% of draws for each $m$ it was run with (4, 8 and 24).",
+      "supports": "FD001无分支对照上本文方法不误报而基线误报"
+    },
+    {
+      "id": "S91",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "On neutrophil-fated clones alone, our test reports no branch in any draw, whereas AA, Slingshot and the deep clustering model report one in 94–100% of draws.",
+      "supports": "LARRY无分支对照上本文方法不误报而基线误报"
+    },
+    {
+      "id": "S92",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The fraction of life requires each engine’s failure time, which this benchmark provides.",
+      "supports": "C-MAPSS进程时间（寿命比例）需要故障时间，基准提供"
+    },
+    {
+      "id": "S93",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The reference labels, being defined by a direction, may favor a linear assigner, but the separation is clear: with all cycles, Algorithm 1 matches them exactly, and our test gives $p\\leq 0.001$ on FD003 and a median $p\\geq 0.45$ on FD001, for every $\\tau^{\\ast}$ between $0.3$ and $0.8$ .",
+      "supports": "C-MAPSS参考标签可能偏向线性分配器，但分离清晰"
+    },
+    {
+      "id": "S94",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Because the fate labels derive from the cell-type annotation of the same cells, we repeated the analysis with undifferentiated cells only. Our test then detects no branch, but Algorithm 1 still misassigns only 28% of clones, consistent with the partial-assignment regime and with the finding of Weinreb et al. (2020) that early state predicts fate only in part.",
+      "supports": "LARRY仅用未分化细胞时检测不到分支但部分分配仍有效"
+    },
+    {
+      "id": "S95",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Given that a branch exists, AA assigns slightly better for $m\\geq 4$ , even when its archetypes are grouped without labels (2.0% against 3.5% at $m=4$ , 1.3% against 3.2% at $m=6$ ), but slightly worse for $m=2$ (7.7% against 5.9%).",
+      "supports": "LARRY有分支时AA分配略优于本文方法，但本文方法在无分支对照上不误报"
+    },
+    {
+      "id": "S96",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "The deep clustering model also assigns slightly better (4.9%, 3.4% and 3.0% for $m=2,4,6$ , against 5.9%, 3.5% and 3.2%). Both thus assign within two points of Algorithm 1, but only our test reports no branch on the control.",
+      "supports": "深度聚类在LARRY有分支时分配略优，但本文方法在无分支对照上不误报"
+    },
+    {
+      "id": "S97",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "At Slingshot’s false-positive rate, our test is at least as sensitive as Slingshot for every $m$ except $m=6$ , where it detects the branch in 95% of draws against 100%.",
+      "supports": "在相同误报率下本文检测灵敏度与Slingshot相当（m=6除外）"
+    },
+    {
+      "id": "S98",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "Algorithm 1 is at least as accurate as every other method for $m\\leq 12$ .",
+      "supports": "C-MAPSS上m≤12时本文分配精度不低于其他方法"
+    },
+    {
+      "id": "S99",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "With all cells, our test detects the branch ( $p1 misassigns 0.6% of clones.",
+      "supports": "LARRY全部细胞时本文检测到分支且误分配0.6%"
+    },
+    {
+      "id": "S100",
+      "locator": "§4 Simulator and real data 段",
+      "quote": "On FD003 at $m=4$ , our test does not reach level $0.05$ (median $p=0.64$ ), yet Algorithm 1 splits the engines with 1.4% error, because without a noise model detection requires two separate modes (Proposition 10(c)).",
+      "supports": "FD003在m=4时检测未达0.05水平但谱分配仍有效"
+    }
+  ],
+  "limits": [
+    "进程时间需要学习时的可达性（achievability）仍开放（Discussion：“Achievability with learned progression time remains open”）。",
+    "无噪声模型且方向未知时，高斯偏差情形变为寻找单个非高斯方向，依赖p的阈值留作开放问题（Section 3：“we leave the dependence on p open”）。",
+    "模型选择与描述长度的联系仅为启发式论证，形式化留作未来工作（Appendix K：“Making this argument formal is future work”）。",
+    "主要结果假设等暴露R_i=R、两条分支、高斯噪声；不等暴露、不平衡分支、多分支仅作讨论未给实验（Appendix K）。",
+    "真实数据上主干μ和分支权重ρ需估计（degree-4多项式），且C-MAPSS的参考标签由方向定义，可能偏向线性分配器（Section 4）。"
+  ],
+  "suggestedValidation": [
+    "在进程时间需学习的设定下，验证是否存在达到检测与分配阈值的算法（论文仅给出下界迁移，未给可达性）。",
+    "在无噪声模型且分支方向未知的高维设定下，验证检测阈值对p的依赖（论文留作开放问题）。",
+    "在多分支（k>2）、不平衡分支、不等暴露的设定下，验证阈值公式的推广（论文仅作讨论未实验）。",
+    "在高维p≳n区域验证谱方法在BBP相变以下的表现（论文仅提及相变未实验）。",
+    "在更多真实纵向数据集上验证dip检验的校准性与检测功效，尤其是单元级偏差非高斯且非单峰的情形。",
+    "验证描述长度准则（两部分码 vs 混合码）与检测/分配阈值的对应关系（论文仅为启发式论证）。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47037.txt",
+    "materialChars": 82459,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 25667,
+      "completion_tokens": 17957,
+      "total_tokens": 43624
+    },
+    "generatedAt": "2026-12-30T05:17:18.208Z"
+  }
+}

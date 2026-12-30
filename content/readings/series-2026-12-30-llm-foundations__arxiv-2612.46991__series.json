@@ -1,0 +1,578 @@
+{
+  "paperId": "arxiv-2612.46991",
+  "mode": "series",
+  "seriesId": "series-2026-12-30-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T05:17:45.092Z",
+  "deck": "本篇主线：SCORE用知识引导的逐步处方编辑与Stepwise GRPO，在神经退行性疾病队列上提升处方一致性。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "神经退行性疾病（帕金森病 PD、阿尔茨海默病 AD）的长期管理需要随病情演变持续调整用药。论文指出，PD 患者在左旋多巴治疗中出现运动波动时可能加用恩他卡朋，AD 患者可能根据疾病严重程度和当前治疗在乙酰胆碱酯酶抑制剂基础上加用美金刚。这类决策既要贴合个体治疗需求，又要权衡药物-药物相互作用（DDI），因此需要准确且安全感知的纵向用药推荐。"
+        },
+        {
+          "type": "p",
+          "text": "现有 AI 用药推荐方法主要把推荐建模为“预测未来用药集合”的多标签问题，或引入纵向病历与药物知识来提升预测。论文认为，这些工作推进了预测建模、时序表示和药理感知，但大多仍以“用药集合推荐”为框架，把处方变化背后的决策序列留成了隐式信息。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它把问题从“一步预测最终集合”改写为“从当前处方出发，逐步执行 ADD/REMOVE/STOP 编辑”，并针对序列决策中的信用分配问题提出 Stepwise GRPO。它同时给出三个纵向队列上的实测结果、消融和 DDI 权衡分析，适合用来理解“结构化编辑 + 知识检索 + 强化学习”这条路线在什么条件下成立。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文属于 LLM 基础 · arXiv cs.AI 方向下的纵向用药推荐与强化学习信用分配研究线。它不训练通用大语言模型，而是把 GRPO 式策略优化用于结构化的处方编辑动作序列；材料中检索增强部分使用 Qwen3-8B 作为候选处方选择的基线之一，但 SCORE 本身的核心是可训练的策略网络与知识库检索。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "材料中的设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "患者纵向电子病历 $\\mathcal{H}_{v}=((\\mathbf{x}_{j},P_{j}))_{j=1}^{v}$，最多保留源就诊及之前八次就诊；源处方 $M_{0}=P_{v}$；疾病特异知识库 $\\mathcal{K}$（药物信息、治疗规则、DDI 关系）"
+            ],
+            [
+              "输出",
+              "从 $M_{0}$ 出发经 ADD/REMOVE/STOP 编辑得到的推荐处方 $M^{*}$，以及相对 $M_{0}$ 的推荐新增与移除"
+            ],
+            [
+              "预测目标",
+              "首次出现处方变化的后续就诊 $v^{+}=\\min\\{j>v:P_{j}\\neq P_{v}\\}$ 的用药集合 $m_{\\mathrm{GT}}=P_{v^{+}}$"
+            ],
+            [
+              "成功标准",
+              "Jaccard、Precision、Recall、F1、Exact；ADD/REMOVE 方向指标与 Change-F1/Change-Jaccard；DDI 率与推荐药物数"
+            ],
+            [
+              "评估设定",
+              "balanced evaluation（变化/稳定就诊各半）与 exact-next-change evaluation（预测首次变化就诊的用药集合）"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "任务的关键约束是：模型不是从零生成处方，而是从患者当前处方出发做显式编辑；每次编辑改变当前用药集合，并影响后续决策与潜在 DDI 风险。成功标准既看最终处方与记录处方的一致性，也看编辑方向（ADD/REMOVE）是否正确、变化检测是否准确，以及预测处方中的 DDI 率。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把前作缺口落在两个层面。第一，现有方法大多预测未来用药集合，处方变化背后的决策序列是隐式的；第二，把疾病特异医学知识整合进“序列化处方修订”的工作较少。论文用一个具体例子说明“预测集合”与“逐步编辑”的差别：假设在 donepezil 基础上加用 memantine，若只预测其中一种药，Jaccard 只有 0.5；只预测 donepezil 会漏掉新增，只预测 memantine 则隐含了错误的移除。"
+        },
+        {
+          "type": "p",
+          "text": "在强化学习信用分配层面，论文指出 GRPO 在结果监督下给每个动作分配相同的轨迹级优势，可能掩盖单个决策的贡献。例如一次修订既加了适应症药物又误删了应保留药物，若最终处方得分高于组均值，两个编辑都会得到正优势，尽管只有新增改善了与记录处方的一致性。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "多标签预测路线（LR、ECC、COPY）：把每种药物作为预测目标优化推荐集合，不显式建模处方变化的决策序列。",
+            "纵向表示路线（RETAIN、GAMENet、MICRON、COGNet、ACDNet）：利用历史就诊捕捉治疗连续性与需求变化，但仍以用药集合推荐为框架。",
+            "知识/安全感知路线（LEAP、SafeDrug、DrugRec、DGCL、CRHP、KATMed）：引入药物关系、分子表示、因果推断或禁忌症，提升准确性与安全性，但论文认为“患者特异适应症如何引导逐步增删”仍较少探索。",
+            "检索增强路线（RAG、Qwen3-8B 候选选择）：把外部医学证据带入推荐，但材料中作为基线评估，未与序列化编辑和逐步信用分配结合。",
+            "GRPO 与细粒度信用分配（K-TGRPO 变体、FLAME）：GRPO 给动作共享轨迹优势；FLAME 用中间效用变化引导候选药物列表的迭代精炼，但论文将其定位为用药推荐中的细粒度信用分配，SCORE 进一步把它扩展到从现有处方出发的序列修订。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法能预测“最终用什么药”，但缺少把疾病特异知识、患者当前处方和逐步编辑决策显式结合起来的序列修订框架，也缺少对单次编辑贡献的细粒度信用分配。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“决策粒度”和“信用分配粒度”这两个环节，而不是继续在集合预测器上堆特征。理由来自问题结构：临床处方调整本身就是从当前方案出发的增删决策，每次编辑改变当前用药集合，并影响后续决策与 DDI 风险；如果只预测最终集合，就无法显式表达“先加什么、再删什么”，也无法判断哪一步编辑真正改善了处方。"
+        },
+        {
+          "type": "p",
+          "text": "SCORE 的解决思路由三块组成：患者编码器把纵向就诊序列压成表示 $\\mathbf{h}_{v}$；知识检索模块根据源就诊上下文和当前处方检索患者特异知识卡，并计算知识一致性分数 $K(M)$；结构化修订策略在每一步从 ADD/REMOVE/STOP 中选择动作，更新当前处方。训练时，Stepwise GRPO 把轨迹级相对优势与相邻处方状态的效用差结合起来，给单次编辑分配联合优势。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“预测一个集合”改成“编辑一个集合”，把“整条轨迹一个优势”改成“轨迹优势 + 单步效用差”。前者让处方变化变成可解释的动作序列，后者让同一轨迹里“加对了但删错了”的编辑能被区分开。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：GRPO 不需要单独训练价值模型，用同组轨迹相对比较估计优势；知识库提供规则满足度与 DDI 关系，可在推理时做候选排序和终筛。代价：需要构建疾病特异知识库与 DDI 图，训练时依赖目标处方 $m_{\\mathrm{GT}}$ 计算效用，推理时依赖束搜索与候选排序；知识卡若与患者不对齐会伤害性能（论文报告 ADNI 中打乱知识卡后 Jaccard 低于无知识基线）。适用边界：材料只在 PPMI、NACC、ADNI 三个队列、药物词表分别为 20/8/8 的设定下验证，不能直接外推到更大词表或前瞻临床场景。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "SCORE 的流程是：给定患者纵向病历 $\\mathcal{H}_{v}$ 和源处方 $M_{0}$，患者编码器输出纵向表示 $\\mathbf{h}_{v}$，源就诊结构化属性作为患者上下文 $\\mathbf{c}_{v}$；检索模块从知识库 $\\mathcal{K}$ 取回患者特异知识卡 $\\mathcal{E}_{v}$；修订策略在每一步评估有效动作，选择 ADD/REMOVE/STOP，直到 STOP；推理时用束搜索生成候选处方并按策略分数与医学知识排序，必要时做终末 DDI 筛查。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键符号",
+          "headers": [
+            "符号/组件",
+            "含义"
+          ],
+          "rows": [
+            [
+              "$\\mathcal{H}_{v}$",
+              "最多八次就诊的纵向记录序列，每次含临床特征 $\\mathbf{x}_{j}$ 与处方 $P_{j}$"
+            ],
+            [
+              "$M_{0}=P_{v}$",
+              "源就诊处方，作为修订起点"
+            ],
+            [
+              "$\\mathcal{K}$",
+              "疾病特异知识库：药物信息、治疗规则 $r=(g_{r},q_{r},w_{r})$、DDI 矩阵 $\\mathbf{D}$"
+            ],
+            [
+              "$\\mathbf{h}_{v}$",
+              "患者编码器输出的纵向表示，整个修订轨迹中固定"
+            ],
+            [
+              "$\\mathbf{c}_{v}$",
+              "源就诊结构化临床属性，用于知识检索"
+            ],
+            [
+              "$\\mathcal{E}_{v}$",
+              "患者特异知识卡，含药物信息、治疗条件、相互作用证据"
+            ],
+            [
+              "$M_{t}$",
+              "第 $t$ 步编辑后的当前处方"
+            ],
+            [
+              "$\\pi_{\\theta}$",
+              "可训练修订策略；$\\pi_{\\mathrm{ref}}$ 为固定参考策略；$\\pi_{\\theta_{\\mathrm{old}}}$ 为周期性刷新的旧策略"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "步骤 1：患者建模",
+              "text": "把每次就诊表示为 $\\mathbf{z}_{j}=[\\mathbf{x}_{j}\\|\\mathbf{p}_{j}]$，其中 $\\mathbf{p}_{j}$ 是处方的多热编码；保留源就诊及之前最多八次就诊，短历史补零并用访问掩码标记有效观测；队列特异编码器输出 $\\mathbf{h}_{v}=f_{\\mathrm{enc}}(\\mathcal{H}_{v})$，同时保留源就诊结构化属性 $\\mathbf{c}_{v}$。"
+            },
+            {
+              "title": "步骤 2：知识检索与知识一致性评分",
+              "text": "根据 $\\mathbf{c}_{v}$ 和 $M_{0}$ 从 $\\mathcal{K}$ 检索药物信息与适用规则集 $\\mathcal{R}_{v}=\\{r:g_{r}(\\mathbf{c}_{v},M_{0})=1\\}$，组织成知识卡 $\\mathcal{E}_{v}$；对候选处方 $M$ 按公式 (1) 计算知识一致性分数 $K(M)$，并用 DDI 矩阵 $\\mathbf{D}$ 识别潜在相互作用。"
+            },
+            {
+              "title": "步骤 3：结构化修订策略逐步编辑",
+              "text": "在第 $t$ 步，决策状态 $s_{t}=(\\mathbf{h}_{v},M_{0},M_{t})$；策略对有效动作空间 $\\mathcal{A}_{t}$ 中每个动作计算 $\\ell_{t}(a)=f_{\\theta}(s_{t},a,\\mathbf{k}_{t}(a))$，再用公式 (3) 加上知识一致性增量 $\\eta[K(M_{t+1})-K(M_{t})]$，softmax 得到编辑分布；ADD 只能用于当前不在处方中的药，REMOVE 只能用于当前在处方中的药，已编辑过的药被掩码防止重复修改；STOP 终止修订。"
+            },
+            {
+              "title": "步骤 4：Stepwise GRPO 训练",
+              "text": "先用监督初始化让编辑动作缩小当前处方与 $m_{\\mathrm{GT}}$ 的差距；然后旧策略对同一初始处方采样 $K$ 条轨迹。对每个状态按公式 (4) 计算效用 $\\varphi(s)$（准确性 $Q$ + 知识项 + 安全项），按公式 (5) 计算相邻状态效用差 $\\Delta\\varphi_{i,t}$；按公式 (6) 对同组轨迹终端奖励 $R_{i}=\\varphi(s_{i,T_{i}})-\\varphi(s_{i,0})$ 归一化得到 $A_{i}^{\\mathrm{out}}$；按公式 (7) 得到联合优势 $A_{i,t}^{\\mathrm{joint}}=A_{i}^{\\mathrm{out}}+\\beta\\Delta\\varphi_{i,t}$；按公式 (8) 优化裁剪代理目标、KL 正则与熵项。STOP 不改变处方，其步级奖励为零，只接收轨迹级优势。"
+            },
+            {
+              "title": "步骤 5：推理与候选排序",
+              "text": "用宽度为 10 的束搜索从 $M_{0}$ 展开有效编辑动作；每条完整轨迹按长度归一化的累计对数概率打分，候选排序可进一步结合知识一致性或学习到的排序分数；若启用终末 DDI 筛查，含已知相互作用对的处方被排除；balanced evaluation 下用变化门控决定保留 $M_{0}$ 还是接受修订。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$K(M)=\\frac{\\sum_{r\\in\\mathcal{R}_{v}}w_{r}\\,\\mathbb{I}[q_{r}(M)=1]}{\\max(1,|\\mathcal{R}_{v}|)}$",
+          "plain": "白话解释：对患者当前适用的每条治疗规则 $r$，如果候选处方 $M$ 满足该规则的要求 $q_{r}(M)=1$，就把该规则的有符号权重 $w_{r}$ 加进来；最后除以适用规则数（至少为 1）做归一化。$w_{r}$ 为正表示支持性规则，为负表示惩罚性规则。这个分数越高，说明处方越符合患者特异的治疗规则。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\widetilde{\\ell}_{t}(a)=\\ell_{t}(a)+\\eta\\,[K(M_{t+1})-K(M_{t})]$",
+          "plain": "白话解释：策略网络原本给动作 $a$ 一个打分 $\\ell_{t}(a)$；如果执行该动作后知识一致性分数上升，就给这个动作加分，下降就减分。$\\eta$ 控制医学知识对动作选择的干预强度。$M_{t+1}$ 是执行动作 $a$ 后的处方。"
+        },
+        {
+          "type": "formula",
+          "expression": "$A_{i,t}^{\\mathrm{joint}}=A_{i}^{\\mathrm{out}}+\\beta\\Delta\\varphi_{i,t}$",
+          "plain": "白话解释：第 $i$ 条轨迹第 $t$ 步的联合优势，等于整条轨迹的相对优势 $A_{i}^{\\mathrm{out}}$（这条轨迹比同组其他轨迹好多少）加上 $\\beta$ 倍的单步效用变化 $\\Delta\\varphi_{i,t}$（这一步编辑让处方效用涨了多少）。$\\beta$ 控制单步反馈的权重，论文训练配置中 $\\beta=1$。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：在 donepezil 基础上加用 memantine",
+          "text": "设患者源处方 $M_{0}=\\{\\text{donepezil}\\}$，目标处方 $m_{\\mathrm{GT}}=\\{\\text{donepezil},\\text{memantine}\\}$。若模型一步预测集合，只预测 donepezil 会漏掉新增，只预测 memantine 则隐含错误移除，两者 Jaccard 都是 0.5。SCORE 的做法是：第 0 步状态 $s_{0}=(\\mathbf{h}_{v},M_{0},M_{0})$，策略在 ADD(memantine)、REMOVE(donepezil)、STOP 等有效动作中打分；若知识规则支持在现有乙酰胆碱酯酶抑制剂基础上加用 memantine，则 ADD(memantine) 的知识一致性增量 $K(M_{1})-K(M_{0})$ 为正，公式 (3) 给它加分；执行后 $M_{1}=\\{\\text{donepezil},\\text{memantine}\\}$，与目标一致，下一步选择 STOP。训练时，若这条轨迹的终端奖励高于同组其他轨迹，$A_{i}^{\\mathrm{out}}$ 为正；同时 ADD(memantine) 的 $\\Delta\\varphi_{i,0}$ 为正，而如果某条轨迹误删了 donepezil，该 REMOVE 的 $\\Delta\\varphi$ 为负，联合优势就能把“加对了”和“删错了”区分开。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在三个纵向队列上进行：PPMI（PD，药物词表 20）、NACC（AD 相关，词表 8）、ADNI（AD 相关，词表 8）。每个样本输入源就诊及之前最多八次就诊的临床观测与用药记录，目标是首次出现处方变化的后续就诊的用药集合。数据按患者不重叠划分为训练/开发/测试集；balanced evaluation 的测试就诊对分别为 406、1466、140，其中变化/稳定各半；exact-next-change evaluation 的就诊对分别为 555、1355、76。对比 18 个代表性基线，包括 COPY、LR、ECC、RETAIN、GAMENet、MICRON、COGNet、ACDNet、LEAP、SafeDrug、DrugRec、CRHP、DGCL、KATMed、FLAME、三个 K-TGRPO 变体以及检索增强 Qwen3-8B。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果：SCORE 与最强基线在各队列的 Jaccard（材料表 II、表 III 及 §IV-E1 文字）",
+          "headers": [
+            "设定",
+            "队列",
+            "SCORE Jaccard",
+            "最强基线 Jaccard",
+            "提升（百分点）"
+          ],
+          "rows": [
+            [
+              "Balanced",
+              "PPMI",
+              "0.7737",
+              "0.7506（COPY/LR/ECC/LEAP）",
+              "2.31"
+            ],
+            [
+              "Balanced",
+              "NACC",
+              "0.7409",
+              "0.7212（COGNet）",
+              "1.97"
+            ],
+            [
+              "Balanced",
+              "ADNI",
+              "0.6163",
+              "0.5968（ACDNet）",
+              "1.95"
+            ],
+            [
+              "Exact-next-change",
+              "PPMI",
+              "0.6082",
+              "0.5722（LR）",
+              "3.60"
+            ],
+            [
+              "Exact-next-change",
+              "NACC",
+              "0.7310",
+              "0.7002（DrugRec + K-TGRPO）",
+              "3.08"
+            ],
+            [
+              "Exact-next-change",
+              "ADNI",
+              "0.6697",
+              "0.5452（LR）",
+              "12.45"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "读数字时要注意：论文报告 SCORE 在三个队列的 Jaccard、F1 和 Exact 上均领先，但 Recall 并非全面领先——在 PPMI 最高，在 ADNI 与 LR 持平，在 NACC 低于 GAMENet。论文自己的解读是“SCORE 在完整处方一致性上的提升比在药物召回上更一致”。方向性编辑方面，SCORE 在 PPMI、NACC、ADNI 的访问级平均 Change-F1 分别为 0.331、0.683、0.572；NACC 中 SCORE 与 LEAP 分别为 0.683 和 0.682，差距很小。NACC 的 REMOVE-F1 为 47.07%，对比 DrugRec 的 24.34%，ADD-F1 为 78.13%。Fig. 4(d) 显示 SCORE 相对 LR（PPMI、ADNI）和 DrugRec（NACC）的 REMOVE-F1 提升 9.77–13.15 个百分点，三个队列的配对 95% CI 均不含零。"
+        },
+        {
+          "type": "p",
+          "text": "安全性方面，Fig. 5 显示在 DDI 惩罚权重 $\\lambda=0.4$ 时 DDI 率为 0.211%。终末筛查对比固定了候选池和筛查前分数：筛查在两个队列中消除了被标记的药物对，在 NACC 保持 Jaccard，在 ADNI 提升 Jaccard。论文还报告了变化就诊上的表现：ADNI 中 SCORE 在 Changed Jaccard 和 Changed F1 上优于 KATMed；NACC 中 Change Recall 为 36.97%，需要处方修订的就诊上 Jaccard 为 57.82%。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些提升是在三个特定队列、药物词表仅 20/8/8、最多八次就诊历史、最多四次编辑加 STOP、束搜索宽度 10 的设定下取得的；balanced evaluation 的变化/稳定就诊各半是人为平衡的，exact-next-change evaluation 的样本量在 ADNI 只有 76 对。论文没有报告更大词表、更多编辑步数或前瞻临床场景下的结果，不能把百分点提升直接外推。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持主结果中的提升幅度、方向性编辑结论与 DDI 权衡结论。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "知识增强：推理时 RAG 与训练时知识奖励",
+              "setup": "表 IV 在三个队列上分别开关 RAG 与 Reward，报告 Jaccard、F1、Recall、DDI",
+              "result": "RAG 单独提升三个队列 Jaccard；Reward 单独在 NACC、ADNI 提升 Jaccard 但在 PPMI 略降（0.5253→0.5164）；两者合用在各队列 Jaccard 与 F1 最高，DDI 相对仅 RAG 进一步降低（PPMI 0.0025→0.0010，NACC 0.0010→0.0003，ADNI 0.0073→0.0029）",
+              "conclusion": "推理时检索与训练时知识奖励互补；训练时知识奖励单独使用在 PPMI 上有轻微代价，合用后收益最大",
+              "status": "reported"
+            },
+            {
+              "name": "知识卡与患者对齐（打乱知识卡）",
+              "setup": "§IV-F1 报告在 ADNI 中打乱知识卡，与患者对齐知识比较",
+              "result": "打乱知识卡使 Jaccard 低于无知识基线；患者对齐知识比打乱知识 Jaccard 高 5.12 个百分点（95% CI 0.65–12.46）",
+              "conclusion": "检索到的知识必须与个体临床上下文对齐才有价值，不对齐的知识会伤害性能",
+              "status": "reported"
+            },
+            {
+              "name": "结构化处方修订（Structured Edit）",
+              "setup": "表 V 在三个队列比较结构化编辑与直接集合预测，报告 Jaccard、F1、Recall、REMOVE-P、# of Drugs、Abs. Bias",
+              "result": "结构化编辑在三个队列均提升 Jaccard、F1、Recall、REMOVE-P；ADNI 的 REMOVE-P 从 0.2980 升至 0.5512；PPMI 的 Abs. Bias 从 0.6222 降至 0.0237，ADNI 从 0.0921 降至 0.0395，但 NACC 从 0.0266 升至 0.0563",
+              "conclusion": "结构化编辑整体有效，尤其在移除精度和处方大小偏差上；NACC 的处方大小偏差有轻微代价",
+              "status": "reported"
+            },
+            {
+              "name": "Stepwise GRPO 与训练策略对比",
+              "setup": "表 VI 从同一监督初始化出发比较 Initial SFT、Continued SFT、Terminal GRPO、Stepwise GRPO",
+              "result": "Continued SFT 在三个队列均下降；Terminal GRPO 小幅提升；Stepwise GRPO 比 Terminal GRPO 分别高 0.0086、0.0078、0.0083（PPMI、NACC、ADNI）",
+              "conclusion": "单步效用反馈在终端 GRPO 之上带来一致增益；继续监督训练反而有害",
+              "status": "reported"
+            },
+            {
+              "name": "混合处方变化中的信用分配",
+              "setup": "表 VII 在混合变化（n=371）与一对一替换子集（n=282）上比较 Terminal、Step-only、Stepwise 的 Edit-P、Change-F1、Remove-F1",
+              "result": "混合变化中 Stepwise 的宏平均 REMOVE-F1 为 0.3470，比 Terminal 和 Step-only 高 2.68 和 1.84 个百分点；一对一替换中增益扩大到 3.43 和 3.33 个百分点（95% CI 0.33–7.76 与 1.32–5.51）；ADNI 中 Step-only 在 Edit-P 和 Change-F1 上领先，与 Stepwise 在 REMOVE-F1 上持平；移除精度提升伴随 ADD-F1 下降",
+              "conclusion": "Stepwise GRPO 在移除预测上稳定优于两种替代，但存在 ADD-F1 下降的代价，且 ADNI 上并非全面领先",
+              "status": "reported"
+            },
+            {
+              "name": "训练动态：开发集 Jaccard 与组内奖励标准差",
+              "setup": "Fig. 6(a)(b) 在 PPMI 上以匹配优化器更新预算比较 Continued SFT、Terminal GRPO、Stepwise GRPO",
+              "result": "Continued SFT 低于 Initial SFT；Terminal GRPO 在 Initial SFT 附近波动；Stepwise GRPO 约 5,650 次更新后超过 Initial SFT 并持续拉开；Terminal GRPO 的组内奖励标准差下降，Stepwise GRPO 维持接近初始水平",
+              "conclusion": "动作级反馈提供了继续监督训练和终端优化之外的额外收益；Stepwise GRPO 保持奖励离散度，可能有助于持续探索",
+              "status": "reported"
+            },
+            {
+              "name": "临床亚组分析",
+              "setup": "Fig. 6(c) 在 PPMI、NACC、ADNI 按年龄、疾病阶段/诊断、用药负担分层报告配对 ΔJaccard",
+              "result": "老年组在三个队列中一致获得更大提升；不同疾病阶段、诊断组和负担水平的增益呈现特定模式",
+              "conclusion": "收益在不同临床画像间存在差异，老年患者获益更一致",
+              "status": "reported"
+            },
+            {
+              "name": "检索增强 Qwen3-8B 的消融/对比",
+              "setup": "§IV-C 将检索增强 Qwen3-8B 列为 18 个基线之一用于候选处方选择",
+              "result": "材料未给出该基线的逐项数值结果，仅在基线列表中说明其被评估",
+              "conclusion": "现有材料不足以判断该基线的具体表现，不能据此比较",
+              "status": "missing_material"
+            },
+            {
+              "name": "知识库规模/覆盖范围的消融",
+              "setup": "论文未报告改变知识库规模或药物覆盖范围的消融实验",
+              "result": "材料未提供",
+              "conclusion": "论文没有做或没有报告该实验",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "把这些消融放在一起看：知识增强的收益依赖“检索到的知识与患者对齐”，打乱知识卡会低于无知识基线，说明不是“有知识就一定好”；结构化编辑的主要收益体现在移除精度和处方大小偏差上，但 NACC 的处方大小偏差略有上升；Stepwise GRPO 相对 Terminal GRPO 的增益在三个队列都为正（0.0078–0.0086），但幅度不大，且表 VII 显示移除精度提升伴随 ADD-F1 下降，ADNI 上 Step-only 在 Edit-P 和 Change-F1 上反而领先。这些是“有效但有条件、有代价”的证据，而不是“全面碾压”。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "未来工作将扩展知识与药物覆盖范围（§V），说明当前知识库和药物词表覆盖有限。",
+            "未来工作将在更大独立队列和前瞻临床场景中评估 SCORE（§V），说明当前仅在三个回顾性队列上验证。",
+            "论文报告了处方一致性与预测 DDI 率之间的权衡（§IV-E4、Fig. 5），但没有给出临床终点或安全性结局的验证。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "SCORE 在 PPMI、NACC、ADNI 三个队列的 balanced 与 exact-next-change 两种评估下，Jaccard、F1、Exact 均领先 18 个代表性基线；Jaccard 相对最强基线的提升在 balanced 下为 1.95–2.31 个百分点，在 exact-next-change 下为 3.08–12.45 个百分点。",
+            "结构化处方编辑在三个队列均提升 Jaccard、F1、Recall 和 REMOVE 精度；Stepwise GRPO 比 Terminal GRPO 在三个队列分别高 0.0086、0.0078、0.0083。",
+            "推理时 RAG 与训练时知识奖励合用取得最高 Jaccard 与 F1，并降低 DDI 率；患者对齐知识比打乱知识在 ADNI 高 5.12 个百分点（95% CI 0.65–12.46）。",
+            "在 $\\lambda=0.4$ 时 DDI 率为 0.211%；终末 DDI 筛查在 NACC 保持 Jaccard、在 ADNI 提升 Jaccard。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "三个回顾性纵向队列，药物词表分别为 20（PPMI）、8（NACC）、8（ADNI），最多八次就诊历史，最多四次编辑加 STOP，束搜索宽度 10。",
+            "训练时使用目标处方 $m_{\\mathrm{GT}}$ 计算效用与奖励；推理时依赖知识库检索、候选排序和可选的终末 DDI 筛查。",
+            "balanced evaluation 的变化/稳定就诊各半是人为平衡设定；exact-next-change evaluation 的 ADNI 样本只有 76 对。",
+            "知识增强的收益依赖检索知识与患者临床上下文对齐；打乱知识卡会低于无知识基线。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "更大药物词表、更多编辑步数、更大独立队列和前瞻临床场景下的表现：论文明确列为未来工作，当前材料未报告。",
+            "检索增强 Qwen3-8B 基线的逐项数值：材料只列出其被评估，未给出具体结果，需与其他篇证据对照后再比较。",
+            "临床终点或安全性结局：论文只报告预测 DDI 率与处方一致性，未报告临床结局验证。",
+            "知识库规模/覆盖范围的消融：材料未报告。",
+            "Stepwise GRPO 在 ADNI 上并非全面领先（Step-only 在 Edit-P 和 Change-F1 上领先），且移除精度提升伴随 ADD-F1 下降，这一代价的边界条件材料未进一步分析。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "SCORE 的价值不在于“又一个更高的 Jaccard”，而在于把处方推荐改写成从当前方案出发的显式编辑序列，并用轨迹优势加单步效用差来分配信用；它的收益在移除预测和处方一致性上最明显，但成立条件是知识对齐、小词表队列和回顾性评估，外推需谨慎。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要",
+      "quote": "improving Jaccard similarity over the strongest baseline in each cohort by 1.95–2.31 percentage points under balanced evaluation and 3.08–12.45 percentage points under exact-next-change evaluation",
+      "supports": "主结果中两种评估设定下的 Jaccard 提升幅度"
+    },
+    {
+      "id": "S2",
+      "locator": "§IV-E2 Directional Medication Revision",
+      "quote": "SCORE’s micro-averaged REMOVE-F1 was 47.07%, compared with 24.34% for DrugRec, while ADD-F1 reached 78.13%",
+      "supports": "方向性编辑中移除预测的收益与 ADD-F1 的对比"
+    },
+    {
+      "id": "S3",
+      "locator": "§IV-E4 Accuracy–Safety Trade-off",
+      "quote": "At $\\lambda=0.4$ , the DDI rate was 0.211%.",
+      "supports": "DDI 惩罚权重下的安全性结果"
+    },
+    {
+      "id": "S4",
+      "locator": "§I Introduction 第 3 段",
+      "quote": "Suppose memantine is added to donepezil. Predicting either drug alone yields a Jaccard similarity of 0.5.",
+      "supports": "问题缺口中的贯穿例子：集合预测无法表达逐步编辑"
+    },
+    {
+      "id": "S5",
+      "locator": "§III-D3 Stepwise GRPO",
+      "quote": "We combine the outcome-level advantage with the local utility difference to obtain the joint advantage for decision $t$ in trajectory $i$",
+      "supports": "Stepwise GRPO 的联合优势机制"
+    },
+    {
+      "id": "S6",
+      "locator": "§IV-F1 Knowledge Enhancement",
+      "quote": "Patient-aligned knowledge improved Jaccard by 5.12 percentage points over shuffled knowledge (95% CI, 0.65–12.46)",
+      "supports": "知识卡与患者对齐的重要性"
+    },
+    {
+      "id": "S7",
+      "locator": "§IV-F3 Stepwise Policy Optimization",
+      "quote": "Stepwise GRPO further outperformed Terminal GRPO by 0.0086, 0.0078, and 0.0083 in PPMI, NACC, and ADNI, respectively.",
+      "supports": "Stepwise GRPO 相对 Terminal GRPO 的增益"
+    },
+    {
+      "id": "S8",
+      "locator": "§IV-F4 Credit Assignment in Mixed Prescription Changes",
+      "quote": "The gains in removal accuracy were accompanied by lower ADD-F1.",
+      "supports": "Stepwise GRPO 的代价：移除精度提升伴随 ADD-F1 下降"
+    },
+    {
+      "id": "S9",
+      "locator": "§V Conclusion",
+      "quote": "Future work will extend knowledge and medication coverage and evaluate SCORE in larger independent cohorts and prospective clinical settings.",
+      "supports": "论文自述局限与未来工作"
+    },
+    {
+      "id": "S10",
+      "locator": "§IV-A Datasets",
+      "quote": "the medication vocabularies comprised 20 drugs in PPMI and eight each in NACC and ADNI.",
+      "supports": "结论成立的条件：药物词表规模"
+    },
+    {
+      "id": "S11",
+      "locator": "§IV-E1 Overall Prescription Prediction",
+      "quote": "SCORE also achieved the highest recall in PPMI, matched LR in ADNI, and ranked below GAMENet in NACC.",
+      "supports": "Recall 并非全面领先，需带条件解读主结果"
+    },
+    {
+      "id": "S12",
+      "locator": "§IV-F2 Structured Prescription Revision",
+      "quote": "In NACC, the same measure increased from 0.0266 to 0.0563.",
+      "supports": "结构化编辑在 NACC 的处方大小偏差代价"
+    }
+  ],
+  "limits": [
+    "论文自述未来工作将扩展知识与药物覆盖范围（§V），说明当前知识库和药物词表覆盖有限。",
+    "论文自述未来工作将在更大独立队列和前瞻临床场景中评估 SCORE（§V），说明当前仅在三个回顾性队列上验证。",
+    "论文报告了处方一致性与预测 DDI 率之间的权衡，但未报告临床终点或安全性结局的验证。"
+  ],
+  "suggestedValidation": [
+    "在更大药物词表和更多编辑步数下复现 SCORE，检验 Stepwise GRPO 的增益是否保持。",
+    "在独立前瞻队列或外部医院数据上验证，检查回顾性队列结论的外推性。",
+    "补充检索增强 Qwen3-8B 基线的逐项数值结果，以便与其他篇证据对照后再比较。",
+    "对知识库规模/覆盖范围做消融，量化知识覆盖不足对性能的影响。",
+    "在临床终点（如运动波动控制、认知评分变化）或真实 DDI 事件上验证，而不仅依赖预测 DDI 率。",
+    "进一步分析 Stepwise GRPO 移除精度提升伴随 ADD-F1 下降的边界条件，以及 ADNI 上 Step-only 领先的原因。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.46991.txt",
+    "materialChars": 59976,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 18863,
+      "completion_tokens": 8883,
+      "total_tokens": 27746
+    },
+    "generatedAt": "2026-12-30T05:17:45.092Z"
+  }
+}

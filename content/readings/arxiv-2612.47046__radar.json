@@ -1,0 +1,477 @@
+{
+  "paperId": "arxiv-2612.47046",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T05:06:51.848Z",
+  "deck": "这项工作改了什么：DyBenchEval 用 4 领域 7 任务的种子集与三方面指标，统一评测 LLM 作为动态基准生成器的能力。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "大模型评测面临一个现实矛盾：静态基准数据集一旦公开，就可能被混入训练数据，导致评测结果不可信。论文把“动态基准（dynamic benchmarking）”定位为缓解数据污染的关键方向——不再使用固定题目，而是让 LLM 从种子样本出发动态生成新的评测样本。问题签名正是：Dynamic benchmarking is an essential research direction in the evaluation of large language models (LLMs) to avoid data contamination."
+        },
+        {
+          "type": "p",
+          "text": "但“用 LLM 生成评测样本”这件事本身也需要被评测。论文指出，现有工作各自在受限领域/任务（如推理、代码生成）上提出 LLM-based 动态基准方法，采用任务特定的种子集和自动指标，缺少一个统一范式来横向比较不同 LLM 作为“动态基准生成器”的表现。这直接妨碍研究者在特定领域和任务上选择模型。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它把“LLM-as-Dynamic-Benchmarker”从零散方法提升为一个可比较的评测对象，给出跨 4 领域、7 任务的种子数据集、数据增强方法和三方面自动指标，并在 11 个主流闭源/开源模型上做了系统比较。对 LLM 基础方向而言，它回答的是“谁更适合帮你动态更新基准”这一选型问题。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作已经证明 LLM 可以用于动态基准，但覆盖面和可比性都不足。论文在 Table 1 中对比了四个代表性工作：StructEval（600 条种子、1 领域 3 任务）、Auto-Dataset（3,317 条、2 领域 3 任务）、DyCodeEval（2,500 条、3 领域 1 任务）、Self-Evolving（400 条、2 领域 2 任务）。它们大多只用现有数据集，领域/任务受限，评估维度也不完整（例如 DyCodeEval 没有 coherence，Self-Evolving 没有 coherence 和 diversity）。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "StructEval：600 条种子，1 领域 3 任务，评估 coherence 与 correctness，无 diversity。",
+            "Auto-Dataset：3,317 条种子，2 领域 3 任务，评估 coherence 与 correctness，无 diversity。",
+            "DyCodeEval：2,500 条种子，3 领域 1 任务，评估 correctness 与 diversity，无 coherence。",
+            "Self-Evolving：400 条种子，2 领域 2 任务，仅评估 correctness。",
+            "共同局限：种子集来自现有数据、领域/任务覆盖窄、指标不统一，难以横向比较不同 LLM。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有动态基准工作各自为战，缺少一个跨领域、跨任务、多指标的统一评测套件，因而无法回答“在特定领域/任务上该选哪个 LLM 来做动态基准”。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是构建 DyBenchEval：先按二维领域-任务分类法（4 领域 × 7 任务）收集并增强种子数据集，再用三方面指标（coherence、correctness、diversity）自动评估 LLM 生成的评测样本质量。针对不常见领域/任务的数据稀缺，提出 cross data filling：用同一行（同领域）或同一列（同任务）的相似数据集作为 in-context 示例来增强目标单元格。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "前作的瓶颈不在“能不能生成”，而在“能不能公平比较”。论文把改动放在评测基础设施上：统一种子集覆盖面和统一指标口径，使不同 LLM 的输出可以在同一把尺子下比较；cross data filling 则解决覆盖面和数据量之间的张力。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "该套件评估的是“LLM 生成评测样本”的能力，不是被生成样本所测模型的能力；coherence/correctness 依赖 LLM judge，存在自增强偏差；领域分类仍较粗，子领域样本可能不足。这些边界在论文 Limitations 中有自述。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "DyBenchEval 的输入是种子 QA 对（问题+答案），输出是 LLM 生成的新 QA 对及其在 coherence、correctness、diversity 三方面的自动评分。整体流程分两段：先构建种子数据集（现有数据收集 + cross data filling 增强），再对被测 LLM 生成的样本做多维度评估。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "种子集构建",
+              "现有基准数据集按领域/任务归类",
+              "1,665 条种子 QA 对（4 领域 7 任务）"
+            ],
+            [
+              "Cross data filling",
+              "目标单元格 D_ij 及同行/同列相似数据集",
+              "增强 QA 对（人工质检后 93.75% 保留）"
+            ],
+            [
+              "LLM 生成",
+              "种子 QA 对 + prompt",
+              "被测 LLM 生成的新 QA 对"
+            ],
+            [
+              "自动评估",
+              "生成 QA 对 + 种子 QA 对",
+              "coherence 分（1–10）、correctness（0/1）、diversity 指标"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "按二维分类法收集种子数据",
+              "text": "领域采用 MMLU/C-Eval 的 4 大类（STEM、Humanity、Social Science、Others），任务合并 AlignBench 与 CritiqueLLM 的分类为 7 类（Fundamental Language Ability、Open-Domain QA、Writing Ability、Reasoning Ability、Task-Oriented Role Play、Professional Knowledge、Code Generation）。将现有数据集归入对应单元格 D_ij。"
+            },
+            {
+              "title": "Cross data filling 增强稀缺单元格",
+              "text": "对需要增强的 D_ij，用 Qwen3-Embedding-8B 计算每个数据集嵌入（问题与答案拼接后取平均），再计算同行（同领域）和同列（同任务）数据集的余弦相似度，经 softmax 得到采样概率，按概率抽取 n_d 个同领域示例和 n_t 个同任务示例，加上 n_s 个同单元格示例，作为 in-context 示例让 LLM 生成新 QA 对。"
+            },
+            {
+              "title": "人工质检增强数据",
+              "text": "从 coherence、correctness、领域/任务忠实度、伦理四方面人工检查增强样本；小错修正，无法修复的丢弃。240 条增强样本中 5% 被修正、6.25% 被丢弃，93.75% 加入基准。"
+            },
+            {
+              "title": "用三方面指标评估被测 LLM",
+              "text": "coherence 由 LLM judge 打 1–10 分（将方面分解为子方面再汇总）；correctness 为二分类 0/1；diversity 分内部（Dist-n、Vendi Score）和外部（BLEU-4、SemSim，越低越多样）。主实验用 Gemini-3-Pro 作 judge。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathbf{Emb}(D_{i,j})=\\frac{1}{|D_{i,j}|}\\sum_{k=1}^{|D_{i,j}|}\\mathbf{Emb}(q_{i,j}^{k}\\oplus a_{i,j}^{k})$",
+          "plain": "白话：一个数据集（第 i 领域第 j 任务）的向量表示，等于它里面每条“问题+答案”拼接后的向量取平均。这样每个单元格都有一个可比较的向量。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\text{Sim}(D_{i,j},D_{i^{\\prime},j})=\\frac{\\mathbf{Emb}(D_{i,j})\\cdot\\mathbf{Emb}(D_{i^{\\prime},j})}{|\\mathbf{Emb}(D_{i,j})|_2 |\\mathbf{Emb}(D_{i^{\\prime},j})|_2}$",
+          "plain": "白话：两个数据集向量的余弦相似度，衡量它们在语义空间里有多接近。论文分别算同行（同领域不同任务）和同列（同任务不同领域）的相似度，再用 softmax 转成采样概率，决定从哪些相邻数据集抽 in-context 示例。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：给稀缺单元格补数据",
+          "text": "假设 STEM 领域的 Code Generation 单元格 D_ij 样本很少。系统先算 D_ij 与同领域其他任务（如 STEM 的 Reasoning Ability）以及同任务其他领域（如 Humanity 的 Code Generation）的嵌入相似度，softmax 后按概率抽 n_d=2 个同领域示例、n_t=2 个同任务示例，再加 n_s=1 个同单元格示例，共 5 个 in-context 示例喂给 LLM 生成新 QA 对。生成结果经人工检查：小错修正，严重错误或伦理问题丢弃。最终 240 条增强样本中 93.75% 进入基准，使总种子集达到 1,665 条。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：被测模型为 11 个主流 LLM（闭源：Gemini-3-Pro、GPT-5.2、Claude-4.5、Qwen3-Max；开源：DeepSeek-V3.2、GLM-4.6、Qwen3-8B/30B/235B、Llama-3.1-8B/70B）。生成用 greedy search，最大长度 8,192；cross data filling 超参 n_d=2, n_t=2, n_s=1。Judge 模型为 Gemini-3-Pro，另用 GPT-5.2 做一致性检查。"
+        },
+        {
+          "type": "table",
+          "caption": "Table 4 主结果（节选，数字来自材料）",
+          "headers": [
+            "模型",
+            "Coherence↑",
+            "Correctness↑",
+            "Dist-2↑",
+            "Vendi↑",
+            "BLEU-4↓",
+            "SemSim↓"
+          ],
+          "rows": [
+            [
+              "Gemini-3-pro-preview",
+              "7.8420",
+              "0.9225",
+              "0.5440",
+              "38.82",
+              "0.1231",
+              "0.6224"
+            ],
+            [
+              "Claude-opus-4-5-20251101-thinking",
+              "7.0384",
+              "0.9405",
+              "0.5259",
+              "38.89",
+              "0.2781",
+              "0.6953"
+            ],
+            [
+              "GPT-5.2-thinking",
+              "5.3081",
+              "0.7760",
+              "0.4940",
+              "36.09",
+              "0.1977",
+              "0.7369"
+            ],
+            [
+              "Qwen3-Max",
+              "5.5387",
+              "0.8697",
+              "0.5806",
+              "39.83",
+              "0.2006",
+              "0.8028"
+            ],
+            [
+              "DeepSeek-V3.2",
+              "6.4379",
+              "0.9099",
+              "0.5487",
+              "39.97",
+              "0.2419",
+              "0.7094"
+            ],
+            [
+              "GLM-4.6",
+              "7.2366",
+              "0.8835",
+              "0.5171",
+              "40.42",
+              "0.2176",
+              "0.6375"
+            ],
+            [
+              "Qwen3-235b-a22b-instruct-2507",
+              "6.1742",
+              "0.8462",
+              "0.6186",
+              "40.75",
+              "0.1655",
+              "0.7464"
+            ],
+            [
+              "Llama-3.1-8b-instruct",
+              "3.8583",
+              "0.5610",
+              "0.3516",
+              "16.78",
+              "0.2334",
+              "0.6947"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：闭源模型在多数指标上仍占优，但绝对水平不高——coherence 最高的 Gemini-3-Pro 也只有 7.8420/10，说明生成高质量评测题仍有很大提升空间。coherence 与 correctness 并不高度相关：DeepSeek-V3.2 的 coherence 只有 6.4379，但 correctness 达 0.9099，超过其他开源模型并接近闭源最佳。多样性方面 Qwen3-235B 表现突出（Dist-2 0.6186、Vendi 40.75）。规模效应初步可见：Qwen3 从 8B 到 235B 的 coherence 从 4.5273 升到 6.1742。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“闭源占优但绝对水平有限”；S2 支持“coherence 与 correctness 不高度相关”；S3 支持“规模效应初步可见”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些分数是在特定条件下得到的：judge 为 Gemini-3-Pro、greedy search、最大长度 8,192、种子集为 1,665 条。换 judge（GPT-5.2）时 coherence 绝对值变化明显（如 Gemini-3-Pro 从 7.8420 降到 5.9399），但 Spearman 相关 0.9909，排名基本不变。因此跨论文比较绝对值需谨慎，排名结论更稳健。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "In-context 示例数量（3 / 5 / 7）",
+              "setup": "在增强数据上随机抽 100 条，比较 3、5、7 个 ICL 示例下的 coherence、correctness、内部 diversity。",
+              "result": "3 个示例：6.78 / 0.98 / 0.5929；5 个（主实验）：6.87 / 0.99 / 0.5985；7 个：6.89 / 0.99 / 0.6048。",
+              "conclusion": "性能随示例数增加而提升，但 5 与 7 差距很小，论文因 API 成本选 5。",
+              "status": "reported"
+            },
+            {
+              "name": "In-context 示例来源（同领域 / 同任务 / 同单元格）",
+              "setup": "将示例全部限制为同领域、同任务或同单元格，与混合来源的 cross data filling 对比。",
+              "result": "同领域：6.72 / 0.95* / 0.5321；同任务：6.71 / 0.92** / 0.5625；同单元格：6.29** / 0.93* / 0.5474*（* 表示显著低于本文方法）。",
+              "conclusion": "单一来源的示例在所有指标上均退化，混合不同来源的示例是必要的。",
+              "status": "reported"
+            },
+            {
+              "name": "Judge 模型替换（Gemini-3-Pro vs GPT-5.2）",
+              "setup": "用 GPT-5.2 作为 judge 重新评估所有模型的 coherence。",
+              "result": "两种 judge 的 Spearman 相关为 0.9909；Gemini-3-Pro 在 GPT-5.2 下仍最佳（5.9399）。",
+              "conclusion": "排名对 judge 选择稳健，Gemini-3-Pro 的优势不太可能仅由自增强偏差造成。",
+              "status": "reported"
+            },
+            {
+              "name": "自动指标与人工判断的一致性",
+              "setup": "随机抽 200 条（100 条 coherence、100 条 correctness），比较 Direct Prompting、CoT Prompting 与本文方法的 agreement。",
+              "result": "Coherence：0.66 / 0.82 / 0.90；Correctness：0.71 / 0.84 / 0.89。",
+              "conclusion": "本文的方面分解式 judge 设计显著优于直接提示和 CoT 提示。",
+              "status": "reported"
+            },
+            {
+              "name": "领域/任务级分数分布分析",
+              "setup": "对所有模型在各领域/任务上的平均分做统计（Table 5）。",
+              "result": "STEM 最难（coherence 5.4752），Humanity/Social Science 较好；Code Generation 和 Professional Knowledge 是最难任务。",
+              "conclusion": "不同领域/任务难度差异明显，支持按领域-任务对分别评估的必要性。",
+              "status": "reported"
+            },
+            {
+              "name": "种子数据集规模/领域覆盖的消融",
+              "setup": "材料未提供改变种子集规模或领域覆盖的对照实验。",
+              "result": "材料未报告。",
+              "conclusion": "无法判断种子集规模对评测结论的影响。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融集中在 cross data filling 的两个因素（示例数量与来源）和 judge 设计上。示例来源的消融最有信息量——把示例限制在单一来源（同领域/同任务/同单元格）时，所有指标都显著退化，说明“跨行跨列混合示例”是该方法有效的关键，而不是简单堆示例。示例数量从 3 到 7 有提升但 5 已接近饱和，论文据此在成本和性能间取 5。Judge 替换实验（Spearman 0.9909）和人工一致性实验（0.90/0.89）分别支撑了排名的稳健性和自动指标的可信度。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "coherence 和 correctness 指标面临 LLM judge 的自增强偏差（偏好同基座模型生成的文本），论文认为可用多基座 judge 缓解，但尚无满意方案，留作未来工作。",
+            "领域分类仍较粗，包含多个子领域，每个子领域的数据样本可能不足，需要进一步扩大基准以更稳定精确地反映模型表现。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "DyBenchEval 是首个跨 4 领域 7 任务、用 coherence/correctness/diversity 三方面指标统一评测 LLM-as-Dynamic-Benchmarker 的套件。",
+            "Cross data filling 通过同行/同列相似数据集的 in-context 示例增强稀缺单元格，混合来源优于单一来源。",
+            "11 个主流 LLM 在动态基准生成上仍有明显不足：coherence 最高仅 7.8420/10。",
+            "coherence 与 correctness 不高度相关，模型选型需按领域/任务分别看。",
+            "自动 judge 与人工判断一致性达 0.90（coherence）/0.89（correctness），优于直接提示和 CoT 提示。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "Judge 为 Gemini-3-Pro（GPT-5.2 下排名一致但绝对值变化）。",
+            "生成用 greedy search，最大长度 8,192；cross data filling 用 n_d=2, n_t=2, n_s=1。",
+            "种子集为 1,665 条，领域/任务分类法固定。",
+            "结论针对“LLM 生成评测样本”的能力，不直接等同于被生成样本所测模型的能力。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "自增强偏差未被消除，仅通过换 judge 做了初步检查。",
+            "子领域样本量可能不足，领域分类较粗。",
+            "种子集规模/领域覆盖对结论的影响未做消融。",
+            "材料未报告跨 judge 的 correctness 一致性（仅 coherence 做了 GPT-5.2 对比）。",
+            "动态基准生成样本是否真正缓解数据污染，材料未做直接验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "DyBenchEval 把“谁能更好地动态生成评测题”变成可比较的问题：在统一种子集和三方面指标下，闭源模型领先但远未饱和，且选型必须按领域-任务对分别看。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.3 Main Result 第 1 段",
+      "quote": "the best-performing LLM in coherence (i.e. Gemini-3-Pro) only achieves the score of 7.8420 / 10",
+      "supports": "闭源模型占优但绝对水平有限，coherence 最高仅 7.8420/10。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.3 Main Result 第 2 段",
+      "quote": "This demonstrates that the abilities to generate coherent questions and correct answers may not be highly correlated.",
+      "supports": "coherence 与 correctness 不高度相关，DeepSeek-V3.2 是例证。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.3 Main Result 第 3 段",
+      "quote": "LLMs with larger scales show better performance (e.g., Qwen3 ranging from 8B to 235B), preliminarily demonstrating the scaling property of LLMs on dynamic benchmarking.",
+      "supports": "规模效应初步可见。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.6 Analysis on Cross Data Filling 第 2 段",
+      "quote": "if the examples are all from the same domain / task / cell, the quality of generated evaluation samples degrades in all the metrics.",
+      "supports": "单一来源示例导致所有指标退化，混合来源是必要的。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.1 Agreement Evaluation 第 3 段",
+      "quote": "our LLM-as-a-Judge method described in §4.2 achieves high agreements with manual evaluation results, demonstrating the reliability of our automatic metrics.",
+      "supports": "自动指标与人工判断一致性高（0.90/0.89）。"
+    },
+    {
+      "id": "S6",
+      "locator": "Appendix F 第 1 段",
+      "quote": "the spearman correlation between the evaluation results of the two judge models is 0.9909, showing almost the same performance ranking.",
+      "supports": "换 judge 后排名基本不变，结论对 judge 选择稳健。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.1 Cross Data Filling 第 4 段",
+      "quote": "Throughout all the 240 augmented data samples, 5% of them are revised, while 6.25% are abandoned.",
+      "supports": "增强数据经人工质检，93.75% 保留。"
+    },
+    {
+      "id": "S8",
+      "locator": "Limitations (1)",
+      "quote": "our proposed metrics on coherence and correctness are also faced with the self-enhancement bias",
+      "supports": "论文自述自增强偏差局限。"
+    }
+  ],
+  "limits": [
+    "coherence 和 correctness 指标面临 LLM judge 的自增强偏差（偏好同基座模型生成的文本），论文认为可用多基座 judge 缓解，但尚无满意方案，留作未来工作。",
+    "领域分类仍较粗，包含多个子领域，每个子领域的数据样本可能不足，需要进一步扩大基准以更稳定精确地反映模型表现。"
+  ],
+  "suggestedValidation": [
+    "用多个不同基座的 judge 模型重复评测，量化自增强偏差对排名的影响。",
+    "扩大子领域样本量后重跑主实验，检验领域/任务级排名的稳定性。",
+    "对种子集规模与领域覆盖做消融，确认结论不依赖特定数据量。",
+    "直接验证动态生成的样本是否确实缓解了数据污染（例如与静态基准的污染检测对比）。",
+    "在更多 judge 模型上补做 correctness 的一致性检查（材料仅对 coherence 做了 GPT-5.2 对比）。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47046.txt",
+    "materialChars": 87810,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 25689,
+      "completion_tokens": 5820,
+      "total_tokens": 31509
+    },
+    "generatedAt": "2026-12-30T05:06:51.848Z"
+  }
+}

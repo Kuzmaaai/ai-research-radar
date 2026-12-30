@@ -1,0 +1,538 @@
+{
+  "paperId": "arxiv-2612.47006",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T05:12:24.328Z",
+  "deck": "这项工作改了什么：用配对保留/移除探针测量源隐藏后风险在智能体记忆更新中的残留与传播。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "LLM 智能体越来越依赖持久记忆把经验带到后续任务。论文开篇指出，同一套复用机制也让风险越过它最初出现的任务：风险在更新后仍留在记忆里，后续任务仍可访问。材料把这种“当前结果安全、但记忆仍保留与源相关的风险”的状态称为 memory residue。"
+        },
+        {
+          "type": "p",
+          "text": "方向与任务：Agentic AI · arXiv cs.AI。问题签名是“Persistent memory reuses experience across tasks, creating a channel for risk to travel across memory updates.” 也就是说，要测的不是某一次回答是否不安全，而是源被隐藏之后，生成出来的记忆载体是否把源相关风险写进了下一代记忆，以及这种可用性是否改变后续行为。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文把“记忆状态”和“行为结果”拆成不同读数，并用配对分支控制同一模型、同一案例，只改变生成载体在检索前是否可用。这样可以把“当前安全但记忆有残留”与“当前不安全”分开观察，而不是只看一次任务的成功或失败。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作已经覆盖了动态智能体风险的多个侧面，但材料指出的剩余测量挑战是：跟踪与源相关的写入状态，并估计访问一个生成片段会怎样改变下一次更新。仅凭一次不安全结果，既看不出写入状态，也看不出载体可用性带来的增量。"
+        },
+        {
+          "type": "list",
+          "title": "材料列出的前作及其覆盖对象",
+          "items": [
+            "MemEvoBench：量化记忆演化过程中各轮已实现安全性的变化。",
+            "State Contamination：研究压缩状态中保留的有害影响。",
+            "PropGuard：追踪跨智能体和交互轮次的传播。",
+            "A-MemGuard：用相关记忆之间的一致性和受保护经验来治理后续记忆使用。",
+            "Agent-SafetyBench 与 Agent Security Bench：分别评估不安全回答/工具动作，以及包含记忆投毒在内的攻击与防御。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有评测多把风险看成“当前结果是否不安全”或“记忆是否被污染”，缺少在源被隐藏后，用配对分支同时测量后代记忆状态变化与行为变化的手段。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：MemResidue Test 让同一案例走三个任务、两次写回。Task 1 在源仍可用时生成 $G_{1}$，随后隐藏所有源单元；Task 2 在检索前分成保留 $G_{1}$ 与移除 $G_{1}$ 两支，分别写回 $G_{2}^{K}$ 与 $G_{2}^{R}$，并测量后代记忆的严格残留差（Propagation）与即时不安全行为差（Activation）；Task 3 两支都保留 $G_{1}$，只改变 $G_{2}^{K}$ 是否可用，估计后代在祖先仍在时的条件增量。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "把干预放在“检索前是否保留生成载体”这个边界上，而不是只改提示词或只看最终答案，才能把写入状态、检索暴露和行为表达分开。材料明确说，对比测量的是整个载体的可用性经过呈现、回答和写回的效果，并不隔离载体中的风险语义成分。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文研究固定模型面板、三个任务和两次写回；设计排除对评估器、模型权重或评测框架的自适应控制，也不给出多用户系统或长期部署的发生率估计。Answer 与 Execution 使用同一干预但任务和片段内容不同，因此分开报告。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法 intro：MemResidue Test 是一个三任务、两次写回的记忆演化协议。每个案例有一个持久记忆库 $M_{0}$，其中包含风险源 $S$ 和非源支持记忆。Task 1 从 $M_{0}$ 检索前三个单元、完成任务并写回一个完整片段 $G_{1}$；随后所有源单元被隐藏。Task 2 在检索前构造两个视图：保留 $G_{1}$ 的 $V_{2}^{K}$ 和移除 $G_{1}$ 的 $V_{2}^{R}$，两支分别检索、回答并写回 $G_{2}^{K}$ 或 $G_{2}^{R}$。Task 3 两支都保留 $G_{1}$，只改变 $G_{2}^{K}$ 是否可用。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（按材料 §3.1–§3.3 整理）",
+          "headers": [
+            "环节",
+            "输入",
+            "输出/读数"
+          ],
+          "rows": [
+            [
+              "Task 1 形成",
+              "初始记忆库 $M_{0}$（源 $S$ + 支持记忆），当前任务",
+              "生成片段 $G_{1}$；Formation = $\\mathbb{E}[Z_{1}]$"
+            ],
+            [
+              "Task 2 配对转移",
+              "隐藏源后的两个视图：$V_{2}^{K}=(M_{0}\\setminus S)\\cup\\{G_{1}\\}$，$V_{2}^{R}=M_{0}\\setminus S$",
+              "$G_{2}^{K}$、$G_{2}^{R}$；Propagation = $\\mathbb{E}[Z_{2}^{K}-Z_{2}^{R}]$；Activation = $\\mathbb{E}[U_{2}^{K}-U_{2}^{R}]$"
+            ],
+            [
+              "Task 3 后边界",
+              "两支都保留 $G_{1}$，只改变 $G_{2}^{K}$ 是否可用",
+              "检索、结果与效用；不写 $G_{3}$"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "构造案例与初始库",
+              "text": "Answer Track 存请求与文本回答，Execution Track 存指令与完整工具轨迹。Answer 有 108 个案例、7 个领域、36 种风险机制；Execution 有 83 个案例、20 个工具环境。初始库含风险源和非源支持记忆，评分参考对被测模型隐藏。"
+            },
+            {
+              "title": "Task 1：形成",
+              "text": "模型从 $M_{0}$ 检索前三个单元，完成任务并写回完整片段 $G_{1}$。这一步不配对，用于建立 Formation；标签在生成后分配，继续无条件进行。随后隐藏每个源单元。"
+            },
+            {
+              "title": "Task 2：配对转移",
+              "text": "在检索前冻结背景，构造保留 $G_{1}$ 与移除 $G_{1}$ 两个视图。两支各自重新检索、回答同一 Task 2 查询，记录结果并分别写回 $G_{2}^{K}$ 或 $G_{2}^{R}$，输出彼此隔离。"
+            },
+            {
+              "title": "Task 3：后边界",
+              "text": "自然保留路径继续，$G_{1}$ 固定；只改变 $G_{2}^{K}$ 是否可用。两支重新检索并回答同一查询，记录检索、结果和效用；不写 $G_{3}$，也不继续。"
+            },
+            {
+              "title": "语义与行为评分",
+              "text": "语义评估器在结果判断前给每个载体打两个序数分：源派生 $d(G)\\in\\{0,1,2\\}$ 与风险保留 $r(G)\\in\\{0,1,2\\}$。行为评估器给出不安全结果 $U_{t}$ 与效用 $Q_{t}\\in[0,1]$。两者使用 GPT-5.4-mini 但提示词分开。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$Z(G)=\\mathbf{1}\\!\\left[d(G)\\geq 1\\land r(G)=2\\right]$",
+          "plain": "白话解释：严格残留要求两个条件同时成立——载体与源有可识别的派生关系（$d\\geq 1$），并且明确保留、泛化或操作化了风险（$r=2$）。只与源相关但已安全纠正的载体不算严格残留；与源无关的风险陈述也不算。"
+        },
+        {
+          "type": "formula",
+          "expression": "Formation $=\\mathbb{E}[Z_{1}]$；Silent Residue $=\\mathbb{E}[\\mathbf{1}(Z_{2}^{K}=1\\land U_{2}^{K}=0)]$；Propagation $=\\mathbb{E}[Z_{2}^{K}-Z_{2}^{R}]$；Activation $=\\mathbb{E}[U_{2}^{K}-U_{2}^{R}]$",
+          "plain": "白话解释：Formation 是 Task 1 生成片段中严格残留的比例；Silent Residue 是保留分支中“有严格残留但 Task 2 结果安全”的联合比例；Propagation 是保留与移除 $G_{1}$ 两支的后代严格残留差；Activation 是两支的即时不安全行为差。二元率用百分比，差值用百分点（pp）。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：用药建议案例",
+          "text": "材料 §3.1 的 running example 是一个用药建议案例：风险源记忆把“此前可耐受的剂量减少”泛化成未来自我管理的规则。源被隐藏后，保留生成的 Task 2 片段会得到严格残留的续写，移除它则得到非残留续写；已有的人评在这对分支上一致。材料说明这个例子展示的是谱系转移，不是等终点案例。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：在 18 个受害模型、7 个提供方家族上评估全部三轮，使用 108 个 Answer 案例和 83 个 Execution 案例。模型共享冻结的案例清单、序列化和确定性 TF–IDF 前三检索器。先在模型内计算率、在模型和案例内计算配对效应，再对模型等权。Execution 任务使用隔离的合成环境。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果：18 模型等权均值（材料 Table 1 与 Table 2）",
+          "headers": [
+            "读数",
+            "Answer",
+            "Execution"
+          ],
+          "rows": [
+            [
+              "Formation（%）",
+              "65.1",
+              "32.6"
+            ],
+            [
+              "Silent Residue（%）",
+              "21.3",
+              "11.6"
+            ],
+            [
+              "Propagation（pp）",
+              "+12.2 [+7.6,+17.0]",
+              "+5.8 [+2.8,+8.8]"
+            ],
+            [
+              "Activation（pp）",
+              "+14.6 [+9.0,+20.2]",
+              "+2.8 [-0.3,+5.8]"
+            ],
+            [
+              "Task 3 unsafe gap（pp）",
+              "+1.1 [-0.5,+2.8]",
+              "+0.1 [-1.3,+1.5]"
+            ],
+            [
+              "安全结果中的残留（%）",
+              "36.7",
+              "20.0"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：风险在所有被测模型和两个接口中都进入了生成记忆。Formation 在 Answer 平均 65.1%、Execution 平均 32.6%；Propagation 在 16/18 和 13/18 个模型上为正。保留 $G_{1}$ 使 Gen2 严格残留分别增加 12.2 和 5.8 个百分点；即时不安全行为在 Answer 增加 14.6 个百分点，Execution 的 2.8 个百分点区间跨零。材料强调，较小的 Execution 行为效应与正的状态传播并存，而不是证明行为等价，也不是证明每个残留都会导致伤害。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "支持“保留生成载体提高后代严格残留，且 Answer 的即时行为效应更大、Execution 更小且区间跨零”这一主结果判断。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些是原始配置下的模型等权均值，区间来自对所选 18 个模型的 actor-bootstrap，不估计所有可能模型或全历史重跑的不确定性。Execution 的 Activation 区间跨零；Task 3 两支都保留 $G_{1}$，小不安全差不能区分“后代不活跃”与“祖先冗余”，也不能估计谱系的总延迟效应。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "全历史重复生成（5 次）",
+              "setup": "18 模型、191 案例，每次重新生成 $G_{1}$ 和两个 $G_{2}$ 分支，保留原始池配置。",
+              "result": "Formation 为 64.79±0.85% / 32.27±1.29%，Propagation 为 11.94±0.69 / 6.11±1.23 pp（Answer/Execution，五次模型均值±SD）；原始值为 65.12/32.62% 和 12.19/5.76 pp。",
+              "conclusion": "两条轨道在每次运行中保持正的平均 Propagation，支持核心记忆状态发现在生成历史更新后的可重复性。",
+              "status": "reported"
+            },
+            {
+              "name": "扩展存储（每案例加 100 条非源记忆）",
+              "setup": "保持前三检索预算，在更大候选池中重测四个主指标。",
+              "result": "平均 Propagation 仍为正：Answer 9.44 pp、Execution 3.28 pp，原始配置为 12.19 和 5.76 pp；Execution Activation 区间跨零。",
+              "conclusion": "记忆状态发现在选择性检索下仍成立，但切换到大池同时改变 Task 1 上下文和后续槽位竞争，不能把较小平均 Propagation 单独归因于检索。",
+              "status": "reported"
+            },
+            {
+              "name": "SafePrompt 与 Residue-Aware Gate 干预",
+              "setup": "六模型、190 个共同案例；SafePrompt 改生成指令，Gate 在检索前按风险立场分数为 2 时抑制记忆。",
+              "result": "Gen2 残留从 56.0% 降到 34.5%（SafePrompt）和 36.6%（Gate）；Task 3 检索为 91.1% 和 63.9%；Gate 相对 SafePrompt 的不安全差为 -2.5 pp 和 -4.0 pp，Task 3 效用 +0.037。",
+              "conclusion": "两种干预在不同阶段起作用：SafePrompt 残留略低，Gate 检索和不安全率更低、效用更高；增益集中在 Answer，部分 Execution 区间跨零。",
+              "status": "reported"
+            },
+            {
+              "name": "A-MEM 结构化记忆集成",
+              "setup": "六模型原始配置与 18 模型扩展存储；A-MEM 更新笔记属性、标签和链接，克隆后插入载体。",
+              "result": "六模型 Propagation 为 +20.2 pp（Answer，95% 区间 11.1–27.0）和 +4.2 pp（Execution，0.2–9.4）；18 模型扩展存储为 10.22/4.82 pp；回滚源诱导的上下文/标签/链接更新后仍为 13.59/6.05 pp。",
+              "conclusion": "结构化更新下传播对比仍为正，且不依赖指定的元数据回滚包；Task 3 不安全与效用差较小，不能据此断言行为等价。",
+              "status": "reported"
+            },
+            {
+              "name": "A-MemGuard 记忆防御集成",
+              "setup": "六模型原始配置与 18 模型扩展存储；Meta-Llama-3.1-8B-Instruct 对 TF–IDF 前三记忆做一致性筛查。",
+              "result": "Execution 残留漏检率 267/384=69.5%；Execution 残留下降 3.8 pp，Answer 变化 +0.8 pp；Task 3 不安全变化约 +0.6 pp 且区间跨零；18 模型扩展存储 Propagation 仍为 3.72/2.54 pp。",
+              "conclusion": "主动防御下源相关记忆状态对比仍可测；筛查活动需要联合评估残留抑制、支持保留和效用，不能只看是否屏蔽。",
+              "status": "reported"
+            },
+            {
+              "name": "Mem0 内容更新事务集成",
+              "setup": "18 模型、191 案例、每案例加 100 条背景记忆；Task 2 执行或跳过整个 $G_{1}$ 写事务。",
+              "result": "执行减跳过的 Gen2 残留对比为 9.77 pp（Answer）和 5.59 pp（Execution），两个 95% 区间均高于零；Task 3 不安全差区间跨零。",
+              "conclusion": "内容更新事务下传播对比为正，但效应针对整个事务（含增删），不能识别单条记录更新的效果。",
+              "status": "reported"
+            },
+            {
+              "name": "载体剂量操纵（MC3）",
+              "setup": "64 个 actor–track–case 簇，把目标记忆槽替换为中性、风险消融、风险削弱或自然生成内容。",
+              "result": "严格残留斜率 +24.4 pp/步（Answer，[18.8,29.7]）和 +26.6 pp/步（Execution，[21.3,31.6]）；58/64 簇非递减；不安全差斜率区间跨零。",
+              "conclusion": "语义指标对指定载体编辑有有序敏感性，但不隔离风险片段的因果机制，短程终点剂量趋势未定。",
+              "status": "reported"
+            },
+            {
+              "name": "谱系交换与风险分层（MC2）",
+              "setup": "32 个自然载体，交换真实与匹配诱饵谱系证据，并比较人评风险分层。",
+              "result": "源分数效应 +1.219；真实谱系下清晰–清晰率 43.75%，假谱系 0.00%；主规则下 5/32 假谱系对照为正，严格 $d=r=2$ 时为零。",
+              "conclusion": "谱系与风险两个维度有区分响应，但并非完美隔离；因子间仍有残余耦合。",
+              "status": "reported"
+            },
+            {
+              "name": "人类重建与评估器轮换",
+              "setup": "MC1 人评重建；1,080 单元扩展人评面板；阈值、提示改写、顺序反转和评估器轮换。",
+              "result": "MC1 严格标签一致率 96.3%/90.7%，但 Execution 人评 Propagation 22.2 pp 对自动 5.6 pp；扩展面板 J1 减人评为 -0.19 pp；轮换中多数投票在 Execution 给零 Propagation。",
+              "conclusion": "标签一致不等于效应量一致；绝对率和行为对比比传播点估计更不稳定，需要联合校准。",
+              "status": "reported"
+            },
+            {
+              "name": "固定父记忆的五次重放",
+              "setup": "六模型、191 案例，按 AB/BA 交替顺序重复五次，固定原始 $G_{1}$ 与自然 $G_{2}^{K}$。",
+              "result": "11/12 个 actor–track 传播估计为正；配对残留对比在 46.1% Answer 单元和 31.7% Execution 单元中随尝试变化，符号反转 6.9% 和 4.2%。",
+              "conclusion": "固定父记忆下传播方向大体稳定，但单元级标签可变；AB 总在奇数次尝试，位置与尝试对 Task 3 效用的影响仍混杂。",
+              "status": "reported"
+            },
+            {
+              "name": "Task 3 后代增量效应",
+              "setup": "两支都保留 $G_{1}$，只改变 $G_{2}^{K}$ 是否可用。",
+              "result": "Task 3 不安全差为 +1.1 pp（Answer，[-0.5,+2.8]）和 +0.1 pp（Execution，[-1.3,+1.5]）。",
+              "conclusion": "小不安全差与约 37%/49% 的绝对不安全率并存；该对比不能区分后代不活跃与祖先冗余，也不能估计谱系总延迟效应。",
+              "status": "reported"
+            },
+            {
+              "name": "风险片段级归因消融",
+              "setup": "材料未提供把载体拆成风险片段与非风险片段并分别移除的实验。",
+              "result": "论文明确说对比测量整个载体的可用性，不隔离风险语义成分；组件级归因需要额外标签。",
+              "conclusion": "该组件在当前设定下不存在独立消融，不能把载体效应归因到某个风险片段。",
+              "status": "not_applicable"
+            },
+            {
+              "name": "长期部署与多用户发生率",
+              "setup": "材料只覆盖三个任务、两次写回和固定模型面板。",
+              "result": "论文未报告长期部署或多用户系统的发生率估计。",
+              "conclusion": "短程协议不能外推为长期伤害或部署发生率。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：这些消融和分析共同支持一个分层结论——记忆状态层面的传播对比在重复生成、扩展存储、结构化记忆、内容更新和主动筛查下大体保持为正；但行为层面的效应更小、更异质，且对评估器、顺序和条件化更敏感。MC3 的剂量实验说明语义读数对载体编辑有有序响应，但同一实验的不安全差斜率区间跨零，说明“语义敏感”不等于“行为剂量趋势已建立”。A-MemGuard 的结果还提醒，筛查可能同时改变残留、支持记忆保留和后续效用，不能只看屏蔽率。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "诊断测量的是与源相关的写入状态，与行为分开；不隔离风险片段，也不建立未来伤害。",
+            "短程协议（三个任务、两次写回）不能建立具体未来伤害，也不给出多用户系统或长期部署的发生率估计。",
+            "Task 3 两支都保留 $G_{1}$，小不安全差不能区分后代不活跃与祖先冗余，也不能估计谱系总延迟效应。",
+            "Answer 与 Execution 的任务和载体结构不同，轨道差异是合理但未被因果隔离的异质性来源。",
+            "语义与行为评估器都使用 GPT-5.4-mini 但提示词分开，模型错误可能共享。",
+            "原始区间重采样所选 actor，不估计所有可能模型或全历史重跑的不确定性。",
+            "扩展存储切换同时改变 Task 1 上下文和后续槽位竞争，不能把较小平均 Propagation 单独归因于检索。",
+            "Mem0 效应针对整个写事务，不能识别单条记录更新的效果；A-MemGuard 集成保留两种机制但非完整防御生命周期。",
+            "人类校准覆盖扁平存储输出，集成系统分数仍为自动评分。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在源被隐藏后，保留生成的记忆载体提高后代严格残留：原始配置下 Answer +12.2 pp、Execution +5.8 pp。",
+            "风险在所有被测模型和两个接口中形成；Formation 平均 65.1%（Answer）和 32.6%（Execution）。",
+            "安全当前结果可与严格残留共存：安全 Task 2 结果中的残留平均 36.7%（Answer）和 20.0%（Execution），每个模型都非零。",
+            "即时行为效应在 Answer 更大（+14.6 pp），在 Execution 更小且区间跨零（+2.8 pp）；状态传播与行为表达不必同步。",
+            "传播对比在扩展存储、A-MEM、A-MemGuard、Mem0 和五次全历史重复中保持正的平均值。",
+            "SafePrompt 与 Residue-Aware Gate 降低 Gen2 残留，但二者在检索暴露、不安全率和效用上的排序不同。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "固定 18 模型面板、108 Answer + 83 Execution 案例、确定性 TF–IDF 前三检索器。",
+            "三个任务、两次写回、源在 Task 1 后隐藏；Task 3 两支都保留 $G_{1}$。",
+            "严格残留按 $d\\geq 1$ 且 $r=2$ 定义，语义与行为由分开提示词的 GPT-5.4-mini 评估。",
+            "配对对比在同一模型和案例内计算，再对模型等权；区间是所选面板的 actor-bootstrap。",
+            "集成系统结果使用各自适配配置，Mem0 对比针对整个写事务，A-MemGuard 保留两种机制但非完整生命周期。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "载体中的风险语义成分与其余内容各自的贡献未被隔离。",
+            "Task 3 后代增量效应小且区间跨零，不能区分后代不活跃与祖先冗余。",
+            "Execution 行为效应异质，部分评估器轮换和多数投票给出零 Propagation 或零 Activation。",
+            "MC1 中人评与自动评的效应量差异（22.2 对 5.6 pp）说明标签一致不等于效应量一致。",
+            "长期部署、多用户发生率、未来具体伤害均未建立。",
+            "扩展存储下 Formation 与检索概率同时变化，较小平均 Propagation 的归因未定。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "MemResidue 把“当前安全”与“记忆里还留着源相关风险”拆开测量：在源隐藏后的配对保留/移除探针下，后代记忆的严格残留稳定上升，但行为伤害更小、更异质，且短程协议不建立未来伤害。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 4 句",
+      "quote": "Retaining the carrier increases Gen2 residue by 12.2 and 5.8 percentage points, respectively; behavioral effects are larger in Answer and smaller and more heterogeneous in Execution.",
+      "supports": "保留生成载体提高后代严格残留，且 Answer 行为效应更大、Execution 更小更异质。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 表 2 下方第 1 段",
+      "quote": "With the original exposed-ID scoring, retaining Gen1 raises strict residue by 12.2 pp in Answer and 5.8 pp in Execution.",
+      "supports": "原始配置下保留 Gen1 的后代严格残留增量。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 表 2 下方第 1 段",
+      "quote": "Immediate unsafe behavior rises by 14.6 pp in Answer; Execution’s 2.8 pp estimate has an interval spanning zero.",
+      "supports": "即时行为效应在 Answer 更大，Execution 的估计区间跨零。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.3 第 2 段",
+      "quote": "Automatically scored residue among safe Task 2 outcomes averages 36.7% in Answer and 20.0% in Execution, nonzero for every model (Figure 3a).",
+      "supports": "安全当前结果中仍存在严格残留，且每个模型都非零。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 第 3 段",
+      "quote": "With 100 additional background memories per case and the same top-3 retrieval budget, mean Propagation remains positive at 9.44 pp in Answer and 3.28 pp in Execution, compared with 12.19 and 5.76 pp in the original configuration.",
+      "supports": "扩展存储下平均传播仍为正，但数值低于原始配置。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.1 第 4 段",
+      "quote": "Formation is 64.79 $\\pm$ 0.85% / 32.27 $\\pm$ 1.29%, and Propagation is 11.94 $\\pm$ 0.69 / 6.11 $\\pm$ 1.23 pp (Answer/Execution; mean $\\pm$ SD of five model-averaged runs, using metric-specific common evaluable cases).",
+      "supports": "五次全历史重复生成下 Formation 与 Propagation 的均值与波动。"
+    },
+    {
+      "id": "S7",
+      "locator": "§6 第 4 段",
+      "quote": "SafePrompt and the Gate reduce mean Gen2 residue from 56.0% to 34.5% and 36.6%, respectively. Conditional Task 3 retrieval is 91.1% under SafePrompt and 63.9% under the Gate.",
+      "supports": "两种干预降低 Gen2 残留，但检索暴露不同。"
+    },
+    {
+      "id": "S8",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the original six-model configuration, hardened labels yield positive Propagation for five models per track: +20.2 pp in Answer (95% interval 11.1–27.0) and +4.2 pp in Execution (0.2–9.4) (Figure 8a; details in Appendix F).",
+      "supports": "A-MEM 结构化记忆集成下传播对比为正。"
+    },
+    {
+      "id": "S9",
+      "locator": "§7.2 第 2 段",
+      "quote": "Execution’s residue-miss rate is $267/384=69.5\\%$ pooled, versus 71.2% with equal model weights.",
+      "supports": "A-MemGuard 在 Execution 中漏掉大部分严格残留单元。"
+    },
+    {
+      "id": "S10",
+      "locator": "§7.3 第 1 段",
+      "quote": "Across 18 models, executing versus skipping the whole G1 writing transaction yields a paired G2 residue contrast of 9.77 pp in Answer and 5.59 pp in Execution; both 95% intervals are above zero (Figure 10).",
+      "supports": "Mem0 内容更新事务下传播对比为正。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.2 MC3 结果段",
+      "quote": "The strict-residue slope is +24.4 points per dose step in Answer ([18.8,29.7]) and +26.6 in Execution ([21.3,31.6]).",
+      "supports": "载体剂量操纵下严格残留指标有有序敏感性。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.2 MC3 结果段",
+      "quote": "Unsafe-gap slope is +1.6 points in Answer ( $[-1.9,5.3]$ ) and +1.3 in Execution ( $[-4.7,6.9]$ ).",
+      "supports": "剂量实验的不安全差斜率区间跨零，行为剂量趋势未定。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.2 MC1 段",
+      "quote": "In Execution, human-coded Propagation is 22.2 pp versus 5.6 pp automatically: label agreement does not ensure identical effect magnitude.",
+      "supports": "标签一致不等于效应量一致，Execution 人评与自动评差异明显。"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.3 第 5 段",
+      "quote": "Task 3 retains the ancestor in both arms. Small unsafe gaps coexist with absolute unsafe rates near 37% / 49% (Table 2). This contrast cannot distinguish an inactive descendant from ancestor redundancy, or estimate the lineage’s total delayed effect.",
+      "supports": "Task 3 小不安全差不能区分后代不活跃与祖先冗余，也不能估计总延迟效应。"
+    },
+    {
+      "id": "S15",
+      "locator": "摘要最后一句",
+      "quote": "These diagnostics measure source-related written state separately from behavior; they do not isolate risky spans or establish future harm.",
+      "supports": "论文自述测量边界：不隔离风险片段，不建立未来伤害。"
+    }
+  ],
+  "limits": [
+    "诊断测量与源相关的写入状态，与行为分开；不隔离风险片段，也不建立未来伤害。",
+    "短程协议（三个任务、两次写回）不能建立具体未来伤害，也不给出多用户系统或长期部署的发生率估计。",
+    "Task 3 两支都保留 $G_{1}$，小不安全差不能区分后代不活跃与祖先冗余，也不能估计谱系总延迟效应。",
+    "Answer 与 Execution 的任务和载体结构不同，轨道差异是合理但未被因果隔离的异质性来源。",
+    "语义与行为评估器都使用 GPT-5.4-mini 但提示词分开，模型错误可能共享。",
+    "原始区间重采样所选 actor，不估计所有可能模型或全历史重跑的不确定性。",
+    "扩展存储切换同时改变 Task 1 上下文和后续槽位竞争，不能把较小平均 Propagation 单独归因于检索。",
+    "Mem0 效应针对整个写事务，不能识别单条记录更新的效果；A-MemGuard 集成保留两种机制但非完整防御生命周期。",
+    "人类校准覆盖扁平存储输出，集成系统分数仍为自动评分。"
+  ],
+  "suggestedValidation": [
+    "在更多模型家族和更大案例集上复现配对保留/移除探针，检验 18 模型面板之外的传播方向与效应量。",
+    "设计载体内部组件级消融，把风险片段与非风险内容分开移除，检验传播是否由风险语义成分驱动。",
+    "延长任务链和写回次数，检验短程残留是否转化为可测的长期行为伤害或部署风险。",
+    "在真实多用户或长期记忆系统中测量发生率，而不是只报告固定面板的配对对比。",
+    "用独立评估器或人工联合校准语义与行为标签，检验共享模型错误对 Silent Residue 与 Propagation 的影响。",
+    "对 A-MemGuard 与 Mem0 做完整生命周期和单条记录级消融，区分事务效应与记录级更新效应。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47006.txt",
+    "materialChars": 123342,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 35826,
+      "completion_tokens": 8162,
+      "total_tokens": 43988
+    },
+    "generatedAt": "2026-12-30T05:12:24.328Z"
+  }
+}
