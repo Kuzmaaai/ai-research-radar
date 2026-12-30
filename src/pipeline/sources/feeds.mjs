@@ -230,9 +230,9 @@ export function resolveFeedSettings(source = {}, env = process.env) {
     windowDays,
     maxItems: Math.max(1, Math.min(50, numberOr(source.maxItems, 6))),
     maxSummaryChars: Math.max(80, Math.min(4000, numberOr(source.maxSummaryChars, 500))),
-    timeoutMs: Math.max(1000, envNumber(env, 'FEED_TIMEOUT_MS', numberOr(request.timeoutMs, 20000))),
-    maxRetries: Math.max(0, envNumber(env, 'FEED_MAX_RETRIES', numberOr(request.maxRetries, 2))),
-    retryBaseDelayMs: Math.max(0, envNumber(env, 'FEED_RETRY_BASE_DELAY_MS', numberOr(request.retryBaseDelayMs, 800))),
+    timeoutMs: Math.max(1000, envNumber(env, 'FEED_TIMEOUT_MS', numberOr(request.timeoutMs, 30000))),
+    maxRetries: Math.max(0, envNumber(env, 'FEED_MAX_RETRIES', numberOr(request.maxRetries, 3))),
+    retryBaseDelayMs: Math.max(0, envNumber(env, 'FEED_RETRY_BASE_DELAY_MS', numberOr(request.retryBaseDelayMs, 1500))),
     maxBytes: Math.max(65536, envNumber(env, 'FEED_MAX_BYTES', numberOr(request.maxBytes, 4 * 1024 * 1024))),
     userAgent: (env && env.FEED_USER_AGENT) || request.userAgent || 'research-radar/1.0 (daily research tracker; feed reader)',
   };
