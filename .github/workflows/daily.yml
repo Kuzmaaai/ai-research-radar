@@ -124,10 +124,26 @@ jobs:
           GIT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          REMOTE="https://x-access-token:${GIT_TOKEN}@github.com/${{ github.repository }}.git"
           if [ -n "$(git status --porcelain content)" ]; then
             git add content
             git commit -m "content: 每日更新 $(date +%F)"
-            git push "https://x-access-token:${GIT_TOKEN}@github.com/${{ github.repository }}.git" HEAD:main
+            # 运行可能持续数十分钟，期间 main 可能被其他提交（文档/CI 修复等）推进；
+            # 直接 push 会非快进被拒（2026-12-30 曾因此失败），这里先 fetch+rebase 再推并重试。
+            pushed=0
+            for attempt in 1 2 3; do
+              if git fetch -q "$REMOTE" main && git rebase FETCH_HEAD && git push "$REMOTE" HEAD:main; then
+                pushed=1
+                break
+              fi
+              echo "::warning::content 推送 main 失败（第 ${attempt} 次），10 秒后重试"
+              git rebase --abort 2>/dev/null || true
+              sleep 10
+            done
+            if [ "$pushed" -ne 1 ]; then
+              echo "::error::content 推送到 main 失败（已重试 3 次）"
+              exit 1
+            fi
           else
             echo "content 无变化，跳过提交"
           fi
