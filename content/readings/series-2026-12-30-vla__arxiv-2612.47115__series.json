@@ -1,0 +1,627 @@
+{
+  "paperId": "arxiv-2612.47115",
+  "mode": "series",
+  "seriesId": "series-2026-12-30-vla",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T10:11:45.425Z",
+  "deck": "本篇主线：在CL-CBS约束树内只重规划冲突附近的有界时间窗，保留前后轨迹，不可行时回退全时域重规划。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文面对的是车队级无人地面车辆（UGV）的协调问题：在农业、物流和工业场地中，中央协调器通过V2I链路把多辆阿克曼转向车分配到目标点（POI），并下发无碰撞、满足运动学约束的轨迹。与经典MAPF常假设的全向智能体不同，车式机器人有不可忽略的矩形足迹和非完整转向约束，在受限空间里同时满足避碰与运动学可行性会显著变难。"
+        },
+        {
+          "type": "p",
+          "text": "论文的切入点是CL-CBS这类两层CBS架构中的一个具体低效环节：每当高层约束树引入一条新的冲突约束，低层SHA⋆规划器就要对受约束车辆的整条轨迹重新查询，而这条查询的代价随轨迹长度增长，即使冲突只发生在时间轴上一小段。作者问的是：能否只修复受影响的时间段，保留仍然有效的前缀和后缀？"
+        },
+        {
+          "type": "p",
+          "text": "值得读的地方在于，论文不仅报告了局部修复在单次查询上的大幅节省，还专门做了求解器层面的聚合分析，指出这些节省在完整问题实例上会大幅衰减，并解释了衰减来源（多数实例在根节点就无冲突终止，以及回退查询消耗了大部分低层时间）。这种“先看单查询收益、再看端到端收益”的拆解，对判断局部化方法何时真正有用很有参考价值。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于多智能体路径规划（MAPF）与车式机器人协调这条线，具体是CBS家族在阿克曼转向车辆上的扩展（CL-CBS）的冲突解决机制改进，并嵌入一个“先分配、后规划”的顺序协调流水线。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "材料中的设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "M辆阿克曼转向机器人、Q个POI（一对一情形M=Q）、有界工作空间Ω与静态障碍O、每辆车的初始构型与每个POI的目标构型"
+            ],
+            [
+              "输出",
+              "协调解S=(A,Γ,u,T)：分配矩阵A、各车轨迹Γ、控制u、到达时间T"
+            ],
+            [
+              "目标",
+              "最小化总路径长度SoC(Γ)=Σ_i L(Γ_i)，约束包括一对一分配、到达目标、阿克曼运动学可行、避障、车间无碰撞"
+            ],
+            [
+              "成功标准",
+              "在180秒超时内找到满足(C1)–(C4)的可行解；论文明确不追求全局最优，顺序分解给出可行但一般次优的解"
+            ],
+            [
+              "时间离散",
+              "采样周期T_s，冲突时间、轨迹时长、修复窗边界都落在t=kT_s网格上；碰撞只在采样时刻强制"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "需要强调任务边界：论文处理的是静态、已知环境，且冲突解决阶段固定一对一分配；动态环境和在线任务变更被列为未来工作。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有CBS类方法在车式机器人上的共同瓶颈是：每引入一条新约束，低层规划器就对受约束车辆的整条轨迹做全时域重规划。CL-CBS用体冲突树（BCT）和时空Hybrid-State A⋆（SHA⋆）处理阿克曼车辆，但每次冲突约束仍触发全轨迹SHA⋆查询，代价随轨迹长度增长，即使冲突在时间上高度局部。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "CL-CBS：引入体冲突推理与时空SHA⋆，但每次新约束都做全时域低层重规划，冲突局部性未被利用。",
+            "K-CBS、HCBS、ICL-CBS：分别处理连续运动学、异构团队、任务分配与优先级分支，但同样保留全时域低层重规划。",
+            "Windowed Hierarchical Cooperative A⋆：用固定前瞻窗限制协作搜索，以完备性换可扩展性，但不在约束树上操作，也不修复已有轨迹。",
+            "MAPF-LNS / MAPF-LNS2：大邻域搜索迭代销毁并修复部分智能体的路径，局部性作用在智能体维度而非单条轨迹的时间维度。",
+            "X⋆/WAMPF、K-ARC：在局部子空间窗口内修复冲突或逐段构造运动学解，但作者称此前没有方法在CBS约束树内对单个车式智能体的已有轨迹做冲突触发、时间有界的修复。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "CBS类车式多车规划中，冲突约束触发的是整条轨迹的全时域重规划，缺少一种在约束树内只修复冲突附近有界时间窗、保留有效前后缀的机制。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "作者选择改低层重规划的查询范围，而不是改高层搜索、冲突模型或低层规划器本身。理由很直接：CL-CBS的体冲突树、体冲突分支和SHA⋆都被保留，唯一变化是把每次冲突触发的SHA⋆查询限制在冲突时刻附近的有界时间窗内，窗口两端取原轨迹上的构型作为起终点，重规划后把前缀原样保留、后缀整体平移，若局部修复不可行或重建后不满足累积约束，则回退到原来的全时域查询。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "冲突在时间上局部，但全时域重规划把代价摊到整条轨迹上。把查询范围缩到冲突附近，等于让低层搜索代价与修复窗长度而非轨迹长度挂钩；同时保留前缀和后缀，避免重算未受影响的部分。回退机制保证可靠性不因局部化而下降。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：完全复用CL-CBS的BCT、体冲突分支、SHA⋆与运动基元，只增加一个修复边距参数δ_w。代价：局部修复固定前后缀，重建轨迹在约束下可能不再代价最优，Cost(N)不再等于节点N的最优约束解代价；论文实测配对查询中位路径长度增加0.31%。适用边界：收益随“轨迹长度/修复窗大小”之比增长，在长轨迹大图上最明显；当冲突发生在车辆已到达目标之后（t≥T_i^N）时局部修复不适用，只能回退。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "整体是顺序三阶段流水线：阶段1对每个机器人–POI对用SHA⋆生成名义轨迹；阶段2用匈牙利算法做不考虑碰撞的一对一分配；阶段3用LCBR在BCT中解决车间冲突。LCBR只改阶段3的低层重规划范围。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键参数",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "名义轨迹集合Γ^R（来自阶段1–2）、修复边距δ_w"
+            ],
+            [
+              "输出",
+              "无碰撞轨迹Γ*，或失败"
+            ],
+            [
+              "新增参数",
+              "修复边距δ_w（默认10T_s）；要求δ_w≥δ_T+T_s以覆盖分支约束区间"
+            ],
+            [
+              "保留不变",
+              "BCT、体冲突分支、SHA⋆规划器、运动基元、搜索代价、时间安全边距δ_T=2T_s"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "LCBR在CL-CBS中的操作步骤",
+          "items": [
+            {
+              "title": "冲突检测与分支",
+              "text": "在BCT节点N上检测体冲突K=⟨R_i,R_n,B_t^i,B_t^n,t⟩，生成两条分支约束c_i=⟨R_i,B_t^n,I_K⟩和c_n=⟨R_n,B_t^i,I_K⟩，其中I_K=[t−δ_T,t+δ_T]∩[0,∞)。"
+            },
+            {
+              "title": "提取修复窗",
+              "text": "对受约束车辆R_i，取t^−=max(0,t−δ_w)、t^+=min(T_i^N,t+δ_w)，窗口W=[t^−,t^+]，边界构型x_s=Γ_i^N(t^−)、x_g=Γ_i^N(t^+)。若t≥T_i^N则局部修复不适用，直接回退。"
+            },
+            {
+              "title": "窗口内局部重规划",
+              "text": "调用与CL-CBS相同的SHA⋆，但只从x_s到x_g、以窗口绝对时间t^−为起点查询，使累积约束K_i^{N'}在正确时刻被检查。得到片段Γ̃_i与时长T̃，可能不同于原窗长T_w，差值ΔT=T̃−T_w。"
+            },
+            {
+              "title": "轨迹拼接与校验",
+              "text": "用修复片段替换窗口，前缀Γ_i^N(t)在t<t^−保留，后缀在t>t^−+T̃处整体平移ΔT，总时长T_i^{N'}=T_i^N+ΔT。重算整条重建轨迹的代价g，并校验其满足K_i^{N'}；后续车间冲突照常由BCT处理。"
+            },
+            {
+              "title": "回退",
+              "text": "若局部修复不可行、重建后不满足约束，或因t≥T_i^N而不适用，则回退到原CL-CBS的全时域SHA⋆查询（从x_i^0到分配目标，在K_i^{N'}下）。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "t^{-}=\\max(0,t-\\delta_{w}),\\quad t^{+}=\\min(T_{i}^{N},t+\\delta_{w}),\\quad W=[t^{-},t^{+}],\\quad T_{w}=t^{+}-t^{-}",
+          "plain": "白话解释：冲突发生在时刻t，修复窗以t为中心向两侧各扩δ_w，但不超出轨迹起点0和终点T_i^N；W是窗口区间，T_w是窗口时长。δ_w必须至少为δ_T+T_s，保证分支约束区间I_K在窗口内且两侧各留至少一个采样步。"
+        },
+        {
+          "type": "formula",
+          "expression": "(\\tilde{\\Gamma}_{i},\\tilde{T})=\\operatorname{SHA^{\\star}}(\\mathbf{x}_{s},t^{-},\\mathbf{x}_{g},\\mathcal{K}_{i}^{N^{\\prime}})",
+          "plain": "白话解释：在窗口起点构型x_s、绝对时间t^−到窗口终点构型x_g之间，用累积约束K_i^{N'}做一次SHA⋆查询，返回修复片段Γ̃_i和它的时长T̃。规划器、运动基元和搜索代价都不变，只是查询时域和起始时刻被限制。"
+        },
+        {
+          "type": "formula",
+          "expression": "\\Gamma_{i}^{N^{\\prime}}(t)=\\begin{cases}\\Gamma_{i}^{N}(t),&t<t^{-}\\\\\\tilde{\\Gamma}_{i}(t-t^{-}),&t^{-}\\le t\\le t^{-}+\\tilde{T}\\\\\\Gamma_{i}^{N}(t-\\Delta T),&t>t^{-}+\\tilde{T}\\end{cases}",
+          "plain": "白话解释：重建轨迹分三段——窗口前原样保留前缀；窗口内用修复片段；窗口后把原后缀整体平移ΔT=T̃−T_w。因为ΔT是T_s的整数倍，重建轨迹仍落在采样网格上。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：两车在长轨迹中段短暂交会",
+          "text": "设车辆R_i的当前轨迹时长T_i^N=200T_s，在t=100T_s处与R_n发生体冲突，δ_T=2T_s，δ_w=10T_s。修复窗为W=[90T_s,110T_s]，T_w=20T_s，起点x_s=Γ_i^N(90T_s)，终点x_g=Γ_i^N(110T_s)。LCBR只在这20个采样步的窗口内调用SHA⋆，假设返回片段时长T̃=22T_s，则ΔT=+2T_s：前缀0到90T_s原样保留，窗口内换成新片段，原110T_s之后的后缀整体后移2T_s，总时长变为202T_s。若窗口内找不到满足约束的片段，或重建后校验不通过，则回退到从x_i^0到目标的200步全时域SHA⋆查询。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验使用公开CL-CBS数据集，从550个实例中排除无可行分配的实例后，500个进入阶段3。地图规模为50×50（M∈{5,10,15,20}）、100×100（M∈{5,10,20,30}）、300×300（M∈{10,20,30}）。车辆足迹2×3 m，最小转弯半径3 m，速度界−2到2 m/s，SHA⋆用6个前后运动基元加等待动作，角离散0.706 rad，T_s=1规划步，δ_T=2T_s，阶段3超时180 s，默认δ_w=10T_s。50×50在Ubuntu 24.04（Intel i7-7600U）上跑，更大规模在Toubkal HPC（Intel Xeon Platinum 8276）上跑，因此绝对运行时不跨硬件比较，只比较同环境配对运行的比值。"
+        },
+        {
+          "type": "table",
+          "caption": "主要结果（数字均来自材料）",
+          "headers": [
+            "指标",
+            "结果"
+          ],
+          "rows": [
+            [
+              "求解可靠性",
+              "500个进入冲突解决的实例中，CL-CBS与LCBR都解出496个；1个仅LCBR解出；3个两者都超时；没有仅CL-CBS解出的实例"
+            ],
+            [
+              "局部修复成功率",
+              "在可局部修复的尝试中，LCBR成功99.66%"
+            ],
+            [
+              "回退比例",
+              "所有修复决策中全时域回退占20.31%，在300×300地图上降至6.25%"
+            ],
+            [
+              "配对查询规模",
+              "18,581个可用配对查询，分布在248个配对活跃实例上"
+            ],
+            [
+              "修复窗严格短于轨迹的比例",
+              "50×50为35.45%，100×100为62.91%，300×300为99.72%"
+            ],
+            [
+              "实例级中位Local/Full扩展比",
+              "50×50为1.000，100×100为0.820，300×300为0.252"
+            ],
+            [
+              "实例级中位Local/Full查询运行时比",
+              "50×50为1.012，100×100为0.843，300×300为0.236"
+            ],
+            [
+              "300×300单查询收益",
+              "扩展减少74.81%，低层查询运行时减少76.42%，每查询中位路径长度增加0.31%"
+            ],
+            [
+              "统计显著性",
+              "100×100与300×300上的扩展和运行时减少经Wilcoxon符号秩检验显著"
+            ],
+            [
+              "冲突活跃子集（300×300，41个实例）",
+              "两方法中位都扩展2个BCT节点；低层调用中位数CL-CBS为2、LCBR为3；SHA⋆约占阶段3运行时99%；LCBR中位配对累计低层运行时减少3.47%，阶段3运行时减少3.27%"
+            ],
+            [
+              "最难四分位（146个实例中按CL-CBS阶段3运行时选37个）",
+              "LCBR中位配对运行时减少2.90%，37个中32个更快"
+            ],
+            [
+              "全部146个共同解出实例",
+              "中位运行时减少0.46%；105个在BCT根节点无冲突终止"
+            ],
+            [
+              "阶段1运行时占比",
+              "50×50、100×100、300×300上CL-CBS/LCBR的中位阶段1占比分别为96.86%/96.56%、98.46%/98.59%、99.59%/99.60%；阶段3占比分别为1.38%/1.33%、0.02%/0.02%、0.001%/0.001%"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "读这些数字的关键是区分三个层次：单次配对查询、冲突活跃实例、全部实例。单查询层面300×300上扩展和运行时都降约四分之三，但聚合到冲突活跃实例只剩3.47%和3.27%，聚合到全部146个共同解出实例只剩0.46%。论文给出的解释是：回退查询只占1645次低层调用中的71次（4.32%），却消耗63.90%的低层运行时，主要触发原因是冲突发生在受约束车辆已到达目标之后（t≥T_i^N）；而105个实例在BCT根节点就无冲突终止，根本不触发冲突解决。端到端运行时则被阶段1主导，阶段3占比在所有地图上都低于5.1%（冲突活跃实例上）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3",
+            "S4"
+          ],
+          "note": "S1支持单查询层面的扩展与运行时大幅减少及路径长度小幅增加；S2支持求解可靠性可比；S3支持回退比例及随地图规模下降；S4支持求解器层面收益衰减及原因。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "74.81%和76.42%是300×300地图上同冲突配对查询的中位数，不是端到端加速；3.27%是41个冲突活跃实例上的阶段3运行时中位减少；0.46%是全部146个共同解出实例上的中位减少。50×50地图上局部与全时域查询基本相当（扩展比1.000，运行时比1.012）。绝对运行时不跨硬件比较。Gazebo/ROS 2执行只是定性可行性检查，没有对运动学模型的定量保真度指标。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "修复边距δ_w敏感性",
+              "setup": "在129个配对活跃实例（88个来自100×100，41个来自300×300）上比较δ_w∈{5,10,20}T_s，超时保留为结果",
+              "result": "中位Local/Full扩展比为0.146、0.601、1.006，对应减少85.37%、39.86%和增加0.63%；查询运行时减少83.32%、38.87%和增加3.15%；δ_w=5T_s有0.72%中位路径长度增加和1个超时（128/129成功），δ_w=10T_s和20T_s解出全部129个且无中位路径长度惩罚",
+              "conclusion": "存在局部性–鲁棒性权衡：窗口越小低层节省越大但鲁棒性和路径长度略差，窗口越大趋近全时域重规划；δ_w=10T_s是中间工作点",
+              "status": "reported"
+            },
+            {
+              "name": "同冲突配对查询（局部vs全时域SHA⋆）",
+              "setup": "对每个可局部修复的尝试，额外运行同机器人、同BCT子节点、同约束K_i^{N'}的全时域SHA⋆作为反事实探针，不改变BCT，探针运行时不纳入求解器时间",
+              "result": "18,581个可用配对查询；300×300上扩展减少74.81%、运行时减少76.42%、路径长度中位增加0.31%；100×100和300×300上统计显著",
+              "conclusion": "局部修复在单查询层面有效，且路径长度代价很小",
+              "status": "reported"
+            },
+            {
+              "name": "求解器层面聚合分析（冲突活跃子集与全部实例）",
+              "setup": "在41个冲突活跃的300×300实例和146个共同解出实例上比较阶段3运行时与低层累计运行时",
+              "result": "冲突活跃子集上累计低层运行时减少3.47%、阶段3运行时减少3.27%；全部146个实例上减少0.46%；回退查询占低层调用4.32%但消耗63.90%低层运行时；105个实例在BCT根节点无冲突终止",
+              "conclusion": "单查询收益在求解器层面大幅衰减，衰减来自回退查询和多数实例不触发冲突解决",
+              "status": "reported"
+            },
+            {
+              "name": "阶段1与阶段3运行时占比分析",
+              "setup": "在三种地图规模上统计共同解出实例的阶段1和阶段3中位运行时占比",
+              "result": "阶段1占比96.86%/96.56%、98.46%/98.59%、99.59%/99.60%（CL-CBS/LCBR）；阶段3占比1.38%/1.33%、0.02%/0.02%、0.001%/0.001%",
+              "conclusion": "端到端运行时由阶段1主导，阶段3优化对总运行时的上限影响很小",
+              "status": "reported"
+            },
+            {
+              "name": "高层搜索、冲突模型、低层规划器组件的消融",
+              "setup": "论文明确保留CL-CBS的BCT、体冲突分支和SHA⋆不变，只改低层查询范围",
+              "result": "材料未报告对这些组件做单独消融",
+              "conclusion": "这些组件被设计为固定不变，论文没有做组件级消融；不能据此判断它们各自对结果的贡献",
+              "status": "not_reported"
+            },
+            {
+              "name": "任务分配阶段（匈牙利算法）的消融",
+              "setup": "阶段1–2被描述为顺序流水线的一部分，LCBR只作用于阶段3",
+              "result": "材料未报告对分配阶段做消融或与耦合式分配的比较实验",
+              "conclusion": "分配阶段不是本文贡献焦点，论文未报告其消融",
+              "status": "not_reported"
+            },
+            {
+              "name": "V2I更新消息大小的评估",
+              "setup": "论文在讨论中提出只修改有界轨迹段可能减少下发给车辆的消息大小",
+              "result": "论文明确写“an effect not evaluated here”",
+              "conclusion": "这是推测性收益，未做实验",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "消融与分析的核心结论有三条。第一，修复窗大小是主要调节旋钮：δ_w=5T_s把扩展减少推到85.37%，但出现1个超时和0.72%路径长度增加；δ_w=20T_s几乎退化为全时域（扩展增加0.63%）。第二，单查询收益真实存在且统计显著，但求解器层面被两类因素吃掉：回退查询（4.32%的调用消耗63.90%的低层运行时）和大量实例在根节点无冲突终止（146个中105个）。第三，端到端运行时被阶段1主导，阶段3占比在所有地图上都低于5.1%，所以即使阶段3完全消除，总运行时的改善上限也很小。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "局部修复固定前缀和后缀，重建轨迹在约束下可能不再代价最优，Cost(N)不再等于节点N的最优约束解代价；实测中位路径长度增加0.31%。",
+            "回退机制在局部修复不适用时（主要是冲突发生在车辆到达目标之后，t≥T_i^N）限制了求解器层面的收益。",
+            "评估基于仿真，假设静态、已知环境，且冲突解决阶段固定一对一分配。",
+            "V2I场景下减少下发更新大小的潜在收益未被评估。",
+            "运动学模型不约束纵向或角加速度，连续采样间可能瞬时改变速度、航向率或行驶方向；碰撞只在采样时刻强制，采样间穿透未被形式化排除。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "LCBR在CL-CBS约束树内把冲突触发的低层重规划限制在有界时间窗，保留未受影响的前缀和后缀，并在局部修复不可行时回退全时域查询。",
+            "在300×300地图的同冲突配对查询中，中位扩展减少74.81%、低层查询运行时减少76.42%，中位路径长度增加0.31%，求解可靠性可比（500个实例中两者都解出496个）。",
+            "单查询收益在求解器层面大幅衰减：41个冲突活跃实例上阶段3运行时中位减少3.27%，全部146个共同解出实例上减少0.46%。",
+            "修复窗大小存在局部性–鲁棒性权衡，δ_w=10T_s是论文采用的中间工作点。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "收益随轨迹长度与修复窗大小之比增长：在50×50地图上局部与全时域查询基本相当，在300×300地图上才显著。",
+            "冲突在时间上局部且发生在车辆到达目标之前；到达目标后的冲突（t≥T_i^N）只能回退。",
+            "端到端运行时由阶段1主导，阶段3优化对总运行时的改善上限很小。",
+            "结论来自静态、已知环境、固定一对一分配的仿真评估；绝对运行时不跨硬件比较。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "动态环境与在线任务变更未评估，被列为未来工作。",
+            "自适应窗口选择未实现，被列为未来工作。",
+            "到达目标后的冲突的局部修复未实现，被列为未来工作。",
+            "V2I更新消息大小的减少未评估。",
+            "Gazebo/ROS 2执行只是定性可行性检查，没有对运动学模型的定量保真度指标。",
+            "与同方向其他工作的比较需与其他篇的证据对照后再比较，本篇材料不足以给出统一排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "局部化修复的收益取决于“冲突是否局部、轨迹是否足够长、回退是否频繁”三个条件；在长轨迹大图上单查询可省约四分之三，但端到端收益受阶段1主导和回退查询限制，论文用配对探针和求解器聚合分析把这两层区分得很清楚。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要",
+      "quote": "same-conflict comparisons show that LCBR reduces median search expansions by 75% and low-level query runtime by 76% on the largest maps, with only a 0.3% median path-length increase",
+      "supports": "单查询层面扩展与运行时大幅减少、路径长度小幅增加"
+    },
+    {
+      "id": "S2",
+      "locator": "§V-A Solver reliability and local repair",
+      "quote": "Among the 500 instances that reached conflict resolution, CL-CBS and LCBR both solved 496; one was solved only by LCBR, and three timed out with both methods.",
+      "supports": "求解可靠性可比"
+    },
+    {
+      "id": "S3",
+      "locator": "§V-A Solver reliability and local repair",
+      "quote": "Over all repair decisions, including inapplicable cases, full-horizon fallback was invoked in 20.31% of cases, decreasing to 6.25% on the $300\\times 300$ maps.",
+      "supports": "回退比例及随地图规模下降"
+    },
+    {
+      "id": "S4",
+      "locator": "摘要",
+      "quote": "these per-query gains attenuate substantially once aggregated over complete problem instances (median runtime reduction of 0.46%), primarily because most instances terminate without triggering any conflict resolution",
+      "supports": "求解器层面收益衰减及原因"
+    },
+    {
+      "id": "S5",
+      "locator": "§V-A Local vs. full-horizon replanning",
+      "quote": "At the instance level, median Local/Full SHA⋆ expansion ratios were 1.000, 0.820, and 0.252, while query-runtime ratios were 1.012, 0.843, and 0.236, respectively (Figure 3).",
+      "supports": "三种地图规模上的实例级中位比值"
+    },
+    {
+      "id": "S6",
+      "locator": "§V-A Repair-window sensitivity",
+      "quote": "median Local/Full expansion ratios were 0.146, 0.601, and 1.006, corresponding to reductions of 85.37% and 39.86% for $\\delta_{w}=5T_{s}$ and $10T_{s}$, respectively, and a 0.63% increase for $\\delta_{w}=20T_{s}$.",
+      "supports": "修复边距敏感性及局部性–鲁棒性权衡"
+    },
+    {
+      "id": "S7",
+      "locator": "§V-B Discussion",
+      "quote": "They are mainly triggered by conflicts occurring after the constrained robot has reached its goal ( $t\\geq T_{i}^{N}$ ), where local repair is inapplicable.",
+      "supports": "回退的主要触发原因"
+    },
+    {
+      "id": "S8",
+      "locator": "§V-B Discussion",
+      "quote": "the median per-instance runtime shares for CL-CBS/LCBR over commonly solved instances are 96.86%/96.56%, 98.46%/98.59%, and 99.59%/99.60% for Stage 1",
+      "supports": "端到端运行时由阶段1主导"
+    },
+    {
+      "id": "S9",
+      "locator": "§IV-B4 Trajectory integration and fallback",
+      "quote": "If local repair is infeasible, invalid after reconstruction, or inapplicable because $t\\geq T_{i}^{N}$, LCBR falls back to the original full-horizon CL-CBS query",
+      "supports": "回退机制的条件"
+    },
+    {
+      "id": "S10",
+      "locator": "§V-B Discussion",
+      "quote": "since local repair fixes the prefix and suffix, a repaired trajectory may not be cost-optimal under its constraints, so $\\mathrm{Cost}(N)$ no longer equals the cost of the best constrained solution at node $N$",
+      "supports": "局部修复的代价最优性损失"
+    },
+    {
+      "id": "S11",
+      "locator": "§V-B Discussion",
+      "quote": "Finally, the evaluation is simulation-based and assumes static, known environments and fixed one-to-one assignments during conflict resolution.",
+      "supports": "论文自述的评估条件局限"
+    },
+    {
+      "id": "S12",
+      "locator": "§V-B Discussion",
+      "quote": "In a centralized V2I (V2I) setting, modifying only a bounded portion of each dispatched trajectory could also reduce the size of updates sent to vehicles, an effect not evaluated here.",
+      "supports": "V2I消息大小收益未评估"
+    },
+    {
+      "id": "S13",
+      "locator": "§V-A Qualitative illustration",
+      "quote": "We additionally executed the resulting trajectories in Gazebo and ROS 2 (Figure 2) as a qualitative feasibility check, without a quantitative fidelity metric against the kinematic model.",
+      "supports": "Gazebo执行只是定性检查"
+    },
+    {
+      "id": "S14",
+      "locator": "§V Experimental Evaluation",
+      "quote": "Absolute runtimes are therefore not compared across hardware environments; all runtime comparisons are ratios between paired runs executed in the same environment.",
+      "supports": "绝对运行时不跨硬件比较"
+    },
+    {
+      "id": "S15",
+      "locator": "§V-A Local vs. full-horizon replanning",
+      "quote": "The same-conflict probe yielded 18,581 usable paired queries across 248 paired-active instances.",
+      "supports": "配对查询规模"
+    },
+    {
+      "id": "S16",
+      "locator": "§V-B Discussion",
+      "quote": "On the 41 conflict-active $300\\times 300$ instances, the 76.42% median reduction in low-level query runtime shrinks to median paired reductions of 3.47% in cumulative low-level runtime and 3.27% in Stage 3 runtime",
+      "supports": "冲突活跃实例上的求解器层面收益"
+    },
+    {
+      "id": "S17",
+      "locator": "§V-B Discussion",
+      "quote": "Across all 146 commonly solved instances, the reduction falls to 0.46%, as 105 terminate at the BCT root without conflict-triggered replanning.",
+      "supports": "全部共同解出实例上的收益及根节点终止比例"
+    },
+    {
+      "id": "S18",
+      "locator": "§V-B Discussion",
+      "quote": "full-horizon fallback queries, which are only 71 of 1645 low-level calls (4.32%) but consume 63.90% of low-level runtime.",
+      "supports": "回退查询消耗大部分低层运行时"
+    },
+    {
+      "id": "S19",
+      "locator": "§V-A Repair-window sensitivity",
+      "quote": "However, $\\delta_{w}=5T_{s}$ incurred a 0.72% median path-length increase and one timeout (128/129 successes), whereas $\\delta_{w}=10T_{s}$ and $20T_{s}$ solved all 129 instances with no median path-length penalty.",
+      "supports": "小窗口的鲁棒性与路径长度代价"
+    },
+    {
+      "id": "S20",
+      "locator": "§V-A Solver reliability and local repair",
+      "quote": "Among eligible local-repair attempts, LCBR succeeded in 99.66% of cases.",
+      "supports": "局部修复成功率"
+    },
+    {
+      "id": "S21",
+      "locator": "§V-A Local vs. full-horizon replanning",
+      "quote": "The fraction of queries with a repair window strictly smaller than the current trajectory increased from 35.45% on $50\\times 50$ maps to 62.91% on $100\\times 100$ and 99.72% on $300\\times 300$.",
+      "supports": "修复窗严格短于轨迹的比例随地图规模增长"
+    },
+    {
+      "id": "S22",
+      "locator": "§V-A Local vs. full-horizon replanning",
+      "quote": "Finally, on the hardest quartile of the 146 instances, selected by CL-CBS Stage 3 runtime, LCBR achieves a 2.90% median paired runtime reduction and is faster on 32 of 37 instances.",
+      "supports": "最难四分位实例上的收益"
+    },
+    {
+      "id": "S23",
+      "locator": "§IV-B2 Repair window extraction",
+      "quote": "To contain the branch-constraint interval $I_{K}$ with at least one sampling step on each side, we require $\\delta_{w}\\geq\\delta_{T}+T_{s}$.",
+      "supports": "修复边距的下界要求"
+    },
+    {
+      "id": "S24",
+      "locator": "§III-A UGV system model",
+      "quote": "Accordingly, collision-freedom, formalized in (C4)–(C4) below, is enforced only at sampling instants, and inter-sample penetration is not formally excluded.",
+      "supports": "碰撞只在采样时刻强制"
+    },
+    {
+      "id": "S25",
+      "locator": "§VI Conclusion",
+      "quote": "Future work will extend local repair to post-goal conflicts, investigate adaptive window selection, and address dynamic environments and online task changes.",
+      "supports": "未来工作与未覆盖部分"
+    }
+  ],
+  "limits": [
+    "局部修复固定前缀和后缀，重建轨迹在约束下可能不再代价最优，Cost(N)不再等于节点N的最优约束解代价；实测中位路径长度增加0.31%。",
+    "回退机制在局部修复不适用时（主要是冲突发生在车辆到达目标之后，t≥T_i^N）限制了求解器层面的收益。",
+    "评估基于仿真，假设静态、已知环境，且冲突解决阶段固定一对一分配。",
+    "V2I场景下减少下发更新大小的潜在收益未被评估。",
+    "运动学模型不约束纵向或角加速度，连续采样间可能瞬时改变速度、航向率或行驶方向；碰撞只在采样时刻强制，采样间穿透未被形式化排除。"
+  ],
+  "suggestedValidation": [
+    "在动态环境和在线任务变更下验证LCBR的收益与回退频率。",
+    "实现并评估自适应修复窗选择，检验是否能同时获得小窗口的节省和大窗口的鲁棒性。",
+    "把局部修复扩展到到达目标后的冲突（t≥T_i^N），检验回退比例和求解器层面收益能否改善。",
+    "在真实V2I链路上测量只下发有界轨迹段更新对通信消息大小和延迟的影响。",
+    "用带加速度约束的运动学模型和连续时间碰撞检查重新评估路径长度代价与采样间穿透风险。",
+    "在相同硬件环境下做端到端运行时对比，并报告阶段1与阶段3的分解，以核对阶段1主导的结论。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47115.txt",
+    "materialChars": 38270,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 12088,
+      "completion_tokens": 8759,
+      "total_tokens": 20847
+    },
+    "generatedAt": "2026-12-30T10:11:45.425Z"
+  }
+}

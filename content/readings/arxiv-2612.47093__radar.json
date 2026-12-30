@@ -1,0 +1,579 @@
+{
+  "paperId": "arxiv-2612.47093",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T10:09:11.737Z",
+  "deck": "这项工作改了什么：用大规模仿真数据与有限真实数据联合训练动作条件世界模型，提升非常规交互与视角泛化。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "动作条件世界模型（action-conditioned world model）根据机器人动作预测未来观测，是策略评估、测试时搜索和合成数据生成的基础组件。论文指出，这类模型要在真实部署中可靠，训练数据必须覆盖多样的交互和相机视角；但真实世界大规模采集这类数据很困难，现有大规模真实机器人数据集（如 DROID、Open X-Embodiment）以成功演示为主，对“抓取失败、物体间接触、重试”等非常规交互的监督有限。"
+        },
+        {
+          "type": "p",
+          "text": "物理仿真器提供了可扩展的替代数据源：可以程序化生成大量环境、任务和带动作扰动的轨迹，覆盖非常规交互和随机相机视角。论文的问题签名正是：动作条件世界模型需要覆盖多样交互与视角的训练数据才能可靠泛化，而真实世界大规模采集这类数据很困难。本文要回答的是：大规模仿真数据能否补充有限的真实数据，用于训练机器人世界模型。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它把“仿真-真实联合训练”从策略学习迁移到动作条件视频世界模型，并同时考察了视频预测质量、与真实策略评估的一致性、以及测试时搜索带来的真实任务成功率提升。它没有提出新的世界模型架构，而是沿用 Ctrl-World 的 SVD 骨干，重点研究数据混合与适配策略。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作在“如何让世界模型见到更多交互”上有两条路线：一是用自主策略在真实机器人上收集额外交互（PlayWorld、VLAW），二是用仿真数据预训练或生成多样交互（如 Simulation Distillation）。前者受限于真实采集的成本与安全，后者多用于潜空间世界模型并依赖在线真实交互适配。论文的缺口是：尚不清楚仿真-真实联合训练对动作条件视频世界模型的收益，以及仿真中学到的交互动力学能否迁移到真实世界。"
+        },
+        {
+          "type": "list",
+          "title": "前作与局限",
+          "items": [
+            "Ctrl-World / WEAVER：在大规模真实机器人数据上训练视频世界模型，但数据以成功演示为主，对非常规状态-动作转移覆盖不足。",
+            "PlayWorld / VLAW：通过自主策略 rollout 收集额外真实交互来微调世界模型，但真实采集成本高、难以规模化。",
+            "AIM：学习数据收集策略以最大化动作与下一状态互信息，但仍依赖物理机器人采集。",
+            "Simulation Distillation：用仿真生成多样交互预训练潜空间世界模型，再通过在线真实交互适配；本文则研究无需任务特定在线适配的联合训练。",
+            "策略领域的 sim-and-real co-training（如 Maddukuri 等）：证明混合仿真与真实演示可提升策略，但未回答动作条件动力学跨域迁移问题。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有真实机器人数据以成功演示为主，仿真数据虽可扩展但视觉外观与真实不同；仿真-真实联合训练能否让动作条件视频世界模型在真实非常规交互和陌生视角上泛化，此前没有系统答案。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是“数据互补 + 轻量适配”：真实数据把预测锚定在部署域的外观与动力学上，仿真数据扩展非常规交互和相机视角的覆盖。论文从 Ctrl-World 的 DROID 预训练检查点出发，比较两种联合训练策略：全参数朴素混合（Naïve Mix）和仅适配注意力层的 LoRA（配合潜空间动力学一致性损失 DCL 与域非对称动作 dropout）。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的关键洞察是：视觉外观不同的环境仍可能共享相似的物理交互动力学。因此不需要为仿真域设计新架构，只需在训练数据分布和适配方式上做文章——用仿真补足真实数据缺失的交互与视角，同时用真实数据约束视觉保真度。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "仿真数据主要是刚体抓取-放置（Franka Pick-and-Place 子集），论文自述其是否适用于可变形物体和复杂接触动力学仍是开放问题；仿真-真实混合比例也只探索了有限范围。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "MixWorld 是一族动作条件世界模型，在 95k 条真实机器人轨迹（DROID）和 550k 条仿真轨迹（MolmoBot-Data 的 Franka Pick-and-Place 子集）上联合训练。模型沿用 Ctrl-World 的 Stable Video Diffusion 骨干：冻结 VAE 独立编码每个相机视角，潜变量沿高度维拼接；时空 U-Net 在历史观测和当前图像锚点条件下联合去噪多视角潜变量；MLP 把历史本体状态和未来动作投影为帧级嵌入，通过交叉注意力条件化视觉 token；可选的语言指令嵌入来自冻结 CLIP 文本编码器。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "多视角 RGB 观测历史 $o_{t}=(I_{t}^{(1)},\\ldots,I_{t}^{(K)})$、本体状态 $q_{t}$（末端执行器笛卡尔位置、朝向、夹爪位置）、未来动作序列 $a_{t+1:t+H}$、可选语言指令 $\\ell$"
+            ],
+            [
+              "输出",
+              "未来多视角观测序列 $o_{t+1:t+H}$ 的条件分布 $p_{\\theta}(o_{t+1:t+H}\\mid\\mathcal{H}_{t},a_{t+1:t+H},\\ell)$"
+            ],
+            [
+              "训练数据",
+              "真实：DROID 95k 轨迹（76k 成功、19k 失败，350 小时，564 场景）；仿真：MolmoBot-Data 550k 回合、2,638 小时、60k+ 环境、7k 资产"
+            ],
+            [
+              "模型规模",
+              "1.3B 参数 SVD U-Net + 2.1M 参数动作编码器；LoRA 配置更新 28.7M 参数"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "真实数据预训练",
+              "text": "在 DROID 上预训练动作条件世界模型（论文直接使用官方 Ctrl-World 检查点作为起点），使模型掌握真实场景的外观与动力学。"
+            },
+            {
+              "title": "构造异构混合数据",
+              "text": "按概率 $\\alpha$ 从仿真数据集采样、以 $1-\\alpha$ 从真实数据集采样，形成联合训练批次。Naïve Mix 用 $\\alpha=0.9$，LoRA 用 $\\alpha=0.5$。"
+            },
+            {
+              "title": "联合优化扩散损失与动力学一致性损失",
+              "text": "对多视角潜变量加高斯噪声，用 EDM 式噪声加权重建目标训练去噪器；LoRA 配置额外加入潜空间动力学一致性损失（DCL），监督多时间间隔的潜变量差分。"
+            },
+            {
+              "title": "选择适配策略",
+              "text": "Naïve Mix 更新预训练 U-Net 和动作编码器全部参数（$\\lambda_{\\mathrm{dyn}}=0$）；LoRA 冻结 U-Net，只给注意力层的 query/key/value/output 投影加低秩更新，并联合优化动作编码器。"
+            },
+            {
+              "title": "域非对称动作 dropout",
+              "text": "LoRA 配置中，对真实轨迹以概率 0.5 遮蔽动作嵌入，对仿真轨迹保留全部动作。这样无动作条件的预测只由真实数据监督，动作条件预测由两个域共同监督，以保留真实视觉先验。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}_{\\mathrm{total}}=\\alpha\\,\\mathcal{L}(\\theta;\\mathcal{D}_{\\mathrm{sim}})+(1-\\alpha)\\,\\mathcal{L}(\\theta;\\mathcal{D}_{\\mathrm{real}})$",
+          "plain": "白话解释：总训练损失是仿真域损失和真实域损失的加权和，$\\alpha$ 控制仿真数据在训练中的比例；实现上等价于每个训练样本以概率 $\\alpha$ 从仿真集抽取、否则从真实集抽取。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}_{\\mathrm{diff}}=\\mathbb{E}_{Z,c,\\sigma,E}\\left[\\frac{1+\\sigma^{2}}{\\sigma^{2}}\\left\\|\\hat{Z}_{\\theta}(Z_{\\sigma},\\sigma,c)-Z\\right\\|_{2}^{2}\\right]$",
+          "plain": "白话解释：扩散训练损失。$Z$ 是干净的多视角潜变量序列，$Z_{\\sigma}=Z+\\sigma E$ 是加噪后的潜变量，$c$ 是视觉、本体、动作和语言条件，$\\hat{Z}_{\\theta}$ 是去噪器输出的重建潜变量；权重 $(1+\\sigma^{2})/\\sigma^{2}$ 是 EDM 风格的噪声加权，让不同噪声水平下的重建误差被合理缩放。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}_{\\mathrm{dyn}}=\\mathbb{E}_{Z,c,\\sigma,E}\\left[\\frac{1}{J}\\sum_{j=1}^{J}\\frac{1}{H+1-j}\\sum_{i=0}^{H-j}\\|\\Delta_{j}\\hat{Z}_{i}-\\Delta_{j}Z_{i}\\|_{2}^{2}\\right]$",
+          "plain": "白话解释：潜空间动力学一致性损失（DCL）。$\\Delta_{j}Z_{i}=Z_{i+j}-Z_{i}$ 是间隔 $j$ 帧的潜变量时间差分；该损失要求重建潜变量的时间差分与真实潜变量的时间差分一致，覆盖 $j=1$ 到 $J$ 的多个时间间隔（论文用 $J=4$、$\\lambda_{\\mathrm{dyn}}=0.1$）。它补上了扩散损失只逐帧监督、不显式约束时间变化的不足。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\tilde{W}=W+\\frac{\\alpha_{\\mathrm{LoRA}}}{r}BA$",
+          "plain": "白话解释：LoRA 适配后的权重。$W$ 是冻结的预训练投影矩阵，$A\\in\\mathbb{R}^{r\\times d_{\\mathrm{in}}}$ 和 $B\\in\\mathbb{R}^{d_{\\mathrm{out}}\\times r}$ 是可训练低秩矩阵，$r$ 是秩（论文用 64），$\\alpha_{\\mathrm{LoRA}}$ 是缩放因子；$B$ 初始化为零，使适配后的去噪器一开始与预训练模型完全一致。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一次抓取失败的重试",
+          "text": "假设机器人要抓取桌上的绿色方块，第一次夹爪闭合时没夹住（missed grasp），方块被碰动，机器人需要重新对准再抓。真实数据中这类失败重试很少，但仿真数据里 MolmoBot-Engine 通过动作扰动和重试行为大量生成。训练时，模型看到仿真中“夹爪闭合但物体滑脱”的视觉-动作序列，学到动作与物体运动之间的因果关系；同时真实 DROID 数据告诉模型真实相机视角下的外观、光照和桌面纹理。测试时，给定真实场景的历史观测和一段“再次靠近并闭合夹爪”的动作序列，MixWorld 需要预测方块是否被夹起、是否被碰偏——这正是论文在自建评测集（20 条 missed grasps 轨迹）上重点考察的能力。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：硬件沿用 DROID 平台（Franka Research 3 机械臂、Robotiq 2F-85 夹爪、两个 ZED 2i 外部相机、一个 ZED Mini 腕部相机）。两个 MixWorld 变体都从官方 Ctrl-World 检查点初始化，在 DROID 和 MolmoBot-Data 上联合训练 100k 步，批大小 128，图像分辨率 $320\\times 192$，用 8 张 NVIDIA H200 训练 2–3 天。Naïve Mix 用 $\\alpha=0.9$、学习率 $10^{-5}$；LoRA 用 $\\alpha=0.5$、秩 64、适配器学习率 $10^{-4}$、动作编码器学习率 $10^{-5}$、$\\lambda_{\\mathrm{dyn}}=0.1$、$J=4$。除非特别说明，报告 Naïve Mix 65k 步和 LoRA 70k 步的结果；所有下游实验使用 Naïve Mix 65k 步检查点。"
+        },
+        {
+          "type": "table",
+          "caption": "视频预测质量（外部视角，三个评测集；数字来自材料表 1）",
+          "headers": [
+            "模型",
+            "Eval Set 1 PSNR↑",
+            "Eval Set 1 FVD↓",
+            "Eval Set 2 PSNR↑",
+            "Eval Set 2 FVD↓",
+            "Our Eval Set PSNR↑",
+            "Our Eval Set FVD↓"
+          ],
+          "rows": [
+            [
+              "Ctrl-World",
+              "23.75",
+              "203.6",
+              "21.37",
+              "234.6",
+              "19.77",
+              "600.9"
+            ],
+            [
+              "Naïve Mix",
+              "24.71",
+              "195.2",
+              "22.46",
+              "234.4",
+              "21.08",
+              "338.2"
+            ],
+            [
+              "LoRA w/ DCL",
+              "24.84",
+              "190.6",
+              "22.37",
+              "210.1",
+              "20.55",
+              "391.5"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "WorldArena 与人类偏好（数字来自材料表 2、表 3）",
+          "headers": [
+            "模型",
+            "EWMScore",
+            "Trajectory Accuracy",
+            "JEPA Similarity",
+            "Our Eval Set 人类偏好 ELO"
+          ],
+          "rows": [
+            [
+              "Ctrl-World",
+              "60.76",
+              "48.3",
+              "83.4",
+              "872.5"
+            ],
+            [
+              "Naïve Mix",
+              "63.41",
+              "54.6",
+              "86.5",
+              "1073.1"
+            ],
+            [
+              "LoRA w/ DCL",
+              "63.13",
+              "53.0",
+              "89.0",
+              "1054.4"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在三个独立评测集（Ctrl-World 30 条、WEAVER 100 条、自建 60 条 PnP 轨迹，共 1,920 个片段）上，LoRA w/ DCL 在全部五个指标、三个评测集和两个视角上均优于 Ctrl-World；Naïve Mix 在自建评测集的外部视角上取得最佳 PSNR、SSIM、LPIPS，FVD 相对 Ctrl-World 降低 43.7%。WorldArena 上 EWMScore 从 60.76 提升到 63.41（Naïve Mix）和 63.13（LoRA），轨迹准确率相对提升 13.0% 和 9.6%。人类偏好（5 名标注者、510 次比较）在自建评测集上差距最大：Ctrl-World 872.5，Naïve Mix 1073.1，LoRA 1054.4。下游方面，策略评估的 Spearman 相关从 0.196 提升到 0.475（Pearson 从 0.24 到 0.50，MMRV 从 0.43 到 0.35）；Best-of-N 测试时搜索（$N=4$，四个任务各 30 次试验）平均成功率 52.5%（63/120），对比基础策略 33.3%（40/120）和 Ctrl-World 搜索 35.8%（43/120），分别提升 19.2 和 16.7 个百分点。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持“联合训练提升视频预测质量、WorldArena 分数和人类偏好，且在非常规交互与随机视角评测集上增益最大”的结论。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字有几个限定：第一，Naïve Mix 和 LoRA 报告的是不同训练步数（65k vs 70k），且下游实验只用 Naïve Mix 65k 检查点；第二，腕部视角的增益不一致——Naïve Mix 在自建评测集上腕部 FVD 为 223.9，略高于 Ctrl-World 的 220.8；第三，人类偏好比较对象是 Ctrl-World，不是 WEAVER；第四，Best-of-N 的 16.7 个百分点是相对 Ctrl-World 搜索的提升，且依赖 Robometer 奖励模型和 $\\pi_{0.5}$-DROID 策略。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "仅真实数据继续微调（DROID-only）",
+              "setup": "从 Ctrl-World 出发，仅在 DROID 上继续微调 70k 步，与 Naïve Mix、LoRA w/ DCL 对比",
+              "result": "EWMScore 从 60.76 提升到 61.63；Naïve Mix 和 LoRA w/ DCL 分别为 63.56 和 63.13",
+              "conclusion": "额外优化本身不能完全解释联合训练的增益，仿真数据提供了互补监督",
+              "status": "reported"
+            },
+            {
+              "name": "Naïve Mix vs LoRA w/ DCL",
+              "setup": "两种联合训练策略，分别用 $\\alpha=0.9$ 全参数微调和 $\\alpha=0.5$ LoRA+DCL",
+              "result": "Naïve Mix 在自建评测集外部视角 PSNR/SSIM/LPIPS 最佳、FVD 338.2；LoRA 在 Ctrl-World 和 WEAVER 评测集上五项指标全部最优，JEPA 相似度最高 89.0",
+              "conclusion": "两种策略各有优势：全参数混合更利于自建评测集的像素级指标，LoRA 更利于跨数据集一致性和语义相似度",
+              "status": "reported"
+            },
+            {
+              "name": "WorldArena 分维度分析",
+              "setup": "比较两种联合训练方法与 DROID-only 在六个维度、15 个指标上的差异",
+              "result": "两种方法在全部六个维度上优于 DROID-only，内容一致性和物理遵循增益最大；轨迹准确率分别提升 5.44 和 3.63 分，运动质量和 3D 准确率增益较小",
+              "conclusion": "仿真数据主要补足物理动力学和内容一致性，对运动质量和 3D 几何的贡献有限",
+              "status": "reported"
+            },
+            {
+              "name": "DCL 潜空间动力学一致性损失的单独消融",
+              "setup": "材料未给出去掉 DCL 的 LoRA 对照实验",
+              "result": "材料未报告",
+              "conclusion": "无法从现有材料判断 DCL 本身的独立贡献",
+              "status": "not_reported"
+            },
+            {
+              "name": "域非对称动作 dropout 的单独消融",
+              "setup": "材料未给出关闭动作 dropout 的对照实验",
+              "result": "材料未报告",
+              "conclusion": "无法从现有材料判断该设计的独立贡献",
+              "status": "not_reported"
+            },
+            {
+              "name": "仿真-真实混合比例 $\\alpha$ 的扫描",
+              "setup": "论文只用了 $\\alpha=0.9$（Naïve Mix）和 $\\alpha=0.5$（LoRA）两个配置",
+              "result": "论文自述只探索了有限范围的比例",
+              "conclusion": "最优混合比例如何随数据规模和多样性变化仍是开放问题",
+              "status": "not_reported"
+            },
+            {
+              "name": "仿真数据规模/多样性的消融",
+              "setup": "材料未给出减少仿真数据量或环境多样性的对照",
+              "result": "材料未报告",
+              "conclusion": "无法判断收益对仿真数据规模的敏感度",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：最关键的对照是“仅真实数据继续微调”实验——它把“多训练了 70k 步”这个混淆因素单独拿出来，EWMScore 只从 60.76 升到 61.63，而两种联合训练方法达到 63.56 和 63.13，说明增益主要来自仿真数据而非额外优化。分维度结果进一步指出，仿真数据的贡献集中在内容一致性和物理遵循（尤其是轨迹准确率），这与“仿真提供非常规交互动力学监督”的假设一致。但材料没有报告 DCL、动作 dropout 和混合比例的单独消融，因此这些设计各自的必要性目前只有间接证据。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "仿真数据主要覆盖刚体抓取-放置交互；是否适用于可变形物体和复杂接触动力学仍是开放问题。",
+            "只探索了有限范围的仿真-真实数据比例；最优混合如何随两个数据源的规模和多样性变化仍需研究。",
+            "未来工作需要研究如何在仿真中系统生成反事实交互，以拓宽状态-动作转移的覆盖。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在 DROID 预训练的 Ctrl-World 基础上，用 DROID 与 MolmoBot-Data 联合训练，可提升三个真实评测集上的视频预测质量、WorldArena EWMScore 和人类偏好。",
+            "增益在包含抓取失败、物体间接触和随机外部相机视角的自建评测集上最明显。",
+            "联合训练后的世界模型与真实策略评估的秩相关更强（Spearman 从 0.196 到 0.475），并在 Best-of-N 测试时搜索中把四个任务的平均成功率从 33.3% 提升到 52.5%。",
+            "仅用真实数据继续微调只能带来较小提升（EWMScore 60.76→61.63），说明仿真数据提供了互补监督。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "仿真数据来自与 DROID 平台对齐的 Franka Pick-and-Place 子集，且包含动作扰动、重试和随机化。",
+            "模型从真实数据预训练的 Ctrl-World 检查点出发，联合训练步数约 65k–70k，图像分辨率 $320\\times 192$。",
+            "下游结论基于 Naïve Mix 65k 检查点、$\\pi$ 系列策略和 Robometer 奖励模型，任务为四个抓取-放置类任务。",
+            "人类偏好比较对象是 Ctrl-World，标注者为 5 人、510 次比较。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "DCL、域非对称动作 dropout 和混合比例 $\\alpha$ 的单独消融未报告，各设计的独立贡献不清楚。",
+            "腕部视角的增益不一致，Naïve Mix 在自建评测集上腕部 FVD 略差于 Ctrl-World。",
+            "仿真数据以刚体抓取-放置为主，对可变形物体和复杂接触动力学的适用性未验证。",
+            "仿真数据规模、环境多样性和混合比例的最优关系未系统研究。",
+            "策略评估和测试时搜索只在有限任务和策略上验证，跨更多任务和策略的泛化性未知。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "当真实机器人数据以成功演示为主时，用大规模仿真数据补足非常规交互与视角、同时用真实数据锚定外观，是提升动作条件世界模型泛化的一种简单有效路径——但它的收益目前主要在刚体抓取-放置和有限混合比例下得到验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 4 句",
+      "quote": "Across three real-world datasets, MixWorld improves video prediction quality, achieves higher overall WorldArena scores, and receives higher human preference scores than Ctrl-World.",
+      "supports": "联合训练在三个真实评测集上提升视频预测质量、WorldArena 分数和人类偏好。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第 5 句",
+      "quote": "The most pronounced gains in human preference occur on the evaluation set featuring missed grasps, inter-object contacts, and randomized camera viewpoints.",
+      "supports": "人类偏好增益在包含抓取失败、物体间接触和随机视角的评测集上最明显。"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要第 6 句",
+      "quote": "Compared with the base world model, MixWorld increases Spearman correlation in policy evaluation from 0.196 to 0.475 and increases average success rates under Best-of-N test-time search by 16.7 percentage points across four tasks.",
+      "supports": "策略评估秩相关从 0.196 提升到 0.475，Best-of-N 搜索平均成功率提升 16.7 个百分点。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.5 第 2 段",
+      "quote": "As shown in Fig. 6(c), continued fine-tuning on DROID improves EWMScore from 60.76 to 61.63. Both co-training methods yield larger improvements, with Naïve Mix and LoRA with DCL achieving 63.56 and 63.13, respectively.",
+      "supports": "仅真实数据继续微调的提升小于联合训练，说明仿真数据提供互补监督。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.2 Visual Fidelity 段",
+      "quote": "Video-level improvements are particularly pronounced in exocentric views, where Naïve Mix reduces FVD by 43.7% relative to Ctrl-World on our evaluation set.",
+      "supports": "Naïve Mix 在自建评测集外部视角上 FVD 相对 Ctrl-World 降低 43.7%。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.2 Visual Fidelity 段",
+      "quote": "However, these gains are less consistent in wrist views, where Naïve Mix slightly increases FVD on our evaluation set relative to Ctrl-World.",
+      "supports": "腕部视角增益不一致，Naïve Mix 在自建评测集上腕部 FVD 略差于 Ctrl-World。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.4 Results 段",
+      "quote": "As shown in Fig. 4, test-time search with MixWorld achieves an overall success rate of 52.5% (63/120), compared with 33.3% (40/120) for the base policy and 35.8% (43/120) for search with Ctrl-World.",
+      "supports": "Best-of-N 测试时搜索的成功率数字：52.5% 对比 33.3% 和 35.8%。"
+    },
+    {
+      "id": "S8",
+      "locator": "§6 Discussion 第 2 段",
+      "quote": "First, the simulation data primarily cover rigid-object pick-and-place interactions. Whether these benefits extend to more diverse manipulation tasks involving deformable objects and complex contact dynamics remains an open question.",
+      "supports": "论文自述局限：仿真数据以刚体抓取-放置为主，对可变形物体和复杂接触的适用性未知。"
+    },
+    {
+      "id": "S9",
+      "locator": "§6 Discussion 第 2 段",
+      "quote": "Second, we explore a limited range of simulation-to-real data ratios. Further investigation is needed to understand how the optimal mixture varies with the scale and diversity of both data sources.",
+      "supports": "论文自述局限：只探索了有限范围的仿真-真实数据比例。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.1 Real-World Data 段",
+      "quote": "It contains 95k trajectories including 76k successful episodes and 19k unsuccessful episodes, totaling 350 hours and spanning 564 scenes across 52 buildings.",
+      "supports": "真实数据规模：DROID 95k 轨迹，其中 76k 成功、19k 失败。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.1 Simulation Data 段",
+      "quote": "In total, we use 2,638 hours of simulation data, spanning 550k episodes across over 60k environments and 7k assets.",
+      "supports": "仿真数据规模：2,638 小时、550k 回合、60k+ 环境、7k 资产。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.1 Implementation Details 段",
+      "quote": "We co-train on DROID and MolmoBot-Data for 100k steps with a batch size of 128 and an image resolution of $320\\times 192$, using eight NVIDIA H200 GPUs for 2–3 days.",
+      "supports": "训练配置：100k 步、批大小 128、分辨率 $320\\times 192$、8 张 H200 训练 2–3 天。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.1 Implementation Details 段",
+      "quote": "For Naïve Mix, we use a simulation mixing ratio of $\\alpha=0.9$ and a learning rate of $10^{-5}$.",
+      "supports": "Naïve Mix 的混合比例 $\\alpha=0.9$ 和学习率 $10^{-5}$。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.1 Implementation Details 段",
+      "quote": "For LoRA with DCL, we use $\\alpha=0.5$ and rank-64 adapters, with learning rates of $10^{-4}$ for the adapters and $10^{-5}$ for the action encoder.",
+      "supports": "LoRA 配置：$\\alpha=0.5$、秩 64、适配器学习率 $10^{-4}$、动作编码器学习率 $10^{-5}$。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.1 Implementation Details 段",
+      "quote": "This configuration updates 28.7M parameters and uses $\\lambda_{\\mathrm{dyn}}=0.1$ and $J=4$ for DCL.",
+      "supports": "LoRA 更新 28.7M 参数，DCL 用 $\\lambda_{\\mathrm{dyn}}=0.1$、$J=4$。"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.1 Baselines and Checkpoint Selection 段",
+      "quote": "Unless otherwise specified, we report results for Naïve Mix at 65k steps and LoRA with DCL at 70k steps. All downstream experiments use the Naïve Mix checkpoint at 65k steps as our method.",
+      "supports": "报告步数不同（65k vs 70k），下游实验只用 Naïve Mix 65k 检查点。"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.2 WorldArena Evaluation 段",
+      "quote": "Table 2 shows that both co-training strategies improve the overall EWMScore from 60.76 for Ctrl-World to 63.41 for Naïve Mix and 63.13 for LoRA with DCL.",
+      "supports": "WorldArena EWMScore 从 60.76 提升到 63.41 和 63.13。"
+    },
+    {
+      "id": "S18",
+      "locator": "§5.2 Human Preference 段",
+      "quote": "Ctrl-World obtains a preference score of 872.5, compared with 1073.1 for Naïve Mix and 1054.4 for LoRA with DCL.",
+      "supports": "自建评测集人类偏好 ELO：Ctrl-World 872.5，Naïve Mix 1073.1，LoRA 1054.4。"
+    },
+    {
+      "id": "S19",
+      "locator": "§5.3 Results 段",
+      "quote": "MixWorld and real-world evaluations are correlated with Pearson’s $r=0.50$, Spearman’s $\\rho=0.47$, and $\\text{MMRV}=0.35$.",
+      "supports": "策略评估一致性：Pearson 0.50、Spearman 0.47、MMRV 0.35。"
+    },
+    {
+      "id": "S20",
+      "locator": "§5.3 Results 段",
+      "quote": "These results indicate stronger agreement with real-world evaluations than Ctrl-World, which is correlated with the real world at Pearson’s $r=0.24$, Spearman’s $\\rho=0.20$, and $\\text{MMRV}=0.43$.",
+      "supports": "Ctrl-World 的策略评估一致性：Pearson 0.24、Spearman 0.20、MMRV 0.43。"
+    },
+    {
+      "id": "S21",
+      "locator": "§5.5 第 3 段",
+      "quote": "In particular, Naïve Mix and LoRA with DCL improve trajectory accuracy over DROID-only by 5.44 and 3.63 points, respectively, while improvements in motion quality and 3D accuracy are comparatively modest.",
+      "supports": "分维度分析：轨迹准确率提升 5.44 和 3.63 分，运动质量和 3D 准确率增益较小。"
+    },
+    {
+      "id": "S22",
+      "locator": "§4.3 LoRA Fine-Tuning 段",
+      "quote": "Specifically, we mask action embeddings with probability $0.5$ for real-world trajectories and retain them for all simulated trajectories.",
+      "supports": "域非对称动作 dropout：真实轨迹以 0.5 概率遮蔽动作嵌入，仿真轨迹全部保留。"
+    },
+    {
+      "id": "S23",
+      "locator": "§5.4 Evaluation Protocol 段",
+      "quote": "We conduct 15 trials per exocentric viewpoint, totaling 30 trials per task and 120 trials per method.",
+      "supports": "测试时搜索每个任务 30 次试验、每种方法 120 次试验。"
+    },
+    {
+      "id": "S24",
+      "locator": "§5.2 Evaluation Metrics 段",
+      "quote": "we additionally perform Arena-style A/B human preference comparison evaluation [55] with 5 unique annotators and 510 comparisons, reporting an Arena style human preference ELO score using Bradley Terry preference model [56].",
+      "supports": "人类偏好评估设置：5 名标注者、510 次比较、Bradley-Terry ELO。"
+    }
+  ],
+  "limits": [
+    "仿真数据主要覆盖刚体抓取-放置交互；是否适用于可变形物体和复杂接触动力学仍是开放问题。",
+    "只探索了有限范围的仿真-真实数据比例；最优混合如何随两个数据源的规模和多样性变化仍需研究。",
+    "未来工作需要研究如何在仿真中系统生成反事实交互，以拓宽状态-动作转移的覆盖。"
+  ],
+  "suggestedValidation": [
+    "补充 DCL、域非对称动作 dropout 和混合比例 $\\alpha$ 的单独消融，确认各设计的独立贡献。",
+    "在可变形物体、复杂接触动力学和更多任务类型上验证仿真-真实联合训练的迁移性。",
+    "系统扫描仿真数据规模、环境多样性和混合比例，刻画收益随数据量的变化曲线。",
+    "在更多策略和任务上重复策略评估与 Best-of-N 搜索实验，检验结论的跨任务泛化性。",
+    "检查腕部视角增益不一致的原因，并验证是否需要视角特定的适配策略。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47093.txt",
+    "materialChars": 54829,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 16051,
+      "completion_tokens": 8565,
+      "total_tokens": 24616
+    },
+    "generatedAt": "2026-12-30T10:09:11.737Z"
+  }
+}

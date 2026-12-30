@@ -1,0 +1,452 @@
+{
+  "paperId": "arxiv-2612.47113",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-30T10:08:14.801Z",
+  "deck": "这项工作改了什么：用随机几何与PGD联合优化MEC部分卸载，兼顾时延与非i.i.d数据。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于 Agentic AI · arXiv cs.DC 方向，处理的是多接入边缘计算（MEC）中的部分任务卸载问题。现实场景是：大量终端设备（论文称为 requesting entities，REs）需要执行图像感知与学习任务，但自身算力有限；网络里既有邻近的边缘设备（serving entities，SEs）可以协作，也有一个中心服务器（CS）兜底。论文把问题签名概括为：在部分卸载设定下，为 MEC 做资源分配的协作框架，同时应对学习性能与系统效率的联合挑战。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文没有把“任务卸载”和“模型训练”当成两件事分别做，而是把卸载比例、任务分配和模型参数放进同一个优化问题里，并且显式处理两类常被忽略的现实因素——数据新鲜度（旧数据要降权）和用户任务之间的空间/方向相关性（视野重叠会带来冗余数据）。它还借随机几何给出覆盖概率与可行性的解析刻画，并用 PGD 求解 NP-hard 的联合问题。"
+        },
+        {
+          "type": "p",
+          "text": "需要先说明材料边界：本文是 arXiv 预印本，实验基于 MNIST 图像分类/聚类设定，摘要与正文给出的关键数字包括平衡时延 0.042 s、仅边缘计算 0.033 s、比仅 CS 模式低 30%、聚类准确率 99.2%、最高比基线高 15%、CS 负载降低近一半、30 个 RE 时延 0.05 s 且在 3GPP 允许范围内。材料没有提供完整实验表格、随机种子、重复次数或统计显著性检验，因此下文所有数字都按“论文报告值”理解，而不是可复现的统计结论。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作缺口可以分三层看。第一层是卸载与学习分离：很多 MEC 工作只优化时延或资源，不把模型损失纳入同一目标；第二层是数据假设过强：大量 FL/ML 工作假设数据 i.i.d.，或只处理标签偏斜/数量偏斜，较少处理用户数据之间的统计相关与空间相关；第三层是缺少可解析的可行性保证：随机几何能刻画覆盖与距离分布，但很少和部分卸载的离散分配、时延约束、学习损失耦合在一起。"
+        },
+        {
+          "type": "list",
+          "title": "论文在 Related Works 中列出的前作及其局限",
+          "items": [
+            "[28] 雾 IoT 中基于匹配的并行任务卸载：关注子任务并行与稳定匹配，但没有把空间相关性和非 i.i.d. 建模纳入 MEC 卸载。",
+            "[21] 多队列调度 + Actor-Critic DRL 的依赖任务卸载：处理任务依赖与能耗，但重点是调度策略，不是相关性感知卸载与异构数据鲁棒性。",
+            "[23] Lyapunov 随机优化做联合卸载与资源分配：提供稳定性分析，但论文认为其没有把时延保证与 PGD 式联合优化耦合起来。",
+            "[29] DDSNN 低功耗设备分布式推理：面向 TinyML 推理，不是 MEC 任务卸载与随机几何/学习联合框架。",
+            "[22] 异构 FL 自适应本地更新：处理设备算力差异，但未显式建模通信时延、排队效应和数据异构影响。",
+            "[19] FL 动态客户端选择：提升收敛与通信效率，但假设客户端可用性较一致，未显式处理时延波动与严重数据异构。",
+            "[30] 对抗 FL + EMD：用 EMD 对齐分布处理非 i.i.d.，但不考虑时延敏感、动态任务划分与边缘计算约束。",
+            "[31] 标签不变知识蒸馏：缓解标签偏斜，但未覆盖空间相关性、部分卸载与时延保证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有工作要么只做卸载/资源分配、要么只做非 i.i.d. 学习，缺少一个把“部分卸载决策 + 数据新鲜度/空间相关性 + 时延与容量约束 + 学习损失”放进同一优化问题、并给出可解析可行性条件的协作框架。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：论文把 RE 的任务按比例 α 拆成两部分，α 部分送 CS，1−α 部分送被分配的 SE；每个 RE 必须恰好分配给一个 SE（δ 为 0/1 变量）。目标是最小化 CS 与各 SE 上的加权损失之和，权重里包含数据新鲜度惩罚 ν(τ)=e^{-(t-τ)} 和基于 EMD 的分布差异系数 g。约束包括：SE/CS 容量、计算+传输+排队总时延不超过 T_Max、以及由随机几何推出的覆盖与相关性条件。由于 δ 是二值变量、问题 NP-hard，作者用连续松弛（softmax 分配、sigmoid 卸载比例）加 PGD 求解，最后对 softmax 取 argmax 得到离散分配。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "关键改动不是换一个更强的求解器，而是把“数据该不该被采信”写进损失函数：旧数据按指数衰减降权，分布差异大的 RE 按 EMD 降权，视野重叠导致的高相关数据通过 κ 阈值约束角分离。这样卸载决策不再只看时延和容量，还看数据对全局模型是否有用。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文的解析可行性分析假设 SE 与 RE 服从独立齐次泊松点过程、任务大小与 SE 容量可视为相同（D_r=\\bar{D}, C_s=\\bar{C}）来推导最大支持 RE 数；实际离散分配 δ 会破坏这个理想上界。实验只在 MNIST 图像数据上做，且材料未报告真实无线信道、移动性、多时隙长期调度或非图像任务的验证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法总览：系统里有 RE（请求任务）、SE（提供边缘算力）和 CS（中心服务器）。每个 RE 在时隙 t 有一个视野方向 φ_r^t 和角宽 \tilde{φ}，采集图像数据；数据经无线信道加高斯噪声后到达 SE 或 CS。决策变量是：每个 RE 分配给哪个 SE（δ_{r,s}^t∈{0,1}）、卸载给 CS 的比例 α_r^t∈[0,1]，以及模型参数 θ。目标是在容量和时延约束下最小化 CS 与 SE 的加权学习损失。"
+        },
+        {
+          "type": "table",
+          "caption": "输入、决策与输出",
+          "headers": [
+            "类别",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "RE 集合与 SE 集合的空间分布（PPP，强度 λ_RE、λ_SE）；任务大小 D_r；SE 容量 C_s、CS 容量 \\hat{C}；传输速率 V、\\hat{V}；最大时延 T_Max；数据新鲜度 τ_r；视野角 φ_r^t 与角宽 \\tilde{φ}；相关性阈值 κ"
+            ],
+            [
+              "决策变量",
+              "δ_{r,s}^t（RE 到 SE 的分配，0/1）；α_r^t（卸载到 CS 的比例）；θ（学习模型参数）"
+            ],
+            [
+              "输出",
+              "每个 RE 的分配与卸载比例、训练后的模型参数、系统总损失、总时延与 CS 负载"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤 1：建模时延与容量约束",
+              "text": "对每个 RE 计算计算时延 T_Comp、传输时延 T_Trans、M/G/1 排队时延 T_Que，要求三者之和 T_Total≤T_Max；同时要求分配到每个 SE 和 CS 的负载不超过其容量（式 (3)(4)）。"
+            },
+            {
+              "title": "步骤 2：构造相关性感知损失",
+              "text": "CS 损失 L(α,θ) 与 SE 损失 L_s(α,δ,θ_s) 都按数据量加权，并乘上新鲜度惩罚 ν(τ_r)=e^{-(t-τ_r)}；SE 侧再乘 EMD 差异系数 g_r^{(t)}，使分布差异大的 RE 贡献被压低。"
+            },
+            {
+              "title": "步骤 3：用随机几何给出可行性与相关性约束",
+              "text": "由 PPP 推出最近 SE 距离分布与覆盖概率，得到 SE 密度下界 λ_SE≥-ln(ε)/(π d_max^2)；再由视野重叠模型推出平均相关上界 E[C]≤κ，并给出角分离条件 Δφ≤arccos(1+(2/L)ln κ)。"
+            },
+            {
+              "title": "步骤 4：连续松弛 + PGD 联合优化",
+              "text": "把 δ 用 softmax 松弛为 \tilde{δ}，把 α 用 sigmoid 松弛；构造总目标 L_total=L_Task+λ1 P_capacity+λ2 P_delay，对 logits (a,b) 和 θ 做梯度下降，最后对 softmax 取 argmax 得到离散分配。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "L_s(α,δ,θ_s)=Σ_r Σ_{x_r^s∈D_r^s} [δ_{r,s}^t((1-α_r^t)D_r) / Σ_r δ_{r,s}^t((1-α_r^t)D_r)] · l(x_r^s;θ_s) · g_r^{(t)} · ν(τ_r)",
+          "plain": "白话解释：SE s 的损失是它收到的所有样本损失的加权平均。权重有三层：第一层是数据量占比（分子是该 RE 分给这个 SE 的数据量，分母是该 SE 收到的总数据量）；第二层 g_r^{(t)} 是 EMD 分布差异系数，分布越不像全局分布，权重越小；第三层 ν(τ_r)=e^{-(t-τ_r)} 是新鲜度，数据越旧权重越小。CS 侧损失 L(α,θ) 结构类似，但没有 g 这一项。"
+        },
+        {
+          "type": "formula",
+          "expression": "g_r^{(t)}=exp(-Σ_{k=1}^K |\\hat{P}_{r,k}^{(t)}-P_k^{(t)}| w_k)",
+          "plain": "白话解释：把 RE r 的类别分布估计 \\hat{P}_{r,k} 与全局分布 P_k 逐类做加权绝对差，求和后取负指数。差异越大，g 越接近 0，该 RE 的样本在损失里越不被采信。论文用式 (12) 在未见类别时用 ε 填充并做时间衰减，附录 I 给出归一化 ε=(1-e^{-κ_time})/(K-K')。"
+        },
+        {
+          "type": "formula",
+          "expression": "C_{r,r'}=exp(-(||l_r||^2+||l_{r'}||^2-2||l_r||||l_{r'}||cos(Δφ))/(2L))，当 0≤||l_r||,||l_{r'}||≤L 且 0≤Δφ≤\\tilde{φ}；否则为 0",
+          "plain": "白话解释：两个 RE 的任务相关性由它们到参考点的距离和视野夹角决定。距离越近、夹角越小，相关性越高；夹角超过视野角宽 \tilde{φ} 或距离超出感知范围 L，相关性直接为 0。论文进一步在期望距离 L/2 处近似为 C(Δφ)≈exp(-(L/2)(1-cos Δφ))，并由此得到角分离阈值 Δφ*。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：30 个 RE 的校园/工厂图像感知",
+          "text": "设想一个校园或工厂里部署了 30 个 RE（传感器/机器人），它们各自拍摄周围图像，视野角宽 \tilde{φ}，相邻时隙转动固定角度 φ。每个 RE 的任务大小 D_r 不同，按 α_r 把一部分图像送 CS、其余送最近的 SE。若两个 RE 视野重叠且夹角小于 Δφ*，它们的图像高度相关，论文的 κ 约束会限制这种高相关数据同时进入训练，避免模型过拟合。训练时，旧图像按 e^{-(t-τ)} 降权，分布偏离全局的 RE 按 g_r 降权。论文报告：30 个 RE 时总时延约 0.05 s，在 3GPP 允许范围内；若目标时延阈值设为 0.045 s，所提方案可容纳 30 个 RE，而基线只能容纳一半。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：数据集为 MNIST（70,000 张 28×28 灰度手写数字，60,000 训练、10,000 测试），按非 i.i.d. 方式划分到多个边缘节点。框架用 PyTorch 实现，通过 autograd 对 (α,δ,θ) 做端到端 PGD 更新。对比基线是“分离式”方案：每个 RE 被限制为要么只走 CS、要么只走单个 SE，不做协调。评价指标包括 CS/SE 损失、准确率、总时延、CS 负载比例（平均 α）、以及数量偏斜系数 ϱ 和相关性阈值 κ 对准确率的影响。"
+        },
+        {
+          "type": "table",
+          "caption": "论文报告的关键结果（数字均来自材料）",
+          "headers": [
+            "指标",
+            "所提方案",
+            "对比/条件"
+          ],
+          "rows": [
+            [
+              "平衡时延",
+              "0.042 s",
+              "仅边缘计算 0.033 s；比仅 CS 模式低 30%"
+            ],
+            [
+              "聚类准确率",
+              "99.2%",
+              "最高比基线高 15%"
+            ],
+            [
+              "CS 负载",
+              "降低近一半",
+              "相对基线，不同 RE 数量下"
+            ],
+            [
+              "30 个 RE 的时延",
+              "0.05 s",
+              "在 3GPP 允许范围内"
+            ],
+            [
+              "目标时延 0.045 s 时可容纳 RE 数",
+              "30 个",
+              "基线只能容纳一半"
+            ],
+            [
+              "30 个 RE 的准确率",
+              "99%",
+              "论文 §7.1 报告"
+            ],
+            [
+              "相关性阈值 κ 的影响",
+              "非 i.i.d. aware 比 blind 高 10% 以上（部分情况）",
+              "图 10"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：第一，联合优化在时延上接近“仅边缘计算”（0.042 s vs 0.033 s），但比“仅 CS”低 30%，说明把一部分任务留在边缘、一部分送中心，可以在不显著牺牲时延的情况下减轻中心压力。第二，CS 负载降低近一半，这是论文强调的可扩展性来源：更多 RE 可以在不压垮 CS 的前提下被服务。第三，非 i.i.d. aware 相对 blind 的准确率提升在 κ 实验中超过 10%，但在 ϱ（数量偏斜）实验中提升不显著；论文自己也指出图 9 的提升不如 图 10 明显，并解释在缺陷检测、医疗诊断等场景中微小提升也可能重要。第四，准确率随 RE 数增加而提升，但时延也增加，因此时延阈值会反过来限制可用的 RE 数和可达准确率。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“所提方案时延接近仅边缘、比仅 CS 低 30%”的摘要级结论；S2 支持“CS 负载降低近一半”；S3 支持“κ 实验中非 i.i.d. aware 比 blind 高 10% 以上”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字来自 MNIST 图像任务、PPP 空间分布假设和论文自设的仿真参数；材料没有给出完整的实验配置表（如 λ_SE、λ_RE、C_s、\\hat{C}、T_Max 的具体取值）、重复次数、误差棒或置信区间。0.042 s、99.2%、15%、30% 等应理解为论文在特定仿真设定下的报告值，不能直接外推到真实 MEC 部署。另外，摘要说“聚类准确率 99.2%”，正文 §7.1 说“30 个 RE 可提供 99% 准确率”，两者口径不同，材料未说明是否同一实验。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "非 i.i.d. aware vs blind（数量偏斜 ϱ 实验）",
+              "setup": "改变数量偏斜系数 ϱ，比较式 (11)(12) 的分布感知损失与不处理数量偏斜的 blind 方案（图 9）",
+              "result": "所有 ϱ 值下所提方案准确率高于基线；ϱ 很低时样本不足准确率低，随 ϱ 增大先升后降，呈非单调关系",
+              "conclusion": "分布感知损失对数量偏斜有缓解作用，但论文自述该实验的提升“不显著”",
+              "status": "reported"
+            },
+            {
+              "name": "相关性阈值 κ 与 FoV 约束（非 i.i.d. aware vs blind）",
+              "setup": "改变最大允许相关性 κ，比较是否执行式 (18) 的 FoV 角分离约束（图 10）",
+              "result": "κ 增大时高相关重叠数据增多，过拟合、泛化下降；非 i.i.d. aware 比 blind 准确率高，部分情况超过 10%",
+              "conclusion": "FoV 角分离约束是准确率提升的主要来源之一",
+              "status": "reported"
+            },
+            {
+              "name": "所提联合方案 vs 分离式基线（时延与 CS 负载）",
+              "setup": "基线限制每个 RE 只能走 CS 或单个 SE，不做协调；比较不同 RE 数下的总时延与平均 α（图 7、图 8）",
+              "result": "目标时延 0.045 s 时所提方案可容纳 30 个 RE，基线只能容纳一半；CS 负载降低近一半",
+              "conclusion": "联合卸载与分配显著改善时延与中心负载",
+              "status": "reported"
+            },
+            {
+              "name": "PGD 各组件（松弛、投影、惩罚项）的单独消融",
+              "setup": "材料未给出去掉 softmax 松弛、去掉投影步骤或去掉 λ1/λ2 惩罚项的对照实验",
+              "result": "材料没有提供",
+              "conclusion": "无法判断各求解组件对最终性能的单独贡献",
+              "status": "not_reported"
+            },
+            {
+              "name": "随机几何可行性分析（式 (20)–(24)）的仿真验证",
+              "setup": "论文给出覆盖概率与 SE 密度下界的解析推导，并给出 S=3、ε=0.05、L=100 m 时 λ_SE≥2.01×10^-4 servers/m^2 的算例",
+              "result": "材料只给出解析算例与图 3 的 α 权衡示意，未报告与离散分配仿真的逐点对照",
+              "conclusion": "解析可行性条件与 PGD 实际分配之间的一致性未被实验量化",
+              "status": "missing_material"
+            },
+            {
+              "name": "EMD 系数 g 与新鲜度 ν 的单独消融",
+              "setup": "材料未给出分别去掉 g 或 ν 的对照实验",
+              "result": "材料没有提供",
+              "conclusion": "无法区分 EMD 降权与新鲜度降权各自的贡献",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：论文的消融/分析集中在两个维度——数据异构（ϱ 与 κ）和卸载协调（联合 vs 分离）。κ 实验给出的提升（部分情况 >10%）明显大于 ϱ 实验，作者自己也在 §7.3 承认图 9 的提升不显著，并解释在缺陷检测、医疗诊断等场景中微小提升仍有价值。这说明论文的核心增益更可能来自“空间/方向相关性约束”而不是“数量偏斜处理”。但材料没有给出 PGD 内部组件（松弛、投影、惩罚权重）的消融，也没有给出 EMD 项与新鲜度项的单独消融，因此无法判断这些设计各自贡献多少。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料中明确出现的）",
+          "items": [
+            "§5 可行性分析自述：解析上界缺少二值分配变量 δ，是理想化结果，实际可行性取决于离散分配下局部 SE 约束是否满足。",
+            "§7.3 自述：图 9 中数量偏斜实验的准确率提升“不显著”，与图 10 的相关性实验形成对比。",
+            "§7.1 自述：更多 RE 带来更高准确率但也带来更大时延，时延阈值会同时限制 RE 数和准确率。",
+            "材料未明确列出其他自述局限（如数据集单一、缺少真实信道验证等），上述三条是正文中可定位的自述性表述。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在 MEC 部分卸载中，让部分用户充当 SE 并与 CS 协作，可以同时改善时延、CS 负载和学习准确率。",
+            "把数据新鲜度（指数衰减）和 EMD 分布差异写进损失函数，可以缓解非 i.i.d. 数据对模型的影响。",
+            "用随机几何推出覆盖概率与相关性阈值，可以为卸载决策提供可解析的可行性条件。",
+            "连续松弛 + PGD 可以在容量和时延约束下联合优化卸载比例、任务分配和模型参数。",
+            "论文报告：平衡时延 0.042 s、比仅 CS 低 30%、聚类准确率 99.2%、CS 负载降低近一半、30 个 RE 时延 0.05 s 且在 3GPP 范围内。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "空间分布服从独立齐次泊松点过程，且 SE/RE 强度已知。",
+            "任务为图像类数据，实验基于 MNIST 的非 i.i.d. 划分。",
+            "时延由计算、传输和 M/G/1 排队三部分构成，且系统稳定（ρ<1）。",
+            "相关性约束依赖视野角宽 \tilde{φ} 与感知范围 L 的设定；κ 阈值需要合理选择。",
+            "PGD 的收敛性依赖目标函数梯度 Lipschitz 等“温和假设”（论文 §6.2 提及但未展开验证）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料没有提供完整实验配置表、重复次数、误差棒或统计显著性检验。",
+            "没有 PGD 内部组件（松弛、投影、惩罚项）的单独消融，也没有 EMD 项与新鲜度项的单独消融。",
+            "解析可行性条件与离散分配仿真之间的一致性未被量化验证。",
+            "未报告真实无线信道、用户移动性、多时隙长期调度或非图像任务的实验。",
+            "摘要的 99.2% 聚类准确率与正文 30 个 RE 的 99% 准确率口径关系未说明。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "这篇论文的价值在于把“卸载决策”和“数据该不该信”放进同一个优化问题：在 MNIST 仿真和 PPP 假设下，它用相关性约束和 PGD 联合优化换来了接近仅边缘的时延与减半的 CS 负载，但增益大小高度依赖 κ 设定，且缺少组件级消融与真实部署验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 1 段",
+      "quote": "the proposed cooperative approach achieves a balanced delay of 0.042 s, close to edge-only computing (0.033 s) and 30% lower than the CS-only mode",
+      "supports": "所提协作方案时延接近仅边缘计算，且比仅 CS 模式低 30%"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第 1 段",
+      "quote": "it reduces the central server load by nearly half, ensuring scalability and latency compliance within 3GPP limits",
+      "supports": "CS 负载降低近一半，并在 3GPP 时延限制内"
+    },
+    {
+      "id": "S3",
+      "locator": "§7.3 第 3 段",
+      "quote": "The difference, in some cases, is above 10% which is very significant in clustering",
+      "supports": "相关性阈值 κ 实验中，非 i.i.d. aware 比 blind 准确率高 10% 以上（部分情况）"
+    },
+    {
+      "id": "S4",
+      "locator": "§7.2 第 2 段",
+      "quote": "if the target delay threshold is set to 0.045 seconds, the proposed scheme can accommodate up 30 RE’s while the baseline could only afford half of this",
+      "supports": "目标时延 0.045 s 时所提方案可容纳 30 个 RE，基线只能容纳一半"
+    },
+    {
+      "id": "S5",
+      "locator": "§7.1 第 2 段",
+      "quote": "For example, 30 RE’s can provide 99% accuracy. On the other hand, this number of RE’s causes a delay as large as 0.05 seconds",
+      "supports": "30 个 RE 时准确率 99%、时延 0.05 s，且在 3GPP 允许范围内"
+    },
+    {
+      "id": "S6",
+      "locator": "§7.3 第 4 段",
+      "quote": "Comparing the last 2 Figs, we can see that in contrast to Fig. 10, the improvement in accuracy in Fig. 9 is not significant.",
+      "supports": "论文自述数量偏斜实验（图 9）的准确率提升不显著，与相关性实验（图 10）形成对比"
+    },
+    {
+      "id": "S7",
+      "locator": "§5 第 4 段",
+      "quote": "While this analysis offers an upper bound, it lacks the binary task assignment variables $\\delta_{r}^{s}$, which determines the actual RE-to-SE assignments.",
+      "supports": "解析可行性上界缺少二值分配变量，是理想化结果"
+    },
+    {
+      "id": "S8",
+      "locator": "§6.1 第 1 段",
+      "quote": "The MNIST dataset consists of 70,000 gray-scale images of handwritten digits (0–9), each of size $28\\times 28$ pixels, with 60,000 samples for training and 10,000 for testing",
+      "supports": "实验数据集为 MNIST，规模与划分方式"
+    },
+    {
+      "id": "S9",
+      "locator": "§6.2 第 4 段",
+      "quote": "The combinatorial nature of the binary assignment variables makes direct optimization computationally prohibitive. To overcome this challenge, we employ a continuous relaxation framework",
+      "supports": "问题因二值分配变量而 NP-hard，论文用连续松弛 + PGD 求解"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.2 式 (11) 后第 1 段",
+      "quote": "The dissimilarity coefficient $g_{r}^{(t)}$ quantifies the statistical distance between RE $r$ ’s local distribution and the global distribution using EMD",
+      "supports": "EMD 差异系数 g 用于量化 RE 本地分布与全局分布的统计距离"
+    }
+  ],
+  "limits": [
+    "§5 自述：解析可行性上界缺少二值分配变量 δ，是理想化结果，实际可行性取决于离散分配下局部 SE 约束是否满足。",
+    "§7.3 自述：图 9 数量偏斜实验的准确率提升“不显著”，与图 10 相关性实验形成对比。",
+    "§7.1 自述：更多 RE 带来更高准确率但也带来更大时延，时延阈值会同时限制 RE 数和准确率。",
+    "材料未明确列出其他自述局限；上述三条是正文中可定位的自述性表述。"
+  ],
+  "suggestedValidation": [
+    "在真实无线信道、用户移动性和多时隙长期调度下验证所提框架的时延与准确率，而不只依赖 PPP 静态假设。",
+    "补充 PGD 内部组件（softmax 松弛、投影步骤、λ1/λ2 惩罚项）以及 EMD 项、新鲜度项的单独消融实验。",
+    "报告完整实验配置表、重复次数、误差棒与统计显著性检验，并说明摘要 99.2% 与正文 99% 的口径关系。",
+    "在非图像任务（如时序传感、文本）和更大规模 RE/SE 密度下验证可扩展性与 κ 阈值的敏感性。",
+    "将解析可行性条件（式 (20)–(24)）与 PGD 实际离散分配结果做逐点对照，量化理想上界与实际的差距。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47113.txt",
+    "materialChars": 65378,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 18140,
+      "completion_tokens": 7027,
+      "total_tokens": 25167
+    },
+    "generatedAt": "2026-12-30T10:08:14.801Z"
+  }
+}
