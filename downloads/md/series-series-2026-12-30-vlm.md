@@ -1,30 +1,32 @@
-# VLM 如何把理解与记忆转化为精确生成、可修订场景与可执行控制
+# VLM 在可控生成、3D 场景、机器人控制、医疗联邦与物理视频中的跨任务综合
 
 > 同方向串讲 · SERIES
 
-**共同问题：**三篇论文都围绕视觉语言模型（VLM）或统一多模态模型（UMM）中“理解/记忆先验如何被下游生成或执行环节忠实使用”这一问题展开：A 关注理解塔已能规划物体级空间布局，但生成塔难以把文本坐标转化为精确的 2D 合成；B 关注生成式 3D 重建中，早期补全内容需要被新观测或编辑联合改写，而固定历史视角无法修正错误；C 关注开源机器人控制 VLM 在需要跨时间记忆和主动推理的任务上几乎失效，操作技能不自动带来记忆与推理能力。三者共同指向：模型内部或外部已有的理解、记忆与规划信息，缺少一条有效的传递、更新或执行通道。
+**共同问题：**本期五篇论文虽分属图像生成、3D 场景生成、机器人控制、医疗多模态分类与物理视频生成等不同任务，但共同面对一个核心问题：如何让视觉语言模型（VLM）或统一多模态模型在各自任务中实现超越“视觉逼真”的精确控制与一致性——包括物体级空间对齐、可修订的场景记忆、跨时间记忆与推理、隐私约束下的多模态表征融合，以及物理一致的视频生成。各篇分别从理解-生成传递机制、全景记忆更新、仿真监督与动作表示、联邦表征选择、可执行程序化像素合成等不同环节切入，属于同一方向下的并行方案，没有证据表明存在继承或引用关系。
 
-**包含论文（3 篇）：**
+**包含论文（5 篇）：**
 
 1. **论文 A：PreciseGen: Enabling Precise Image Generation and Editing in Unified Multimodal Models** — VLM · arXiv cs.CV
 2. **论文 B：Imagine a World with an Evolving Panoramic Memory** — VLM · arXiv cs.CV
 3. **论文 C：WoRV-0: Native Robot Control with Memory and Reasoning from Simulated Demonstrations** — VLM · arXiv cs.RO
+4. **论文 D：Federated Multimodal Learning for Multilabel Thoracic Disease Classification with LLaVA-Med** — VLM · arXiv cs.LG
+5. **论文 E：PixelWorld: Physically Consistent Video Generation with Pixel Programming** — VLM · arXiv cs.AI
 
 ---
 
 ## 比较速览
 
-| 比较维度 | 论文 A｜PreciseGen: Enabling Precise Image Generation and Editing in Unified Multimodal Models | 论文 B｜Imagine a World with an Evolving Panoramic Memory | 论文 C｜WoRV-0: Native Robot Control with Memory and Reasoning from Simulated Demonstrations |
-| --- | --- | --- | --- |
-| 任务与设定 | 统一多模态模型中的细粒度图像生成与编辑：给定文本指令（生成）或源图加编辑指令（编辑），理解塔输出物体级边界框与描述，生成塔合成目标图像；成功标准包括实例成功率、mIoU、目标框 IoU、物体与语义一致性等。 | 生成式 3D 重建与场景生成：给定少量无位姿透视照片，重建可探索的 3D 高斯场景，并在新观测或编辑到来时修订、扩展场景；成功标准包括新视角 PSNR/SSIM/LPIPS、几何 Precision/Recall/F-score，以及新观测后原全景的指标提升。 | 原生机器人控制：VLM 通过文本接口输出记忆更新、推理、计划与 Adaptive Keypose 运动命令，执行器翻译为关节运动并返回新观测；评估覆盖 RoboMME、LIBERO/LIBERO-PRO 和 Mind2Act World 三个仿真域，按任务成功率或 0–100 部分得分衡量。 |
-| 关键改动与机制 | Plan-and-Execute 框架：理解塔生成物体级计划（框+描述），生成塔用 Region-Aware Routing Attention 把每个物体描述只路由到其框内视觉 token，再用 Boundary-Aligned RoPE 在边界 token 关注对应描述时把 RoPE 坐标从 patch 中心偏移到精确框边界；两种设计不增加可训练参数或模块。 | 把一小组带位姿全景图作为可演化记忆：前馈重建模型 R 与多视图扩散模型 D_θ 复用；新观测到来时，与观测重叠的全景被选中重新生成，同时生成额外全景，未选中的保持不变；更新后的记忆再由 R 转成新高斯场景，不做逐场景优化。 | 数据引擎在仿真中用行为树专家记录每个决策点的记忆更新、推理和计划，且只使用当时可用证据；动作表示 Adaptive Keypose 把一串带时间的关键位姿和“下次观测截止步数”打包进一次文本响应，减少模型调用次数；基于 Qwen3.5-9B，无独立动作头。 |
-| 实验协议与证据 | 基于 SenseNova-U1，在 PreciseGen360K 上训练 3,000 步（32 张 A100），在 COCO-MIG、T2I-CoReBench、SpatialEdit-Bench、RefEdit-Bench、ImgEdit-Bench 等基准评估，并在 BAGEL 底座上做适配验证；消融覆盖规划策略、两种注入机制、通用 T2I 数据与 GPT 合成空间编辑数据。 | 在 ScanNet++ 的 50 个语义测试场景和 Replica 的 8 个扫描上，用 3/6/9 张输入图评估；几何分数在 CUT3R 式对齐后、5 cm 阈值下计算，所有方法共享同一输入/目标视角池；稀疏视角生成实验提供输入相机位姿和内参，并使用视觉语言模型自动生成的场景描述；记忆更新实验在 HABI-12K 的 10 个场景上、使用空文本条件。 | 基于 Qwen3.5-9B，先在 1.1B token 视觉推理数据上训练 WoRV-0-Base，再在 26K 仿真示范（84 个任务）上联合微调，训练 4.23B token、5,698 次更新、401 H200 GPU 小时；评估覆盖 RoboMME（800 回合）、LIBERO（2,000 回合）、LIBERO-PRO（8,000 回合）和 Mind2Act World Clean 验证集（900 布局）。 |
-| 成立条件与局限 | 依赖底座是统一多模态架构且理解塔能输出可靠框与描述；依赖 PreciseGen360K 的物体级标注与空间编辑配对；极端复杂场景仍受底座容量限制，论文报告残留痕迹、细节软化、小数字扭曲等局部伪影；计划验证机制只是未来方向，未给出实现或实验。 | 场景需为静态，训练以室内为主（带标注的室外全景稀缺）；生成器受联合帧预算限制（训练时每样本最多 20 帧，含输入和目标）；稀疏视角生成实验依赖输入相机位姿和内参以及自动生成的场景描述文本；缺少“只生成新视角、不修订旧全景”的直接消融，联合修订的独立贡献未被量化。 | 所有结果均在三个仿真域内取得，且三个域都在训练数据中，跨域零样本迁移未验证；RoboMME 结果使用了约 10 倍于原始 1,600 示范的训练数据（16K），与零样本基线不是同数据条件；Mind2Act World 的 33.8 是验证集结果，与其他模型的测试集结果不可直接比较；向物理机器人迁移和跨 embodiment 泛化未评估。 |
-| 不能说明什么 | 不能说明两种注入机制在 BAGEL 底座上各自的独立贡献（材料未提供该消融）；不能说明计划验证机制的实际效果；不能说明极端复杂场景的量化失败率；不能说明训练步数、数据配比等超参的敏感性。 | 不能说明观测支持渲染掩码（可见性+深度一致性）和全局高斯头的独立贡献（材料未报告消融）；不能说明用户编辑传播的定量效果（仅图 3 定性展示）；不能说明室外场景的系统表现；不能说明超过三轮更新后的长期保持能力。 | 不能说明 Adaptive Keypose 和记忆/推理标签的独立贡献幅度（材料未包含消融结果细节）；不能说明数据引擎“未来证据泄漏”检查的具体通过率；不能说明推理与执行结合（M2A 套件 17.7 分）的具体失败模式和改进方向；不能说明物理机器人实时性约束下的表现。 |
+| 比较维度 | 论文 A｜PreciseGen: Enabling Precise Image Generation and Editing in Unified Multimodal Models | 论文 B｜Imagine a World with an Evolving Panoramic Memory | 论文 C｜WoRV-0: Native Robot Control with Memory and Reasoning from Simulated Demonstrations | 论文 D｜Federated Multimodal Learning for Multilabel Thoracic Disease Classification with LLaVA-Med | 论文 E｜PixelWorld: Physically Consistent Video Generation with Pixel Programming |
+| --- | --- | --- | --- | --- | --- |
+| 任务与设定 | 统一多模态模型中的细粒度图像生成与编辑：输入文本指令或源图+编辑指令，理解塔输出物体级边界框与描述计划，生成塔据此合成目标图像；覆盖多实例布局生成、组合推理生成、空间与指代编辑、通用指令编辑。 | 生成式3D重建与场景生成：给定少量无位姿透视照片（实验用3/6/9张），重建可探索的3D高斯场景，并在新观测或编辑到来时修订、扩展场景；记忆为一小组带位姿全景图。 | 原生机器人控制：VLM通过文本接口直接输出运动命令，任务覆盖LIBERO/LIBERO-PRO物体操作与泛化、RoboMME四种记忆形式（计数、永久性、参考、模仿）、Mind2Act World交互式规则发现与协调操作；所有评估在三个仿真域内。 | 隐私保护的多标签胸病分类：输入胸片图像、自由文本放射报告与结构化患者元数据，输出14类胸病二值多标签向量；在subject-wise非IID客户端划分下比较两种嵌入管线与七种联邦聚合策略。 | 物理一致的视频生成与编辑：给定文本提示与可选视觉输入（初始帧、源视频或图像），LLM写并执行Python代码直接输出RGB帧序列；覆盖物理视频生成与编辑、具身视频生成、物理图像生成与编辑共9个基准。 |
+| 关键改动与机制 | Plan-and-Execute框架：理解塔生成物体级计划（边界框+描述），生成塔通过Region-Aware Routing Attention将物体描述仅路由到框内视觉token实现token级定位，通过Boundary-Aligned RoPE将边界token的RoPE坐标偏移到精确框边界实现亚token对齐；两种机制均不增加可训练参数或模块。 | 可演化全景记忆：用一小组带位姿全景图作为重建与生成之间的接口；新观测到来时，扩散模型联合修订被选中的旧全景并生成新增全景，未选中全景保持不变；同一前馈重建模型将全景记忆转为3D高斯场景，更新复用两个模型、不做逐场景优化。 | 数据引擎在仿真中记录专家在“当时可用证据”下的记忆更新、推理与决策作为监督；Adaptive Keypose将路径、到达时间与下次观测截止步数打包进一次文本响应，减少模型调用次数；基于Qwen3.5-9B，无独立动作头。 | 冻结编码器+联邦训练轻量分类头：LLaVA-Med联合编码胸片与报告得到共享语义嵌入，与人口学特征拼接；基线用DenseNet-121+BioBERT独立编码；两条管线在七种联邦聚合策略下受控比较，只交换分类头参数。 | 免训练像素编程：LLM在隔离的离线Python工作区中迭代写、执行、检查、修改程序，直接计算场景动力学并输出原始RGB帧，不使用外部物理引擎、3D渲染器或扩散模型；物理规律以数值状态更新和控制流形式显式存在于程序中。 |
+| 实验协议与证据 | 基于SenseNova-U1在PreciseGen360K上训练3,000步（32张A100），在COCO-MIG、LayoutSAM-Eval、T2I-CoReBench、SpatialEdit-Bench、RefEdit-Bench、ImgEdit-Bench上评估；COCO-MIG Success Rate 53.12%、mIoU 82.48；SpatialEdit-Bench IoU从0.176提到0.826；T2I-CoReBench Mean从82.8提到85.2；另在BAGEL底座上适配验证。 | 在ScanNet++的50个语义测试场景和Replica的8个扫描上，用3/6/9张输入图评估新视角PSNR/SSIM/LPIPS与5 cm阈值下几何Precision/Recall/F-score；3输入下ScanNet++ PSNR 15.64 dB、F-score 49.7，Replica PSNR 19.00 dB、F-score 56.1；10个HABI-12K场景上原全景WS-PSNR从14.29升到18.53 dB。 | 基于Qwen3.5-9B，先在1.1B token视觉推理数据上训练WoRV-0-Base，再在26K仿真示范（84个任务）上联合微调，耗时401 H200 GPU小时；RoboMME 93.1%（800回合）、LIBERO-PRO 71.5%（8,000回合）、Mind2Act World Clean验证集33.8分（900布局）；LIBERO-PRO每回合模型时间6.78秒。 | MIMIC家族数据经双标注器一致性过滤后224,355训练样本、3,269测试样本，按subject-ID划分到5个客户端；FedAvg下LLaVA-Med micro F1 98.53%、macro F1 97.63%、AUROC 98.68%；SCAFFOLD下基线micro F1 94.15%、macro F1 90.20%、AUROC 89.26%；所有策略单次运行、无逐方法调参。 | 9个基准覆盖物理视频、具身视频与图像任务；默认High reasoning、720p、24 FPS、最多5次尝试取首个通过格式验证的会话；PixelWorld配GPT-6.3-Astra在Physics-IQ 60.46、Last Exam 73.54、PhyGenBench 0.833、PCVE 0.788；受控对比中固定GPT-6.2-Sol时像素编程在四个物理视频基准上均优于Blender与Blender+扩散。 |
+| 成立条件与局限 | 依赖底座为统一多模态架构且理解塔能输出可靠框与描述；依赖PreciseGen360K物体级标注与空间编辑配对；BAGEL适配版需额外加入2D空间RoPE且实现与SenseNova-U1不同；极端复杂场景仍受底座容量限制，计划错误会影响最终合成；两种注入机制在BAGEL上的独立消融未报告。 | 场景需为静态且训练以室内为主（带标注室外全景稀缺）；稀疏视角生成实验提供了输入相机位姿、内参及VLM自动生成的场景描述文本；几何分数依赖CUT3R式对齐与5 cm阈值；生成器受联合帧预算限制（训练时每样本最多20帧）；缺少“只生成新视角、不修订旧全景”的直接消融；初始可见区域PSNR在三轮更新后仅比初始化高0.11 dB。 | 所有结果在三个仿真域内取得且三个域都在训练数据中，跨域零样本迁移未验证；RoboMME使用约10倍于原始1,600示范的训练数据（16K），与零样本基线不是同数据条件；Mind2Act World的33.8是验证集结果，与其他模型测试集结果不可直接比较；物理机器人部署与实时性未评估；Adaptive Keypose与记忆/推理标签的独立消融结果未在材料中呈现。 | 报告知情设定：两条管线都接收报告，标签也由同一批报告经NegBio/CheXpert导出，绝对分数是图像中心诊断的上界；只保留双标注器一致的高置信研究；5个客户端、subject-wise非IID划分、单次运行、无逐方法调参；图像单模态/文本单模态消融、多种子方差、缺失模态处理、参数高效微调均未报告。 | 无参考像素时从零合成高频自然纹理的视觉真实感明显落后于视频扩散（纯文本PhyGenBench真实感3.378 vs MiniMax H3 4.672）；单帧参数估计存在歧义（GPT-6.3-Astra剩余参数校准误差20.8%）；移动相机、大范围遮挡与执行延迟为开放挑战；默认协议不早停，草稿后视觉自修订收益边际；组件级消融（Edit/Exec/Inspect）未报告。 |
+| 不能说明什么 | 不能说明PreciseGen在非统一多模态架构或理解塔规划不可靠时仍有效；不能说明两种注入机制在BAGEL底座上各自的独立贡献；不能说明极端复杂场景的量化失败率；不能说明训练步数与数据配比的敏感性。 | 不能说明联合修订相对于固定历史视角的独立贡献（缺少直接消融）；不能说明观测支持渲染掩码与全局高斯头的独立贡献；不能说明室外场景的系统表现；不能说明用户编辑传播的定量效果；不能说明超过三轮更新的长期保持能力。 | 不能说明WoRV-0在训练域之外的零样本迁移能力；不能说明物理机器人部署与实时性约束下的表现；不能说明跨机器人embodiment的泛化；不能说明Adaptive Keypose与记忆/推理标签各自的贡献幅度；不能说明推理与执行结合（M2A套件17.7分）的具体失败模式。 | 不能说明纯影像诊断能力（报告知情设定下分数是上界）；不能说明图像单模态与文本单模态的各自贡献；不能说明零点几个百分点差异的统计显著性；不能说明缺失模态场景下的表现；不能说明参数高效微调能否改变结论。 | 不能说明各智能体动作（Edit/Exec/Inspect）或工作区组件的独立贡献；不能说明移动相机、大范围遮挡与执行延迟下的量化表现；不能说明纯文本生成视觉真实感瓶颈的解决程度；不能说明不同推理强度与输出规格下结论的稳健性边界。 |
 
 ## 证据边界
 
-三篇论文是同一 VLM 方向下针对不同任务域的并行方案，没有证据表明存在继承或引用关系。各论文的数据集、指标、训练预算与比较协议不同（例如 A 的 COCO-MIG mIoU 与 SpatialEdit-Bench IoU 定义不同，B 的几何分数依赖 CUT3R 式对齐和 5 cm 阈值，C 的 RoboMME 结果使用约 10 倍于原始示范的训练数据且 Mind2Act 为验证集结果），因此不排统一榜、不给出综合评分或名次。文中所有数字仅用于说明各论文在自身条件下的机制差异与证据边界，不能跨论文直接比较或外推。
+证据边界：本期五篇论文分属图像生成、3D场景生成、机器人控制、医疗多模态分类与物理视频生成等不同任务，是同一VLM方向下的并行方案，没有证据表明存在继承或引用关系。各篇的数据集、指标、训练预算与比较协议不同（如PreciseGen的COCO-MIG mIoU与GenFusion360的PSNR、WoRV-0的RoboMME成功率、MLLM-Fed-Health的micro F1、PixelWorld的Physics-IQ分数不可直接比较），因此不排统一榜、不给出名次或综合评分。文中所有数字均来自对应论文的材料或单篇阅读稿，仅用于说明各自机制与条件，不构成跨论文的优劣判断。
 
 - 继承箭头：不绘制（没有证据支持继承/引用关系）
 - 排名政策：不排统一榜；不同协议、数据集与预算下的数字不直接横向比较。
@@ -859,25 +861,575 @@ $d=R\begin{bmatrix}(x-c_{x})/f_{x}\\ (y-c_{y})/f_{y}\\ 1\end{bmatrix},\hskip 18.
 
 ---
 
+## 论文 D｜Federated Multimodal Learning for Multilabel Thoracic Disease Classification with LLaVA-Med
+
+> **本篇主线：**冻结LLaVA-Med编码器+联邦训练轻量分类头，在MIMIC上做14类胸病多标签分类，FedAvg最优。
+
+- 方向：VLM
+- 任务：VLM · arXiv cs.LG
+- 原文链接：https://arxiv.org/abs/2612.47157v1
+
+### 01 背景：这篇论文在回答什么现实问题
+
+*信息底线：背景*
+
+胸片（CXR）是全球最常做的诊断影像检查，但读片耗时、读者间差异大，临床工作量持续上升。论文把“自动多标签胸病分类”当作一个有临床价值的现实问题：一次检查往往同时对应多种共病（如肺炎、胸腔积液、心脏扩大、肺不张），所以需要同时预测多个标签，而不是二分类。
+
+但真实部署卡在两件事上。第一，临床数据天然是多模态的：影像之外还有自由文本放射报告和结构化患者元数据（年龄、性别、入院类型等），只靠影像会丢掉报告里已经写明的信息。第二，患者隐私与法规（如HIPAA）使数据分散在各医院、难以集中；论文引用的MIMIC数据本身也要求去标识化后才能访问。因此“多模态融合”和“联邦训练”必须同时解决。
+
+这篇论文值得读的地方在于它把两个变量拆开做受控对比：在同一个联邦框架、同一个分类头、同一份数据划分下，只换特征编码方式——独立单模态编码器（DenseNet-121 + BioBERT）对比医学视觉语言模型（LLaVA-Med）——并在七种联邦聚合策略上系统跑一遍。它回答的不是“能不能做”，而是“在隐私约束下，联合视觉-语言表示到底值多少”。
+
+### 02 方向与任务：它属于哪条线，具体要完成什么
+
+*信息底线：方向/任务*
+
+它属于“医学视觉-语言模型 + 联邦学习”这条线：把VLM当作特征提取器，把联邦学习当作训练骨架，落到一个具体的临床分类任务上。论文在相关工作里把自己与FedMLLM等通用医疗联邦MLLM区分开：它不做通用医疗问答，而是聚焦一个定义明确的14类胸病多标签分类任务。
+
+*任务设定：输入、输出与成功标准*
+
+| 要素 | 内容 |
+| --- | --- |
+| 输入 | 胸片图像（MIMIC-CXR-JPG）、自由文本放射报告（MIMIC-CXR）、结构化患者元数据（MIMIC-IV：年龄、性别、种族、婚姻状况、保险类型等，one-hot编码） |
+| 输出 | 14个胸病条件的二值多标签向量：Atelectasis、Cardiomegaly、Consolidation、Edema、Enlarged Cardiomediastinum、Fracture、Lung Lesion、Lung Opacity、Pleural Effusion、Pneumonia、Pneumothorax、Pleural Other、Support Devices、No Finding |
+| 标签来源 | MIMIC-CXR-JPG自带的NegBio与CheXpert自动标注，仅保留两者一致的样本 |
+| 成功标准 | 客户端平均的micro F1、macro F1、AUROC；并与集中式训练参考值对比 |
+| 约束 | 原始影像与报告不离开本地站点，只上传分类头参数更新 |
+
+需要特别记住一个任务层面的设定：两个编码管线都同时接收影像和报告，标签又是由同一份报告经NegBio/CheXpert自动标注得到的。论文在§6.3明确说这是“report-informed setting”，绝对分数应理解为该设定下的上界，而不是纯影像诊断的水平。
+
+### 03 问题与前作缺口：现有做法卡在哪
+
+*信息底线：问题与前作缺口*
+
+论文在§2.3把缺口归纳为三条。第一，已有医疗多模态联邦工作没有系统评估“嵌入策略”的影响：联合训练的视觉-语言模型是否比独立训练的单模态编码器在融合后更好，缺少受控对比。第二，多数前作聚焦单病种或二分类，而真实胸片读片需要同时预测多个共病。第三，把结构化患者元数据与影像、文本一起放进联邦多标签设定，仍属探索不足。
+
+**既有路线及其局限（据论文§2.2–2.3与表1、表2）**
+
+- 通用多模态联邦学习（如Xiong等的co-attention框架、Zhao等的半监督自编码器方案）：证明了多模态联邦可行，但没有在医疗多标签胸病任务上评估嵌入策略的影响。
+- 医疗联邦学习（如Agbley等的黑色素瘤检测、Xu等的FedMLLM）：验证了隐私保护下的协作训练，但前者是单任务、后者是通用医疗LLM，均未做“联合VLM vs 独立单模态编码器”的受控对比。
+- 传统单模态特征提取（DenseNet-121 + BioBERT）：各自在单模态上有效，但不捕捉跨模态交互，对需要图像-语言联合推理的病症可能受限。
+- 标准联邦聚合（FedAvg）：假设客户端统计相似，在subject-wise非IID划分下可能退化；论文正是要在这种划分下比较七种聚合策略。
+
+> **缺口一句话**
+>
+> 在隐私约束的联邦多标签胸病分类里，没人把“联合视觉-语言表示 vs 独立单模态表示”和“七种聚合策略”放在同一受控框架下系统比过——这篇论文补的就是这个受控基准。
+
+### 04 解决思路：为什么改这个环节，而不是别的
+
+*信息底线：解决思路*
+
+论文的改动逻辑是“只动一个环节，其余全部固定”。它没有去改聚合算法本身，也没有去微调大模型，而是把变量锁定在特征编码器上：同一个两层多标签分类头、同一份BCE损失、同一套subject-wise客户端划分、同样的本地轮数与学习率，只把输入表示从“DenseNet-121图像特征 + BioBERT文本特征 + 人口学MLP”换成“LLaVA-Med联合图像-文本特征 + 人口学MLP”。这样任何性能差异都可归因于嵌入方式。
+
+> **为什么改编码器而不是改聚合**
+>
+> 论文的观察是：在FedAvg下，LLaVA-Med相对基线的micro F1从94.03%升到98.53%、macro F1从90.11%升到97.63%，而聚合策略之间的差距只有零点几到几个点。作者据此判断“特征提取器的选择比聚合方法的选择更重要”。所以它把主要精力放在证明联合VLM表示的价值上，聚合策略则作为第二个受控维度被系统扫一遍。
+
+> **借力点、代价与适用边界**
+>
+> 借力点：冻结LLaVA-Med，每个站点只做一次离线推理得到嵌入，之后只训练轻量分类头，绕开了在临床硬件上微调数十亿参数模型的不现实。代价：编码器不更新，表示能力上限被预训练模型锁死；且两个管线都吃报告，标签又来自报告，绝对分数是report-informed上界。适用边界：报告已可得的回顾性场景（编码、审计、队列构建）；纯影像诊断、缺失模态、模糊标签不在本文结论覆盖范围内。
+
+### 05 具体方法：从输入到输出怎么做
+
+*信息底线：具体方法*
+
+MLLM-Fed-Health分三阶段：本地一次性特征提取、联邦训练轻量分类头、服务器端聚合。核心设计是“冻结编码器 + 只训头”，使每轮通信量只与分类头参数量成正比，与编码器规模无关。
+
+*两条编码管线的输入输出对照*
+
+| 管线 | 图像 | 文本 | 元数据 | 拼接后的表示 |
+| --- | --- | --- | --- | --- |
+| LLaVA-Med（联合） | 与报告一起送入冻结LLaVA-Med | 同左，联合编码 | 辅助MLP编码 | $Z_i=[z_{\text{VL}}\\|z_{\text{demo}}]$ |
+| 基线（独立） | 冻结DenseNet-121 | 冻结BioBERT | 辅助MLP编码 | $Z_i^{\text{base}}=[z_{\text{img}}\\|z_{\text{txt}}\\|z_{\text{demo}}]$ |
+
+**从输入到输出的操作步骤**
+
+1. **阶段1：本地特征提取**：每个客户端拿到公开预训练权重（LLaVA-Med或DenseNet-121+BioBERT），以推理模式对自己的全部检查跑一次，得到固定长度嵌入；人口学属性由辅助MLP本地编码后拼接。原始影像与报告不出站点，编码器此后不再更新。
+2. **阶段2：联邦训练分类头**：服务器广播全局头$W_{\text{global}}^{(t)}$；每个客户端从它初始化本地头，在自己的嵌入表上跑$E$个本地epoch的minibatch SGD，损失为14类BCE。FedProx加近端项，SCAFFOLD用控制变量修正每步梯度。轮末回传更新$\Delta W_k$、样本数$N_k$、步数$\tau_k$（SCAFFOLD另传$\Delta c_k$）。
+3. **阶段3：服务器聚合**：服务器按七种规则之一合并更新：FedAvg直接加权平均；FedProx/FedNova/SCAFFOLD在本地目标或更新归一化上干预；FedAdam/FedYogi/FedAdagrad把聚合更新当作服务器伪梯度做动量与自适应缩放。跑满$T$轮后在各客户端留出测试集上评估并取客户端平均。
+
+**公式**
+
+```text
+$\mathcal{L}_{\text{BCE}}(W_k)=-\frac{1}{N_k}\sum_{i=1}^{N_k}\sum_{c=1}^{C}\left[y_{i,c}\log\hat{y}_{i,c}+(1-y_{i,c})\log(1-\hat{y}_{i,c})\right]$
+```
+
+**白话：**对本地$N_k$个样本、14个标签逐个算二元交叉熵再平均。$y_{i,c}$是第$i$个样本第$c$个病的真实0/1标签，$\hat{y}_{i,c}=\sigma(f_{\text{head}}(Z_i;W_k))$是分类头输出的概率。因为一个样本可以同时有多个病，所以每个标签独立算一次BCE，而不是softmax互斥。
+
+**公式**
+
+```text
+$W_{\text{global}}^{(t+1)}=\sum_{k=1}^{|K|}\frac{N_k}{N_{\text{total}}}W_k^{(t+1)}$
+```
+
+**白话：**FedAvg按各客户端样本数加权平均本地头参数。样本多的站点权重大。论文指出它假设客户端统计相似，在subject-wise非IID划分下可能退化，这正是要比较七种聚合的原因。
+
+> **贯穿例子：一个肺炎+胸腔积液样本在联邦里走一遍**
+>
+> 假设某医院客户端k有一个检查：胸片显示双下肺渗出，报告写“bilateral pleural effusion and pneumonia”，患者65岁男性。阶段1：LLaVA-Med把图像和报告联合编码成$z_{\text{VL}}$，MLP把年龄性别编码成$z_{\text{demo}}$，拼成$Z_i$；基线则分别用DenseNet-121和BioBERT得到$z_{\text{img}}$、$z_{\text{txt}}$再拼。阶段2：本地头对14个标签各输出一个概率，Pneumonia和Pleural Effusion两个位置的真实标签为1，其余为0，BCE损失同时惩罚这14个位置。阶段3：客户端把$\Delta W_k$和$N_k$上传，服务器按FedAvg加权平均；若用SCAFFOLD，还会用$c_k-c_{\text{global}}$修正本地梯度方向，并把$\Delta c_k$一起上传。注意：因为报告里已经写了这两个病名，标签也来自报告，这个样本对两个管线都是“可读”的——这正是论文强调的report-informed设定。
+
+### 06 主结果：整体取得了什么，在什么条件下
+
+*信息底线：主结果*
+
+实验设置：数据来自MIMIC-CXR-JPG、MIMIC-CXR、MIMIC-IV，经NegBio与CheXpert标注一致过滤后，训练集224,355样本、测试集3,269样本（表4中集中式训练规模记为222,554）。数据按subject-ID划分到5个客户端，防止同一患者跨客户端泄漏，形成非IID分布。七种聚合策略在相同划分、轮数、本地epoch、batch size、本地学习率下各跑一次标准配置，不做逐方法调参。
+
+*表5（客户端平均联邦性能，%）与表4集中式参考*
+
+| 方法 | 基线 Micro F1 | 基线 Macro F1 | 基线 AUROC | LLaVA-Med Micro F1 | LLaVA-Med Macro F1 | LLaVA-Med AUROC |
+| --- | --- | --- | --- | --- | --- | --- |
+| Centralized | 94.8258 | 91.7414 | 86.9276 | 99.5770 | 99.5670 | 99.8748 |
+| FedAvg | 94.0329 | 90.1122 | 89.2545 | 98.5307 | 97.6306 | 98.6827 |
+| FedProx | – | – | – | 98.0811 | 97.1809 | 98.2320 |
+| FedNova | – | – | – | 98.0303 | 97.1303 | 98.1835 |
+| SCAFFOLD | 94.1528 | 90.2021 | 89.2607 | 98.4234 | 97.5125 | 98.6718 |
+| FedAdam | – | – | – | 89.6581 | 82.6337 | 67.1370 |
+| FedYogi | – | – | – | 98.3785 | 97.3590 | 98.3922 |
+| FedAdagrad | – | – | – | 96.2166 | 93.8507 | 93.0628 |
+
+数字解读：第一，表示方式的影响远大于聚合方式。在FedAvg下，LLaVA-Med相对基线micro F1从94.03%升到98.53%、macro F1从90.11%升到97.63%、AUROC从89.25%升到98.68%；macro F1增益最大，说明联合表示对类别不平衡更敏感。第二，联邦训练保留了大部分集中式性能但未完全追平：LLaVA-Med最优的FedAvg比集中式低1.05（micro F1）、1.94（macro F1）、1.19（AUROC）个百分点，macro F1差距更大，提示subject-wise划分对稀有标签影响更大。第三，聚合策略上FedAvg在LLaVA-Med上最好，SCAFFOLD在基线上最好（94.15% vs 94.03% micro F1）；FedProx与FedNova略低（约98.0–98.1% micro F1），FedAdagrad明显更弱（96.22% micro F1、93.06% AUROC），FedAdam最差（89.66% micro F1、67.14% AUROC）。
+
+> **证据：**[证据 S1] [证据 S2] [证据 S3] S1支持“LLaVA-Med在FedAvg下取得最优联邦结果”的结论；S2支持“SCAFFOLD是基线最优”的结论；S3支持“FedAdam在该配置下最差”的结论。
+
+> **读数字前先看条件**
+>
+> 这些绝对分数是在三个条件下得到的：(1) report-informed——两个管线都吃报告，标签也来自报告，所以是上界而非纯影像诊断水平；(2) 高置信标签——只保留NegBio与CheXpert一致的样本，模糊病例被排除；(3) 单次运行、无逐方法调参——作者自己说只有几个点的差异才值得解读，零点几的差距需要多种子才能分辨。此外表5中基线在FedProx/FedNova/FedAdam/FedYogi/FedAdagrad下的数值标为“–”，材料未在正文给出，需看图4。
+
+### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
+
+*信息底线：消融/分析结论*
+
+- **嵌入策略对比（LLaVA-Med vs DenseNet-121+BioBERT）** ｜ 状态：已报告
+  - 设置：同一联邦框架、同一两层分类头、同一subject-wise划分，只换编码器
+  - 结果：FedAvg下micro F1 98.53% vs 94.03%，macro F1 97.63% vs 90.11%，AUROC 98.68% vs 89.25%；集中式下同样LLaVA-Med更高
+  - 判断：联合视觉-语言表示在所有可比条件下都优于独立单模态表示，且macro F1增益最大
+- **七种聚合策略对比** ｜ 状态：已报告
+  - 设置：相同划分、轮数、本地epoch、batch size、本地学习率，各用单一标准配置不调参
+  - 结果：LLaVA-Med上FedAvg最优（98.53% micro F1），FedYogi次之（98.38%），FedProx/FedNova约98.0–98.1%，FedAdagrad 96.22%，FedAdam 89.66%；基线上SCAFFOLD最优（94.15%）
+  - 判断：更复杂的聚合没有可靠地超过FedAvg；FedAdam对配置敏感
+- **逐类F1分析** ｜ 状态：已报告
+  - 设置：在14个标签上分别看F1（图2–5）
+  - 结果：LLaVA-Med所有标签接近1.0；基线最低为Pneumothorax约0.57，其次Pneumonia约0.84，Enlarged Cardiomediastinum/Consolidation/Edema约0.87–0.91
+  - 判断：基线的macro F1差距主要来自少数弱标签
+- **图像单模态/文本单模态消融** ｜ 状态：未报告
+  - 设置：分别只用影像或只用报告
+  - 结果：论文明确说这是“下一步计划”，本文未做
+  - 判断：无法从本文分离各模态贡献，绝对分数是report-informed上界
+- **缺失模态处理** ｜ 状态：未报告
+  - 设置：某些客户端缺少报告或影像
+  - 结果：论文在结论中列为未来工作
+  - 判断：本文未覆盖模态缺失场景
+- **多种子重复实验** ｜ 状态：未报告
+  - 设置：多次随机种子
+  - 结果：论文自述结果为单次运行
+  - 判断：零点几的差异无法判定显著性
+- **编码器微调/参数高效微调（如LoRA）** ｜ 状态：未报告
+  - 设置：更新编码器参数
+  - 结果：论文列为未来工作，本文编码器全部冻结
+  - 判断：冻结编码器的表示上限未被检验
+
+分析段落：这组消融的主线很清楚——在受控条件下，换编码器带来的增益（macro F1约7.5个点）远大于换聚合策略带来的增益（最优与次优之间不到1个点）。但要注意两个“饱和/代价”信号：一是FedAvg已经足够好，说明在该划分下客户端漂移没有严重到需要SCAFFOLD/FedProx来纠正；二是FedAdam的崩溃（AUROC 67.14%）提示自适应服务器优化器对学习率与epsilon敏感，论文把它归因于配置不匹配而非FedOpt方法本身不行。另外，基线在联邦下的AUROC（89.26%）高于集中式（86.93%）而macro F1更低，作者解释为排序能力更好但阈值化后的逐标签性能未完全恢复，也可能反映集中式基线调参有限。
+
+**论文自述局限（§6.3与§7）**
+
+- report-informed设定：两个管线都接收报告，标签也来自报告，绝对分数是上界，不是纯影像诊断水平。
+- 高置信标签过滤：只保留NegBio与CheXpert一致的样本，结论只适用于标签无歧义的检查。
+- 单次运行、无逐方法调参：零点几的差异需要多种子才能分辨。
+- 未做图像单模态/文本单模态消融，无法量化各模态贡献。
+- 未处理缺失模态，未做参数高效微调（如LoRA）。
+
+### 08 带条件的总结：能带走什么，不能带走什么
+
+*信息底线：带条件总结*
+
+**论文主张（限定在材料证据内）**
+
+- 在subject-wise非IID的5客户端联邦设定下，冻结LLaVA-Med联合编码在FedAvg下取得98.53% micro F1、97.63% macro F1、98.68% AUROC，优于DenseNet-121+BioBERT基线（94.03%/90.11%/89.25%）。
+- 联合视觉-语言表示在所有可比条件下都优于独立单模态表示，macro F1增益最大。
+- 七种聚合策略中，FedAvg在LLaVA-Med上最优，SCAFFOLD在基线上最优；更复杂的聚合没有可靠地超过FedAvg，FedAdam在该配置下不稳定。
+- 联邦训练保留了大部分集中式性能，LLaVA-Med最优结果距集中式约1–2个百分点。
+
+**结论成立的条件**
+
+- 报告已可得且标签由报告自动标注（report-informed），适用于回顾性编码、审计、队列构建等场景。
+- 标签经NegBio与CheXpert一致性过滤，只覆盖无歧义检查。
+- 编码器冻结、只训轻量分类头，且各聚合策略用单一标准配置不调参。
+- 数据来自MIMIC数据库家族，按subject-ID划分到5个客户端。
+
+**仍不确定或未覆盖的部分**
+
+- 纯影像诊断场景下的表现未知（图像单模态消融未做）。
+- 各模态（影像、报告、元数据）的独立贡献未量化。
+- 缺失模态、模糊标签、放射科医生核验标签下的表现未评估。
+- 单次运行，零点几的差异是否显著未知；编码器微调或LoRA能否进一步提升未知。
+- 与其他同方向工作的比较需与其他篇的证据对照后再比较，本篇材料不足以做跨论文排名。
+
+> **带走一句话**
+>
+> 在隐私约束的联邦多标签胸病分类里，先把编码器换成医学联合视觉-语言表示，比在聚合算法上做文章更划算；但这份收益是在“报告已可得、标签来自报告”的条件下测得的，不能直接外推到纯影像诊断。
+
+### 证据与限制
+
+关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
+
+- **[S1]** 摘要第4句 — “FedAvg achieves the best performance with LLaVA-Med (98.53% micro F1, 97.63% macro F1, and 98.68% AUROC)” 支持：LLaVA-Med在FedAvg下取得最优联邦结果
+- **[S2]** 摘要第4句 — “while SCAFFOLD achieves the best baseline performance (94.15% micro F1, 90.20% macro F1, and 89.26% AUROC)” 支持：SCAFFOLD是基线管线的最优聚合策略
+- **[S3]** §6.2 表5 — “FedAdam | – | – | – | 89.6581 | 82.6337 | 67.1370” 支持：FedAdam在该配置下性能最差
+- **[S4]** §6.2 表5 — “FedAvg | 94.0329 | 90.1122 | 89.2545 | 98.5307 | 97.6306 | 98.6827” 支持：FedAvg下LLaVA-Med与基线的完整对比数字
+- **[S5]** §6.3 Scope of the Findings 第1段 — “Because the labels are largely recoverable from the report, the absolute scores describe this setting and represent an upper bound for image-centered diagnosis” 支持：绝对分数是report-informed上界，不能外推到纯影像诊断
+- **[S6]** §6.3 Scope of the Findings 第3段 — “each was run with a single standard configuration and no per-method tuning” 支持：各聚合策略用单一标准配置、不做逐方法调参
+- **[S7]** §7 Conclusion — “Because the labels derive from report text that LLaVA-Med also receives, samples were filtered for labeler agreement, and results come from a single run, the absolute numbers should be interpreted cautiously.” 支持：论文自述局限：report-informed、标签过滤、单次运行
+- **[S8]** §6.2 Effect of the representation 段 — “This suggests that the choice of feature extractor mattered more than the choice of aggregation method.” 支持：编码器选择比聚合方法选择更重要
+- **[S9]** §6.2 Federated versus centralized 段 — “For LLaVA-Med, the best result (FedAvg) was 1.05, 1.94, and 1.19 points below centralized micro F1, macro F1, and AUROC, respectively.” 支持：联邦最优结果距集中式约1–2个百分点
+- **[S10]** §5 Dataset 第1段 — “After applying the agreement-based filtering, the final dataset comprises 224,355 training samples and 3,269 test samples.” 支持：数据集规模与标签一致性过滤
+- **[S11]** §6 Results 第1段 — “The data were partitioned across five clients using subject-ID-wise splitting, which prevents subject leakage and yields a non-IID setting” 支持：5客户端subject-wise非IID划分
+- **[S12]** §3.1.3 Local Head Training — “each client $k$ freezes the feature extractors and optimizes only the parameters $W_{k}$ of a lightweight two-layer binary cross-entropy (BCE) classification head” 支持：冻结编码器、只训练轻量分类头的方法设计
+- **[S13]** §6.2 Per-class behavior 段 — “the lowest F1 is on Pneumothorax (approximately 0.57), followed by Pneumonia (approximately 0.84)” 支持：基线逐类F1的弱标签分析
+- **[S14]** §6.2 Aggregation methods 段 — “FedAvg gave the best LLaVA-Med result, indicating that client drift was not severe enough to defeat simple weighted averaging.” 支持：FedAvg足够好，客户端漂移不严重
+- **[S15]** §6.2 Aggregation methods 段 — “FedAdam performed worst (89.66% micro F1, 67.14% AUROC), which is consistent with a server learning rate or adaptive scaling poorly matched to this setting” 支持：FedAdam崩溃归因于配置不匹配而非方法本身
+
+**论文自述局限**
+
+- report-informed设定：两个管线都接收报告，标签也来自报告，绝对分数是上界，不是纯影像诊断水平（§6.3、§7）。
+- 高置信标签过滤：只保留NegBio与CheXpert一致的样本，结论只适用于标签无歧义的检查（§6.3）。
+- 单次运行、无逐方法调参：零点几的差异需要多种子才能分辨（§6.3、§7）。
+- 未做图像单模态/文本单模态消融，无法量化各模态贡献（§6.3、§7）。
+- 未处理缺失模态，未做参数高效微调如LoRA（§7）。
+
+**建议后续验证**
+
+- 补做图像单模态与文本单模态消融，量化影像、报告、元数据各自的贡献，检验report-informed上界与纯影像诊断的差距。
+- 多种子重复实验，判断聚合策略之间零点几的差异是否显著。
+- 在模糊标签与放射科医生核验标签上评估，检验结论对标签质量的敏感性。
+- 模拟客户端缺失模态（只有影像或只有报告），检验框架在模态异质性下的鲁棒性。
+- 对FedAdam等自适应服务器优化器做学习率与epsilon的敏感性扫描，区分配置问题与方法局限。
+- 尝试编码器参数高效微调（如LoRA），检验冻结编码器是否构成表示上限。
+- 与其他同方向工作对照时，需先对齐数据划分、标签过滤与是否report-informed等条件，再比较数字。
+
+
+#### 论文图表
+
+> 下列图表以外部图片 URL 外链引用（发布前请确认图床 / 对象存储可公开访问）；出处见每张图下方链接。
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47157/fig-01.png)
+
+*图 1：Figure 1 : MLLM-Fed-Health. Frozen foundation encoders run once at each hospital to produce multimodal embeddings; each hospital trains a lightweight classification head on its embeddings; the federated server aggregates the head updates $\Delta W_{k}$ with one of the rules of Section 4.4 , moving the global head toward the clients’ heads: $W^{(t+1)}=W^{(t)}+\sum_{k}\frac{N_{k}}{N}\Delta W_{k}$ for FedAvg, and a descent step at rate $\eta_{s}$ on the pseudo-gradient $-\sum_{k}\frac{N_{k}}{N}\Delta W_{k}$ for the FedOpt family. ｜ 出处：https://arxiv.org/html/2612.47157v1/MMFL-3.1.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47157/fig-02.png)
+
+*图 2：Figure 2 : Per-class F1 score comparison using LLaVA-Med embeddings. ｜ 出处：https://arxiv.org/html/2612.47157v1/elsarticle/Figures/llava-med_per_class_f1.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47157/fig-03.png)
+
+*图 3：Figure 3 : Per-class F1 score comparison using baseline embeddings. ｜ 出处：https://arxiv.org/html/2612.47157v1/elsarticle/Figures/baseline_per_class_f1.png*
+
+---
+
+## 论文 E｜PixelWorld: Physically Consistent Video Generation with Pixel Programming
+
+> **本篇主线：**让LLM直接写Python算物理并输出RGB帧，绕开3D引擎与扩散模型，提升物理一致性。
+
+- 方向：VLM
+- 任务：VLM · arXiv cs.AI
+- 原文链接：https://arxiv.org/abs/2612.47147v1
+
+### 01 背景：这篇论文在回答什么现实问题
+
+*信息底线：背景*
+
+视频生成模型（扩散、流匹配、自回归、统一多模态）已经能产出视觉上逼真的视频，但在物理基准上的评测反复显示它们仍难以保持物理一致性。论文开篇即把这一矛盾作为出发点：视觉真实感与物理正确性并不同步。
+
+近期一条思路是把LLM引入生成回路，利用其物理、空间与具身推理能力。但论文指出两条既有路线各有硬伤：一是用LLM做提示增强与场景规划，文本级引导无法在神经视频模型内部强制精确的时空动力学；二是混合方法让LLM写Blender程序构建并动画化场景，再由扩散模型合成最终帧，但3D场景构建会扭曲几何或材质，下游扩散仍可能改动已规定的运动或背景细节。
+
+论文的观察是：LLM不仅能写代码建模场景与物理动力学，还能直接输出结果RGB帧。如果让LLM写并执行Python代码直接计算场景动力学并输出原始RGB帧，就可以同时绕开3D代理失真与扩散先验阻尼两个瓶颈。这就是PixelWorld值得读的原因：它把“物理一致性”问题从神经解码器内部挪到了可执行程序层面，且无需训练。
+
+### 02 方向与任务：它属于哪条线，具体要完成什么
+
+*信息底线：方向/任务*
+
+这篇论文属于“物理一致性视频生成”这条线，具体路线是程序化视觉生成（programmatic visual generation）与LLM编码智能体的交叉：不训练任何视频模型，而是让通用LLM在隔离的Python工作区里写代码、执行、检查、修订，直接产出RGB帧。
+
+*任务设定：输入、输出与成功标准*
+
+| 维度 | 设定 |
+| --- | --- |
+| 输入 | 任务 τ=(q,X,s)：文本提示 q、可选视觉输入 X（I2V/具身视频的初始帧、编辑的源视频或图像、纯文本生成时为 ∅）、输出规格 s（分辨率 H×W、帧数 T、帧率） |
+| 输出 | 可执行Python程序 P 及其直接输出的RGB帧序列 Y=(Y0,…,Y_{T-1})，Y_t∈{0,…,255}^{H×W×3} |
+| 统一接口 | T=1 时为静态图像；X 为初始帧时是I2V/具身视频；X 为源视频/图像时是编辑；X=∅ 时是纯文本生成 |
+| 成功标准 | 通过格式校验 Valid(Y;s)（输出格式、适用时的首帧一致性、工作区合规），并在各基准的官方或统一评测器上取得主指标分数 |
+| 覆盖范围 | 9个基准、3类任务族：物理视频生成与编辑、具身视频生成、物理图像生成与编辑；14个多模态LLM骨干 |
+
+需要强调，这是一条“训练无关”的路线：论文没有训练任何模型，性能完全取决于现成LLM的编码与推理能力。因此它的成功标准不仅是分数，还包括在固定工作区、固定调用预算下能否稳定产出合法程序。
+
+### 03 问题与前作缺口：现有做法卡在哪
+
+*信息底线：问题与前作缺口*
+
+论文把现有做法卡住的地方归为两类。第一类是纯神经视频生成器：扩散、流匹配、自回归、统一模型视觉质量高，但物理基准评测显示持续存在物理错误，包括一般场景与具身场景。第二类是混合路线：LLM+3D引擎+扩散渲染，看似显式建模物理，但论文指出两个环节会破坏物理一致性——3D场景构建受建模粒度与灵活性限制，常扭曲几何或细粒度材质；即使仿真准确，下游扩散模型仍可能改动规定的运动或背景。
+
+**前作/既有路线及其局限**
+
+- 纯神经视频生成器（扩散/流/自回归/统一模型）：视觉逼真，但物理基准上持续出现物理错误；论文在PCVE上观察到所有独立视频生成器得分低于零。
+- LLM提示增强与场景规划：文本级引导无法在神经视频模型内部强制精确的时空动力学。
+- LLM+3D引擎+扩散的混合管线（如VideoCoCo、Coda-DaVinci、Program2Video等）：3D场景构建会扭曲几何或材质，下游扩散渲染会改动已规定的运动或背景。
+- 程序化视觉生成（SVG、CAD、脚本动画、合成环境）：多停留在符号图元或风格化/低分辨率域，未面向真实拍摄场景的原始RGB像素与物理动力学联合建模。
+- 物理感知监督或偏好优化：仍通过学习到的神经解码器生成视频，未改变“动力学在权重里隐式表示”这一结构。
+
+> **缺口一句话**
+>
+> 现有路线要么把物理隐式塞进神经权重（难以强制），要么用3D代理+扩散两段式（代理失真+扩散阻尼），缺少一种在原始RGB像素空间里把动力学与外观统一、可执行、可审计的生成方式。
+
+### 04 解决思路：为什么改这个环节，而不是别的
+
+*信息底线：解决思路*
+
+论文选择改的环节是“最终帧由谁产生”：不是改进扩散解码器，也不是改进3D场景构建，而是取消这两者，让LLM写的Python程序直接计算场景动力学并输出RGB数组。推演逻辑是：物理一致性的两个主要破坏源——3D代理的几何/材质失真和扩散先验对规定运动的阻尼——都发生在“仿真结果到最终像素”的转换环节；如果这个转换由可执行代码完成，且代码直接操作观测到的像素，两个破坏源就同时被移除。
+
+> **改动逻辑**
+>
+> 把“动力学表示”和“像素合成”合并进同一个可执行程序：动力学是代码里的数值状态更新，外观是代码里的像素分割、变换与合成。这样物理过程不再藏在网络权重里，而是显式写在控制流与状态更新中，既可恢复也可审计。
+
+> **借力点与代价**
+>
+> 借力点：现成LLM的编码、多模态感知与科学推理能力；隔离工作区里NumPy/SciPy/OpenCV/Pillow即可实现运动学、几何投影与像素合成；有参考像素时可复用真实纹理。代价：无参考像素时需从零程序化合成几何、光照与纹理，视觉真实感明显落后于视频扩散；单帧参数估计存在歧义；执行延迟与移动相机、大范围遮挡仍是开放问题。
+
+> **适用边界**
+>
+> 该方法依赖“LLM能写出正确且可执行的物理程序”这一假设，且工作区禁用网络、预训练视觉/视频模型、MuJoCo/PyBullet、Blender等外部工具。因此它成立的条件是：任务可由Python数值计算与像素操作表达，且LLM骨干足够强；弱骨干在单帧输入上会明显掉分。
+
+### 05 具体方法：从输入到输出怎么做
+
+*信息底线：具体方法*
+
+PixelWorld是一个训练无关的编码智能体框架。给定任务 τ=(q,X,s)，LLM在隔离的离线Python工作区里迭代地写、执行、检查、修订程序，直到产出通过格式校验的RGB帧。工作区提供NumPy、SciPy、OpenCV、Pillow，但排除网络访问、预训练视觉/视频模型、MuJoCo/PyBullet等外部仿真器以及Blender等3D工具。
+
+**公式**
+
+```text
+$P=\mathcal{A}_{\theta}(\tau),\qquad Y=\mathrm{Exec}(P;\tau),$
+```
+
+**白话：**白话解释：给定任务 τ，LLM 驱动的编码智能体 A_θ 合成一个可执行 Python 程序 P；执行 P 得到 RGB 帧序列 Y=(Y0,…,Y_{T-1})，每帧是 H×W×3 的 0–255 整数数组。也就是说，最终像素不是由扩散模型采样出来的，而是由程序算出来的。
+
+**从输入到输出的操作步骤**
+
+1. **构造任务与初始历史**：把任务表示为 τ=(q,X,s)：文本提示、可选视觉输入、输出规格（分辨率、帧数、帧率）。初始化对话历史 H={(q,X,s)}，程序 P 与输出 Y 置空。
+2. **LLM采样动作：Edit / Exec / Inspect**：LLM根据历史采样动作 a。Edit 修改程序 P 并把动作加入历史；Exec 执行 P 得到候选帧 Y 与控制台日志并加入历史；Inspect 检查输入或渲染帧并把检查结果加入历史。
+3. **循环直到预算耗尽或完成**：在输出token预算 B 内重复采样动作，直到会话结束。每次尝试最多 K 次（默认最多5次尝试/视频、1次/图像，每次最多1M输出token）。
+4. **格式校验与返回**：用 Valid(Y;s) 检查输出格式、适用时的首帧一致性（Physics-IQ与World Models’ Last Exam要求第0帧与输入图像完全一致）以及工作区合规。通过则返回 (Y,P)，否则进入下一次尝试；全部失败则记为失败并按0分计。
+
+> **贯穿例子：机器人抓取火龙果放到盘子上**
+>
+> 输入是一张桌面照片和指令“把火龙果放到盘子上”。程序先把手和水果从输入帧中分割出来，并用周围像素重建被遮挡的桌面；每个时间步更新一个共享运动状态，对水果及其抓取点施加同一刚体变换，以在抬起和搬运过程中保持接触；然后按后手指、水果、前手指的顺序从后往前合成RGB层，使遮挡关系一致。观测到的表面纹理保持不变，而接触与深度顺序在代码中被显式强制。这个例子说明：物理约束（接触、遮挡）不是靠网络学出来的，而是写在程序的控制流里。
+
+论文还报告了两种物理建模模式：显式物理仿真（先列方程并积分，再渲染像素，例如计算重力加速度并解3D接触冲量后再投影）与启发式图像空间合成（绕过控制方程，直接在像素空间参数化2D轨迹、掩码与波形，例如土豆落水）。强骨干更常用显式仿真，但在流体与可变形物体上会转向启发式合成，因为从零写连续介质求解器比刚体积分难得多。
+
+### 06 主结果：整体取得了什么，在什么条件下
+
+*信息底线：主结果*
+
+实验覆盖9个基准、3类任务族，评测14个多模态LLM骨干，并与独立视频生成器、图像扩散模型、混合管线以及受控基线（固定GPT-6.2-Sol、固定工作区与调用预算，把Python像素合成换成Blender 4.5或Blender+MiniMax H3 Turbo）比较。默认设置：High推理强度、720p、24 FPS，每个视频最多5次尝试取首个通过格式校验的会话输出，失败记0分。
+
+*主结果摘录（数字均来自材料表1、表2、表3）*
+
+| 基准 | PixelWorld (GPT-6.3-Astra) | 最强对比基线 | 说明 |
+| --- | --- | --- | --- |
+| Physics-IQ Verified ↑ | 60.46 | FLUX 3 Large 51.11；GPT-6.2-Sol+Blender 42.36† | I2V；†省略第0帧像素保真门 |
+| World Models’ Last Exam ↑ | 73.54 | Claude+Blender+Seedance 2.5 65.52† | I2V |
+| PhyGenBench ↑ | 0.833 | Video-Coder-9B+MiniMax H3 0.670；GPT-6.2-Sol+Blender 0.769 | T2V；与Gemini Hydrogen并列0.833 |
+| PCVE ↑ | 0.788 | VideoPhysEdit+Wan-Move 0.492；GPT-6.2-Sol+Blender 0.323 | V2V；独立视频生成器均低于0 |
+| RBench ↑ | 0.439 | MiniMax H3 0.325 | 具身视频；GPT-6.1-Sol评判 |
+| RoboJudge ↑ | 4.110 | MiniMax H3 3.716 | 具身视频 |
+| WorldArena2 ↑ | 69.92 | MiniMax H3 69.68 | 具身视频；本地11/15平均 |
+| OmniPhys ↑ | 0.526 | MiniMax H3 Image 0.438 | 物理图像生成 |
+| PhyEditBench ↑ | 8.25 | MiniMax H3 Image 7.60 | 物理图像编辑；GPT-6.1-Sol评判 |
+
+数字解读：在四个物理视频基准上，GPT-6.3-Astra的PixelWorld取得最高分，并在PhyGenBench上与Gemini Hydrogen并列。PCVE上的差距最尖锐：所有独立视频生成器得分低于零（即不如未编辑源视频），而14个LLM在像素编程下全部为正。受控比较中，像素编程在四个基准上一致优于Blender与Blender引导的扩散混合管线；下游扩散对Blender的前向生成分数有小幅提升，但在PCVE反事实编辑上反而降低（0.323→0.098）。具身视频上GPT-6.3-Astra在RBench与RoboJudge上超过MiniMax H3，在WorldArena2上仅以69.92对69.68微弱领先；GPT-6.2-Sol在RoboJudge上超过MiniMax H3，但在RBench与WorldArena2上落后，说明增益随骨干能力缩放。
+
+> **证据：**[证据 S1] [证据 S2] [证据 S3] 支持“GPT-6.3-Astra在四个物理视频基准上取得最高分、PCVE上独立生成器均低于零而像素编程全为正、受控比较中一致优于Blender与Blender引导扩散”的结论。
+
+> **读数字前先看条件**
+>
+> 第一，带†的受控基线省略了第0帧像素保真门，与PixelWorld的完整校验不完全同条件；第二，WorldArena2只平均了15个指标中无需未公开真值视频的11个；第三，RBench与PhyEditBench由GPT-6.1-Sol统一评判，PhyGenBench用GPT-4o-based评测；第四，失败提交按0分计（如Hunyuan HY4在PCVE上通过率78.3%）；第五，默认协议不早停，成本与分数需一起看。
+
+### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
+
+*信息底线：消融/分析结论*
+
+- **受控管线对比：Python像素合成 vs Blender vs Blender+扩散** ｜ 状态：已报告
+  - 设置：固定GPT-6.2-Sol、隔离工作区与调用预算，把Python像素合成替换为Blender 4.5直接渲染，或Blender渲染后再过MiniMax H3 Turbo LoRA
+  - 结果：四个物理视频基准上像素编程一致优于两者；Physics-IQ 52.71 vs 42.36† vs 47.16†；PCVE 0.729 vs 0.323 vs 0.098；下游扩散提升Blender前向分数但降低PCVE编辑分数
+  - 判断：3D代理失真与扩散先验阻尼是两个可分离的瓶颈，直接RGB执行同时避开两者
+- **无视觉token的程序化感知** ｜ 状态：已报告
+  - 设置：禁用Inspect，不向LLM传视觉token，输入图像/视频仅以磁盘上的NumPy RGB数组可访问
+  - 结果：GPT-6.3-Astra在Physics-IQ上58.41（w/o vision）vs 60.46（w/ vision），仍高于所有独立视频扩散基线；PCVE上0.815 vs 0.788略升；弱骨干在单帧输入上明显掉分（如GPT-6.2-Sol 47.21 vs 52.71）
+  - 判断：强骨干可仅靠代码做程序化感知；该能力依赖定向几何测量而非探测次数（DeepSeek探测51.5次仍掉7.42 IoU）
+- **草稿后视觉自修订** ｜ 状态：已报告
+  - 设置：离线重打分同一接受会话内首个有效草稿与最终修订提交
+  - 结果：物理精度主要在初稿中建立；后续视觉自修订增加大量API成本但总体提升边际；无真值时检查草稿会修复明显合成缝，也会扰动合理运动时序
+  - 判断：默认不早停的协议存在效率改进空间；论文建议在首个有效草稿后停止
+- **推理强度与成本-精度前沿** ｜ 状态：已报告
+  - 设置：在Physics-IQ上比较Low/Medium、High、Higher/Xhigh三档推理强度与每视频API成本
+  - 结果：从最低档到High在8个评估骨干中的7个上提升精度，GPT-6.2-Sol持平；超过High后回报因模型而异；轻量配置以更低每视频成本超过MiniMax H3与Seedance 2.5
+  - 判断：前期推理投入比草稿后修订更有效；存在优于商业视频API的成本-精度前沿
+- **视觉真实感与程序长度** ｜ 状态：已报告
+  - 设置：在PCVE、Physics-IQ、PhyGenBench上与50步MiniMax H3比较盲评真实感、配对PSNR与generate.py长度
+  - 结果：有参考像素时视觉质量有竞争力（PCVE PSNR 35.03 vs 21.26；Physics-IQ 23.26 vs 22.32），真实感接近；纯文本PhyGenBench上真实感明显落后（3.378 vs 4.672），程序长度在纯文本设置达到峰值
+  - 判断：从零程序化合成高频自然纹理是纯程序化生成的关键瓶颈
+- **与通用LLM能力的缩放关系** ｜ 状态：已报告
+  - 设置：将各骨干在四个物理视频基准上的平均分与MMMU-Pro、GPQA Diamond、Terminal-Bench 4.1的外部分数对照
+  - 结果：物理视频性能与多模态推理、科学推理、智能体编码三个维度均正相关
+  - 判断：像素编程是复合能力任务，随通用基础模型能力提升而提升，无需任务特定训练
+- **输出分辨率与帧率敏感性** ｜ 状态：已报告
+  - 设置：在Physics-IQ上改变输出分辨率（480p/720p/1080p）与帧率（12/24/48 FPS）
+  - 结果：GPT-6.2-Sol：480p 51.65、720p 52.71、1080p 54.27；12 FPS 52.86、24 FPS 52.71、48 FPS 53.74；其他骨干变化幅度较小
+  - 判断：结果对输出规格不敏感，默认720p/24 FPS不是靠规格挑出来的
+- **组件级消融（如去掉Inspect、去掉首帧门、去掉工作区限制）** ｜ 状态：材料缺失
+  - 设置：材料未提供逐组件移除的消融表
+  - 结果：材料未报告
+  - 判断：现有材料不足以判断这些组件各自的独立贡献；需查看附录或代码发布后再判断
+
+分析段落：消融的主线是“为什么直接RGB执行优于3D+扩散”。受控对比把两个瓶颈分离得很清楚：Blender代理重建在Physics-IQ的Inverse-MSE上大幅降低像素级保真（10.03 vs 像素编程42.70），下游扩散部分恢复外观但牺牲时空运动精度；在PCVE上扩散先验把不寻常的反事实轨迹拉回典型运动，导致编辑分数下降。程序审计进一步显示，强LLM基本消除了“缺失物理定律”的结构性错误，剩余主要瓶颈是单帧参数估计（GPT-6.3-Astra参数校准错误占比20.8%，结构性错误4.2%）。无视觉token实验说明程序化感知依赖定向几何测量而非探测次数。草稿后修订的边际收益与推理强度的正收益形成对比，指向“前期多想、少后期改”的效率方向。
+
+**论文自述局限**
+
+- 无参考像素时从零合成高频自然纹理需要大量程序化渲染代码，视觉真实感明显落后于视频扩散。
+- 单帧参数歧义限制了前向预测精度。
+- 移动相机、大范围遮挡与执行延迟仍是开放挑战。
+- 默认协议不早停，草稿后视觉自修订增加成本而收益边际，存在效率改进空间。
+- 物理结构与自然视觉外观对生成提出不同要求，二者尚未统一。
+
+### 08 带条件的总结：能带走什么，不能带走什么
+
+*信息底线：带条件总结*
+
+**论文主张（限定在材料证据内）**
+
+- 像素编程（LLM写并执行Python直接输出RGB帧）是一种训练无关、无需外部物理引擎/3D渲染器/扩散模型的视频与图像生成范式。
+- 在9个基准上，GPT-6.3-Astra的PixelWorld在主要指标上超过所有比较的扩散与混合基线；14个LLM在物理视频任务上广泛超过现有视频生成器。
+- 在固定GPT-6.2-Sol的受控比较中，像素编程一致优于Blender与Blender引导的扩散。
+- 生成的程序显式编码物理过程，可通过AST匿名化盲探恢复定性结果，并可区分结构性错误与参数校准错误。
+- 强骨干在无视觉token时仍能通过代码做程序化感知并超过视频扩散基线。
+- 物理视频性能与多模态推理、科学推理、智能体编码能力正相关。
+
+**结论成立的条件**
+
+- 任务可由Python数值计算与像素操作表达，且工作区禁用网络、预训练视觉/视频模型、MuJoCo/PyBullet、Blender等外部工具。
+- LLM骨干足够强：弱骨干在单帧输入、程序化感知与显式仿真使用率上明显掉分。
+- 有参考像素时视觉质量有竞争力；纯文本生成时视觉真实感落后于视频扩散。
+- 受控基线带†省略第0帧像素保真门，WorldArena2只平均11/15指标，部分基准由LLM评判，失败记0分。
+- 成本结论基于公开Standard API费率与每5秒片段商业报价，且默认协议不早停。
+
+**仍不确定或未覆盖的部分**
+
+- 组件级消融（逐项移除Inspect、首帧门、工作区限制等）在现有材料中未报告，无法判断各组件独立贡献。
+- 移动相机、大范围遮挡、执行延迟与闭环具身控制的实时性未被解决。
+- 纯文本生成的视觉真实感瓶颈（高频纹理程序化合成）未给出解决方案。
+- 与同方向其他工作的相对位置需与其他篇的证据对照后再比较，本篇材料不足以做统一排名。
+- 单帧参数估计歧义的缓解手段未在材料中给出。
+
+> **带走一句话**
+>
+> 当物理一致性比照片级纹理更重要、且有参考像素可复用时，让LLM直接写可执行像素程序是一条无需训练、可审计、成本可控的路线；但纯文本从零合成自然外观仍是它的软肋。
+
+### 证据与限制
+
+关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
+
+- **[S1]** §5.1 第1段 — “With GPT-6.3-Astra, PixelWorld achieves the top score across all four physical video benchmarks in Table 3.2, tying Gemini 4 Hydrogen (hereafter Gemini Hydrogen) on PhyGenBench and outperforming all standalone video generators and hybrid baselines.” 支持：GPT-6.3-Astra在四个物理视频基准上取得最高分，并在PhyGenBench上与Gemini Hydrogen并列。
+- **[S2]** §5.1 第3段 — “Every standalone video generator scores below zero, whereas pixel programming achieves positive Physical Editing Scores across all 14 evaluated LLMs.” 支持：PCVE上所有独立视频生成器得分低于零，而14个LLM在像素编程下全部为正。
+- **[S3]** §5.1 第4段 — “In controlled comparisons with GPT-6.2-Sol, pixel programming consistently outperforms both Blender and the Blender-guided diffusion hybrid across all four benchmarks, with downstream diffusion modestly improving Blender’s forward-generation scores while degrading counterfactual editing on PCVE.” 支持：受控比较中像素编程一致优于Blender与Blender引导扩散，且下游扩散降低PCVE编辑分数。
+- **[S4]** §3.1 第1段 — “We define pixel programming as visual generation in which an LLM writes and executes Python code to compute scene dynamics and output raw RGB frames directly, without external physics engines, 3D renderers, or diffusion models.” 支持：像素编程的定义：LLM写并执行Python直接输出RGB帧，不依赖外部物理引擎、3D渲染器或扩散模型。
+- **[S5]** §3.1 公式(1) — “$P=\mathcal{A}_{\theta}(\tau),\qquad Y=\mathrm{Exec}(P;\tau),$” 支持：方法的形式化：编码智能体合成程序P，执行P得到RGB帧序列Y。
+- **[S6]** §3.1 第3段 — “The isolated, offline Python workspace provides standard numerical and image-processing libraries including NumPy, SciPy, OpenCV, and Pillow, allowing programs to implement kinematics, geometric projection, and pixel compositing directly.” 支持：工作区提供NumPy/SciPy/OpenCV/Pillow，可直接实现运动学、几何投影与像素合成。
+- **[S7]** §3.2 第1段 — “The synthesized program first segments the hands and fruit from the input frame and reconstructs the exposed tabletop from surrounding pixels.” 支持：贯穿例子：机器人抓取火龙果的程序先分割手与水果并重建桌面。
+- **[S8]** §6.1 第1段 — “In explicit physical simulation, the program formulates and integrates physical laws before rendering pixels.” 支持：像素编程存在显式物理仿真模式：先列方程并积分，再渲染像素。
+- **[S9]** §6.1 第2段 — “Stronger backbones use explicit physical simulation far more frequently overall, whereas weaker models often resort to coarse 2D keyframe interpolation even for rigid objects.” 支持：强骨干更常用显式仿真，弱骨干常退化为粗2D关键帧插值。
+- **[S10]** §6.2 第2段 — “These results indicate that generated programs encode physical processes directly in their numerical state updates and control flow.” 支持：生成的程序在数值状态更新与控制流中直接编码物理过程，可通过AST匿名化盲探恢复。
+- **[S11]** §6.2 第3段 — “Across rigid-body scenes, program audits further show that stronger LLMs largely eliminate missing-law errors, leaving single-frame parameter estimation as the primary remaining bottleneck (Appendix C.1).” 支持：强LLM基本消除缺失物理定律的结构性错误，单帧参数估计是剩余主要瓶颈。
+- **[S12]** §6.3 第2段 — “On PCVE counterfactual editing, where models must simulate altered attributes such as mass, friction, or restitution, downstream diffusion consistently lowers editing accuracy relative to Blender alone, consistent with the pretrained video prior pulling unusual counterfactual trajectories back toward typical motion.” 支持：下游扩散在PCVE上降低编辑精度，与预训练视频先验把反事实轨迹拉回典型运动的解释一致。
+- **[S13]** §6.4 第1段 — “As shown in Figure 7B, GPT-6.3-Astra retains strong physical accuracy under purely programmatic perception: it still outperforms all standalone video diffusion baselines on Physics-IQ and slightly improves over its vision-enabled counterpart on PCVE by numerically tracking object centroids across source frames.” 支持：无视觉token时GPT-6.3-Astra仍超过所有独立视频扩散基线，PCVE上略优于有视觉版本。
+- **[S14]** §6.4 第2段 — “Comparing inspection volume in Figure 7B confirms that pre-render probing count alone does not explain accuracy: several weaker models run fewer probes than GPT-6.3-Astra whereas DeepSeek-V4.1 runs over three times as many yet still drops sharply, indicating that programmatic perception depends on targeted geometric measurement rather than probing volume.” 支持：程序化感知依赖定向几何测量而非探测次数。
+- **[S15]** §6.5 第1段 — “Offline rescoring of the first valid draft against the final post-revision submission within each accepted session in Figure 8A shows that physical accuracy is largely established in the initial draft: subsequent visual self-revision adds substantial API cost across backbones while yielding only marginal aggregate improvement.” 支持：物理精度主要在初稿建立，草稿后视觉自修订增加成本但总体提升边际。
+- **[S16]** §6.5 第2段 — “Unlike post-draft revision, scaling upfront reasoning from the lowest tested tier to High improves physical accuracy on seven of eight evaluated backbones while remaining flat on GPT-6.2-Sol, with model-dependent returns beyond High.” 支持：前期推理强度从最低档到High在8个骨干中的7个上提升精度，GPT-6.2-Sol持平。
+- **[S17]** §6.6 第2段 — “Without reference pixels on text-only PhyGenBench, however, visual realism falls noticeably behind video diffusion, even though the physical process remains clear in examples such as laser scattering in milk and a melting candle in Figure 9B.” 支持：纯文本PhyGenBench上视觉真实感明显落后于视频扩散。
+- **[S18]** §6.7 第2段 — “Across all three panels, physical video performance scales positively with each capability dimension.” 支持：物理视频性能与多模态推理、科学推理、智能体编码三个能力维度均正相关。
+- **[S19]** §7 第2段 — “Single-frame parameter ambiguity also bounds forward prediction, while moving cameras, large disocclusions, and execution latency remain open challenges.” 支持：论文自述局限：单帧参数歧义、移动相机、大范围遮挡与执行延迟。
+- **[S20]** §4 第4段 — “By default, PixelWorld runs at High reasoning effort at 720p and 24 FPS and scores the final output of the first session passing format validation within up to five attempts per video or one attempt per image, with up to 1M output tokens per attempt; generation failures are scored as 0, while official benchmarks average over evaluator-scored items.” 支持：默认实验条件：High推理、720p/24 FPS、最多5次尝试、失败记0分。
+- **[S21]** §5.2 第1段 — “Across the action-conditioned robotic benchmarks in Table 5.1, GPT-6.3-Astra outperforms MiniMax H3 on RBench and RoboJudge and edges it out on WorldArena2.” 支持：具身视频上GPT-6.3-Astra在RBench与RoboJudge超过MiniMax H3，WorldArena2微弱领先。
+- **[S22]** §5.3 第1段 — “Across text-to-image physical reasoning on OmniPhys and physically grounded image editing on PhyEditBench (Table 5.1), six of seven LLMs surpass MiniMax H3 Image by explicitly coding geometry, optics, and localized edit masks.” 支持：物理图像任务上7个LLM中的6个超过MiniMax H3 Image。
+- **[S23]** §6.3 第1段 — “Operating directly on the observed RGB image allows PixelWorld to preserve the real surface texture and separate the two torn paper halves cleanly over time.” 支持：直接操作观测RGB图像可保留真实表面纹理并干净分离撕裂纸张。
+- **[S24]** §6.6 第2段 — “Figure 10B reflects this added procedural rendering burden through the length of the generated generate.py scripts: across all four model families, program length rises steadily from video-conditioned PCVE to image-conditioned Physics-IQ and peaks sharply on text-only PhyGenBench, where a single Python script must synthesize scene geometry, lighting, dynamics, and surface textures entirely from procedural primitives.” 支持：纯文本设置下程序长度达到峰值，反映从零程序化合成几何、光照、动力学与纹理的负担。
+
+**论文自述局限**
+
+- 无参考像素时从零合成高频自然纹理需要大量程序化渲染代码，视觉真实感明显落后于视频扩散。
+- 单帧参数歧义限制了前向预测精度。
+- 移动相机、大范围遮挡与执行延迟仍是开放挑战。
+- 默认协议不早停，草稿后视觉自修订增加成本而收益边际，存在效率改进空间。
+- 物理结构与自然视觉外观对生成提出不同要求，二者尚未统一。
+
+**建议后续验证**
+
+- 在首个有效草稿后早停，验证能否在保持物理精度的同时显著降低每视频API成本。
+- 在移动相机与大范围遮挡场景上补充评测，检验程序化像素合成是否仍能保持物理一致性。
+- 对Inspect、首帧像素保真门、工作区限制等组件做逐项移除消融，量化各自独立贡献。
+- 在纯文本生成设置下尝试程序化结构与学习视觉先验的耦合，验证能否缩小与视频扩散的真实感差距。
+- 在闭环具身控制中测量执行延迟，验证像素编程是否满足实时性要求。
+- 与同方向其他工作在同一基准与同一评测协议下对照后再比较相对位置。
+
+
+#### 论文图表
+
+> 下列图表以外部图片 URL 外链引用（发布前请确认图床 / 对象存储可公开访问）；出处见每张图下方链接。
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47147/fig-01.png)
+
+*图 1：Figure 1 : PixelWorld programs motion and appearance using pixels in Python. (A) Overall pipelines and results (Hybrid: best per benchmark; MiniMax H3 Image on images; ‡ local 11/15 average). (B) Rollouts. (C) GPT-6.3-Astra with and without image tokens. (D) Physics-IQ vs. accepted-session API cost. Scores are rescaled for better presentation. ｜ 出处：https://arxiv.org/html/2612.47147v1/fig1_teaser_new.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47147/fig-02.png)
+
+*图 2：Figure 2 : Illustrative pixel programming pipeline. Given an initial frame and instruction, the LLM writes Python code to segment moving objects and restore the background, compute coupled rigid-body trajectories, and composite RGB layers back-to-front across frames. ｜ 出处：https://arxiv.org/html/2612.47147v1/fig2_cand_A.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47147/fig-03.png)
+
+*图 3：Table 1 : Physical video generation and editing. Bold marks the best score; underlined scores are from prior evaluations. † Omits the frame-0 pixel-fidelity gate. ‡ Uses MiniMax H3 Turbo. ∗ Includes failed submissions scored as 0. ｜ 出处：https://arxiv.org/html/2612.47147v1/model_behavior_modes.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47147/fig-04.png)
+
+*图 4：Figure 4 : Recovering physical processes from code. A: Blind probing from AST-anonymized programs without visual input using a GPT-6.2-Sol judge. B: Qualitative outcome recovery across $n=24$ stratified Physics-IQ scenes relative to the overall prompt-only baseline (dashed line). ｜ 出处：https://arxiv.org/html/2612.47147v1/program_physics_probe.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47147/fig-05.png)
+
+*图 5：Figure 5 : Disentangling failure modes through generated code. A: Rollouts of a ball leaving a tabletop against the recorded ground truth. B: Tracked vertical trajectories and state updates separating speed misestimation from missing gravity. ｜ 出处：https://arxiv.org/html/2612.47147v1/program_error_trace.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47147/fig-06.png)
+
+*图 6：Figure 6 : Controlled pipeline comparison with GPT-6.2-Sol. A: Proxy distortion and diffusion damping on paper tearing. B: Performance across Physics-IQ submetrics (top; 3D pipelines omit the frame-0 gate) and PCVE edited attributes (bottom) with Blender 4.5 and MiniMax H3 Turbo. ｜ 出处：https://arxiv.org/html/2612.47147v1/temporal_rollout_analysis.png*
+
+---
+
 ## 综合判断
 
-三篇工作都把“理解/记忆先验如何被下游环节忠实使用”作为核心问题，但所处环节不同：A 在统一多模态模型内部，把理解塔的物体级空间规划通过路由注意力与边界 RoPE 注入生成塔，不增加可训练参数；B 在生成式 3D 重建中，把全景图作为可被联合改写的图像空间记忆，让新观测与旧内容在同一轮重新生成；C 在机器人控制中，把专家在“当时可用证据”下的记忆、推理与决策记录为监督，并用 Adaptive Keypose 把多步运动与反馈请求打包进一次文本响应。三者都强调复用已有模型能力而非外挂新模块，但 A 的代价是依赖计划质量与底座容量，B 的代价是生成器联合帧预算与室内训练数据限制，C 的代价是仿真专家标签与仿真域覆盖范围。
+五篇工作从不同环节回应了同一个张力：VLM或统一多模态模型在各自任务中已具备较强的感知与推理能力，但“能力存在”不等于“能力被忠实执行”。PreciseGen指出理解塔能规划空间但生成塔无法执行文本坐标，于是设计token级路由与亚token边界对齐的注入通道；GenFusion360指出固定历史视角无法修正早期补全错误，于是把全景图做成可被联合改写的记忆；WoRV-0指出操作技能不自动带来记忆与推理能力，于是用记录“专家何时知道什么”的仿真监督和Adaptive Keypose动作表示来教；MLLM-Fed-Health指出隐私约束下多模态表征选择未被受控比较，于是冻结编码器、只训练轻量分类头来隔离表征变量；PixelWorld指出神经解码器与3D代理会改写物理规定，于是让LLM直接写Python算像素。共同点是：它们都不约而同地把改动放在“传递/接口/监督/表征/执行”环节，而非单纯扩大模型或增加外挂模块。
 
-从并列中能读出的判断是：当上游理解或记忆已经存在时，瓶颈往往不在“有没有信息”，而在“信息以什么形态、在什么时机被下游使用”。A 的消融显示仅把计划当提示增强不够（Plan as Prompt Enhancement 的 Mean 82.9 低于 Native Thinking 的 83.5），用注入机制执行计划才到 85.2；B 的更新实验显示新照片能把同一批 20 张原全景的 WS-PSNR 从 14.29 升到 18.53 dB，但初始可见区域 PSNR 仅比初始化高 0.11 dB，说明修订主要改善新观测覆盖区域；C 的消融显示联合机器人训练后视觉推理基准从 74.9% 降至 70.7%，说明多任务联合存在能力权衡。这些结果各自在特定底座、数据与评估协议下成立，不能跨论文直接比较或合并为统一结论。
+关键差异在于约束条件与代价结构不同。PreciseGen的两种注入机制不增加可训练参数，但依赖理解塔计划质量与统一多模态底座；GenFusion360复用两个模型不做逐场景优化，但受联合帧预算限制且训练以室内为主；WoRV-0用401 H200 GPU小时和26K仿真示范获得单检查点跨三域能力，但所有评估都在训练域内且物理机器人迁移未验证；MLLM-Fed-Health的冻结编码器方案让多亿参数模型可在医院数据中心一次性推理，但绝对分数是报告知情设定的上界；PixelWorld免训练且物理规律可审计，但纯文本生成时视觉真实感明显落后于视频扩散。从并列中能读出的判断是：在各自设定下，“换表征/换接口/换监督”带来的增益往往大于“换聚合算法/换解码器”的边际改进——MLLM-Fed-Health中表征差异约4.5个百分点而聚合策略差异约0.45个百分点，PreciseGen中注入机制将COCO-MIG mIoU从62.50提到82.48，PixelWorld受控对比中像素编程在PCVE上0.729远高于Blender+扩散的0.098。但这些判断各自成立的条件不同，不能跨任务直接换算。
 
 ### 按约束选择，而不是按名次选择
 
-- 若目标是提升统一多模态模型的细粒度图像生成与空间编辑，且底座理解塔能输出可靠物体级框与描述，可优先考察 A 的 Plan-and-Execute 与两种注入机制；需注意其依赖 PreciseGen360K 类物体级标注数据，且极端复杂场景受底座容量限制。
-- 若目标是生成可探索、可被新观测或编辑修订的 3D 场景，且场景为静态、以室内为主，可优先考察 B 的全景记忆与联合修订机制；需注意其生成器受联合帧预算限制，稀疏视角生成实验依赖输入相机位姿和内参以及场景描述文本。
-- 若目标是让紧凑开源 VLM 在仿真中同时具备记忆、推理与机器人操作能力，且可接受仿真专家生成标签与三个仿真域覆盖，可优先考察 C 的数据引擎与 Adaptive Keypose；需注意其结论尚未在物理机器人、跨 embodiment 或训练域外场景验证。
-- 若约束是“不增加可训练参数或外挂模块”，A 的两种注入机制明确满足；B 复用两个模型但不做逐场景优化，仍需训练覆盖四种透视–全景组合；C 复用 Qwen3.5-9B 解码器且无独立动作头，但依赖仿真专家标签。三者约束不同，应按具体部署条件选择，而非按名次。
+- 若目标是统一多模态模型中的物体级空间可控生成与编辑，且底座理解塔能输出可靠框与描述，可参考PreciseGen的Plan-and-Execute与两种参数无关注入机制；需注意其依赖PreciseGen360K式物体级标注，且极端复杂场景仍受底座容量限制。
+- 若目标是稀疏照片生成可探索3D场景并支持新观测修订，可参考GenFusion360的全景记忆与联合修订机制；需接受静态室内场景假设、联合帧预算限制，以及初始可见区域PSNR在三轮更新后接近饱和的观察。
+- 若目标是紧凑开源VLM在仿真中同时获得记忆、推理与操作能力，可参考WoRV-0的数据引擎与Adaptive Keypose；需注意所有结果在训练域内取得、RoboMME使用了约10倍于原始示范的训练数据，且物理机器人实时性未验证。
+- 若目标是在隐私约束下做报告知情的多标签胸病分类，可参考MLLM-Fed-Health的冻结LLaVA-Med+联邦轻量头方案；需明确绝对分数是报告知情上界，且单次运行、无逐方法调参，应关注数个百分点而非零点几个百分点的差异。
+- 若目标是物理一致的视频生成与编辑且可接受程序化视觉风格，可参考PixelWorld的像素编程范式；需注意纯文本生成时视觉真实感落后于视频扩散，移动相机与大范围遮挡仍是开放挑战，且组件级消融未报告。
 
 ### 仍待回答的问题
 
-- A 的两种注入机制在 BAGEL 底座上各自的独立贡献如何？计划验证机制能否实际提升计划质量并减少错误传播？极端复杂场景的量化失败率是多少？
-- B 的联合修订相对于“只生成新视角、不修订旧全景”的独立贡献有多大？观测支持渲染掩码和全局高斯头的独立贡献如何？超过三轮更新后初始可见区域的保持能力是否会持续饱和或退化？室外场景与用户编辑传播的定量表现如何？
-- C 的 Adaptive Keypose 和记忆/推理标签的独立贡献幅度是多少？数据引擎“未来证据泄漏”检查的具体通过率如何？推理与执行结合（M2A 套件 17.7 分）的具体失败模式是什么？向物理机器人和跨 embodiment 迁移时实时性约束下的表现如何？
-- 三篇工作都涉及“理解/记忆先验到下游执行的传递”，但分别处于图像生成、3D 场景生成与机器人控制三个不同任务域；是否存在可跨任务域复用的传递或更新机制设计原则，目前材料未提供跨域证据。
+- PreciseGen的两种注入机制在BAGEL底座上的独立消融未报告，计划验证机制仅作为未来方向提出，极端复杂场景的量化失败率未知。
+- GenFusion360缺少“只生成新视角、不修订旧全景”的直接消融，观测支持渲染掩码与全局高斯头的独立贡献未量化，室外场景与超过三轮更新的长期保持能力待验证。
+- WoRV-0的Adaptive Keypose与记忆/推理标签的独立消融结果未在材料中呈现，物理机器人部署、实时性约束与跨embodiment泛化均未评估。
+- MLLM-Fed-Health的图像单模态与文本单模态各自贡献、多种子方差、缺失模态处理、参数高效微调能否改变结论均未报告。
+- PixelWorld的Edit/Exec/Inspect组件级消融未报告，移动相机、大范围遮挡与执行延迟的量化表现未知，纯文本生成视觉真实感瓶颈的解决程度待评估。
+- 五篇工作分属不同任务与协议，是否存在可跨任务迁移的通用“接口设计”原则（如显式计划注入、可改写记忆、可执行程序）尚需在统一实验框架下检验。
 
 ---
 
