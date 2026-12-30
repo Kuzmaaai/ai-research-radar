@@ -1369,10 +1369,10 @@ test('arXiv 每方向保底与中文关键词：候选挑选先满足方向保�
   try {
     const config = await loadConfig(tempRoot);
     const source = config.sourceById.get('arxiv');
-    assert.deepEqual(source.directionMinimums, { 'llm-foundations': 1, vlm: 1, vla: 1, 'agentic-ai': 1 });
-    assert.equal(config.runtime.maxPapersPerIssue, 20);
-    assert.equal(source.maxCandidates, 20);
-    assert.equal(source.fulltext.maxPapers, 20);
+    assert.deepEqual(source.directionMinimums, { 'llm-foundations': 3, vlm: 6, vla: 5, wam: 2, 'agentic-ai': 2 });
+    assert.equal(config.runtime.maxPapersPerIssue, 26);
+    assert.equal(source.maxCandidates, 26);
+    assert.equal(source.fulltext.maxPapers, 26);
     assert.deepEqual(source.queries.map((q) => q.maxResults), [30, 40, 40, 30]);
 
     // 中文关键词归类（normalizeForMatch 保留 CJK 字符）
