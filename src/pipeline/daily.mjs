@@ -66,8 +66,21 @@ function summarizeFailure(error, extra = {}) {
   };
 }
 
-/** 统计本期 LLM 阅读稿：命中缓存的篇数与新生成的篇数（single + radar + series） */
-function summarizeReadingCache(readings) {
+/**
+ * 情报单源当期上限：默认取 runtime.maxIntelPerSourcePerIssue（默认 3）；
+ * 来源可用 source.maxIntelPerSource 单独覆盖（例如中文媒体读入更深、当期保留更多条）。
+ */
+export function resolveIntelSourceCaps(config, runtime = {}) {
+  const globalCap = Math.max(1, Math.floor(Number(runtime?.maxIntelPerSourcePerIssue) || 3));
+  const overrides = {};
+  for (const source of config?.sources || []) {
+    const raw = Number(source?.maxIntelPerSource);
+    if (Number.isFinite(raw) && raw >= 1) overrides[source.id] = Math.min(50, Math.floor(raw));
+  }
+  return { globalCap, overrides, capFor: (sourceId) => overrides[sourceId] ?? globalCap };
+}
+
+/** 统计本期 LLM 阅读稿：命中缓存的篇数与新生成的篇数（single + radar + series） */function summarizeReadingCache(readings) {
   let hits = 0;
   let generated = 0;
   const visit = (reading) => {
@@ -182,14 +195,15 @@ export async function runDaily({
     }
     freshIntel.push(item);
   }
-  const maxIntelPerSource = Math.max(1, Math.floor(Number(runtime.maxIntelPerSourcePerIssue) || 3));
+  const intelCaps = resolveIntelSourceCaps(config, runtime);
+  const maxIntelPerSource = intelCaps.globalCap;
   const keptIntelBySource = new Map();
   const intel = [];
   const intelCappedBySource = [];
   for (const item of freshIntel) {
     const sourceId = item.sources?.[0]?.sourceId || 'unknown';
     const used = keptIntelBySource.get(sourceId) || 0;
-    if (used >= maxIntelPerSource) {
+    if (used >= intelCaps.capFor(sourceId)) {
       intelCappedBySource.push({ intelId: item.id, title: item.title, publishedAt: item.publishedAt, sourceId });
       continue;
     }
@@ -498,6 +512,7 @@ export async function runDaily({
     },
     intelSourceCap: {
       maxPerSource: maxIntelPerSource,
+      capsBySource: intelCaps.overrides,
       keptBySource: Object.fromEntries(keptIntelBySource),
       cappedOut: intelCappedBySource,
     },

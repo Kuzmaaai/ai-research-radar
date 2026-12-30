@@ -3,6 +3,7 @@ import { readJson, addDays, deepClone } from '../lib/util.mjs';
 import { collectArxivSource } from './sources/arxiv.mjs';
 import { collectFeedsSource, mergeIntelItems } from './sources/feeds.mjs';
 import { collectOpenReviewSource } from './sources/openreview.mjs';
+import { collectCompanyWatchSource } from './sources/company-watch.mjs';
 
 function resolveDates(items, issueDate) {
   return (items || []).map((item) => {
@@ -32,10 +33,11 @@ export const LIVE_ADAPTERS = {
   arxiv: collectArxivSource,
   feeds: collectFeedsSource,
   openreview: collectOpenReviewSource,
+  'company-watch': collectCompanyWatchSource,
 };
 
 /** 只产情报的来源适配器：使用情报窗口（runtime.intelWindowDays）而不是论文窗口 */
-const INTEL_ONLY_ADAPTERS = new Set(['feeds', 'openreview']);
+const INTEL_ONLY_ADAPTERS = new Set(['feeds', 'openreview', 'company-watch']);
 
 function sourceAppliesToMode(source, dataMode) {
   const modes = Array.isArray(source.modes) && source.modes.length > 0 ? source.modes : ['demo', 'live'];

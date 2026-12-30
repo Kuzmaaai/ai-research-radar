@@ -152,6 +152,7 @@ export function parseFeed(xml) {
       ? pickTag(block, 'published') || pickTag(block, 'updated')
       : pickTag(block, 'pubDate') || pickTag(block, 'dc:date') || pickTag(block, 'published') || pickTag(block, 'updated');
     const id = pickTag(block, 'id') || pickTag(block, 'guid') || link || '';
+    const sourceName = isAtom ? '' : pickTag(block, 'source');
     const author = isAtom
       ? pickTag(block, 'name') || pickTag(block, 'author')
       : pickTag(block, 'dc:creator') || pickTag(block, 'author');
@@ -162,6 +163,7 @@ export function parseFeed(xml) {
       summary: htmlFragmentToText(summaryRaw),
       publishedAtRaw,
       author,
+      sourceName,
       format,
     });
   }
@@ -193,7 +195,52 @@ function canonicalTitleKey(title) {
   return normalized.length >= 20 ? normalized : '';
 }
 
-function maskFeedUrl(url) {
+function normalizeKeywordList(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const entry of value) {
+    const kw = String(entry ?? '').trim();
+    if (!kw) continue;
+    const key = kw.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(kw);
+  }
+  return out;
+}
+
+/**
+ * 关键词匹配器（用于 feed 的 includeKeywords / excludeKeywords 过滤）：
+ * 纯 ASCII 关键词按词边界匹配、不区分大小写（避免 AI 命中 said / email 等单词内部）；
+ * 含中文等非 ASCII 字符的关键词按子串匹配。
+ */
+export function buildKeywordMatcher(keywords) {
+  const list = normalizeKeywordList(keywords);
+  const rules = list.map((kw) => {
+    if (/^[\x20-\x7e]+$/.test(kw)) {
+      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+      const re = new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'i');
+      return { kw, test: (text) => re.test(text) };
+    }
+    const needle = kw.toLowerCase();
+    return { kw, test: (text) => text.toLowerCase().includes(needle) };
+  });
+  return {
+    keywords: list,
+    match(text) {
+      const haystack = String(text || '');
+      if (!haystack || rules.length === 0) return [];
+      const hits = [];
+      for (const rule of rules) {
+        if (rule.test(haystack)) hits.push(rule.kw);
+      }
+      return hits;
+    },
+  };
+}
+
+export function maskFeedUrl(url) {
   try {
     const u = new URL(url);
     return `${u.origin}${u.pathname}`;
@@ -219,6 +266,11 @@ export function resolveFeedSettings(source = {}, env = process.env) {
   const feedUrl = String((env && env[envUrlKey]) || source.feedUrl || '').trim();
   const rawKind = String(source.intelKind || '').trim();
   const intelKind = INTEL_KINDS.has(rawKind) ? rawKind : inferIntelKind(source.kind);
+  // 可选关键词过滤：综合科技媒体用 includeKeywords 只收 AI/机器人相关条目，用 excludeKeywords 剔除行情、早报等噪音。
+  // includeKeywordScope 默认 'title'（只看标题，精度高）；设为 'all' 时标题+摘要一起匹配。
+  const includeKeywords = normalizeKeywordList(source.includeKeywords);
+  const excludeKeywords = normalizeKeywordList(source.excludeKeywords);
+  const includeKeywordScope = String(source.includeKeywordScope || 'title').trim().toLowerCase() === 'all' ? 'all' : 'title';
   // 单个来源可用 source.windowDays 覆盖全局情报窗口（例如高频媒体用更短窗口，官方博客用更长窗口）
   const rawWindow = numberOr(source.windowDays, null);
   const windowDays = rawWindow !== null && Number.isFinite(rawWindow) && rawWindow > 0 ? Math.min(30, Math.abs(rawWindow)) : null;
@@ -228,6 +280,9 @@ export function resolveFeedSettings(source = {}, env = process.env) {
     intelKind,
     defaultDirection: String(source.defaultDirection || 'ai-dynamics').trim() || 'ai-dynamics',
     windowDays,
+    includeKeywords,
+    excludeKeywords,
+    includeKeywordScope,
     maxItems: Math.max(1, Math.min(50, numberOr(source.maxItems, 6))),
     maxSummaryChars: Math.max(80, Math.min(4000, numberOr(source.maxSummaryChars, 500))),
     timeoutMs: Math.max(1000, envNumber(env, 'FEED_TIMEOUT_MS', numberOr(request.timeoutMs, 30000))),
@@ -468,12 +523,30 @@ export async function collectFeedsSource({
   const inWindow = [];
   const outsideWindow = [];
   const skipped = [];
+  const filteredOut = [];
   const seenKeys = new Set();
+  const includeMatcher = buildKeywordMatcher(settings.includeKeywords);
+  const excludeMatcher = buildKeywordMatcher(settings.excludeKeywords);
   for (const item of parsed.items) {
     const mapped = feedItemToIntel({ item, source, config, timezone, settings });
     if (mapped.skip) {
       skipped.push({ title: String(item.title || '').slice(0, 120), reason: mapped.skip });
       continue;
+    }
+    if (includeMatcher.keywords.length > 0 || excludeMatcher.keywords.length > 0) {
+      const titleText = String(item.title || '');
+      const keywordText = settings.includeKeywordScope === 'all' ? `${titleText}\n${item.summary || ''}` : titleText;
+      if (includeMatcher.keywords.length > 0 && includeMatcher.match(keywordText).length === 0) {
+        filteredOut.push({ title: titleText.slice(0, 120), reason: '未命中 includeKeywords' });
+        continue;
+      }
+      if (excludeMatcher.keywords.length > 0) {
+        const hits = excludeMatcher.match(keywordText);
+        if (hits.length > 0) {
+          filteredOut.push({ title: titleText.slice(0, 120), reason: `命中 excludeKeywords：${hits.slice(0, 3).join('、')}` });
+          continue;
+        }
+      }
     }
     const intel = mapped.intel;
     const key = intel.feed.canonicalUrl || canonicalTitleKey(intel.title) || intel.id;
@@ -504,6 +577,7 @@ export async function collectFeedsSource({
     '均为单来源自动整理（single_source），未经人工编辑或论文精读',
   ];
   if (skipped.length > 0) noteParts.push(`跳过 ${skipped.length} 条（缺标题/链接/发布时间或 feed 内重复）`);
+  if (filteredOut.length > 0) noteParts.push(`按关键词规则过滤 ${filteredOut.length} 条（includeKeywords / excludeKeywords）`);
   if (outsideWindow.length > 0) noteParts.push(`窗口外 ${outsideWindow.length} 条未纳入`);
 
   return {
@@ -519,6 +593,7 @@ export async function collectFeedsSource({
       inWindow: inWindow.length,
       selected: selected.length,
       skipped,
+      filteredOut,
       cappedOut,
       window: { from: fromDate, to: issueDate, days: effectiveWindowDays },
       feed: {
@@ -534,6 +609,9 @@ export async function collectFeedsSource({
         windowDays: effectiveWindowDays,
         maxItems: settings.maxItems,
         maxSummaryChars: settings.maxSummaryChars,
+        includeKeywords: settings.includeKeywords,
+        excludeKeywords: settings.excludeKeywords,
+        includeKeywordScope: settings.includeKeywordScope,
       },
     },
   };

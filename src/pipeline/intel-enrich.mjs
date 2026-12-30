@@ -512,8 +512,15 @@ export async function enrichIntelItem({
   const isOpenReview = Boolean(item.openReview || item.feed?.format === 'openreview');
 
   let article = null;
+  const skipArticleFetch = Boolean(item.feed?.skipArticleFetch);
   if (isOpenReview) {
     article = { ok: false, url: item.sources?.[0]?.url || null, error: 'OpenReview 页面需挑战验证，未抓取全文（只使用标题与摘要等元数据）' };
+  } else if (skipArticleFetch) {
+    article = {
+      ok: false,
+      url: item.sources?.[0]?.url || null,
+      error: item.feed?.skipArticleFetchReason || '该条目的链接为聚合跳转链接，未抓取原文',
+    };
   } else {
     article = await fetchIntelArticle({ item, root, cacheDir, http, settings, env });
   }
@@ -527,7 +534,11 @@ export async function enrichIntelItem({
   ]
     .filter(Boolean)
     .join(' ');
-  const materialSource = isOpenReview ? 'openreview_metadata' : article?.ok && (article.text || '').length >= 200 ? 'article' : 'feed';
+  const materialSource = isOpenReview
+    ? 'openreview_metadata'
+    : !skipArticleFetch && article?.ok && (article.text || '').length >= 200
+      ? 'article'
+      : 'feed';
   if (charLen(substantive) < settings.minMaterialChars) {
     return {
       item: {

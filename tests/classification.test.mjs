@@ -207,7 +207,7 @@ test('genericKeywords 降权：adapter/decision model/failure mode 等通用词�
 test('watchlist 独立词表：机构/模型族/产品/事件类型按边界匹配，不依赖方向关键词', async () => {
   const config = await loadConfig(PROJECT_ROOT);
   const groups = resolveWatchlistGroups(config);
-  assert.deepEqual(groups.map((g) => g.id), ['institution', 'model-family', 'product', 'event']);
+  assert.deepEqual(groups.map((g) => g.id), ['institution', 'embodied-company', 'model-family', 'product', 'event']);
 
   const matched = matchWatchlist({
     text: 'OpenAI ships GPT-6 Sol; Anthropic previews Claude Code and Claude Opus 5.5 with Google DeepMind in an open weights model release.',

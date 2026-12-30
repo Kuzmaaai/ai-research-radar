@@ -583,6 +583,8 @@ async function makeTempRoot({ feedSources = null, feedOnly = false } = {}) {
     cfg.sources = cfg.sources.filter((s) => !isLive(s) || (s.adapter === 'arxiv' && s.classification));
     for (const s of cfg.sources) if (s.adapter === 'arxiv' && isLive(s)) s.modes = ['demo'];
   } else cfg.sources = cfg.sources.filter((s) => !(isLive(s) && s.adapter === 'feeds'));
+  // company-watch 是真实网络来源（Google News 定向检索）：测试默认移除，避免访问外网
+  cfg.sources = cfg.sources.filter((s) => !(isLive(s) && s.adapter === 'company-watch'));
   // OpenReview 是真实网络来源：测试默认停用（保留在清单中作为 unconfigured），
   // 避免访问外网；专门的用例会注入本地假服务并启用它。
   for (const s of cfg.sources) {
@@ -1368,8 +1370,9 @@ test('arXiv 每方向保底与中文关键词：候选挑选先满足方向保�
     const config = await loadConfig(tempRoot);
     const source = config.sourceById.get('arxiv');
     assert.deepEqual(source.directionMinimums, { 'llm-foundations': 1, vlm: 1, vla: 1, 'agentic-ai': 1 });
-    assert.equal(source.maxCandidates, 12);
-    assert.equal(source.fulltext.maxPapers, 12);
+    assert.equal(config.runtime.maxPapersPerIssue, 20);
+    assert.equal(source.maxCandidates, 20);
+    assert.equal(source.fulltext.maxPapers, 20);
     assert.deepEqual(source.queries.map((q) => q.maxResults), [30, 40, 40, 30]);
 
     // 中文关键词归类（normalizeForMatch 保留 CJK 字符）

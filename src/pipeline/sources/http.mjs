@@ -114,7 +114,7 @@ export class HttpClient {
     if (wait > 0) await this.sleepImpl(wait);
   }
 
-  async request(url, { headers = {}, accept = '*/*', timeoutMs = null, maxRetries = null, maxBytes = null } = {}) {
+  async request(url, { headers = {}, accept = '*/*', timeoutMs = null, maxRetries = null, maxBytes = null, method = 'GET', body: requestBody = null } = {}) {
     if (typeof this.fetchImpl !== 'function') {
       throw new HttpError('当前运行环境没有可用的 fetch 实现', { code: 'HTTP_NO_FETCH', url });
     }
@@ -133,9 +133,10 @@ export class HttpClient {
       }, timeout);
       try {
         const res = await this.fetchImpl(url, {
-          method: 'GET',
+          method,
           redirect: 'follow',
           headers: { 'user-agent': this.userAgent, accept, ...headers },
+          ...(requestBody !== null && requestBody !== undefined ? { body: requestBody } : {}),
           signal: controller.signal,
         });
         const status = res.status;
