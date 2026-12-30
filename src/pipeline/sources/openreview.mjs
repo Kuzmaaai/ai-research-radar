@@ -18,7 +18,9 @@ import { matchWatchlist } from '../watchlist.mjs';
  *    不代表录用或同行评审结论」；
  * 5) evidenceNote 如实写 single_source 与元数据来源；
  * 6) 同一个 note / forum 在多个会议 term 重复出现时按 forum 去重（保留更新时间最新的一条）；
- * 7) 单个 term 请求失败时记录在 details 中；全部 term 失败时抛异常，由调用方记为 failed。
+ * 7) 单个 term 请求失败时记录在 details 中；全部 term 失败时抛异常，由调用方记为 failed；
+ * 8) 来源名按会议 term（或记录自带的 venue）标注成具体会议（如「ICLR 2027（OpenReview）」），
+ *    方便读者在情报列表里一眼看出这条记录来自哪个会议。
  *
  * 环境变量：
  *   OPENREVIEW_API_URL              覆盖 source.apiUrl（默认 https://api2.openreview.net）
@@ -30,6 +32,77 @@ import { matchWatchlist } from '../watchlist.mjs';
 
 const INTEL_KINDS = new Set(['progress', 'update', 'event']);
 const OPENREVIEW_FORUM_URL = 'https://openreview.net/forum?id=';
+
+// OpenReview 会议 term 的主机名/路径别名 → 会议简称（如 ICLR.cc/2027/Conference → ICLR 2027）
+const CONFERENCE_ALIASES = [
+  { pattern: /iclr/i, label: 'ICLR' },
+  { pattern: /icml/i, label: 'ICML' },
+  { pattern: /neurips|nips/i, label: 'NeurIPS' },
+  { pattern: /robot-learning|corl/i, label: 'CoRL' },
+  { pattern: /cvpr/i, label: 'CVPR' },
+  { pattern: /iccv/i, label: 'ICCV' },
+  { pattern: /eccv/i, label: 'ECCV' },
+  { pattern: /aaai/i, label: 'AAAI' },
+  { pattern: /ijcai/i, label: 'IJCAI' },
+  { pattern: /icra/i, label: 'ICRA' },
+  { pattern: /iros/i, label: 'IROS' },
+];
+
+/**
+ * 从 OpenReview 会议 term / venueId 提取会议标签（如 "ICLR.cc/2027/Conference" → "ICLR 2027"）。
+ * 识别不出会议简称时返回空字符串。
+ */
+export function conferenceLabelFromTerm(term) {
+  const raw = String(term || '').trim();
+  if (!raw) return '';
+  const yearMatch = /(?:^|\/)(20\d{2})(?:\/|$)/.exec(raw);
+  const year = yearMatch ? yearMatch[1] : '';
+  const alias = CONFERENCE_ALIASES.find((entry) => entry.pattern.test(raw));
+  if (!alias) return '';
+  return year ? `${alias.label} ${year}` : alias.label;
+}
+
+const CONFERENCE_SHORT_LABELS = {
+  iclr: 'ICLR',
+  icml: 'ICML',
+  neurips: 'NeurIPS',
+  nips: 'NeurIPS',
+  corl: 'CoRL',
+  cvpr: 'CVPR',
+  iccv: 'ICCV',
+  eccv: 'ECCV',
+  aaai: 'AAAI',
+  ijcai: 'IJCAI',
+  icra: 'ICRA',
+  iros: 'IROS',
+};
+
+/**
+ * 从 OpenReview 记录自带的 venue 文案提取会议标签（如 "ICML 2026 spotlight" → "ICML 2026"）。
+ */
+export function conferenceLabelFromVenue(venue) {
+  const raw = String(venue || '').trim();
+  if (!raw) return '';
+  const match = /\b(iclr|icml|neurips|nips|corl|cvpr|iccv|eccv|aaai|ijcai|icra|iros)\b(?:\s*['’]?(\d{2,4}))?/i.exec(raw);
+  if (!match) return '';
+  const label = CONFERENCE_SHORT_LABELS[match[1].toLowerCase()];
+  if (!label) return '';
+  if (!match[2]) return label;
+  const year = match[2].length === 2 ? `20${match[2]}` : match[2];
+  return `${label} ${year}`;
+}
+
+/**
+ * 解析一条 OpenReview 记录对应的会议标签：term → venueId → venue 文案，逐级回退。
+ */
+export function resolveOpenReviewConference({ term, venueId, venue } = {}) {
+  return (
+    conferenceLabelFromTerm(term) ||
+    conferenceLabelFromTerm(venueId) ||
+    conferenceLabelFromVenue(venue) ||
+    ''
+  );
+}
 
 function numberOr(value, fallback) {
   if (value === undefined || value === null || value === '') return fallback;
@@ -231,7 +304,7 @@ function buildWhyItMatters({ classification, config, sourceName, defaultDirectio
 }
 
 function buildOpenReviewEvidenceNote({ sourceName, publishedAt, rawUpdatedAt, timezone }) {
-  return `仅来自 ${sourceName} 的 OpenReview 公共检索记录单来源（single_source），尚未经其他来源交叉核实；本条目由 OpenReview 返回的标题、摘要与更新时间等元数据自动整理，未做人工编辑或论文精读，也不代表录用或同行评审结论（PDF/全文需挑战验证，本站未抓取全文）。时间以 OpenReview 记录更新时间为准（${rawUpdatedAt || publishedAt}），按 ${timezone} 归入 ${publishedAt}。`;
+  return `仅来自 ${sourceName} 的会议公共检索记录单来源（single_source），尚未经其他来源交叉核实；本条目由 OpenReview 返回的标题、摘要与更新时间等元数据自动整理，未做人工编辑或论文精读，也不代表录用或同行评审结论（PDF/全文需挑战验证，本站未抓取全文）。时间以 OpenReview 记录更新时间为准（${rawUpdatedAt || publishedAt}），按 ${timezone} 归入 ${publishedAt}。`;
 }
 
 /**
@@ -266,12 +339,16 @@ export function openReviewNoteToIntel({ note, source, config, timezone = 'Asia/S
   const id = `intel-${source.id}-${shortHash(note.forumUrl, 10)}`;
   const rawUpdatedAt = new Date(note.updatedMs).toISOString();
   const venue = note.venue || note.venueId || note.term || 'OpenReview';
+  const conference = resolveOpenReviewConference({ term: note.term, venueId: note.venueId, venue });
+  const baseName = source.name || source.id;
+  // 能识别出会议时把来源名标注成具体会议（如「ICLR 2027（OpenReview）」），否则回退来源配置名
+  const sourceName = conference ? `${conference}（OpenReview）` : baseName;
   const whatHappened = summary
     ? `OpenReview 会议记录更新（${venue}）：《${note.title}》。摘要：${summary}`
     : `OpenReview 会议记录更新（${venue}）：《${note.title}》。该记录未附带摘要正文，需打开 OpenReview forum 页面查看。`;
   const sourceRef = {
     sourceId: source.id,
-    name: source.name || source.id,
+    name: sourceName,
     url: note.forumUrl,
     publishedAt,
   };
@@ -289,13 +366,13 @@ export function openReviewNoteToIntel({ note, source, config, timezone = 'Asia/S
       whyItMatters: buildWhyItMatters({
         classification,
         config,
-        sourceName: source.name || source.id,
+        sourceName,
         defaultDirection: settings.defaultDirection,
         venue,
         term: note.term,
       }),
       evidenceNote: buildOpenReviewEvidenceNote({
-        sourceName: source.name || source.id,
+        sourceName,
         publishedAt,
         rawUpdatedAt,
         timezone,
@@ -307,6 +384,7 @@ export function openReviewNoteToIntel({ note, source, config, timezone = 'Asia/S
         forumUrl: note.forumUrl,
         venue,
         venueId: note.venueId || '',
+        conference,
         keywords: (note.keywords || []).slice(0, 12),
         primaryArea: note.primaryArea || '',
         updatedAt: rawUpdatedAt,

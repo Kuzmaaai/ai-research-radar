@@ -150,6 +150,45 @@ export function parseArxivFeed(xml) {
   return entries;
 }
 
+/**
+ * 从 arXiv 条目 comment / journal_ref 中识别已声明录用的会议（如 "Accepted to CVPR 2026"）。
+ * 返回规范化会议标签（带年份，如 "CVPR 2026"），未识别或处于投稿/被拒语境时返回 ''。
+ * 用于把已中稿论文的 venue 标成会议名（CVPR / ICCV / ECCV 等主会不在 OpenReview 上，只能靠 arXiv 元数据识别）。
+ */
+const DECLARED_VENUE_RULES = [
+  { id: 'CVPR', pattern: /\b(?:cvpr|ieee\s*\/\s*cvf\s+conf(?:erence)?\s+on\s+computer\s+vision\s+and\s+pattern\s+recognition|conference\s+on\s+computer\s+vision\s+and\s+pattern\s+recognition)\b/i },
+  { id: 'ICCV', pattern: /\b(?:iccv|international\s+conference\s+on\s+computer\s+vision)\b/i },
+  { id: 'ECCV', pattern: /\b(?:eccv|european\s+conference\s+on\s+computer\s+vision)\b/i },
+  { id: 'ICML', pattern: /\b(?:icml|international\s+conference\s+on\s+machine\s+learning)\b/i },
+  { id: 'ICLR', pattern: /\b(?:iclr|international\s+conference\s+on\s+learning\s+representations)\b/i },
+  { id: 'NeurIPS', pattern: /\b(?:neurips|nips|neural\s+information\s+processing\s+systems)\b/i },
+  { id: 'CoRL', pattern: /\b(?:corl|conference\s+on\s+robot\s+learning)\b/i },
+  { id: 'ICRA', pattern: /\b(?:icra|international\s+conference\s+on\s+robotics\s+and\s+automation)\b/i },
+  { id: 'IROS', pattern: /\b(?:iros|international\s+conference\s+on\s+intelligent\s+robots\s+and\s+systems)\b/i },
+  { id: 'RSS', pattern: /\b(?:robotics:\s*science\s+and\s+systems|rss\s+20\d{2})\b/i },
+  { id: 'AAAI', pattern: /\baaai\b/i },
+  { id: 'IJCAI', pattern: /\bijcai\b/i },
+  { id: 'Humanoids', pattern: /\b(?:ieee-ras\s+international\s+conference\s+on\s+humanoid\s+robots|humanoids)\b/i },
+];
+const NEGATIVE_VENUE_CONTEXT = /\b(?:under\s+review|under\s+submission|in\s+submission|submitted\s+to|rejected(?:\s+from)?|withdrawn(?:\s+from)?|not\s+accepted|extended\s+version\s+of)\b/i;
+
+export function extractDeclaredVenue(comment, journalRef) {
+  const text = [comment, journalRef].map((value) => String(value || '').trim()).filter(Boolean).join('; ');
+  if (!text) return '';
+  const segments = text.split(/[;\n]+|\s{2,}/).map((segment) => segment.trim()).filter(Boolean);
+  for (const segment of segments) {
+    if (NEGATIVE_VENUE_CONTEXT.test(segment)) continue;
+    for (const rule of DECLARED_VENUE_RULES) {
+      const match = rule.pattern.exec(segment);
+      if (!match) continue;
+      const tail = segment.slice(match.index);
+      const yearMatch = /\b(20\d{2})\b/.exec(tail) || /\b(20\d{2})\b/.exec(segment);
+      return yearMatch ? `${rule.id} ${yearMatch[1]}` : rule.id;
+    }
+  }
+  return '';
+}
+
 export function isoToDateString(iso, timeZone = 'Asia/Shanghai') {
   const ms = Date.parse(String(iso || ''));
   if (!Number.isFinite(ms)) return null;
@@ -365,6 +404,7 @@ export function arxivEntryToPaper({ entry, queryDirection = null, queryDirection
   const id = `arxiv-${bareId}`;
   const versionlessAbs = entry.absUrl.replace(/v\d+$/, '');
   const primaryLabel = directionLabel(config, classification.primaryDirection);
+  const declaredVenue = extractDeclaredVenue(entry.comment, entry.journalRef);
   const keywords = [...new Set([...entry.categories, ...classification.matchedKeywords])].slice(0, 10);
   const task = `${primaryLabel} · arXiv ${entry.primaryCategory || 'unknown'}`;
   const problemSignature = firstSentence(entry.abstract) || entry.title;
@@ -381,7 +421,8 @@ export function arxivEntryToPaper({ entry, queryDirection = null, queryDirection
     title: entry.title || `（arXiv ${entry.arxivId} 未提供标题）`,
     authors: entry.authors,
     publishedAt,
-    venue: `arXiv preprint · ${entry.primaryCategory || 'arXiv'}`,
+    venue: declaredVenue ? `${declaredVenue} · arXiv ${entry.primaryCategory || 'arXiv'}` : `arXiv preprint · ${entry.primaryCategory || 'arXiv'}`,
+    declaredVenue,
     primaryDirection: classification.primaryDirection,
     directionIds: classification.directionIds,
     task,

@@ -23,6 +23,15 @@ import {
 } from '../src/pipeline/sources/company-watch.mjs';
 import { canonicalFeedUrl } from '../src/pipeline/sources/feeds.mjs';
 import { resolveIntelSourceCaps } from '../src/pipeline/daily.mjs';
+import { loadConfig } from '../src/lib/config.mjs';
+import { arxivEntryToPaper, extractDeclaredVenue } from '../src/pipeline/sources/arxiv.mjs';
+import {
+  conferenceLabelFromTerm,
+  conferenceLabelFromVenue,
+  openReviewNoteToIntel,
+  resolveOpenReviewConference,
+  resolveOpenReviewSettings,
+} from '../src/pipeline/sources/openreview.mjs';
 import { enrichIntelItem, resolveIntelEnrichSettings } from '../src/pipeline/intel-enrich.mjs';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -562,4 +571,130 @@ test('intel-enrich：feed.skipArticleFetch=true 时不请求原文，materialSou
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+/* ------------------------- 会议来源标注（arXiv 声明会议 + OpenReview 会议来源名） ------------------------- */
+
+test('arXiv 声明会议识别：comment / journal_ref 中的录用会议与年份', () => {
+  assert.equal(extractDeclaredVenue('Accepted to CVPR 2026', ''), 'CVPR 2026');
+  assert.equal(extractDeclaredVenue('Accepted by ECCV 2026 (Oral)', ''), 'ECCV 2026');
+  assert.equal(extractDeclaredVenue('ICML 2026 spotlight', ''), 'ICML 2026');
+  assert.equal(extractDeclaredVenue('12 pages, 5 figures; Accepted to ICCV 2025', ''), 'ICCV 2025');
+  assert.equal(
+    extractDeclaredVenue('', 'IEEE Conference on Computer Vision and Pattern Recognition (CVPR) 2026'),
+    'CVPR 2026',
+  );
+  assert.equal(extractDeclaredVenue('Accepted at ICRA 2027', ''), 'ICRA 2027');
+  assert.equal(extractDeclaredVenue('NeurIPS 2026 poster; camera-ready version', ''), 'NeurIPS 2026');
+});
+
+test('arXiv 声明会议识别：未录用、投稿中与缺年份时不误标', () => {
+  assert.equal(extractDeclaredVenue('Under review at CVPR 2026', ''), '');
+  assert.equal(extractDeclaredVenue('Submitted to CoRL 2026; code available', ''), '');
+  assert.equal(extractDeclaredVenue('Rejected from ICML 2026', ''), '');
+  assert.equal(extractDeclaredVenue('Extended version of our CVPR 2025 paper', ''), '');
+  assert.equal(extractDeclaredVenue('', ''), '');
+  assert.equal(extractDeclaredVenue('14 pages, 8 figures, 3 tables', ''), '');
+  assert.equal(extractDeclaredVenue('Accepted at CVPR', ''), 'CVPR', '缺年份时保留会议简称');
+});
+
+test('arXiv 论文 venue：声明会议写入 venue 与 declaredVenue 字段，未声明时保持 arXiv preprint', async () => {
+  const baseEntry = {
+    arxivId: '2612.99999',
+    title: 'A Robot Policy',
+    abstract: 'We study robot manipulation with vision-language-action models.',
+    authors: ['A'],
+    categories: ['cs.RO'],
+    primaryCategory: 'cs.RO',
+    publishedAtRaw: '2026-12-29T10:00:00Z',
+    comment: 'Accepted to CVPR 2026',
+    journalRef: '',
+    version: 1,
+    rawId: 'http://arxiv.org/abs/2612.99999v1',
+    updatedAtRaw: '2026-12-29T10:00:00Z',
+    htmlUrl: '',
+    pdfUrl: 'https://arxiv.org/pdf/2612.99999',
+    absUrl: 'https://arxiv.org/abs/2612.99999',
+    doi: '',
+  };
+  const config = await loadConfig(PROJECT_ROOT);
+  const source = config.sources.find((s) => s.id === 'arxiv');
+  const declared = arxivEntryToPaper({ entry: baseEntry, queryDirection: 'vla', source, config, timezone: 'Asia/Shanghai' });
+  assert.equal(declared.declaredVenue, 'CVPR 2026');
+  assert.equal(declared.venue, 'CVPR 2026 · arXiv cs.RO');
+  const plain = arxivEntryToPaper({
+    entry: { ...baseEntry, comment: 'Under review at CVPR 2026' },
+    queryDirection: 'vla',
+    source,
+    config,
+    timezone: 'Asia/Shanghai',
+  });
+  assert.equal(plain.declaredVenue, '');
+  assert.equal(plain.venue, 'arXiv preprint · cs.RO');
+});
+
+test('OpenReview 会议标签：term 与 venue 文案解析，配置覆盖 ICLR/NeurIPS/ICML/CoRL', async () => {
+  assert.equal(conferenceLabelFromTerm('ICLR.cc/2027/Conference'), 'ICLR 2027');
+  assert.equal(conferenceLabelFromTerm('NeurIPS.cc/2026/Conference'), 'NeurIPS 2026');
+  assert.equal(conferenceLabelFromTerm('ICML.cc/2026/Conference'), 'ICML 2026');
+  assert.equal(conferenceLabelFromTerm('robot-learning.org/CoRL/2026/Conference'), 'CoRL 2026');
+  assert.equal(conferenceLabelFromTerm('unknown.org/X/2026/Conference'), '');
+  assert.equal(conferenceLabelFromVenue('ICML 2026 spotlight'), 'ICML 2026');
+  assert.equal(conferenceLabelFromVenue('ICLR 2027 Conference Withdrawn Submission'), 'ICLR 2027');
+  assert.equal(conferenceLabelFromVenue('CoRR 2026'), '');
+  assert.equal(
+    resolveOpenReviewConference({ term: 'X.cc/2027/Conference', venue: 'NeurIPS 2026 poster' }),
+    'NeurIPS 2026',
+    'term 无法识别时回退到记录自带 venue',
+  );
+  const plain = await loadConfig(PROJECT_ROOT);
+  const source = plain.sources.find((s) => s.id === 'openreview-live');
+  assert.deepEqual(source.venueTerms, [
+    'ICLR.cc/2027/Conference',
+    'NeurIPS.cc/2026/Conference',
+    'ICML.cc/2026/Conference',
+    'robot-learning.org/CoRL/2026/Conference',
+  ]);
+});
+
+test('OpenReview 情报条目：来源名标注具体会议（如 ICML 2026（OpenReview））并保留原元信息', () => {
+  const config = {
+    directions: [{ id: 'ai-dynamics', name: 'AI 动态' }],
+    directionById: new Map(),
+  };
+  const settings = resolveOpenReviewSettings(
+    { venueTerms: ['ICML.cc/2026/Conference'], requireDirectionMatch: false, defaultDirection: 'ai-dynamics' },
+    {},
+  );
+  const note = {
+    id: 'note-1',
+    forum: 'forum-1',
+    forumUrl: 'https://openreview.net/forum?id=forum-1',
+    title: 'A Robot Policy',
+    abstract: 'We study robot manipulation.',
+    tldr: '',
+    venue: 'ICML 2026 spotlight',
+    venueId: 'ICML.cc/2026/Conference',
+    keywords: [],
+    primaryArea: '',
+    updatedMs: Date.parse('2026-12-29T03:00:00Z'),
+    createdMs: Date.parse('2026-12-28T03:00:00Z'),
+    term: 'ICML.cc/2026/Conference',
+  };
+  const result = openReviewNoteToIntel({
+    note,
+    source: { id: 'openreview-live', name: 'OpenReview 会议投稿' },
+    config,
+    timezone: 'Asia/Shanghai',
+    settings,
+  });
+  assert.ok(!result.skip, result.skip || '应产出情报条目');
+  const intel = result.intel;
+  assert.equal(intel.sources[0].name, 'ICML 2026（OpenReview）');
+  assert.equal(intel.sources[0].sourceId, 'openreview-live');
+  assert.equal(intel.openReview.conference, 'ICML 2026');
+  assert.equal(intel.openReview.venue, 'ICML 2026 spotlight');
+  assert.match(intel.whatHappened, /OpenReview 会议记录更新（ICML 2026 spotlight）/);
+  assert.match(intel.evidenceNote, /ICML 2026（OpenReview）/);
+  assert.match(intel.whyItMatters, /ICML 2026 spotlight/);
 });
