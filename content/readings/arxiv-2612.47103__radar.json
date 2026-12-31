@@ -1,0 +1,583 @@
+{
+  "paperId": "arxiv-2612.47103",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T00:25:46.073Z",
+  "deck": "这项工作改了什么：用知识图谱嵌入对齐与GPT数据增强提升ADE抽取，并以减层换内存效率",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "药物不良事件（ADE）是患者安全的核心威胁。论文指出，ADE涵盖药物不良反应与过量用药等有害效应，检测与监测ADE对药物研发和临床安全都至关重要。电子健康记录（EHR）中的临床笔记记录了用药强度、剂量、疗程、频次、剂型、给药途径、用药原因以及观察到的ADE，但FAERS这类药物警戒数据库的维护需要人工录入，因此用NLP自动抽取药物相关实体与关系，是支撑大规模药物警戒的现实路径。"
+        },
+        {
+          "type": "p",
+          "text": "本文属于LLM基础方向（arXiv cs.CL），任务设定是2018 n2c2共享任务Track 2：从临床笔记中抽取药物及其属性实体，并识别实体与药物之间的关系。论文材料给出的数据统计显示，训练集有16225个Drug实体、959个ADE实体、1107个Drug-ADE关系，测试集对应为10575、625、733——ADE在语料中相对稀少，且Reason与ADE都可能是体征或症状，标签容易混淆。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它同时试了两条互补的“借力”路线：一条把外部生物医学知识图谱的嵌入对齐到BERT中间层，另一条用GPT-4做训练数据增强来蒸馏LLM知识，并顺带考察减少BERT层数能否在保持抽取性能的同时降低内存需求。两条路线都只在2018 n2c2一个数据集上验证，结论的适用范围需要带着这个条件读。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把前作分成几类：传统规则与CRF+手工特征；n2c2参赛系统常用的BiLSTM–CRF；联合建模实体与关系的Dandala等与MTTLADE；以及知识增强预训练模型和LLM蒸馏。论文自述的动机有三条观察：ADE在n2c2中相对稀少；Reason与ADE都描述体征或症状、标签易混；临床医生能靠笔记上下文和医学知识消解歧义。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（按材料归纳）",
+          "items": [
+            "流水线式NER+关系分类：论文指出误差会从实体识别传播到关系分类；重叠实体标注会丢信息；常规上下文窗口可能不足以判断一个提及该标ADE、Reason还是都不标；语料只标注与药物相连的体征/症状，缺少负例药物–ADE与药物–Reason对。",
+            "Dandala等：联合抽取药物相关概念与关系，用MIMIC-III学上下文词义、用FAERS图嵌入改善关系抽取，尤其当周围文本证据不足时。",
+            "MTTLADE：transformer语言模型+多任务学习，双任务序列标注处理多头问题与不相交ADE对，共享表示减少参数、改善泛化。",
+            "知识增强预训练模型：特征融合、嵌入组合、统一数据结构三类；论文指出不同知识类型产生异质语义空间，组合困难。",
+            "LLM蒸馏：GPT-4类模型是黑盒且算力开销大，蒸馏可把能力迁移到更小、更省内存的模型；已有工作覆盖通用能力迁移与任务特定技能迁移。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有ADE抽取模型缺少把外部药物–ADE/药物–Reason知识以“中间层对齐”方式注入BERT的训练机制，也缺少在ADE稀少条件下用LLM做同源数据增强并同时压缩模型层数的系统考察。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路有两条。第一条：用AEOLUS提供的药物–ADE与药物–Reason对分别构建二部图，用BiGI学节点嵌入，再学映射函数把BERT某一中间层的实体首token表示投影到对应知识嵌入空间，用锚点做MSE对齐；映射只在训练时使用，测试时去掉。第二条：用GPT-4作为教师，通过“生成ADE句子并标注”和“从同源临床笔记中抽取并标注ADE句子”两种策略扩充训练集，并比较12/10/8层BERT的ADE与Reason F1。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的解释是：把知识对齐放在中间层而非最后一层，可以让后续层继续从局部上下文学习特征，避免对齐破坏已学到的局部上下文信息；表2中L5–L8的ADE与Reason分数优于L12，与这一解释一致。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "两条路线都只在2018 n2c2（303篇训练、202篇测试的出院小结）上验证；知识路线依赖AEOLUS中药物–ADE与药物–Reason对的存在；GPT路线依赖GPT-4（gpt-4-1106-preview）作为教师，且论文自述生成数据可能受幻觉影响。材料未报告跨数据集、跨语言或跨机构的泛化结果。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分两条线。知识引导线：以BioBERT为骨干，对每个“药物相关句子+目标药物”的输入做逐token属性标注；同时用BiGI在药物–ADE和药物–Reason两个二部图上学习节点嵌入，并用两个两层MLP把BERT选定层的实体首token表示映射到两个知识空间，以锚点做MSE对齐；最终损失是标注损失、图损失与对齐损失的加权和。LLM蒸馏线：用GPT-4生成或抽取ADE句子并标注，加入训练集，再比较不同BERT层数下的ADE与Reason F1。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（按材料整理）",
+          "headers": [
+            "环节",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "药物相关句子+目标药物；若一句多药，则为每个药物复制一份输入（例：“He was treated for HAP with vancomycin and cefepime.”生成两个输入）"
+            ],
+            [
+              "分词与分句",
+              "GENIA Sentence Splitter识别句界，WordPiece分词；BERT为每个token输出768维上下文嵌入"
+            ],
+            [
+              "输出",
+              "每个token的属性标签概率分布，取最高概率标签；评估用n2c2官方脚本的micro P/R/F1，lenient matching（类型匹配且span部分或完全重叠即算对）"
+            ],
+            [
+              "知识路线额外输入",
+              "AEOLUS的药物–ADE与药物–Reason对，分别构建二部图并用BiGI学节点嵌入"
+            ],
+            [
+              "蒸馏路线额外输入",
+              "GPT-4生成的ADE句子或从同源临床笔记抽取的ADE句子，经GPT-4标注后加入训练集"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "知识引导路线的操作步骤",
+          "items": [
+            {
+              "title": "构建二部图并学嵌入",
+              "text": "从AEOLUS取药物–ADE与药物–Reason对，分别构建二部图，用BiGI以噪声对比损失最大化局部与全局表示的互信息，得到两套节点嵌入。"
+            },
+            {
+              "title": "BERT逐token标注",
+              "text": "对每个输入序列，BERT输出768维上下文嵌入，末层表示u经softmax分类器得到标签分布，用交叉熵损失训练。"
+            },
+            {
+              "title": "中间层对齐",
+              "text": "选一个BERT层，用两个两层MLP分别把实体首token的BERT表示映射到药物–ADE与药物–Reason嵌入空间，以锚点对做MSE对齐；对齐后该层表示继续传给下一层。"
+            },
+            {
+              "title": "联合训练与测试",
+              "text": "总损失为标注、图、对齐三项加权和；测试时不使用映射函数，只保留训练后的BERT。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}=\\alpha\\mathcal{L}_{\\text{annotation }}+\\beta\\mathcal{L}_{\\text{graph }}+\\gamma\\mathcal{L}_{\\text{alignment }}$",
+          "plain": "白话解释：总损失是三部分的加权和。标注损失让BERT把每个token分到正确标签；图损失让BiGI学到好的知识节点嵌入；对齐损失让BERT选定层的实体表示靠近对应知识嵌入。α、β、γ是权重超参数，图损失与对齐损失各含药物–ADE和药物–Reason两项。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}_{alignment}\\left(\\phi,Z^{B},Z^{KG},Anch\\right)=\\sum_{\\left(v_{ent}^{B},u_{ent}^{KG}\\right)\\in Anch}\\left\\|\\phi\\left(z_{tok_{0}}^{B};\\Theta\\right)-z_{ent}^{KG}\\right\\|_{F}$",
+          "plain": "白话解释：对每个锚点（BERT序列中的实体与知识图中同一实体），把该实体首token的BERT表示经映射函数φ投影后，与知识嵌入的Frobenius范数距离求和。φ可以是线性或非线性；论文实际用了两个两层MLP，分别映射到两个知识空间。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一句多药与ADE/Reason混淆",
+          "text": "论文给出的句子“she was on furosemide and became hypotensive requiring norepinephrine”中，hypotension既是furosemide的ADE，又是使用norepinephrine的Reason。按论文的标注方案，对furosemide和norepinephrine各生成一个输入序列，分别预测属性标签；知识路线中，furosemide–hypotension与norepinephrine–hypotension分别对应药物–ADE图和药物–Reason图中的锚点，训练时把BERT中间层的实体表示拉向对应知识嵌入。另一例“Patient reports nausea. Started on ondansetron”说明判断nausea是治疗Reason需要跨句信息。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：2018 n2c2的505篇MIMIC-III出院小结，303篇训练、202篇测试；评估用官方脚本的micro P/R/F1，lenient matching。知识路线用BioBERT，逐层尝试对齐并报告表2；蒸馏路线用GPT-4（gpt-4-1106-preview）生成300条ADE句子或从同源笔记抽取ADE句子，在1/3与2/3训练子集上比较，并比较12/10/8层BERT（表3、表4）。"
+        },
+        {
+          "type": "table",
+          "caption": "表2节选：不同对齐层下ADE与Reason的F1（数字来自材料表2）",
+          "headers": [
+            "设置",
+            "ADE F1",
+            "Reason F1",
+            "Overall F1"
+          ],
+          "rows": [
+            [
+              "No Guided",
+              "0.8057",
+              "0.9072",
+              "0.9271"
+            ],
+            [
+              "L1",
+              "0.7857",
+              "0.9080",
+              "0.9245"
+            ],
+            [
+              "L2",
+              "0.7722",
+              "0.8950",
+              "0.9230"
+            ],
+            [
+              "L3",
+              "0.7880",
+              "0.9040",
+              "0.9234"
+            ],
+            [
+              "L4",
+              "0.7986",
+              "0.8999",
+              "0.9234"
+            ],
+            [
+              "L5",
+              "0.8039",
+              "0.9062",
+              "0.9243"
+            ],
+            [
+              "L6",
+              "0.8188",
+              "0.9112",
+              "0.9237"
+            ],
+            [
+              "L7",
+              "0.8007",
+              "0.9073",
+              "0.9247"
+            ],
+            [
+              "L8",
+              "0.8055",
+              "0.9057",
+              "0.9236"
+            ],
+            [
+              "L9",
+              "0.7877",
+              "0.9049",
+              "0.9242"
+            ],
+            [
+              "L10",
+              "0.8000",
+              "0.9058",
+              "0.9226"
+            ],
+            [
+              "L11",
+              "0.7704",
+              "0.9051",
+              "0.9225"
+            ],
+            [
+              "L12",
+              "0.7933",
+              "0.9034",
+              "0.9239"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：表2中，L6对齐的ADE F1为0.8188、Reason F1为0.9112，均高于No Guided的0.8057与0.9072；L5–L8的ADE与Reason分数优于L12（ADE 0.7933、Reason 0.9034）。论文的解释是：把最后一层与知识嵌入对齐可能破坏模型已学到的局部上下文信息，中间层对齐让后续层继续学习局部上下文特征。图3的可视化显示，无知识引导时末层ADE与Reason嵌入未形成清晰簇，第9层之前也较弱；有引导时从对齐层起两个簇就可见，L6尤其明显。"
+        },
+        {
+          "type": "table",
+          "caption": "表3节选：数据增强策略下的ADE与Reason F1（数字来自材料表3）",
+          "headers": [
+            "训练设置",
+            "ADE F1",
+            "Reason F1"
+          ],
+          "rows": [
+            [
+              "原始训练集",
+              "0.7976",
+              "0.9144"
+            ],
+            [
+              "1/3原始",
+              "0.7557",
+              "0.8984"
+            ],
+            [
+              "1/3 + 150条GPT生成ADE句",
+              "0.7616",
+              "0.8951"
+            ],
+            [
+              "1/3 + 300条GPT生成ADE句",
+              "0.7501",
+              "0.8926"
+            ],
+            [
+              "1/3 + 从其余2/3抽取的GPT标注ADE句",
+              "0.7600",
+              "0.8951"
+            ],
+            [
+              "2/3原始",
+              "0.7731",
+              "0.9031"
+            ],
+            [
+              "2/3 + 150条GPT生成ADE句",
+              "0.7621",
+              "0.8965"
+            ],
+            [
+              "2/3 + 300条GPT生成ADE句",
+              "0.7884",
+              "0.9072"
+            ],
+            [
+              "2/3 + 从其余1/3抽取的GPT标注ADE句",
+              "0.7969",
+              "0.9023"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：GPT生成句子并不稳定提升——1/3子集加150条略升（ADE F1 0.7557→0.7616），加300条反而降到0.7501；2/3子集加150条降到0.7621，加300条升到0.7884。GPT抽取句子更一致：1/3子集加其余2/3抽取句升到0.7600，2/3子集加其余1/3抽取句升到0.7969，接近原始训练集的0.7976。论文把生成数据收益有限归因于LLM幻觉，并指出同源抽取数据更有效。"
+        },
+        {
+          "type": "table",
+          "caption": "表4节选：不同BERT层数的ADE F1（数字来自材料表4）",
+          "headers": [
+            "训练设置",
+            "12层",
+            "10层",
+            "8层"
+          ],
+          "rows": [
+            [
+              "原始训练集",
+              "0.7976",
+              "0.7818",
+              "0.7704"
+            ],
+            [
+              "1/3原始",
+              "0.7557",
+              "0.7380",
+              "0.7235"
+            ],
+            [
+              "1/3 + 从其余2/3抽取的GPT标注ADE句",
+              "0.7600",
+              "0.7532",
+              "0.7304"
+            ],
+            [
+              "2/3原始",
+              "0.7731",
+              "0.7715",
+              "0.7516"
+            ],
+            [
+              "2/3 + 从其余1/3抽取的GPT标注ADE句",
+              "0.7969",
+              "0.7851",
+              "0.7768"
+            ]
+          ]
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表2的Overall F1在No Guided为0.9271，而各对齐层为0.9225–0.9247，均未超过无引导；知识引导的收益主要体现在ADE与Reason两个类别上。表3、表4的ADE F1与表2的ADE F1来自不同实验设置（表2为知识路线、表4为蒸馏路线），不能直接横向比较。所有数字都只在2018 n2c2测试集、lenient matching、micro平均下成立。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3",
+            "S4"
+          ],
+          "note": "S1支持L6对齐的ADE与Reason F1高于无引导；S2支持L5–L8优于L12及中间层对齐的解释；S3支持GPT抽取句子比生成句子更一致地提升ADE F1；S4支持减层后配合GPT抽取句仍可保持或超过12层无增强的ADE F1。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "知识引导对齐层位置（No Guided vs L1–L12）",
+              "setup": "BioBERT逐层尝试把实体首token表示经两个两层MLP映射到药物–ADE与药物–Reason知识空间，测试时去掉映射；表2报告各层ADE、Reason与Overall F1。",
+              "result": "L6的ADE F1 0.8188、Reason F1 0.9112，高于No Guided的0.8057与0.9072；L5–L8的ADE与Reason分数优于L12（0.7933、0.9034）；Overall F1各对齐层均未超过No Guided的0.9271。",
+              "conclusion": "中间层对齐对ADE与Reason类别有效，但整体F1未显示增益；论文解释为末层对齐可能破坏局部上下文信息。",
+              "status": "reported"
+            },
+            {
+              "name": "GPT生成句子 vs GPT抽取句子",
+              "setup": "在1/3与2/3训练子集上分别加入150条、300条GPT生成ADE句，或加入从其余数据抽取并由GPT标注的ADE句（1/3子集加265条，2/3子集加137条）；表3报告ADE与Reason的P/R/F1。",
+              "result": "生成句子收益不稳定（1/3+150条ADE F1 0.7616，1/3+300条0.7501；2/3+150条0.7621，2/3+300条0.7884）；抽取句子更一致（1/3+抽取0.7600，2/3+抽取0.7969，原始训练集0.7976）。",
+              "conclusion": "同源GPT抽取数据比GPT生成数据更可靠；论文把生成数据收益有限归因于LLM幻觉。",
+              "status": "reported"
+            },
+            {
+              "name": "BERT层数（12/10/8层）与内存效率",
+              "setup": "在原始、1/3、2/3训练集及各自GPT增强设置下，比较12、10、8层BERT的ADE与Reason F1；表4报告结果。",
+              "result": "1/3训练集下10层+GPT抽取句ADE F1 0.7532，与12层无增强的0.7557相当；2/3训练集下8层+GPT抽取句ADE F1 0.7768，超过12层无增强的0.7731。",
+              "conclusion": "减少层数配合GPT抽取数据可在ADE F1上保持或超过全深度无增强模型；论文称内存需求显著低于GPT类模型，但材料未给出具体内存数字。",
+              "status": "reported"
+            },
+            {
+              "name": "映射函数结构（单层嵌入对半切分 vs 两个两层MLP）",
+              "setup": "论文先尝试把单层BERT嵌入对半切分、各映射到一个知识空间，结果不理想，后改用两个两层MLP分别映射完整嵌入。",
+              "result": "材料只给出定性描述“The results were not promising”，未报告对半切分方案的具体数字。",
+              "conclusion": "映射函数结构的选择有影响，但缺少可核对的数值对比。",
+              "status": "missing_material"
+            },
+            {
+              "name": "知识路线与蒸馏路线的组合",
+              "setup": "材料未报告同时使用知识图谱对齐与GPT数据增强的实验。",
+              "result": "材料未提供组合实验的数字或结论。",
+              "conclusion": "两条路线是否互补、能否叠加，材料无法判断。",
+              "status": "not_reported"
+            },
+            {
+              "name": "不同教师模型（o1/o3/GPT-5/GPT-6）的蒸馏对比",
+              "setup": "论文在讨论中提出未来探索o1、o3、GPT-5、GPT-6作为候选教师模型以减少幻觉。",
+              "result": "材料未报告这些教师模型的实验结果。",
+              "conclusion": "属于未来工作，当前材料无法评估。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：知识路线的消融显示，对齐层位置是关键变量——中间层（尤其L6）在ADE与Reason上优于末层，但Overall F1没有超过无引导基线，说明收益集中在易混的ADE/Reason类别而非全部实体关系。蒸馏路线的消融显示，数据来源比数据量更重要：同源抽取句在两种子集规模下都带来一致提升，而生成句的收益随数量波动。层数消融显示，减层本身会损失ADE F1（12→10→8层在原始训练集上为0.7976→0.7818→0.7704），但配合GPT抽取句后，10层或8层可追平或超过12层无增强模型。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料明确列出）",
+          "items": [
+            "MLP映射只在训练时使用，非线性映射可能学到测试时不可用的潜在特征，限制其效果。",
+            "把单个BERT嵌入空间映射到两个不同的知识图嵌入空间，而每个token在给定输入序列中只有一个上下文嵌入。",
+            "GPT生成数据的收益有限，可能归因于LLM幻觉；幻觉在ADE抽取这类专业任务中尤其相关。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "把BERT中间层（尤其L6）的实体表示对齐到AEOLUS药物–ADE与药物–Reason知识嵌入空间，可提升ADE与Reason的F1（表2：ADE 0.8188 vs 0.8057，Reason 0.9112 vs 0.9072）。",
+            "用GPT-4从同源临床笔记抽取并标注ADE句子加入训练集，比GPT生成句子更一致地提升ADE F1（表3：2/3子集0.7969 vs 原始0.7976）。",
+            "减少BERT层数并配合GPT抽取数据，可在ADE F1上保持或超过12层无增强模型（表4：2/3子集8层0.7768 vs 12层0.7731），论文称内存需求显著低于GPT类模型。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "数据集为2018 n2c2 Track 2（303篇训练、202篇测试出院小结），评估为官方脚本micro P/R/F1、lenient matching。",
+            "知识路线依赖AEOLUS中药物–ADE与药物–Reason对的存在，且映射只在训练时使用。",
+            "蒸馏路线依赖GPT-4（gpt-4-1106-preview）作为教师，且抽取句来自同源临床笔记。",
+            "知识引导的收益主要体现在ADE与Reason类别，Overall F1未超过无引导基线。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告跨数据集、跨机构或跨语言的泛化结果。",
+            "材料未给出内存占用的具体数字，只给出层数比例（10层为5/6、8层为2/3）与定性描述。",
+            "材料未报告知识路线与蒸馏路线组合使用的实验。",
+            "材料未报告对半切分映射方案的具体数字，也未报告不同教师模型（o1/o3/GPT-5/GPT-6）的对比。",
+            "材料未报告多次运行的方差或显著性检验。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在2018 n2c2上，把知识对齐放在BERT中间层能改善易混的ADE/Reason类别，而同源GPT抽取数据配合减层可在ADE F1上追平全深度模型——但整体F1未超基线、内存数字与跨数据集泛化仍待验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§3.2.3 表2",
+      "quote": "For both ADE and Reason, guidance at layer 6, a central layer, yielded higher F1 scores than either training without guidance or applying guidance at any other layer.",
+      "supports": "L6对齐的ADE与Reason F1高于无引导及其他层。"
+    },
+    {
+      "id": "S2",
+      "locator": "§3.2.3 表2",
+      "quote": "Alignment at layers 5–8 yielded better ADE and Reason scores than alignment at layer 12.",
+      "supports": "中间层对齐优于末层对齐，支持“末层对齐可能破坏局部上下文”的解释。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2.1 表3",
+      "quote": "Augmentation with GPT-extracted sentences consistently improved performance.",
+      "supports": "GPT抽取句子比生成句子更一致地提升性能。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.2.2 表4",
+      "quote": "With two thirds of the original training data, the 8-layer BERT model (two thirds of the original depth) trained with GPT-extracted sentences even outperformed the full 12-layer model trained without augmentation.",
+      "supports": "减层配合GPT抽取句可在ADE F1上超过12层无增强模型。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.1.4",
+      "quote": "We do not use the mapping functions at test time.",
+      "supports": "映射函数只在训练时使用，测试时去掉。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.3 Limitations",
+      "quote": "A nonlinear mapping may therefore learn latent features that are unavailable at test time, limiting its effectiveness.",
+      "supports": "论文自述局限：非线性映射可能学到测试时不可用的特征。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.3 Observations and Discussion",
+      "quote": "The limited gains in performance, particularly with GPT-generated data, may be attributable to LLM hallucinations",
+      "supports": "论文把GPT生成数据收益有限归因于LLM幻觉。"
+    },
+    {
+      "id": "S8",
+      "locator": "§2.1 表1",
+      "quote": "| ADE | 959 | 625 | Negative reactions potentially caused by the medication",
+      "supports": "ADE在n2c2训练集与测试集中数量相对稀少。"
+    }
+  ],
+  "limits": [
+    "MLP映射只在训练时使用，非线性映射可能学到测试时不可用的潜在特征，限制其效果。",
+    "把单个BERT嵌入空间映射到两个不同的知识图嵌入空间，而每个token在给定输入序列中只有一个上下文嵌入。",
+    "GPT生成数据的收益有限，可能归因于LLM幻觉；幻觉在ADE抽取这类专业任务中尤其相关。"
+  ],
+  "suggestedValidation": [
+    "在n2c2之外的临床笔记数据集（如MADE 1.0或其他机构出院小结）上复现两条路线，检验跨数据集泛化。",
+    "报告内存占用的具体数字（如峰值显存或参数量），而不只是层数比例，以核对“内存效率”主张。",
+    "对表2、表3、表4的关键对比做多次随机种子运行并报告方差或显著性检验。",
+    "测试知识对齐与GPT数据增强组合使用是否互补。",
+    "用o1/o3等推理型教师模型替换GPT-4，检验幻觉减少后生成数据的收益是否提升。",
+    "报告对半切分映射方案的具体数字，以量化映射函数结构的影响。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47103.txt",
+    "materialChars": 53970,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 16268,
+      "completion_tokens": 6700,
+      "total_tokens": 22968
+    },
+    "generatedAt": "2026-12-31T00:25:46.073Z"
+  }
+}

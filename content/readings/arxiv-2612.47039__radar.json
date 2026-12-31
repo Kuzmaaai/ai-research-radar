@@ -1,0 +1,563 @@
+{
+  "paperId": "arxiv-2612.47039",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T00:40:28.149Z",
+  "deck": "这项工作改了什么：TickSSM 4 用有界驱动振荡 SSM 与 L2 盘口编码，在未见资产上实现稳健的净价差预测。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "电子限价订单簿（LOB）每秒产生数万到数十万条异步报价更新、撤单和成交。要在 1 秒到 300 秒的多个时间尺度上同时预测收益、波动率、跳跃和可执行净收益，模型必须同时处理三件事：跨价格档位的流动性几何结构、带重尾间隔的不规则连续时间到达过程，以及必须跨越实时买卖价差才能兑现的执行现实。"
+        },
+        {
+          "type": "p",
+          "text": "方向与任务：这篇论文属于 Agentic AI 方向下的 arXiv q-fin.TR 任务，核心是面向交易代理的限价订单簿微观结构预测。问题签名指出：仅用成交的连续时间状态空间模型（SSM）能在不规则金融流上保持 O(1) 流式内存，但会漏掉多档 LOB 流动性、振荡订单流动态、未见资产的有界稳定性和跨价差执行现实。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：TickSSM 4 不是简单把 L1 成交模型加宽，而是针对上述四个缺口逐一给出可验证的机制改动——10 档 L2 与盘口差分编码、带 tanh 有界驱动的实指数加 2×2 旋转复模态 ZOH、残差 GRU 混合与 Log-HAR 锚定、以及直接预测跨价差净收益的执行感知头。论文在 11.9M 严格样本外事件和 21 个月样本外 SUIUSDT 流上做了多家族对比，并公开了代码与预训练权重。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作 TickSSM 3 证明了 O(1) 状态的零阶保持（ZOH）递推可以在多月样本外交易流上运行，无需二次注意力缓存。但论文通过严格评估指出，仅用成交的实 ZOH SSM 存在四个结构性局限：只看成交会忽略 10 档挂单深度、队列补充和多档订单流失衡；实对角 ZOH 特征值只能做低通指数平滑，无法原生表示买卖价差反弹、流动性补充周期或均值回归订单流波等欠阻尼振荡现象；无界线性 SSM 驱动在遇到更宽价差或更重尾的未见资产时，隐藏状态幅度可能飙升近一个数量级；训练在中间价到中间价收益上，会奖励那些跨越 0.8 bps 价差后亏钱的 0.2 bps 预测。"
+        },
+        {
+          "type": "list",
+          "title": "前作与对比基线",
+          "items": [
+            "TickSSM 3（3.54M，仅 L1 成交）：O(1) 连续时间 ZOH SSM，但冻结后在完整 L2+成交测试流上按毛收益符号交易，Near-OOT 亏 -554.7 bps，Far-OOT 亏 -422.6 bps。",
+            "HAR-L2：多尺度对数波动率计量基线，作为 Log-HAR 锚定来源。",
+            "LightGBM-L2（74 特征）：250 棵树、每目标每时间尺度 31 叶的表格 GBDT。",
+            "Ridge-L2（74 特征）：L2 正则线性模型，仅拟合方向净收益头。",
+            "DeepLOB-GRU（Fair，359.4K）：匹配空间编码器加 ΔB_t、2 层 GRU、相同 4,500 步 EMA 调度与损失。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "仅用成交的连续时间 SSM 虽有 O(1) 内存，却同时缺多档 L2 流动性、振荡动态、未见资产状态有界性和跨价差执行现实，导致短周期方向预测和净收益都落后于现代 LOB 模型与表格 GBDT。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：TickSSM 4 把输入从成交扩展到 10 档 L2 快照加瞬时盘口差分 ΔB_t，并用尺度不变编码让 BTC 到 DOGE 四个数量级的名义价格可零样本迁移；在骨干里把实指数 ZOH 与 2×2 阻尼旋转复 ZOH 配对，用凸 tanh 驱动把每个状态限制在不变凸包内，从结构上消除未见资产状态漂移；在骨干上放一层残差 GRU 做非线性跨通道混合；输出头直接预测在实时卖价或买价入场后的跨价差净收益，并用 Log-HAR 残差锚定波动率。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "四个改动分别对准四个缺口：L2+ΔB_t 补空间流动性，复旋转模态补振荡，tanh 有界驱动补跨资产稳定性，跨价差净收益头补经济现实。它们不是堆叠模块，而是各自对应一个可测量的失效模式。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文的 L2+成交基准只覆盖 Binance 永续合约的 2025 年 1 日 Tardis 快照；零售 taker 费率（≥2 到 4 bps）超过亚分钟 alpha，实盘需要机构 maker/VIP 费率或被动限价入场；单流 Python step() 在 CPU 上为 645 到 1,039 μs，受调度开销限制。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "TickSSM 4 是一个紧凑的 L2+成交模型家族：Nano 178.6K、Micro 389.0K、Base 1.43M 参数，分别需要 11.4、17.0、72.0 KB 的 O(1) FP32 流式状态。每个异步交易所事件 t（L2 快照更新或成交）带时间戳 τ_t 和物理间隔 Δt_t = max(τ_t - τ_{t-1}, 10^{-6}) 秒，模型摄入尺度不变的 10 档盘口张量 B_t ∈ R^{10×4}、瞬时盘口差分 ΔB_t = B_t - B_{t-1}，以及 34 维向量 x_t（10 个核心事件描述符加 24 个严格因果 O(1) 流式微观结构特征）。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "10 档 L2 快照 B_t（10×4）、盘口差分 ΔB_t、34 维事件与因果特征、物理间隔 Δt_t"
+            ],
+            [
+              "空间编码",
+              "B_t 与 ΔB_t 堆叠为 10×8 张量 Z_t，经两层 1D 卷积（kernel 3、SiLU、第二层残差）、softmax 档位注意力、L1 跳连，再与 34 维特征拼接投影到 d_model"
+            ],
+            [
+              "骨干",
+              "L 层 OscillatoryZOHBlock（RMSNorm、输入扩展 2d_model、门控 SiLU、因果深度 Conv1D k=4、自适应物理/事件时钟、实指数 ZOH 与 2×2 旋转复 ZOH），顶部一层预归一化残差 GRU"
+            ],
+            [
+              "输出头",
+              "DecisionHeadV4 融合骨干输出 h_t 与 24 维因果特征门控跳连，输出 6 个时间尺度（1,5,15,30,60,300 秒）的对数波动率、中间价收益、跳跃概率、OFI 和跨价差净收益"
+            ],
+            [
+              "执行规则",
+              "仅当 max(ŷ_long, ŷ_short) > τ（默认 τ=0 bps）时按预测净收益更大的一侧交易，否则弃权"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "尺度不变 L2 编码",
+              "text": "对每个 10 档快照，用中间价 m_t 归一化买卖价距离并取 arcsinh，深度取 log(1+v) 后减去 20 个档位均值，得到 B_t；再与 ΔB_t 堆叠成 10×8 张量 Z_t，送入 SpatialLOBEncoder。"
+            },
+            {
+              "title": "自适应时钟与有界驱动 ZOH",
+              "text": "每层计算有效步长 Δ_t^eff = softplus(Δ_raw,t) · (σ(g_t) · clip(Δt_t,10^{-6},60) + (1-σ(g_t)) · 0.1)，在物理墙钟时间与事件计数时钟之间平滑插值；实分支和复分支分别用 ω_t = -expm1(-Δ_t^eff A) 的步长和 tanh 有界驱动更新状态。"
+            },
+            {
+              "title": "残差 GRU 混合",
+              "text": "在 L 层振荡 ZOH 块之上放一层预归一化残差 GRU，提供非线性跨通道状态混合，同时保持每 tick O(1) 状态。"
+            },
+            {
+              "title": "执行感知多时间尺度头",
+              "text": "DecisionHeadV4 输出 6 个时间尺度的预测；波动率用 Log-HAR 残差锚定并在对数空间做 cummax 保证跨时间尺度单调；收益和跨价差净收益用 arcsinh 变换后的 Smooth-L1 损失训练。"
+            },
+            {
+              "title": "融合 Triton 核加速",
+              "text": "用自定义 FP32 Triton 前向和精确反向核实现实与复 ZOH 递推，每个程序在 (B,D,N) 块上并行并把运行状态保留在片上，支持 bit-exact 分块流式 carry。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "s_t^{(r)} = (1-ω_t^{(r)}) s_{t-1}^{(r)} + ω_t^{(r)} tanh(u_t B_{r,t})；z_t^{(c)} = e^{-Δ_t^eff A_c} R(θ_t) z_{t-1}^{(c)} + ω_t^{(c)} tanh(v_t)，其中 R(θ_t) 为 2×2 旋转矩阵，θ_t = Δ_t^eff Ω_c",
+          "plain": "白话解释：实分支 s 是带 tanh 限幅输入的指数平滑，ω_t 在 0 到 1 之间，所以新状态是旧状态和 tanh 输入（绝对值小于 1）的凸组合，永远落在 [-1,1]。复分支 z 是二维向量，先按 e^{-ΔA_c} 衰减并旋转 θ_t，再加 tanh 限幅的二维驱动；旋转不改变范数，衰减加凸组合把范数限制在 √2 以内。"
+        },
+        {
+          "type": "formula",
+          "expression": "y^{long}_{t,h} = (p^{bid}_{t+h} - p^{ask}_t)/m_t · 10^4；y^{short}_{t,h} = (p^{bid}_t - p^{ask}_{t+h})/m_t · 10^4",
+          "plain": "白话解释：做多净收益是未来 h 秒买价减去当前卖价（入场要跨价差），做空净收益是当前买价减去未来 h 秒卖价，都用当前中间价归一化并乘 10^4 变成 bps。模型直接学这个可执行收益，而不是中间价到中间价收益。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一笔 DOGEUSDT 未见资产事件",
+          "text": "假设模型在 BTC/ETH/SOL 上训练后，第一次看到 DOGEUSDT 的一条 L2 快照更新。DOGE 名义价格约 $0.15，而 BTC 约 $10^5，但编码器用中间价归一化价距并取 arcsinh，深度取 log 后中心化，所以输入尺度与训练资产一致。Δt_t 可能很大（重尾间隔），自适应时钟通过 σ(g_t) 在物理时间和事件计数之间插值。实 ZOH 状态被 tanh 驱动限制在 [-1,1]，复 ZOH 状态范数限制在 √2，因此即使 DOGE 价差更宽、收益尾部更重，Layer-0 状态峰值也只有 0.96 而不是无界时的 9.63。输出头给出 60 秒做多净收益预测；若 max(ŷ_long, ŷ_short) > 0，则按更大一侧交易，否则弃权。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：使用 Tardis 每月 1 日的 Binance-Futures book_snapshot_25（前 10 档）与成交按微秒时间戳合并，构造三个严格零重叠时间分区：训练 12 个分片 9.4M 事件（BTC/ETH/SOL，2025 年 1、2、3、4 月 1 日）；Near-OOT 测试 5 个分片 3.53M 事件（2025 年 6 月 1 日，含已见 BTC/ETH/SOL 和未见零样本 DOGE*/XRP*）；4 到 6 个月 Far-OOT 压力测试 10 个分片 8.37M 事件（2025 年 8 月和 10 月 1 日，含未见 SUI*/AVAX*）。所有评估在 60 秒预热后使用不重叠墙钟决策桶；Near-OOT 头条指标用 1 小时连续块自助法 95% 置信区间（1,000 次重采样）和 3 个随机种子 Nano 运行量化不确定性。"
+        },
+        {
+          "type": "table",
+          "caption": "Near-OOT Jun 2025 60 秒主结果（3.53M 事件，含未见 DOGE*/XRP*；数字来自表 1）",
+          "headers": [
+            "模型",
+            "参数",
+            "60s VolIC",
+            "60s QLIKE↓",
+            "60s RetIC",
+            "60s Net (bps)"
+          ],
+          "rows": [
+            [
+              "HAR-L2",
+              "6",
+              ".8177",
+              ".424",
+              "-",
+              "0.0"
+            ],
+            [
+              "Ridge-L2 (74f)",
+              "225",
+              "-",
+              "-",
+              "-",
+              "+142.8"
+            ],
+            [
+              "LightGBM-L2 (74f)",
+              "150K",
+              ".8176",
+              ".358",
+              ".1019",
+              "+670.8"
+            ],
+            [
+              "TickSSM 3 (L1, frozen)",
+              "3.54M",
+              ".6080",
+              "530.",
+              "-.0402",
+              "-554.7"
+            ],
+            [
+              "DeepLOB-GRU (Fair)",
+              "359K",
+              ".8210",
+              ".428",
+              ".1689",
+              "+782.0"
+            ],
+            [
+              "TickSSM 4 Nano (F32)",
+              "179K",
+              ".8182",
+              ".378",
+              ".2057",
+              "+961.8"
+            ],
+            [
+              "TickSSM 4 Nano (I8)",
+              "179K",
+              ".8176",
+              ".380",
+              ".2048",
+              "+992.1"
+            ],
+            [
+              "TickSSM 4 Micro (F32)",
+              "389K",
+              ".8060",
+              ".421",
+              ".1661",
+              "+862.7"
+            ],
+            [
+              "TickSSM 4 Base (F32)",
+              "1.43M",
+              ".8140",
+              ".383",
+              ".1734",
+              "+1015.0"
+            ],
+            [
+              "TickSSM 4 Base (I8)",
+              "1.43M",
+              ".8112",
+              ".392",
+              ".1735",
+              "+810.3"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在 Near-OOT 上，所有 TickSSM 4 档位（FP32 和 INT8 QAT）在 60 秒净价差 PnL 上都超过 HAR-L2、LightGBM-L2、Ridge-L2、冻结 TickSSM 3 和匹配 DeepLOB-GRU。Nano 的 60 秒中间价收益 IC 为 +0.2057（FP32）/ +0.2048（INT8），是 74 特征 LightGBM-L2（+0.1019）的 2.01 倍，比 DeepLOB-GRU（+0.1689）高 21.8%。Base 取得最高 60 秒净 PnL +1,015.0 bps（+1.05 bps/交易，95% CI [+670.2,+1,377.1] bps）。冻结 TickSSM 3 按毛收益符号交易亏 -554.7 bps，而小 20 倍的 Nano 取得 +992.1 bps，改善 +1,546.8 bps。"
+        },
+        {
+          "type": "p",
+          "text": "Far-OOT 压力测试：在 4 到 6 个月后、含未见 SUI*/AVAX* 的 8.37M 事件上，所有表格、L1 和 CNN-RNN 基线在 60 秒都转为负值：LightGBM-L2 -813.0 bps、Ridge-L2 -398.2 bps、DeepLOB-GRU -403.9 bps、冻结 TickSSM 3 -422.6 bps。TickSSM 4 Base 是唯一在 60 秒保持盈利的模型（FP32 +129.0 bps，INT8 +344.4 bps），同时取得最佳 60 秒 QLIKE 0.210。Micro 在三个时间尺度的波动率 RankIC 最高（+0.7439/+0.8352/+0.8950），并在 5 秒/15 秒净 PnL 最高（+5,620/+2,444 bps）。"
+        },
+        {
+          "type": "p",
+          "text": "21 个月样本外 60 天 SUIUSDT 基准：L1 仅成交版 TickSSM 4 Base 取得最高 pooled 波动率 RankIC +0.816（日均 +0.707），日均 QLIKE 0.346，比 TickSSM 3（1.182）低 3.42 倍，比 LightGBM（6.379）低 18.4 倍，比 HAR（0.427）低 19%。但论文坦承，这些 L1 仅成交模型的方向毛符号直接多空 PnL 为负（Nano -11.5k bps，Base -16.1k bps，15 到 16/60 天盈利），说明 L2 深度和跨价差头对方向 alpha 是必要的。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 1 和表 2 是单种子（seed 42）结果；3 种子 Nano FP32 的 60 秒净 PnL 为 +766±252 bps（三个种子 +961.8、+481.7、+855.3 bps），其中一个种子收敛到较浅局部极小，使 3 种子均值略低于单种子 DeepLOB-GRU（+782.0 bps）。Base 和 DeepLOB-GRU 的 3 种子方差论文未报告。此外，Near-OOT 的 95% CI 较宽（Base [+670.2,+1,377.1] bps），单点排名需结合区间看。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持 Near-OOT 所有 TickSSM 4 档位在 60 秒净价差 PnL 上超过所有基线；S2 支持 Far-OOT 下所有基线转负而 Base INT8 仍盈利；S3 支持 21 个月 SUIUSDT 上 Base 的 pooled VolIC 和 QLIKE 优势。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "移除 2×2 复旋转模态",
+              "setup": "Nano（d=64, L=2），4,500 步 EMA，seed 42，A_min=10^{-3}，Jun 2025 60 秒",
+              "result": "60s QLIKE 从 0.378 恶化到 0.601（+59%），Net PnL 从 +961.8 降到 +604.7 bps（-357.1 bps），RetIC 从 0.2057 降到 0.1664",
+              "conclusion": "复旋转模态对波动率校准和净收益都有实质贡献，不是装饰。",
+              "status": "reported"
+            },
+            {
+              "name": "移除盘口差分 ΔB_t",
+              "setup": "同上 Nano 单因素消融",
+              "result": "60s RetIC 从 0.2057 降到 0.1557（-24%），Net PnL 从 +961.8 降到 +631.1 bps（-330.7 bps），QLIKE 从 0.378 升到 0.409",
+              "conclusion": "瞬时盘口差分提供队列增减和档位扫单信息，对方向 alpha 和净收益都关键。",
+              "status": "reported"
+            },
+            {
+              "name": "移除残差混合 GRU",
+              "setup": "同上 Nano 单因素消融",
+              "result": "60s RetIC 从 0.2057 降到 0.1400（-32%），Net PnL 从 +961.8 降到 +637.4 bps（-324.4 bps），QLIKE 基本不变（0.377）",
+              "conclusion": "单层 GRU 的非线性跨通道混合主要提升方向预测和净收益，对波动率校准影响小。",
+              "status": "reported"
+            },
+            {
+              "name": "移除 Log-HAR 锚定",
+              "setup": "同上 Nano 单因素消融",
+              "result": "60s QLIKE 从 0.378 恶化到 0.419（+11%），RetIC 从 0.2057 降到 0.1713，但 Net PnL 略升到 +993.6 bps（+31.8 bps）",
+              "conclusion": "Log-HAR 锚定主要改善波动率校准和方向 IC，对净 PnL 不是单调增益。",
+              "status": "reported"
+            },
+            {
+              "name": "移除有界 tanh 驱动（Nano d=64）",
+              "setup": "Nano d=64 单因素消融，Jun 2025 60 秒",
+              "result": "Net PnL 略升到 +1,051.6 bps（+89.8 bps），但 Jump AUROC 从 0.680 降到 0.666（-1.4 pp），VolIC 从 0.8182 降到 0.8055",
+              "conclusion": "在窄 Nano 上移除有界驱动对原始 Jun PnL 略有帮助，但牺牲跳跃和波动率指标；不能据此说该组件无效。",
+              "status": "reported"
+            },
+            {
+              "name": "移除有界 tanh 驱动（Micro d=96）",
+              "setup": "Micro d=96, L=2 有界驱动稳定性检查，600K 连续未见 DOGEUSDT tick",
+              "result": "Layer-0 状态峰值从 0.958 飙升到 9.63，Jun 2025 Net PnL 从 +862.7 崩到 +153.4 bps（-709.3 bps）",
+              "conclusion": "有界驱动在更宽模型上防止未见资产状态爆炸，是跨资产稳定性的关键。",
+              "status": "reported"
+            },
+            {
+              "name": "执行费用/滑点压力测试",
+              "setup": "Jun 2025 60 秒，在完整跨价差之外再扣 c∈[0,2.0] bps 往返费用，对比 4k 步 DeepLOB-GRU（+845.9 bps）",
+              "result": "c=0.5 bps 时 Base +531.5、Nano INT8 +492.1、DeepLOB-GRU(4k) +365.4 bps；c=1.0 bps 时 DeepLOB-GRU 转负 -115.1 bps，Base 仍 +48.0 bps；c>1.0 bps 所有 taker 模型转负",
+              "conclusion": "TickSSM 4 在额外 1.0 bps 费用内仍有正收益，但超过后亚分钟 taker 策略不可行。",
+              "status": "reported"
+            },
+            {
+              "name": "预测净收益门限 τ 选择性扫描",
+              "setup": "Jun 2025 60 秒，τ∈[0,2.0] bps",
+              "result": "Nano INT8 每笔收益从 τ=0 的 +0.99 bps（N=1,000）升到 τ=1.0 的 +2.40 bps（N=47）和 τ=2.0 的 +6.25 bps（N=6）；Base 在 τ=0.50 达峰 +1.64 bps（N=232）",
+              "conclusion": "提高门限可集中高置信度交易、提升每笔收益，但交易数急剧下降。",
+              "status": "reported"
+            },
+            {
+              "name": "Base 与 DeepLOB-GRU 的 3 种子方差",
+              "setup": "论文只报告了 Nano FP32 的 3 种子（42,123,456）结果",
+              "result": "材料未提供 Base 和 DeepLOB-GRU 的多种子结果，论文明确说留待未来算力",
+              "conclusion": "无法判断 Base 相对 DeepLOB-GRU 的排名在种子间是否稳定。",
+              "status": "not_reported"
+            },
+            {
+              "name": "跨市场（股票 ITCH/LOBSTER）与多周连续 L2 验证",
+              "setup": "论文自述局限中列为未来工作",
+              "result": "材料未提供股票或多周连续 L2 数据上的实验",
+              "conclusion": "当前结论只适用于 Binance 永续合约的 1 日快照基准。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融结果把四个组件的角色分得比较清楚。复旋转模态、ΔB_t 和残差 GRU 都同时影响方向 IC 和净 PnL，移除后净 PnL 分别损失 357.1、330.7、324.4 bps；Log-HAR 锚定主要改善 QLIKE（+11%）和 RetIC，对净 PnL 反而略降；有界 tanh 驱动在窄 Nano 上对原始 Jun PnL 略有利，但在宽 Micro 上移除会导致状态峰值 9.63 和 -709.3 bps 的崩溃，说明它的价值是跨资产稳定性而非单点精度。执行压力测试进一步表明，模型在额外 1.0 bps 费用内仍有正收益，但超过后所有 taker 模型转负，这为实盘费率条件划了线。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "L2+成交基准只评估 Binance-Futures 永续合约的 2025 年 1 日 Tardis 快照；跨股票（ITCH/LOBSTER）和多周连续 L2 流验证留作未来工作。",
+            "虽然 TickSSM 4 在跨越完整买卖价差和额外 1.0 bps 往返费用后仍盈利（Base），但零售 taker 费率（≥2 到 4 bps）超过亚分钟 alpha；实盘需要机构 maker/VIP 费率或被动限价执行。",
+            "基准只测纯 PyTorch 和 Triton 执行；单流 Python step() 在 CPU 上为 645 到 1,039 μs，受调度开销限制，达到亚 10 μs 单流 CPU 延迟需要编译原生运行时，留作系统工作。",
+            "3 种子方差只报告了 Nano FP32；Base 和 DeepLOB-GRU 的 3 种子方差留待未来算力。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在 3.53M Near-OOT 事件（含未见 DOGE*/XRP*）上，所有 TickSSM 4 档位在 60 秒净价差 PnL 上超过 HAR-L2、LightGBM-L2、Ridge-L2、冻结 TickSSM 3 和匹配 DeepLOB-GRU，Base 达 +1,015.0 bps，Nano INT8 达 +992.1 bps。",
+            "在 8.37M Far-OOT 压力测试（4 到 6 个月后，含未见 SUI*/AVAX*）上，所有基线 60 秒净 PnL 转负（-398 到 -813 bps），TickSSM 4 Base INT8 仍盈利 +344.4 bps，QLIKE 0.210。",
+            "在 21 个月样本外 60 天 SUIUSDT 上，L1 版 Base 取得 pooled VolIC +0.816 和 QLIKE 0.346，比 TickSSM 3 低 3.42 倍。",
+            "有界 tanh 驱动把未见 DOGEUSDT 的 Layer-0 状态峰值从 9.63 降到 0.96，并在宽 Micro 上避免 -709.3 bps 的 PnL 崩溃。",
+            "融合 FP32 Triton 核比 PyTorch 循环快 21.0 到 51.9 倍，分块 carry 误差 0.00。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "数据条件：Binance-Futures 永续合约、Tardis 每月 1 日 10 档快照与成交合并、2025 年时间分区、60 秒预热后不重叠决策桶。",
+            "执行条件：跨越完整买卖价差后仍盈利，但额外往返费用超过 1.0 bps 后所有 taker 模型转负；实盘需要机构费率或被动限价入场。",
+            "统计条件：头条数字多为单种子（seed 42）；Nano 3 种子净 PnL 为 +766±252 bps，其中一个种子较弱；Base 和 DeepLOB-GRU 的多种子方差未报告。",
+            "模型条件：L2+成交版结论依赖 10 档盘口和 ΔB_t；L1 仅成交版在 60 天 SUIUSDT 上方向 PnL 为负，说明方向 alpha 需要 L2 深度和跨价差头。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "股票市场（ITCH/LOBSTER）和多周连续 L2 流上的泛化未验证。",
+            "Base 与 DeepLOB-GRU 的 3 种子方差未报告，单种子排名可能受种子影响。",
+            "单流 CPU 延迟（645 到 1,039 μs）受 Python 调度限制，亚 10 μs 需要编译原生运行时，尚未实现。",
+            "零售 taker 费率（≥2 到 4 bps）下的实盘可行性未验证；论文只测到额外 1.0 bps 费用。",
+            "L1 仅成交版在 60 天 SUIUSDT 上方向 PnL 为负，说明当前 L2+成交结论不能直接迁移到只有成交数据的场景。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "TickSSM 4 用有界驱动振荡 SSM 加 L2 盘口编码和跨价差执行头，在 Binance 永续合约的严格样本外测试中把未见资产 60 秒净收益从基线负值拉到正收益，但结论受单种子、1 日快照和机构费率条件约束。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 表 1 图注",
+      "quote": "Every single-seed (seed 42) TickSSM 4 tier (FP32 and INT8 QAT) beats all baselines on 60s Net-of-Spread PnL.",
+      "supports": "Near-OOT 上所有 TickSSM 4 档位在 60 秒净价差 PnL 上超过所有基线。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.3 表 2 图注",
+      "quote": "All tabular, L1, and CNN-RNN baselines turn deeply negative at 60s; TickSSM 4 Base is the sole profitable 60s model while Micro leads 5s/15s/60s VolIC and 5s/15s Net PnL.",
+      "supports": "Far-OOT 下所有基线 60 秒转负，Base 是唯一盈利模型，Micro 在波动率 IC 和短周期净 PnL 领先。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.5 表 4 图注",
+      "quote": "TickSSM 4 Base sets a new best on both pooled Vol-60s RankIC and QLIKE.",
+      "supports": "21 个月样本外 60 天 SUIUSDT 上 Base 的 pooled 波动率 RankIC 和 QLIKE 最佳。"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.2 Proposition 3.1",
+      "quote": "|s_{t}^{(r)}|\\leq 1\\qquad\\text{and}\\qquad\\|z_{t}^{(c)}\\|_{2}\\leq\\sqrt{2}\\qquad\\forall t\\geq 0.",
+      "supports": "有界驱动 ZOH 递推保证实状态绝对值不超过 1、复状态范数不超过 √2。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.4 图 4a 段落",
+      "quote": "Removing the $\\tanh$ drive bound causes Layer-0 states in Micro to spike to $9.63$ (collapsing its Jun 2025 PnL from $+862.7$ to $+153.4$ bps, a $-709.3$ bps loss), whereas Bounded-Drive ZOH caps peak $|h_{\\text{real}}|$ at $0.958\\leq 1.0$",
+      "supports": "有界 tanh 驱动在宽 Micro 上防止未见资产状态爆炸和 PnL 崩溃。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 表 3 段落",
+      "quote": "removing $2{\\times}2$ Complex Rotary Modes degrades 60s QLIKE by $+59\\%$ ( $0.378\\to 0.601$ ) and drops Net PnL by $-357.1$ bps",
+      "supports": "复旋转模态对 60 秒 QLIKE 和净 PnL 有实质贡献。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.4 表 3 段落",
+      "quote": "removing Book Deltas ( $\\Delta B_{t}$ ) cuts 60s RetIC by $-24\\%$ and Net PnL by $-330.7$ bps",
+      "supports": "盘口差分 ΔB_t 对方向 IC 和净收益关键。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.4 表 3 段落",
+      "quote": "removing the Residual Hybrid GRU cuts RetIC by $-32\\%$ and Net PnL by $-324.4$ bps",
+      "supports": "残差 GRU 主要提升方向预测和净收益。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.4 表 3 段落",
+      "quote": "removing the Log-HAR Anchor worsens QLIKE by $+11\\%$ ( $0.378\\to 0.419$ ) and RetIC ( $0.2057\\to 0.1713$ )",
+      "supports": "Log-HAR 锚定主要改善波动率校准和方向 IC。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.4 执行压力测试段落",
+      "quote": "At $c=1.0$ bps extra round-trip cost, DeepLOB-GRU (4k) turns negative ( $-115.1$ bps) while TickSSM 4 Base remains strictly positive ( $+48.0$ bps); above $1.0$ bps extra fee, all taker models turn negative",
+      "supports": "额外 1.0 bps 费用内 Base 仍正收益，超过后所有 taker 模型转负。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.2 多种子披露段落",
+      "quote": "Across three random seeds ( $\\{42,123,456\\}$ ), TickSSM 4 Nano FP32 achieves $60\\text{s}$ VolIC $0.781\\pm 0.066$ , QLIKE $0.394\\pm 0.039$ , and Net PnL $+766\\pm 252$ bps",
+      "supports": "Nano 3 种子净 PnL 均值为 +766±252 bps，方差较大。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5 Limitations 第一段",
+      "quote": "our L2+trade benchmarks evaluate Binance-Futures perpetuals using 1st-of-month Tardis snapshots across 2025; validating across equities (ITCH/LOBSTER) and multi-week continuous L2 feeds remains important future work.",
+      "supports": "论文自述局限：基准只覆盖 Binance 永续合约 1 日快照，跨股票和多周连续 L2 未验证。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.5 坦承披露段落",
+      "quote": "these L1 trade-only models produce negative gross-sign Direct L/S PnL ( $-11.5\\text{k}$ bps on Nano, $-16.1\\text{k}$ bps on Base, 15 to 16/60 winning days)",
+      "supports": "L1 仅成交版在 60 天 SUIUSDT 上方向 PnL 为负，说明方向 alpha 需要 L2 深度和跨价差头。"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.6 计算基准段落",
+      "quote": "cuDNN’s native C++ fused GRU kernel (DeepLOB-GRU) reaches $839.2\\text{k}$ ticks/s in $32{\\times}512$ sequence mode and $276.2\\,\\mu\\text{s}$ on single-threaded M3 Python step() (vs. $645.3\\,\\mu\\text{s}$ for Python TickSSM 4 Nano",
+      "supports": "单流 Python step() 在 CPU 上受调度限制，慢于编译原生 GRU。"
+    }
+  ],
+  "limits": [
+    "L2+成交基准只评估 Binance-Futures 永续合约的 2025 年 1 日 Tardis 快照；跨股票（ITCH/LOBSTER）和多周连续 L2 流验证留作未来工作。",
+    "虽然 TickSSM 4 在跨越完整买卖价差和额外 1.0 bps 往返费用后仍盈利（Base），但零售 taker 费率（≥2 到 4 bps）超过亚分钟 alpha；实盘需要机构 maker/VIP 费率或被动限价执行。",
+    "基准只测纯 PyTorch 和 Triton 执行；单流 Python step() 在 CPU 上为 645 到 1,039 μs，受调度开销限制，达到亚 10 μs 单流 CPU 延迟需要编译原生运行时，留作系统工作。",
+    "3 种子方差只报告了 Nano FP32；Base 和 DeepLOB-GRU 的 3 种子方差留待未来算力。"
+  ],
+  "suggestedValidation": [
+    "在股票市场（ITCH/LOBSTER）和多周连续 L2 流上复现 TickSSM 4 的 60 秒净价差 PnL 和波动率校准，验证跨市场泛化。",
+    "对 Base 和 DeepLOB-GRU 做 3 种子或更多种子的重复实验，确认 Near-OOT 和 Far-OOT 排名在种子间稳定。",
+    "在真实交易所费率（包括零售 taker 2 到 4 bps 和机构 maker/VIP 档）下做模拟或纸面交易，验证额外费用超过 1.0 bps 后的策略可行性。",
+    "实现编译原生运行时（如 C++/CUDA 单流递推），验证单流 CPU 延迟能否降到亚 10 μs 并保持 bit-exact carry。",
+    "在只有成交数据（无 L2 深度）的场景下测试 L1 版 TickSSM 4 的方向预测，确认论文关于 L2 必要性的结论边界。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47039.txt",
+    "materialChars": 50836,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 18776,
+      "completion_tokens": 9798,
+      "total_tokens": 28574
+    },
+    "generatedAt": "2026-12-31T00:40:28.149Z"
+  }
+}

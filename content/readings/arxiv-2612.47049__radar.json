@@ -1,0 +1,571 @@
+{
+  "paperId": "arxiv-2612.47049",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T00:36:07.669Z",
+  "deck": "这项工作改了什么：把查询与历史的固定比较预计算一次，再用双视图与轻量匹配补足学习部分。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "时序图链接预测要回答：在时刻 $t$，给定源节点 $u$ 和候选目标 $v$，模型能否把真正会与 $u$ 交互的目标排在采样负样本之前。现实中的观看、购买、引用、邮件、金融交易和事件流都天然是带时间戳的边序列，因此这类任务既是推荐与风控的基础组件，也是动态图学习的核心评测。"
+        },
+        {
+          "type": "p",
+          "text": "论文的问题签名是：一个时序图模型可以只检索一次节点的历史交互，却仍然在训练中反复处理这些历史。作者先做了一个受控检查：在 DBLP、Cora、Brain 三个图上，对 DyGFormer 做五轮训练，比较缓存填充后的输入历史与不缓存，墙钟时间只从 68.13 降到 66.50、75.33 降到 72.18、76.63 降到 75.73 秒，而准备缓存每图不到 0.05 秒。也就是说，缓存省掉的是查找开销，神经网络仍要在每个 epoch 用当前参数重新处理同一批事件。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它没有继续堆叠序列编码器，而是把问题拆成两类比较：哪些比较只依赖查询时刻之前的历史、因而可以在拟合预测器之前算一次；哪些比较的权重和细粒度匹配必须随参数学习。作者用 14 个图、归纳与直推两套评测、以及逐阶段计时来回答这个问题，并明确报告了预计算特征扩张带来的“翻转”代价。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致沿两条线推进。第一条线用记忆、邻域聚合或序列编码在训练循环内处理历史事件，例如 JODIE、TGN、NAT、DyGFormer、GraphMixer、DyG-Mamba、LightDyG、TIDFormer、ModalTGL、MoMent 等；第二条线开始暴露显式的成对或多跳结构摘要，例如时序游走矩阵投影、时序共同邻居字典和字典式多模态特征。但材料指出，这些模型仍然把历史编码与参数更新耦合在每个 epoch 中。"
+        },
+        {
+          "type": "list",
+          "title": "前作与本文定位",
+          "items": [
+            "记忆/邻域/序列模型：JODIE、TCL、NAT、DyGFormer、GraphMixer、DyG-Mamba、LightDyG、TIDFormer、ModalTGL、MoMent 等，在训练循环内反复处理历史事件。",
+            "显式结构摘要线：时序游走矩阵投影、时序共同邻居字典、字典式多模态特征，开始把部分结构信息显式化，但仍与参数更新耦合。",
+            "EdgeBank：仅用记忆的参考基线，说明“过去是否交互过”本身是强信号，但不足以覆盖全部场景。",
+            "本文 LightTGL：把四类固定比较预计算成特征行，再用双视图基预测器和两个轻量匹配分支补足学习部分。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法即使缓存了检索到的事件，仍把“查询与历史之间的固定比较”留在训练循环里反复计算；论文要问的是，这些比较能否在拟合预测器之前一次算完。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是先把查询 $(u,v,t)$ 与截止时间 $c\\leq t$ 之前的历史 $\\mathcal{H}_c$ 之间的比较按时间顺序构造成特征向量，分成节点活跃度、成对历史、间接链接、属性匹配四族；再用一个详细视图的 LightGBM 和一个紧凑 122 列视图的 CfC 组成基预测器；最后加两个轻量神经分支，分别学习“候选是否匹配源节点近期偏好”和“邻居属性如何改变匹配”，并用验证集决定是否启用。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "作者把“什么在参数更新时不变”作为预计算判据：活跃度计数、间接路径和固定属性摘要在给定训练查询下不随参数变化，而它们的相对权重和细粒度邻居匹配必须学习。把前者移出训练循环，把后者留给小分支，既减少重复计算，又保留对属性细节的条件化能力。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文的评测采用每个正样本配一个固定负样本的采样协议，没有评估全目录检索质量或目录维护成本；在负样本动态变化或需要全目录检索的场景，为每个候选对存稠密预计算行可能不现实。此外，14 个图都参与了模型开发，三个种子衡量的是基准内重采样敏感性，而不是基准外泛化。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "LightTGL 的输入是一个查询三元组 $(u,v,t)$ 和截止时间 $c\\leq t$ 之前的真实事件历史 $\\mathcal{H}_c$；每条事件记录源、目标、时间戳和交互属性。正负候选共享同一截止时间，被查询事件本身的属性不可用，采样负样本不更新历史。输出是候选 $v$ 的分数 $s$，用于在同一查询的候选之间排序。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "查询 $(u,v,t)$；截止 $c\\leq t$ 的历史事件 $\\mathcal{H}_c$；节点与事件属性（若可用）"
+            ],
+            [
+              "预计算特征",
+              "四族特征：节点活跃度、成对历史、间接链接、属性匹配；详细视图 238–617 列，紧凑视图固定 122 列"
+            ],
+            [
+              "基预测器",
+              "详细视图 LightGBM 输出 $T$；紧凑视图 CfC 输出 $C$；验证集选 $\\rho$ 得 $b=T+\\rho(C-T)$"
+            ],
+            [
+              "学习匹配",
+              "源节点近期偏好分支输出 $H$；邻居属性匹配分支输出 $\\Delta_A$"
+            ],
+            [
+              "最终输出",
+              "$s=(1-w_g)(b+\\alpha\\Delta_A)+w_g H$，再经重复对修正与线性校正"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "按时间顺序构造四族预计算特征",
+              "text": "对每个查询 $(u,v,t)$，扫描 $\\mathcal{H}_c$ 中的事件，在吸收下一块反馈之前输出特征。A 族记录节点作为源/目标的近期计数、距上次交互时间、累计活跃度，并区分缺失区间与实测零；B 族记录双向交互次数、距上次接触时间、各自活跃度中涉及对方的比例；C 族用最近 32 条记录中的出/入计数构造两跳路径与共同目标；D 族用可见训练数据拟合属性映射，比较节点属性与对方近期伙伴的属性摘要。"
+            },
+            {
+              "title": "用双视图基预测器打分",
+              "text": "详细视图 238–617 列交给 LightGBM 得 $T$；同一行的 122 列紧凑子集交给小型 CfC 得 $C$。CfC 把标准化特征与缺失指示一起投影，从零状态做两次权重共享更新，门控由距上次活跃的时间驱动。验证集选标量 $\\rho\\in[0,1]$，按 $b=T+\\rho(C-T)$ 合并，$\\rho$ 可退化为任一预测器。"
+            },
+            {
+              "title": "学习源节点近期偏好",
+              "text": "取源节点最近 $k\\leq 12$ 次交互，把伙伴与事件属性拼成 $\\mathbf{e}_i$，用 $\\lambda\\in\\{0.50,0.85\\}$ 计算两个指数衰减摘要，再由学习门控按距上次交互时间混合；小网络把偏好向量、候选表示、逐元素乘积及历史年龄/跨度/大小打成 $H$。同一查询的候选共享源摘要。"
+            },
+            {
+              "title": "学习邻居属性匹配并隔离净增量",
+              "text": "当节点属性可用时，每侧保留最多 12 个近期邻居，用条件于对方属性的两次门控更新得到 $\\mathbf{z}$，与紧凑比较特征 $\\mathbf{x}_r$ 一起送入评分头 $\\mathcal{R}$。为不重复计算基预测器已有的属性统计，取 $\\Delta_A=\\mathcal{R}(\\mathbf{x}_r,\\mathbf{z})-\\mathcal{R}(\\mathbf{x}_r,\\mathbf{0})$。"
+            },
+            {
+              "title": "按历史有无分组组合并做验证选择",
+              "text": "源和候选各有“有历史/无历史”两种状态，共四组 $g$。用组权重 $w_g$ 和标量 $\\alpha$ 组合 $s=(1-w_g)(b+\\alpha\\Delta_A)+w_g H$。验证集先选 $\\rho$，再选 $\\alpha$，最后选四个组权重；每个分支只有在验证 AP 增益超过 0.10 点时才启用，否则权重置零。最后加重复对指示 $r$ 的线性项和基于五个有符号贡献的线性校正。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$P(u,v)=\\sum_{j}o_{uj}a_{vj},\\qquad Q(u,v)=\\sum_{j}o_{uj}o_{vj}.$",
+          "plain": "白话解释：$o_{ij}$ 和 $a_{ij}$ 是节点 $i$ 最近 32 条记录中与 $j$ 的出向、入向交互计数。$P$ 统计 $u$ 指向 $j$、同时 $j$ 指向 $v$ 的两跳路径；$Q$ 统计 $u$ 和 $v$ 都指向同一个 $j$ 的共同目标。两个和都不强制两条边的时间顺序，所以论文另用源历史中的连续目标计数来补顺序信息。"
+        },
+        {
+          "type": "formula",
+          "expression": "$b=T+\\rho(C-T),\\qquad s=(1-w_{g})(b+\\alpha\\Delta_{A})+w_{g}H.$",
+          "plain": "白话解释：第一式把详细树分数 $T$ 与紧凑 CfC 分数 $C$ 按验证集选出的 $\\rho$ 做凸组合，$\\rho=0$ 只用树，$\\rho=1$ 只用 CfC。第二式按源/候选是否有历史分成四组 $g$，用组权重 $w_g$ 在“基分数加属性增量”和“源偏好分数 $H$”之间插值；$\\alpha$ 控制邻居属性匹配的净增量 $\\Delta_A$ 的强度。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：ML1M 上给新电影排序",
+          "text": "假设观众 $u$ 刚看完几部电影，系统要判断候选电影 $v$ 是否会被观看。A 族记录 $u$ 和 $v$ 各自作为源/目标的近期活跃度与距上次交互时间；B 族记录 $u$ 与 $v$ 过去是否互相看过，以及各自活跃度中涉及对方的比例。论文报告，在 ML1M 上约 88.7% 的查询中，正负候选在全部 27 个成对历史列上取值完全相同，因此 B 族单独只有 53.29% AP；但去掉 B 族仍损失 2.11 点，因为它能在剩余查询上打破平局。C 族通过“$u$ 看过的电影 $j$ 之后 $v$ 也被看过”或“$u$ 和 $v$ 都看过同一个 $j$”提供间接证据，去掉 C 族在 ML1M 上损失 8.74 点。D 族比较 $u$ 的属性与 $v$ 近期伙伴的属性摘要；在 ML1M 上去掉 D 族只损失 0.06 点，说明该图主要靠结构与活跃度。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在 14 个图上分别训练：ML1M、Amazon、MOOC、Brain、TemFin、Cora、DBLP、Wikipedia、Enron、WeiboTech、Stack-E、Stack-U、GDELT、ICEWS1819。按 DTGB 的时间切分与节点掩码协议，事件按时间分为 70% 训练、15% 验证、15% 测试；每个种子训练一次，做归纳和直推两次评测。归纳集包含测试事件中涉及训练期被掩码节点的部分，直推集覆盖整个测试期。训练和验证分别读取 256 和 32 个查询窗口之前的历史，测试时历史严格早于查询时间戳。指标是按 32 个正负对为一组计算 AP 和 ROC-AUC，再对组平均，报告三个种子的百分比均值，14 个图等权。"
+        },
+        {
+          "type": "table",
+          "caption": "归纳 AP（%），数字来自材料表 1 与附录 B",
+          "headers": [
+            "方法",
+            "ML1M",
+            "MOOC",
+            "Amazon",
+            "Brain",
+            "DBLP",
+            "Cora",
+            "Stack-E",
+            "Stack-U",
+            "14 图均值"
+          ],
+          "rows": [
+            [
+              "DyGFormer",
+              "71.04",
+              "87.70",
+              "68.57",
+              "65.23",
+              "82.29",
+              "86.56",
+              "86.04",
+              "82.63",
+              "85.28"
+            ],
+            [
+              "TCL",
+              "73.11",
+              "83.02",
+              "68.33",
+              "64.58",
+              "74.64",
+              "88.32",
+              "84.65",
+              "82.77",
+              "83.62"
+            ],
+            [
+              "Base",
+              "91.57",
+              "95.46",
+              "77.90",
+              "69.89",
+              "88.01",
+              "87.31",
+              "84.31",
+              "82.37",
+              "89.22"
+            ],
+            [
+              "LightTGL",
+              "91.57",
+              "95.51",
+              "77.90",
+              "69.89",
+              "87.86",
+              "89.64",
+              "86.44",
+              "84.27",
+              "89.68"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "两个基预测器单独就达到 89.22% 的 14 图平均归纳 AP，高于完整覆盖 14 图的最高外部基线 DyGFormer 的 85.28%；即使取每个图上最高外部 AP 的事后 oracle 参考，平均也只有 86.89%。完整 LightTGL 达到 89.68%，相对最佳外部基线的平均增益为 2.79 个百分点，并在全部 14 个图上取得最高的三种子平均归纳 AP 和 ROC-AUC。直推测试期上，LightTGL 平均 93.40% AP 和 92.99% ROC-AUC，在 13/14 个图上领先，只在 Stack-E 上以 97.16% 对 97.41% 落后于 LightDyG。"
+        },
+        {
+          "type": "p",
+          "text": "增益来源因图而异。ML1M 上重复对记忆几乎把排序拉平，但基分数已经能分开未见候选；Stack-E 上基分数落后 DyGFormer 1.73 点，加入学习匹配和分数校正后反超 0.40 点。论文还报告，学习匹配的增益主要集中在 Cora、Stack-E、Stack-U 三个属性丰富的图；在四个没有节点属性的图（MOOC、Amazon、TemFin、Wikipedia）上，学习匹配带来的归纳 AP 增量为 0.000。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“两个基预测器单独达到 89.22% 平均归纳 AP”；S2 支持“完整模型 89.68%、平均领先最佳外部基线 2.79 点、14/14 归纳领先与 13/14 直推领先”；S3 支持“学习匹配增益集中在三个图、无属性图增量为零”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，所有 AP 都是“每个正样本配一个固定负样本”的采样协议，不是全目录检索。第二，归纳集与直推集重叠，二者的差距不能单独归因于未见节点。第三，14 个图都参与了模型开发，三个种子衡量的是基准内重采样敏感性。第四，运行时的 77.99 倍是 LightTGL 完整理论并行关键路径时间与归档 DyGFormer 部分时间（未一致包含预处理）的跨环境比较，不是同机微基准；论文自己把它称为实际端到端成本差异。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "四族预计算特征的单独与留一贡献",
+              "setup": "在同一树学习器上，分别只用一族特征、以及从全特征中移除一族后重拟合，比较归纳 AP。",
+              "result": "节点活跃度单独 82.34%，间接链接单独 78.39%；移除活跃度只损失 0.47 点，移除间接链接损失 1.50 点。ML1M 上移除间接链接损失 8.74 点，MOOC 上损失 7.39 点；移除属性匹配在 Cora 上损失 14.38 点，在 DBLP 上反而提升 1.34 点，14 图平均损失 1.68 点、中位数仅 0.08。",
+              "conclusion": "四族特征互补，但同一族在不同图上可能关键也可能有害；单独贡献与留一贡献排序不一致，说明特征间存在替代。",
+              "status": "reported"
+            },
+            {
+              "name": "双视图与学习器类型的交叉设计",
+              "setup": "固定详细树，比较搭配紧凑 CfC 与紧凑树；固定学习器类型，比较紧凑视图与详细视图；并用等权与验证集选权两种合并方式。",
+              "result": "详细树配紧凑 CfC 比配紧凑树多 0.36 点平均归纳 AP；CfC 用紧凑视图比用详细视图多 0.31 点。等权时输入选择差距缩到 0.029 点，验证加权时紧凑变体在 6/14 个图胜出，42 次运行中 30 次组合两个预测器、12 次只选一个。Brain 上验证集给紧凑 CfC 75% 权重，AP 从 68.11% 升到 69.89%。",
+              "conclusion": "双视图的收益依赖验证集选权；紧凑视图保留了详细树扩张时丢失的一部分正确决策。",
+              "status": "reported"
+            },
+            {
+              "name": "学习匹配分支的整体移除",
+              "setup": "保留全部显式特征，移除两个学习匹配分支并重拟合最终校正，与完整模型比较。",
+              "result": "平均归纳 AP 下降 0.451 点，直推 AP 下降 0.119 点。Cora 下降 2.33 点，Stack-E 下降 2.10 点，Stack-U 下降 1.86 点；Amazon 和 Brain 上验证集在所有种子都不选任何匹配分支；DBLP 上完整模型反而比无匹配对照低 0.15 点；四个无节点属性的图上增量为 0.000。",
+              "conclusion": "学习匹配的收益集中在属性丰富的少数图，且验证集增益不总能迁移到测试；联合移除不能把增益归因到单个匹配分支。",
+              "status": "reported"
+            },
+            {
+              "name": "最终分数校正的贡献",
+              "setup": "比较带匹配但无校正、带匹配且带校正的模型，以及无匹配但带校正的对照。",
+              "result": "14 图平均归纳 AP 从 89.656% 到 89.676%，直推 AP 从 93.412% 到 93.404%；无匹配加校正为 89.23% 归纳 AP。",
+              "conclusion": "最终线性校正的贡献很小，几乎全部相对基预测器的提升来自学习匹配而非事后校准。",
+              "status": "reported"
+            },
+            {
+              "name": "两个匹配分支的单独消融",
+              "setup": "分别只移除源偏好分支或只移除邻居属性分支。",
+              "result": "材料明确说明联合移除不能隔离单个分支的增益，未给出单分支移除的独立数字。",
+              "conclusion": "现有材料不足以判断每个匹配分支各自的净贡献。",
+              "status": "missing_material"
+            },
+            {
+              "name": "预计算特征构造本身的成本消融",
+              "setup": "比较不同特征族构造时间或去掉某族后的端到端时间。",
+              "result": "论文报告了逐阶段计时和串行上界，但没有做“去掉某族特征后总时间如何变化”的消融。",
+              "conclusion": "特征构造的边际时间成本未被单独量化。",
+              "status": "not_reported"
+            },
+            {
+              "name": "全目录检索或动态负样本下的预计算行存储",
+              "setup": "为每个候选对存稠密预计算行，并在全目录或动态负样本下评估。",
+              "result": "论文采用采样负样本协议，明确未评估全目录检索质量或目录维护成本。",
+              "conclusion": "该设定下不存在对应的实验，不能据此判断预计算方案在全目录场景的可行性。",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "把这些分析放在一起看，论文的机制解释是自洽的：预计算特征把大部分结构信号一次性算完，所以两个基预测器单独就有 89.22% 平均归纳 AP；但特征扩张会翻转一部分原本正确的成对排序，紧凑视图的 CfC 能找回其中约 40% 的丢失比较；真正需要在线学习的，是固定摘要无法表达的细粒度邻居属性匹配，因此增益集中在 Cora、Stack-E、Stack-U 三个属性丰富的图，而在无属性图上为零。最终线性校正只贡献约 0.02 点，说明提升不是事后校准带来的。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "评测采用采样负样本协议，未评估全目录检索质量或目录维护成本；在负样本动态变化或全目录检索场景，为每个候选对存稠密预计算行可能不现实。",
+            "14 个图都参与了模型开发，三个种子衡量的是基准内重采样敏感性，而不是基准外泛化。",
+            "归纳集与直推集重叠，二者的差距不能单独归因于未见节点。",
+            "运行时的 77.99 倍是跨硬件环境、跨实现的比较，且 DyGFormer 归档时间未一致包含预处理，不是同机微基准。",
+            "学习匹配的增益集中在少数属性丰富的图，验证集增益不总能迁移到测试（DBLP 上完整模型低于无匹配对照 0.15 点）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张",
+          "items": [
+            "查询与历史之间的四类固定比较可以在拟合预测器之前一次算完，两个基预测器单独达到 89.22% 的 14 图平均归纳 AP。",
+            "详细树与紧凑 122 列 CfC 的双视图组合，能在特征扩张翻转部分正确决策时找回约 40% 的丢失比较。",
+            "完整模型达到 89.68% 平均归纳 AP，相对最佳外部基线平均领先 2.79 个百分点，在 14/14 个图上归纳领先、13/14 个图上直推领先。",
+            "学习匹配的增益集中在 Cora、Stack-E、Stack-U 三个属性丰富的图；无节点属性的图上增量为 0.000。",
+            "在论文的计时口径下，理论并行关键路径时间中位数 216.12 秒，相对归档 DyGFormer 运行给出 77.99 倍的总时间缩减。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "评测是每个正样本配一个固定负样本的采样协议，不是全目录检索。",
+            "14 个图都参与了模型开发，三个种子只衡量基准内重采样敏感性。",
+            "归纳集与直推集重叠，二者差距不能单独解释为未见节点效应。",
+            "运行时比较是跨硬件、跨实现的端到端成本差异，不是同机微基准。",
+            "双视图收益依赖验证集选权；学习匹配分支只有在验证 AP 增益超过 0.10 点时才启用。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "两个匹配分支各自的独立贡献未被单独消融，材料只给出联合移除结果。",
+            "全目录检索、动态负样本和目录维护成本未被评估。",
+            "预计算特征构造的边际时间成本没有按特征族单独量化。",
+            "基准外泛化、不同硬件上的可复现运行时，以及更大规模图上的内存行为，材料没有提供。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在采样负样本、属性丰富的时序图上，先把查询与历史的固定比较预计算一次，再用双视图和轻量匹配补足学习部分，可以用很小的在线计算换来接近或超过强神经基线的排序质量；但全目录检索和基准外泛化仍需另行验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 4 句",
+      "quote": "Across 14 graphs, the two base predictors alone achieve a mean inductive average precision (AP) of 89.22%.",
+      "supports": "两个基预测器单独达到 89.22% 的 14 图平均归纳 AP。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第 5 句",
+      "quote": "The complete model reaches 89.68%, outperforming the best external baseline on each graph by 2.79 percentage points on average (leading on all 14 graphs inductively and 13 of 14 transductively).",
+      "supports": "完整模型 89.68%，平均领先最佳外部基线 2.79 点，归纳 14/14 领先、直推 13/14 领先。"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要第 6 句",
+      "quote": "Most of the gain from learned matching comes from three graphs.",
+      "supports": "学习匹配的增益集中在三个图。"
+    },
+    {
+      "id": "S4",
+      "locator": "§2 “What caching saves.” 段",
+      "quote": "The original and cached runs took 68.13 and 66.50 seconds on DBLP, 75.33 and 72.18 on Cora, and 76.63 and 75.73 on Brain, while preparing the cache took less than 0.05 seconds per graph.",
+      "supports": "缓存输入历史只节省 1.2–4.2% 墙钟时间，说明重复神经计算仍在。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.1 公式 (1)",
+      "quote": "$P(u,v)=\\sum_{j}o_{uj}a_{vj},\\qquad Q(u,v)=\\sum_{j}o_{uj}o_{vj}.$",
+      "supports": "间接链接特征的两跳路径与共同目标定义。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.2 公式 (2)",
+      "quote": "$b=T+\\rho(C-T).$",
+      "supports": "详细树与紧凑 CfC 的凸组合方式。"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.3 公式 (5)",
+      "quote": "$s=(1-w_{g})(b+\\alpha\\Delta_{A})+w_{g}H.$",
+      "supports": "按历史有无分组组合基分数、属性增量与源偏好分数。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.2 “Overall performance.” 段",
+      "quote": "The two base predictors alone achieve 89.22% mean inductive AP (Table 1 and Figure 2), compared with 85.28% for DyGFormer, the highest-scoring external baseline with full 14-graph coverage.",
+      "supports": "基预测器 89.22% 对比 DyGFormer 85.28%。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.2 “All test events.” 段",
+      "quote": "On the full transductive test period, LightTGL averages 93.40% AP and 92.99% ROC-AUC, leading on 13 of 14 graphs on both metrics and trailing only LightDyG on Stack-E (97.41% vs. 97.16% AP).",
+      "supports": "直推平均 93.40% AP、92.99% ROC-AUC，13/14 领先，Stack-E 落后 LightDyG。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.3 第 2 段",
+      "quote": "Across the 14 graphs, this parallel minimum averages 216.67 seconds (median 216.12 seconds), ranging from 17.37 seconds on Amazon to 473.99 seconds on GDELT.",
+      "supports": "理论并行关键路径时间均值 216.67 秒、中位数 216.12 秒。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.3 第 3 段",
+      "quote": "Comparing LightTGL’s complete theoretical parallel time against this partial archived DyGFormer time yields a $77.99\\times$ aggregate reduction, with a median per-graph ratio of $53.00\\times$",
+      "supports": "77.99 倍总时间缩减与 53.00 倍中位每图比率。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.1 第 2 段",
+      "quote": "Removing indirect links costs 8.74 points on ML1M and 7.39 points on MOOC, showing that earlier contacts with other targets provide crucial evidence when direct pair history is absent.",
+      "supports": "间接链接在 ML1M 和 MOOC 上分别损失 8.74 和 7.39 点。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.1 第 3 段",
+      "quote": "Removing attribute matches costs 14.38 points on Cora but improves AP by 1.34 points on DBLP, giving a 14-graph mean drop of 1.68 points and a median of only 0.08.",
+      "supports": "属性匹配在 Cora 损失 14.38 点、在 DBLP 提升 1.34 点，14 图平均损失 1.68 点、中位数 0.08。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.2 “Following the same examples.” 段",
+      "quote": "Expanding a tree from the compact to the detailed view flips 3.644% of comparisons from incorrect to correct, but flips 2.678% in the reverse direction; for CfC the corresponding rates are 4.177% and 3.872%.",
+      "supports": "特征扩张同时带来正确翻转与反向翻转。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.2 “Recovering lost comparisons.” 段",
+      "quote": "Pairing the detailed tree with the compact CfC recovers 1.063% of all comparisons from the 2.678% lost by the tree (about 40% of that lost subset), while giving back 0.665% from the 3.644% that the tree gained.",
+      "supports": "紧凑 CfC 找回约 40% 的丢失比较。"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.2 第 4 段",
+      "quote": "On Brain, validation assigns 75% weight to the compact CfC across all three seeds, raising AP from 68.11% (both detailed) to 69.89%.",
+      "supports": "Brain 上验证集给紧凑 CfC 75% 权重，AP 从 68.11% 升到 69.89%。"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.3 第 1 段",
+      "quote": "Keeping all explicit features intact while removing both learned matching branches and refitting the final correction reduces mean AP by 0.451 points inductively and 0.119 points transductively (Figure 6).",
+      "supports": "联合移除两个匹配分支使归纳 AP 降 0.451 点、直推降 0.119 点。"
+    },
+    {
+      "id": "S18",
+      "locator": "§5.3 第 2 段",
+      "quote": "Cora highlights the difference between precomputed attribute statistics and learned matching: attribute matches alone give the tree 86.70% AP, yet even with both base predictors and explicit attributes present, removing learned matching costs another 2.33 points, alongside drops of 2.10 points on Stack-E and 1.86 points on Stack-U.",
+      "supports": "Cora、Stack-E、Stack-U 上学习匹配分别贡献 2.33、2.10、1.86 点。"
+    },
+    {
+      "id": "S19",
+      "locator": "§5.3 第 3 段",
+      "quote": "More broadly, across all four graphs without node attributes (MOOC, Amazon, TemFin, and Wikipedia), learned matching adds 0.000 inductive AP (Appendix C)",
+      "supports": "四个无节点属性图上学习匹配增量为 0.000。"
+    },
+    {
+      "id": "S20",
+      "locator": "§5.3 第 3 段",
+      "quote": "Across all 14 graphs, the final score correction shifts inductive AP only from 89.656% to 89.676% and transductive AP from 93.412% to 93.404%",
+      "supports": "最终分数校正的贡献很小。"
+    },
+    {
+      "id": "S21",
+      "locator": "§6 第 1 段",
+      "quote": "Because the base predictors alone reach within 0.46 points of full inductive AP and 0.11 points of full transductive AP on average, they provide a strong, low-overhead starting point under tight compute budgets",
+      "supports": "基预测器与完整模型平均差距仅 0.46 点归纳、0.11 点直推。"
+    },
+    {
+      "id": "S22",
+      "locator": "§6 第 1 段",
+      "quote": "Finally, in settings with dynamically changing negative samples or full-catalog retrieval, storing a dense precomputed row for every candidate pair may be impractical; our sampled-negative protocol evaluates neither full-catalog retrieval quality nor catalog maintenance cost.",
+      "supports": "论文自述局限：未评估全目录检索与目录维护成本。"
+    },
+    {
+      "id": "S23",
+      "locator": "§4.1 最后一段",
+      "quote": "Because model development used these graphs, the three seeds measure sensitivity to resampling within the benchmark rather than out-of-benchmark generalization.",
+      "supports": "论文自述局限：三个种子衡量基准内重采样敏感性，不是基准外泛化。"
+    },
+    {
+      "id": "S24",
+      "locator": "§4.3 第 3 段",
+      "quote": "Because the two sets of records come from different hardware environments and implementations, these ratios reflect practical end-to-end cost differences rather than a same-machine microbenchmark.",
+      "supports": "运行时比率是跨环境端到端成本差异，不是同机微基准。"
+    }
+  ],
+  "limits": [
+    "评测采用采样负样本协议，未评估全目录检索质量或目录维护成本；在负样本动态变化或全目录检索场景，为每个候选对存稠密预计算行可能不现实。",
+    "14 个图都参与了模型开发，三个种子衡量的是基准内重采样敏感性，而不是基准外泛化。",
+    "归纳集与直推集重叠，二者的差距不能单独归因于未见节点。",
+    "运行时的 77.99 倍是跨硬件环境、跨实现的比较，且 DyGFormer 归档时间未一致包含预处理，不是同机微基准。",
+    "学习匹配的增益集中在少数属性丰富的图，验证集增益不总能迁移到测试（DBLP 上完整模型低于无匹配对照 0.15 点）。"
+  ],
+  "suggestedValidation": [
+    "在基准外的新图上复现归纳与直推 AP，检验 14 图开发集之外的泛化。",
+    "在全目录检索或动态负样本协议下评估预计算行存储的内存与维护成本。",
+    "在同一硬件、同一预处理口径下重跑 LightTGL 与 DyGFormer，得到可比的端到端运行时。",
+    "分别移除源偏好分支和邻居属性分支，量化两个匹配分支各自的净贡献。",
+    "按特征族分别计时，量化预计算特征构造的边际成本。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47049.txt",
+    "materialChars": 69968,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 26580,
+      "completion_tokens": 8869,
+      "total_tokens": 35449
+    },
+    "generatedAt": "2026-12-31T00:36:07.669Z"
+  }
+}

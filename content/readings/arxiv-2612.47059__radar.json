@@ -1,0 +1,556 @@
+{
+  "paperId": "arxiv-2612.47059",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T00:34:48.545Z",
+  "deck": "这项工作改了什么：Bifocal用O(1)近私有环加零拷贝远共享KV，解耦长上下文投机解码的显存与接受率矛盾。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "投机解码（speculative decoding）通过一个轻量草稿模型（drafter）提出多个候选 token，再由目标模型并行验证，从而在不损失输出分布的前提下加速自回归生成。问题签名写得很直白：Speculative decoding accelerates large language model inference by pairing a lightweight drafter with parallel target verification。在短上下文里这套机制已经成熟，但一旦上下文拉到 64K–128K，草稿模型自己的 KV cache 就从“小开销”变成“服务瓶颈”。"
+        },
+        {
+          "type": "p",
+          "text": "论文把矛盾量化得很具体：对 Qwen3-8B 目标模型，一个五层 BF16 GQA 草稿模型（8 个 KV head、维度 128）在 128K 请求上要存 2.50 GiB 私有 KV，相当于目标模型自身 18.0 GiB KV 的 13.9%。如果目标模型本身用 MLA 或混合线性层压缩 KV——例如 LongCat-Flash-Lite 在 128K 下目标 KV 只有 3.94 GiB——全历史草稿缓存占服务显存的比例更大，甚至可能超过目标模型自己的状态。这就是摘要里说的 memory–context trade-off：O(1) 滑窗草稿丢掉远距离证据，O(L) 全历史草稿挤占并发请求或被迫卸载到主机内存。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它没有在“省显存”和“保接受率”之间二选一，而是把草稿模型的注意力上下文拆成近场私有环和远场共享目标 KV 两部分，在一个 softmax 里合并。它同时覆盖 MLA 目标（LongCat-Flash-Lite）和 GQA 目标（Qwen3-4B/8B），并给出了 GQA 上朴素混合会失效的机制解释与修复方案。对做长上下文推理服务的人来说，这是一篇把“显存账”和“接受率账”一起算清楚的工作。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分两派，各自都有明显缺口。第一派把草稿私有 KV 压到 O(1)：滑窗注意力（DFlash 在 LongCat-Flash-Lite 上用 1,040 槽窗口，DSpark 同样 1,040 槽）和 attention sinks 固定了显存，但丢掉了中间距离的证据；DFly2 干脆不维护私有局部 KV，只复用冻结的目标状态，连最近 token 也依赖目标表示。第二派保留全历史：HiDraft 在自己的 O(L) 草稿历史上做免训练检索，放 GPU 会挤占并发请求，卸载到主机 DRAM 又带来 pinned memory 开销和每轮 host-to-device 传输。"
+        },
+        {
+          "type": "list",
+          "title": "前作与缺口",
+          "items": [
+            "滑窗/attention sinks（DFlash、DSpark）：私有 KV 固定 O(1)，但丢弃中间距离证据，长上下文检索接受率受限。",
+            "DFly2：共享目标 KV、不维护私有局部 KV，但最近 token 也只用冻结目标状态，缺少局部私有表示。",
+            "HiDraft：在 O(L) 私有草稿历史上做免训练检索，GPU 驻留挤占并发，主机卸载增加传输开销。",
+            "GLIDE / LongSpec：对完整 O(L) 目标前缀做 cross-attention，没有稀疏选择，注意力宽度不有界。",
+            "KVShot 在 EAGLE-3 上观察到混合 hidden states 与 KV cache 时的 gate starvation；本文在 block-diffusion GQA 草稿上观察到更严重的 final-layer far-attention collapse。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有草稿模型无法同时做到私有 KV 有界（O(1)）和远距离证据可读（高接受率）：要么丢远场，要么存全历史，要么在 GQA 上混合近远 KV 时远场注意力被饿死。"
+        },
+        {
+          "type": "p",
+          "text": "Bifocal 的改动逻辑是“解耦”：近场（16 个 sink + 512 个最近 token）放在草稿自己的 O(1) 私有环里；远场不复制，直接从目标模型的 GPU KV pool 里按需读取最多 496 个槽位，选择信号来自目标模型某一层的注意力质量（MLA 用 layer 14，GQA 用 layer 17）。这样私有存储和草稿注意力宽度都严格有界，而远距离证据仍然可读。对 GQA 目标，论文进一步发现朴素地把独立私有近 KV 和冻结目标远 KV 放进同一个 softmax 会让最后一层远场注意力质量塌缩（JointLSE 在 4B 上只有 1.23%，8B 上 4.19%），于是引入 BIFOCAL-ANCHOR：把近 KV 锚定在目标 KV 基上，再加零初始化的局部残差。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "瓶颈不在验证，而在草稿模型的 KV 存储与注意力宽度。把远场从“私有复制”改成“零拷贝读目标缓存”，同时用目标层注意力质量做稀疏选择，就能在不增加私有显存的前提下保留远距离证据；GQA 上的额外改动针对的是近远子空间不对齐导致的注意力质量分配问题，而不是简单加容量。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法依赖目标模型存在可用的稀疏注意力信号层（MLA 的 layer 14、GQA 的 layer 17）来做远场选择；在稠密目标上，打分需要扫描前缀，论文用 refresh stride s 摊销（s=4 时选择器延迟从 0.20 ms 降到 0.05 ms）。MLA 草稿在很大 batch 下可能增加 compute-bound 开销；GQA 必须用 ANCHOR 对齐，朴素混合会失效。论文的吞吐结论主要在 LongCat-Flash-Lite 和 Qwen3-4B/8B 上测得，其他架构需另行验证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Bifocal 面向的是“冻结的自回归目标模型 T + Nd 层并行 block-diffusion 草稿模型 D”这一设定。每轮草稿模型接收一个 γ token 的块：位置 t 上的待定锚点（pending anchor）加上 γ−1 个掩码槽位；验证接受 k 个提案后，锚点和被接受的 token 提交进近场环，目标模型的修正或奖励 token 成为下一轮锚点。草稿模型把注意力上下文分成三组互不相交的集合，在同一个 softmax 里处理：近场环、远场共享槽位、草稿块。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "已提交前缀 [0, t)、待定锚点位置 t、γ−1 个掩码槽位；目标模型已填充的 GPU KV pool；目标信号层 ℓsig 的注意力质量。"
+            ],
+            [
+              "近场私有环",
+              "16 个 attention sinks + 512 个最近 token（Nnear=528），O(1) 私有存储；MLA 草稿 1.74 MiB/请求，GQA 草稿 10.31 MiB/请求。"
+            ],
+            [
+              "远场共享槽位",
+              "最多 Nfar=496 个远距离槽位，按目标层注意力质量选择，直接从目标 GPU KV 零拷贝读取。"
+            ],
+            [
+              "输出",
+              "γ 个候选 token（可选经 rank-r Markov head 精修），交给目标模型并行验证；验证后提交 token 并更新近场环与选择缓存。"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "维护 O(1) 近场私有环",
+              "text": "前 Nsink=16 个已提交位置固定在 sink 集合；之后每个位置 p≥Nsink 原地覆盖槽位 Nsink+((p−Nsink) mod Nloc)，Nloc=512。无论 L 多长，私有 GPU 显存固定为 Nnear=528 个槽位。验证接受 k 个提案后，锚点加 k 个被接受 token（最多 γ 行）通过捕获的 γ 行追加写入环，目标修正或奖励 token 成为下一轮锚点。"
+            },
+            {
+              "title": "用目标信号层选择远场槽位",
+              "text": "当 t≤Nnear 时远场为空；当 t>Nnear 时，候选远场位置是 [Nsink, t−Nloc)。指定目标信号层 ℓsig 对远距离历史打分：把因果注意力质量在 query head 上求和，并聚合最多 q 个最近已提交 query。按目标 KV 布局，要么对固定大小 P token 的页排序（取 top 页，最低排名页裁剪到 Nfar），要么直接对单个 token 排序，平局按源位置打破。草稿模型按时间顺序从目标 GPU KV pool 直接读取最多 Nfar 个槽位，不存私有副本。"
+            },
+            {
+              "title": "增量缓存选择信号与索引",
+              "text": "当信号层使用稀疏注意力（每 query 最多 Kidx 个 key）时，每个请求维护一个 q 槽环形缓冲，存最近已提交 query 选中的 key 索引和 head 求和后的注意力权重（O(qKidx) 显存）。每轮验证后只对新提交的 token（≤γ）计算并覆盖 p mod q 的条目，旧条目直接复用，把每轮精确打分从 Θ(qL) 降到 O(qKidx)。在稠密目标上，缓存选中的远场索引列表 Rfar（最多 Nfar 个整数），每 s 轮刷新一次，平均打分成本降到 Θ(qL/s)；由于 t 单调增长，旧索引仍满足 Nsink≤i<t0−Nloc≤t−Nloc，复用不会与近场环重叠。"
+            },
+            {
+              "title": "连续 Re-RoPE 与单 softmax 合并",
+              "text": "对 [Ssink, Rfar, Wlocal, Bdraft] 做连续 Re-RoPE，得到最多 Nnear+Nfar+γ 个槽位的紧凑窗口。MLA 目标上，草稿模型把融合 hidden states 直接映射到目标的压缩 latent 布局，近远 latent 进入同一个 softmax。GQA 目标上，用 BIFOCAL-ANCHOR：对目标 key 做逆 RoPE（同时反转位置和 YaRN 幅度），经每 head 适配器 WK、WV（初始化为单位阵）投影得到共享基；近场槽位存 Ksh+αK⊙ΔKpriv、Vsh+αV⊙ΔVpriv，α 零初始化。融合 Triton kernel 在寄存器里完成远场 key 变换、延迟 value 投影和在线 log-sum-exp 合并。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "C_t = S_sink ∪ W_local ∪ R_far ∪ B_draft，其中 |S_sink ∪ W_local| ≤ N_near = N_sink + N_loc 与 L 无关",
+          "plain": "白话解释：草稿模型每轮注意的上下文被分成四块——固定的 attention sinks、最近 token 的局部窗口、从目标缓存选出的远场槽位、以及当前草稿块。前三块里近场部分的大小是常数，不随上下文长度增长，所以私有 KV 显存有界。"
+        },
+        {
+          "type": "formula",
+          "expression": "O = e^{Λ_n − Z} O_n + e^{Λ_f − Z} O_f，Z = logaddexp(Λ_n, Λ_f)",
+          "plain": "白话解释：近场加草稿块算出一个分支输出 O_n 和对数归一化因子 Λ_n，远场分支算出 O_f 和 Λ_f；Z 是两个分支归一化因子的 log-sum-exp。两个分支的输出按各自在联合 softmax 中的质量加权相加，等价于把两段注意力放进同一个 softmax 里归一化。当远场为空时直接返回 O_n。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：128K 请求上的一次草稿轮",
+          "text": "假设目标模型是 Qwen3-8B（GQA），上下文已提交到 t=100,000，草稿块 γ=16。近场环里固定有 16 个 sink 和最近 512 个 token，共 528 个槽位，占 10.31 MiB 私有显存。远场候选是 [16, 100000−512) 区间；目标 layer 17 用最近 q 个已提交 query 的注意力质量给这些位置打分，选出最多 496 个槽位，按时间顺序从目标 GPU KV pool 直接读取。草稿模型对 [sinks, 远场, 局部窗口, 草稿块] 做连续 Re-RoPE，在同一个 softmax 里算出 16 个候选 token。目标模型并行验证后假设接受 10 个，这 10 个 token 加锚点写入近场环，目标修正 token 成为下一轮锚点。整个过程私有 KV 始终是 528 个槽位，不随 100K 增长；对比之下，全历史草稿模型要存 2.50 GiB。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验覆盖两类目标：LongCat-Flash-Lite（68.5B-A3B，MLA 加稀疏注意力，DP8 attention 与 EP8 部署在八张 GPU 上）和 Qwen3-4B/8B（GQA）。所有目标统一用 Nsink=16、Nloc=512、Nfar=496，默认 refresh stride s=1。LongCat-Flash-Lite 上草稿模型三层 MLA（dlat=512+64，1.74 MiB/请求），γ=8，信号层 layer 14，按 P=64 token 页选择，q=8；Qwen3 上五层 GQA 草稿（10.31 MiB/请求），γ=16，信号层 layer 17，token 级选择，rank-256 Markov head。评测用贪心解码（T=0），单请求到 EOS 或 512 token，排除 prefill 和 setup；5-Bench 覆盖 RULER、MRCR、AgentLongBench、MemoryAgentBench、BFCL-v3，3-Long 覆盖 LongBench v2、RepoBench-P、GovReport。"
+        },
+        {
+          "type": "table",
+          "caption": "LongCat-Flash-Lite 主结果（表 1，DP8 attention + EP8）",
+          "headers": [
+            "方法",
+            "注意力",
+            "5-Bench 平均接受长度",
+            "5-Bench-64 tok/s (×AR)",
+            "PublicLong-64 tok/s (×AR)",
+            "草稿 KV"
+          ],
+          "rows": [
+            [
+              "Target AR",
+              "—",
+              "1.00",
+              "4,419.62 (1.00×)",
+              "7,670.30 (1.00×)",
+              "—"
+            ],
+            [
+              "DFlash",
+              "GQA(SWA)",
+              "3.77",
+              "7,224.73 (1.63×)",
+              "10,651.81 (1.39×)",
+              "20.31 MiB"
+            ],
+            [
+              "DFly2",
+              "MLA(Sh.)",
+              "5.40",
+              "8,029.94 (1.82×)",
+              "11,712.95 (1.53×)",
+              "—"
+            ],
+            [
+              "BIFOCAL",
+              "MLA(Hyb.)",
+              "5.64",
+              "8,578.04 (1.94×)",
+              "12,281.01 (1.60×)",
+              "1.74 MiB"
+            ],
+            [
+              "HiDraft (DFlash, GPU)",
+              "GQA(Retr.)",
+              "5.51",
+              "8,371.55 (1.89×)",
+              "11,062.64 (1.44×)",
+              "2.50 GiB"
+            ],
+            [
+              "HiDraft (DFlash, Host)",
+              "GQA(Retr.)",
+              "5.51",
+              "7,576.29 (1.71×)",
+              "11,090.30 (1.45×)",
+              "2.50 GiB"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "Qwen3-4B/8B 平均接受长度（表 2，s=1，节选）",
+          "headers": [
+            "目标/方法",
+            "5-Bench 平均",
+            "3-Long 平均",
+            "草稿 KV"
+          ],
+          "rows": [
+            [
+              "Qwen3-4B DSpark",
+              "2.28",
+              "2.36",
+              "20.31 MiB"
+            ],
+            [
+              "Qwen3-4B DFly2",
+              "2.44",
+              "2.30",
+              "—"
+            ],
+            [
+              "Qwen3-4B BIFOCAL-ANCHOR",
+              "2.61",
+              "2.49",
+              "10.31 MiB"
+            ],
+            [
+              "Qwen3-4B DFlash",
+              "2.47",
+              "2.38",
+              "2.50 GiB"
+            ],
+            [
+              "Qwen3-4B HiDraft (DSpark)",
+              "2.56",
+              "2.53",
+              "2.50 GiB"
+            ],
+            [
+              "Qwen3-8B DSpark",
+              "2.32",
+              "2.27",
+              "20.31 MiB"
+            ],
+            [
+              "Qwen3-8B DFly2",
+              "2.46",
+              "2.16",
+              "—"
+            ],
+            [
+              "Qwen3-8B BIFOCAL-ANCHOR",
+              "2.65",
+              "2.42",
+              "10.31 MiB"
+            ],
+            [
+              "Qwen3-8B DFlash",
+              "2.37",
+              "2.24",
+              "2.50 GiB"
+            ],
+            [
+              "Qwen3-8B HiDraft (DSpark)",
+              "2.59",
+              "2.39",
+              "2.50 GiB"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在 LongCat-Flash-Lite 上，BIFOCAL 的 5-Bench 平均接受长度 5.64 是所有方法里最高的，超过全历史 HiDraft 的 5.51 和 DFly2 的 5.40，而私有草稿 KV 只有 1.74 MiB，比 HiDraft 的 2.50 GiB 少 99.9%。在 PublicLong-64（64K–128K）并发服务中，BIFOCAL 在 pool fraction 0.50 下能跑 B=96 并发请求，GPU HiDraft 因 KV 页限制只能到 B=72，BIFOCAL 集群解码吞吐高 11.0%（1.60× Target AR）；把 HiDraft 卸载到主机 DRAM 虽能恢复 B=96，但需要 177.4 GiB pinned host memory，且 BIFOCAL 在相同并发下仍快 10.7%。在 Qwen3 上，BIFOCAL-ANCHOR 在 4B 和 8B 的 5-Bench 平均接受长度分别为 2.61 和 2.65，高于所有有界 KV 方法，也高于全历史 HiDraft（2.56/2.59），私有 KV 为 10.31 MiB，比全历史基线少 99.6%。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持 LongCat-Flash-Lite 上 BIFOCAL 接受长度最高且私有 KV 仅 1.74 MiB；S2 支持 Qwen3 上 BIFOCAL-ANCHOR 在有界 KV 方法中接受长度最高；S3 支持 128K 下私有草稿 KV 减少 99.6%–99.9% 且无需主机卸载。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 1 的吞吐数字是在 DP8 attention + EP8、pool fraction 0.50、零撤回（zero retractions）条件下测的；5-Bench-64 用匹配并发 B=48，PublicLong-64 用各方法最大可持续 batch（GPU HiDraft 为 B=72，其余为 B=96）。表 2 是贪心解码 T=0 的单请求平均接受长度，采样结果在附录 B；Qwen3 上除 DFlash 外所有方法都用 rank-256 Markov head，LongCat-Flash-Lite 上不用 Markov head。表 3 的 MLA 消融用 TP8，与表 1 的 DP8+EP8 在 τ 上略有差异。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "MLA：去掉连续 Re-RoPE（w/o Re-RoPE）",
+              "setup": "固定 LongCat-Flash-Lite 已训练 BIFOCAL checkpoint 和 528+496 槽位预算，推理时去掉远场目标 key 的位置重编码，保留局部旋转（TP8，s=1）。",
+              "result": "5-Bench 从 5.69 降到 3.47，3-Long 从 2.77 降到 2.51，5-B 吞吐从 556.61 降到 335.68 tok/s。",
+              "conclusion": "连续 Re-RoPE 对 MLA 远场读取是必要的，去掉后两个套件都显著退化。",
+              "status": "reported"
+            },
+            {
+              "name": "MLA：用原始 indexer logits 替代注意力质量选择（w/ Raw1K）",
+              "setup": "固定同一 checkpoint，把 layer 14 注意力质量页选择换成目标原生稀疏注意力 indexer logits。",
+              "result": "5-Bench 5.53、3-Long 2.77、5-B 吞吐 522.94 tok/s；吞吐比默认低 6.0%。",
+              "conclusion": "注意力质量选择在吞吐上优于原始 indexer logits，接受长度略低但差距不大。",
+              "status": "reported"
+            },
+            {
+              "name": "GQA：随机远场选择（w/ Random Far）",
+              "setup": "固定 Qwen3-4B/8B 的 BIFOCAL-ANCHOR checkpoint，把 layer 17 top-Nfar 选择换成均匀随机远场槽位。",
+              "result": "4B 5-Bench 平均从 2.61 降到 2.03，8B 从 2.65 降到 2.17；配对 Δτ 为 +0.57（4B）和 +0.47（8B）。",
+              "conclusion": "目标层注意力质量选择对远场检索有效，随机选择显著降低接受长度。",
+              "status": "reported"
+            },
+            {
+              "name": "GQA：去掉近场残差（w/o Near Residual）",
+              "setup": "固定 checkpoint，推理时令 αK=αV=0，近场槽位只依赖共享目标基。",
+              "result": "4B 5-Bench 平均从 2.61 降到 2.17，8B 从 2.65 降到 2.05；配对 Δτ 为 +0.44（4B）和 +0.59（8B）。",
+              "conclusion": "共享基对齐和私有局部残差是联合必要的，去掉残差后接受长度大幅下降。",
+              "status": "reported"
+            },
+            {
+              "name": "GQA：去掉 Markov head（w/o Markov Head）",
+              "setup": "固定 checkpoint，读出处禁用 rank-256 Markov 精修头，注意力不变。",
+              "result": "4B 5-Bench 平均从 2.61 降到 2.07，8B 从 2.65 降到 2.15；配对 Δτ 为 +0.53（4B）和 +0.50（8B）。",
+              "conclusion": "Markov head 对接受长度有实质贡献，但这是 DSpark 引入的组件，不是 Bifocal 独有设计。",
+              "status": "reported"
+            },
+            {
+              "name": "GQA：重训朴素 SepGate 与 JointLSE",
+              "setup": "从随机初始化按匹配的训练日程、数据混合、选择器和 Markov head 重训两个未对齐融合基线：SepGate（分离 softmax 加 tanh 门）和 JointLSE（未对齐私有近 KV 与投影远 KV 的单 softmax log-sum-exp）。",
+              "result": "4B 上 SepGate 5-Bench 平均 2.41、JointLSE 2.20；8B 上 SepGate 2.38、JointLSE 2.32；BIFOCAL-ANCHOR 为 2.61/2.65。JointLSE 最后一层远场注意力质量仅 1.23%（4B）和 4.19%（8B）。",
+              "conclusion": "未对齐的近远 KV 混合在 GQA 上失效，JointLSE 甚至不如滑窗；ANCHOR 的对齐是必要的。",
+              "status": "reported"
+            },
+            {
+              "name": "MLA 草稿在大 batch 下的 compute-bound 开销",
+              "setup": "论文在 §3.2 指出 MLA 草稿在宽 latent 维度 dlat 上对 Bγ 个并行草稿 query 做注意力会增加 FLOPs，可能在大 batch 下加重 compute-bound 开销。",
+              "result": "材料没有给出大 batch 下 MLA 草稿与 GQA 草稿的受控对比数字。",
+              "conclusion": "这是一个机制性提醒，不是已量化的消融结论；材料不足以判断其实际幅度。",
+              "status": "missing_material"
+            },
+            {
+              "name": "refresh stride s=4 的接受率与吞吐权衡",
+              "setup": "LongCat-Flash-Lite 上比较 s=1 与 s=4（每 4 轮刷新一次远场页选择），DP8 attention + EP8。",
+              "result": "s=4 保留 s=1 5-Bench 接受长度的 98.0%（5.53 vs 5.64），5-Bench-64 吞吐 8,718.77 vs 8,578.04 tok/s（1.97× vs 1.94× AR）；PublicLong-64 在 0.50 下 12,255.64 vs 12,281.01，在 0.70 下 s=4 略高（12,307.45 vs 12,162.84）。",
+              "conclusion": "s=4 以少量接受率换选择器延迟下降（0.20 ms 到 0.05 ms），在并发服务中吞吐持平或略优。",
+              "status": "reported"
+            },
+            {
+              "name": "远场页预算弹性（P0 到 P32）",
+              "setup": "LongCat-Flash-Lite MLA，固定 1.74 MiB 私有草稿 KV，推理时把共享目标 KV 读取预算从 P0 扩到 P32，不重训。",
+              "result": "3-Long 平均接受长度从 P8 的 2.78 升到 P16 的 2.81、P32 的 2.82；5-Bench 从 5.64 到 5.65/5.65。",
+              "conclusion": "远场读取预算在 MLA 上可零成本弹性扩展，但收益在 P8 之后趋于饱和。",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融结果把 Bifocal 的收益拆成了几块。第一，远场选择必须用目标层注意力质量而不是随机或原始 indexer logits——随机选择在 Qwen3 上让 5-Bench 平均掉 0.47–0.57，原始 indexer logits 在 LongCat-Flash-Lite 上让吞吐掉 6.0%。第二，GQA 上的近远对齐是核心：去掉近场残差掉 0.44–0.59，而重训的 JointLSE 在最后一层只给远场 1.23%/4.19% 的注意力质量，接受长度甚至不如滑窗；论文的解释是早期监督偏好局部 key，抬高近场对数归一化因子会压制远场注意力份额。第三，连续 Re-RoPE 对 MLA 远场读取是硬需求，去掉后 5-Bench 从 5.69 掉到 3.47。第四，Markov head 贡献不小（0.50–0.53），但它是 DSpark 的组件，不是 Bifocal 的独有设计。第五，refresh stride 和远场页预算显示的是“可调旋钮”：s=4 用 2% 接受率换选择器延迟近四倍下降，页预算在 P8 后饱和。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "MLA 草稿在宽 latent 维度上对并行草稿 query 做注意力会增加 FLOPs，可能在大 batch 下加重 compute-bound 开销（§3.2）。",
+            "未对齐的近远 KV 混合只在 MLA 目标上有效；GQA 目标必须用 BIFOCAL-ANCHOR 对齐，否则最后一层远场注意力塌缩（摘要、§3.2）。",
+            "在稠密目标上，打分需要扫描前缀，论文用 refresh stride s 摊销，s=4 时接受长度保留 98.0% 而非无损（§3.1、附录 D）。",
+            "材料未明确列出其他自述局限；论文的吞吐结论主要在 LongCat-Flash-Lite 和 Qwen3-4B/8B 上测得，其他目标架构的泛化性未在正文中作为局限讨论。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "Bifocal 用 O(1) 私有近场环加零拷贝远场目标 KV 读取，在 128K 下把私有草稿 KV 减少 99.6%–99.9% 且无需主机卸载（LongCat-Flash-Lite 1.74 MiB，Qwen3 10.31 MiB）。",
+            "在 LongCat-Flash-Lite 上，BIFOCAL 的 5-Bench 平均接受长度 5.64 是所有评估方法中最高的，并在 PublicLong-64 上以 B=96 并发跑出 1.60× Target AR 吞吐，高于 GPU HiDraft 的 B=72。",
+            "在 Qwen3-4B/8B 上，BIFOCAL-ANCHOR 在有界 KV 方法中接受长度最高（5-Bench 平均 2.61/2.65），并超过全历史 HiDraft（2.56/2.59）。",
+            "GQA 上朴素混合近远 KV 会导致最后一层远场注意力塌缩（JointLSE 1.23%/4.19%），ANCHOR 的零初始化局部残差修复了这一点。",
+            "有界私有状态把 128K 草稿 KV 初始化延迟从 75.17/85.17 ms 降到 2.38 ms（31.6–35.8× 更快）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "目标模型存在可用的稀疏注意力信号层（MLA layer 14、GQA layer 17）来做远场选择；稠密目标需要 refresh stride 摊销。",
+            "GQA 目标必须使用 BIFOCAL-ANCHOR 的对齐方案，未对齐的 SepGate/JointLSE 会失效。",
+            "吞吐结论在 DP8 attention + EP8、pool fraction 0.50、零撤回、匹配或最大可持续 batch 的条件下测得；接受长度是贪心解码 T=0 的单请求结果。",
+            "Qwen3 上的对比中，除 DFlash 外所有方法都带 rank-256 Markov head；LongCat-Flash-Lite 上不用 Markov head。",
+            "MLA 草稿在大 batch 下可能受 compute-bound 开销影响，论文未给出该条件下的受控对比。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "MLA 草稿在大 batch 下的 compute-bound 开销幅度没有量化数字，材料不足以判断其实际影响。",
+            "论文的吞吐和并发结论主要在 LongCat-Flash-Lite 和 Qwen3-4B/8B 上测得；其他目标架构（如混合线性注意力模型）只在图 4 的显存账里出现，没有端到端接受率或吞吐结果。",
+            "远场页预算在 P8 之后收益饱和（3-Long 从 2.78 到 2.82），更大预算是否在其他任务上有收益未报告。",
+            "采样温度下的结果在附录 B，正文主表是 T=0；高温下 BIFOCAL-ANCHOR 在 4B 3-Long 上略低于 HiDraft（2.12 vs 2.13 at T=1.0），差距很小但存在。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "Bifocal 的结论是：长上下文投机解码的草稿 KV 不必在“有界”和“能看远”之间二选一——把近场留在 O(1) 私有环、远场零拷贝读目标缓存，再用目标层注意力质量做稀疏选择，就能同时拿到高接受率和并发显存；但 GQA 目标必须做近远子空间对齐，否则远场注意力会被饿死。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 表 1",
+      "quote": "BIFOCAL achieves the highest 5-Bench acceptance among all evaluated methods",
+      "supports": "LongCat-Flash-Lite 上 BIFOCAL 的 5-Bench 平均接受长度最高（5.64），且私有 KV 仅 1.74 MiB。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.3 表 2",
+      "quote": "BIFOCAL-ANCHOR achieves the highest acceptance among bounded-KV drafters across all five 5-Bench tasks",
+      "supports": "Qwen3-4B/8B 上 BIFOCAL-ANCHOR 在有界 KV 方法中接受长度最高（5-Bench 平均 2.61/2.65）。"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要",
+      "quote": "At 128K tokens, both designs cut private draft KV by over 99.6% without host offload.",
+      "supports": "128K 下两种设计都把私有草稿 KV 减少超过 99.6% 且无需主机卸载。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.2 表 1 与正文",
+      "quote": "BIFOCAL preserves 51.8% more target KV slots per rank than GPU HiDraft, enabling B = 96 concurrent requests on PublicLong-64 without retractions whereas GPU HiDraft is memory-limited to B = 72",
+      "supports": "PublicLong-64 并发服务中 BIFOCAL 能跑 B=96 而 GPU HiDraft 受限于 B=72。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.4 表 3",
+      "quote": "Replacing attention-mass selection with raw indexer logits reduces 5-Bench decode throughput by 6.0%",
+      "supports": "MLA 消融中原始 indexer logits 替代注意力质量选择使吞吐下降 6.0%。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 表 4",
+      "quote": "Naive JointLSE fails to improve over a sliding window on either target",
+      "supports": "GQA 上未对齐的 JointLSE 重训后仍不如滑窗，说明近远对齐是必要的。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.1 图 3 与正文",
+      "quote": "JointLSE assigns minimal attention mass to distant keys in the final draft layer, falling to 1.23% on 4B",
+      "supports": "JointLSE 在最后一层只给远场 1.23%（4B）的注意力质量，解释了 GQA 上朴素混合失效。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.2 表 5",
+      "quote": "keeping initialization nearly constant at 2.38 ms (31.6–35.8× faster)",
+      "supports": "有界私有状态把 128K 草稿 KV 初始化延迟降到 2.38 ms，比全历史草稿快 31.6–35.8 倍。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.3 与附录 D 表 11",
+      "quote": "s = 4 retains 98.0% of s = 1 5-Bench acceptance—remaining above full-history HiDraft",
+      "supports": "refresh stride s=4 保留 98.0% 的接受长度，同时降低选择器延迟。"
+    },
+    {
+      "id": "S10",
+      "locator": "§3.2",
+      "quote": "attending over its wider latent dimension dlat across Bγ parallel draft queries per round increases attention FLOPs and can aggravate compute-bound drafting overhead at large batch sizes B",
+      "supports": "MLA 草稿在大 batch 下可能增加 compute-bound 开销，这是论文自述的机制性局限。"
+    }
+  ],
+  "limits": [
+    "MLA 草稿在宽 latent 维度上对并行草稿 query 做注意力会增加 FLOPs，可能在大 batch 下加重 compute-bound 开销（§3.2），材料未给出该条件下的量化对比。",
+    "未对齐的近远 KV 混合只在 MLA 目标上有效；GQA 目标必须用 BIFOCAL-ANCHOR 对齐，否则最后一层远场注意力塌缩（摘要、§3.2）。",
+    "稠密目标上打分需要扫描前缀，论文用 refresh stride s 摊销，s=4 时接受长度保留 98.0% 而非无损（§3.1、附录 D）。",
+    "材料未明确列出其他自述局限；论文的吞吐结论主要在 LongCat-Flash-Lite 和 Qwen3-4B/8B 上测得，其他目标架构的端到端表现未在正文中报告。"
+  ],
+  "suggestedValidation": [
+    "在更大 batch（如 B=96 以上）下对 MLA 草稿与 GQA 草稿做受控对比，量化 compute-bound 开销的实际幅度。",
+    "在混合线性注意力目标（如 Qwen3-Next、Kimi-Linear）上端到端测量 BIFOCAL 的接受长度与并发吞吐，而不只是显存账。",
+    "在更多 GQA 目标模型和不同信号层选择（layer 14/17 之外）上验证 ANCHOR 对齐的泛化性。",
+    "在高温采样（T=0.6/1.0）和更长输出（超过 128 token）下复核接受长度与吞吐结论。",
+    "验证 refresh stride s 在稠密目标上的最优取值是否随上下文长度和 batch 变化。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47059.txt",
+    "materialChars": 61868,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 21519,
+      "completion_tokens": 9327,
+      "total_tokens": 30846
+    },
+    "generatedAt": "2026-12-31T00:34:48.545Z"
+  }
+}

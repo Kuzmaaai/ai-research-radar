@@ -1,0 +1,563 @@
+{
+  "paperId": "arxiv-2612.47047",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T00:37:05.489Z",
+  "deck": "这项工作改了什么：利用代码大小近可加性，逐标志预测效应，首次构建即小于-Oz。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "编译后的代码会在每一台执行它的机器上复制一份，因此每减少一个字节，都会降低每一份副本的存储与传输成本。论文把这一现实问题概括为问题签名：Compiled code is replicated on every machine that executes it, so each byte removed reduces the storage and transfer costs of every copy。对 HPC 站点而言，同一套软件栈会以预编译二进制形式安装到大量机器上，代码体积的收益会被复制次数放大。"
+        },
+        {
+          "type": "p",
+          "text": "在 GCC 中，开发者可以用 -Oz 优化级别来追求小代码，但 -Oz 对所有程序使用同一组固定的优化标志。论文指出，针对具体程序选择标志可以比固定优化级别得到更小的代码，而最佳配置因程序而异。自动调优会为每个程序重新搜索，通常需要构建并测量数十到数百个配置；不调优的开发者通常只构建一次，因此若想比 -Oz 更小，就必须在第一次构建之前选好配置。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它把“在第一次构建前选配置”从“给整套配置排名”改成“对每个标志单独做决定”，并给出一个可核对的机制解释——代码大小对标志变化近似可加。论文在 91 个 C 程序上报告，Clew 的第一次构建在几何平均上比 -Oz 小 1.03%，而所评估的十个学习型选择器平均都产生更大的代码。这个对比直接指向选择规则，而不是成本模型本身。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分两类。一类是在程序本身上做搜索的自动调优器，例如 SMAC3、OpenTuner、BOCS、BOCA、CompTuner，它们需要构建并测量当前程序的配置；另一类是跨程序学习的选择器，它们用其他程序训练模型，在第一次构建前给出配置。论文把后者的常见做法称为 top pick：用成本模型给整套配置打分，采用预测最好的那一整套配置。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（按论文材料）",
+          "items": [
+            "自动调优器：为每个程序重新搜索，通常需要数十到数百次构建；论文实测五个公开自动调优器需要 22 到 73 次构建才能匹配 Clew 在 20 次构建时的平均缩减。",
+            "学习型排序器：用成本模型给采样配置打分并选 top pick；论文评估的三个学习型排序器第一次构建平均比 -Oz 大 0.81% 到 2.47%。",
+            "复用配置的选择器：最近邻先验、coreset 先验、全局 coreset 等，从相似训练程序或固定小集合中复用配置；论文表中它们第一次构建也平均大于 -Oz。",
+            "逐标志选择的前作：Combined Elimination、Haneda 等从优化级别出发按每个标志的实测效应保留或改变标志，但测量每个效应至少需要一次构建。",
+            "成本模型前作：Shahzad 等也用成本模型预测代码大小，但用于自动调优器内部评估配置，而不是在第一次构建前直接做选择。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "已有学习型选择器在第一次构建前只能给整套配置排名并采用 top pick，而 top pick 受优化者诅咒影响、对单个预测错误敏感；逐标志选择虽然更稳，却需要构建来测量每个标志的效应。论文要补的缺口是：能否用学习型成本模型的预测替代这些测量，在第一次构建前逐标志选择，并得到比 -Oz 更小的代码。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是改变选择规则，而不是改造成本模型。论文先在测量配置上验证：在一个程序内部，代码大小的对数比几乎可以由每个标志一个效应相加来解释（中位交叉验证 R² 为 0.948，加入全部成对项只升到 0.953）。于是“从整套配置中选一个”变成“对每个标志单独决定是否改变”：从 -Oz 出发，只有当某个标志的预测效应为负时才改变它。预测效应来自在别的程序上训练好的成本模型，并对多个模型和逐标志先验取平均。这样，一个预测错误只有在把效应符号弄反时才会影响该标志，而不会改变整套配置。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "top pick 要求模型在成千上万个完整配置中识别最好的一个，而符号规则只要求模型判断每个标志效应的正负。论文的排序实验显示，模型集成对完整配置的 Spearman 相关只有中等水平（0.593），但符号规则即使没有逐标志先验，第一次构建仍平均比 -Oz 小 0.38%。这说明降低对模型的要求，比提高模型精度更直接地解决了第一次构建的问题。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "符号规则依赖代码大小对标志变化近似可加，并且每个标志只有开/关两种状态。论文自述：目标或标志集合若存在更强交互，还需要预测标志对的效应；带数值的标志需要扩展到多于两种状态。此外，成本模型训练的是编译期测量的属性，不预测运行时；在 NPB 上，代码大小与运行时的平衡是在列出二进制并计时之后才做的。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Clew 是一个离线训练一次、然后用于每个未见程序的标志选择器。它接收未见程序的源代码，输出一个在第一次构建前就固定好的候选配置列表。列表的第一个配置由符号规则给出，其余槽位由两个搜索填充。整个选择过程不使用该程序的任何构建反馈；论文明确说候选列表是固定的，并把它与每次构建后重新拟合模型的序列化方法区分开。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "未见程序 p 的源代码；构建预算 B（论文默认 B=20）；离线训练好的五个成本模型和逐标志先验 w"
+            ],
+            [
+              "中间表示",
+              "Clang 在 -O0 下生成的 LLVM IR，经冻结的 Qwen2.5-Coder-1.5B 和两个适配器得到程序嵌入 e_p"
+            ],
+            [
+              "输出",
+              "候选列表 L_p=(x^(1),...,x^(B))，在第一次构建前固定；x^(1) 是第一次构建的配置"
+            ],
+            [
+              "配置表示",
+              "x∈{0,1}^n，n=115 个调优标志；x_j=1 表示标志 j 从 -Oz 状态改变"
+            ],
+            [
+              "评价",
+              "第一次构建的 checked ratio；以及 b 次构建后的列表结果 R_p(b)"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "Clew 的操作步骤",
+          "items": [
+            {
+              "title": "嵌入程序",
+              "text": "用冻结的 Qwen2.5-Coder-1.5B 处理 Clang 在 -O0 下生成的 LLVM IR，得到程序嵌入 e_p。嵌入的一个分量是模型最终隐藏状态在所有翻译单元函数上的池化，另外两个分量来自两个训练过的适配器。"
+            },
+            {
+              "title": "用成本模型预测每个标志的效应",
+              "text": "每个成本模型 f_m 把 (e_p, x) 映射为对数大小比的预测。为了得到每个标志的效应，Clew 在 2,000 个配置的样本 S_p 上拟合无截距的岭回归（λ=1），每个标志以 0.5 概率独立改变；回归系数 a_m 近似该标志的逐标志效应。"
+            },
+            {
+              "title": "对模型和先验取平均",
+              "text": "五个成本模型中，一个 f_k 保留为搜索模型，其余四个组成模型集成，效应取平均得到 a_bar；再与所有程序共享的逐标志先验 w 取平均，得到组合效应 a_tilde。"
+            },
+            {
+              "title": "用符号规则选第一个配置",
+              "text": "对每个标志 j，当且仅当组合效应 a_tilde_j 为负时改变它。论文报告符号规则平均改变约 20 个标志，因此第一个配置接近 -Oz。"
+            },
+            {
+              "title": "用搜索填充候选列表",
+              "text": "列表共 20 个槽位：槽 1 是符号规则的第一个配置，槽 2 是独立搜索的最佳结果，其余 18 个槽位是模型引导搜索的 18 个最佳结果，两个搜索的结果都由搜索模型 f_k 排序。搜索限制改变标志数在 51 到 64 之间，即训练配置的第 10 到第 90 百分位。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$y_{p}(\\mathbf{x})=\\sum_{j=1}^{n}\\beta_{p,j}\\,x_{j}+\\varepsilon_{p}(\\mathbf{x})$",
+          "plain": "白话解释：程序 p 在配置 x 下的对数大小比，近似等于每个被改变标志 j 的效应 β_{p,j} 之和，再加上残差 ε_p(x)。残差包含标志之间的交互。论文用这个加性模型说明：一个程序内部，代码大小几乎可以由每个标志一个效应相加来解释。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\tilde{\\mathbf{a}}=\\tfrac{1}{2}\\bigl(\\bar{\\mathbf{a}}+\\mathbf{w}\\bigr)$",
+          "plain": "白话解释：a_bar 是四个成本模型对当前程序逐标志效应的平均，w 是所有程序共享的逐标志先验，a_tilde 是两者的平均。符号规则对每个标志 j 检查 a_tilde_j 是否为负；为负就改变该标志。论文说平均可以部分抵消各自估计的误差。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个未见程序如何得到第一次构建配置",
+          "text": "假设有一个未见过的 C 程序 p，调优 115 个 GCC 标志。Clew 先把 p 的 LLVM IR 送入冻结的代码语言模型，得到嵌入 e_p。然后在 2,000 个随机配置上，用四个成本模型分别预测对数大小比，并各自拟合岭回归，得到四组逐标志效应；取平均后与先验 w 再平均，得到 a_tilde。对 115 个标志逐个检查：如果 a_tilde_j 为负，就把标志 j 从 -Oz 状态翻转。论文报告平均约翻转 20 个标志。这个配置就是第一次构建的配置，不需要先构建 p。之后，搜索模型 f_k 用梯度估计单标志变化的影响，运行独立搜索和模型引导搜索，把最佳端点填入列表的其余槽位。开发者按列表顺序构建，最多 20 次，选择通过输出检查且代码最小的配置；如果都不比 -Oz 小，就回退到 -Oz。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：除非特别说明，使用 GCC 14 在 x86-64 上，调优 115 个标志。成本模型在 1,094 个开源程序上训练，每个程序有 39 个配置的标签；测试集是 91 个 C 程序，来自 LLVM test-suite、cBench 和 MiBench。每个测试程序构建 2,000 个配置并检查输出。方法成本定义为程序的构建次数；第一次构建报告为零次构建，因为选择它的配置不需要构建。结果以相对 -Oz 的代码大小缩减百分比报告，取每个程序大小比的几何平均。Clew 在五次运行中评估，每次一个成本模型作为搜索模型，报告值为五次运行的平均，并给出程序上的 95% bootstrap 区间。"
+        },
+        {
+          "type": "table",
+          "caption": "第一次构建与 20 次构建的代码大小缩减（相对 -Oz，%，越高越好；GCC 14 x86-64，115 标志，91 个 C 程序）",
+          "headers": [
+            "方法",
+            "第一次构建",
+            "20 次构建"
+          ],
+          "rows": [
+            [
+              "Clew",
+              "1.03",
+              "6.25"
+            ],
+            [
+              "随机搜索",
+              "$-$ 14.27",
+              "4.63"
+            ],
+            [
+              "学习型排序器",
+              "$-$ 2.33",
+              "5.83"
+            ],
+            [
+              "学习型排序器，8 种子",
+              "$-$ 2.47",
+              "5.76"
+            ],
+            [
+              "学习型排序器，5 模型集成",
+              "$-$ 0.81",
+              "5.59"
+            ],
+            [
+              "TPE 先验",
+              "$-$ 2.92",
+              "4.20"
+            ],
+            [
+              "加性岭回归",
+              "$-$ 1.07",
+              "5.49"
+            ],
+            [
+              "LightGBM",
+              "$-$ 0.80",
+              "5.50"
+            ],
+            [
+              "最近邻先验，k=1",
+              "$-$ 2.03",
+              "5.07"
+            ],
+            [
+              "最近邻先验，k=8",
+              "$-$ 3.24",
+              "5.32"
+            ],
+            [
+              "Coreset 先验",
+              "$-$ 1.27",
+              "5.45"
+            ],
+            [
+              "全局 coreset",
+              "$-$ 1.95",
+              "5.71"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在没有任何先验构建的情况下，Clew 的第一次构建在 91 个程序上几何平均比 -Oz 小 1.03%，其 95% bootstrap 区间不包含零。91 个程序中有 58 个的第一次构建代码小于 -Oz；中位程序的第一次构建比 -Oz 小 0.57%，最大的增加出现在一个小程序上。相比之下，十个学习型选择器和随机搜索的第一次构建平均都大于 -Oz。论文进一步指出，三个学习型排序器使用与 Clew 同类的成本模型但选 top pick，平均增加 0.81% 到 2.47%，这把第一次构建的差异指向选择规则而不是成本模型。20 次构建时，Clew 达到 6.25% 的平均缩减；论文报告随机搜索需要 156 次构建才能匹配 Clew 在 20 次构建时的平均缩减，五个自动调优器需要 22 到 73 次构建。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持第一次构建 1.03% 的几何平均缩减；S2 支持十个学习型选择器第一次构建平均大于 -Oz；S3 支持 20 次构建 6.25% 以及随机搜索需要 156 次构建才能匹配。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字的条件是：GCC 14、x86-64、115 个调优标志、91 个 C 程序、几何平均。论文还报告了字节加权结果：第一次构建缩减 2.11%，20 次构建 8.50%；去掉 constpool 后，20 次构建为 5.11%。在迁移测试中，11 个留出 HPC 包第一次构建平均缩减 1.64%，去掉 MPICH 后为 1.13%；20 次构建平均 2.36%，随机搜索为 0.16%。在 NPB 上，第一次构建几何平均缩减 4.00%，但运行时间是 -Oz 的 1.093 倍；按运行时加权三倍后，20 次构建选出的配置在几何平均上同时降低代码大小和运行时。其他 GCC 版本和构建设置下，20 次构建的缩减比随机搜索高 0.65 到 1.62 个百分点，但 LTO 和 AArch64 的第一次构建区间包含零。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "IR2Vec 程序嵌入替代代码语言模型",
+              "setup": "用 IR2Vec 计算的 LLVM IR 嵌入替换代码语言模型嵌入，其余不变",
+              "result": "第一次构建 0.70%，20 次构建 4.19%（完整 Clew 为 1.03% 和 6.25%）",
+              "conclusion": "代码语言模型嵌入对 20 次构建的列表缩减贡献最大；替换后第一次构建仍小于 -Oz，但缩减变小",
+              "status": "reported"
+            },
+            {
+              "name": "MLP 主干替代注意力网络",
+              "setup": "成本模型主干从注意力网络换成 MLP",
+              "result": "第一次构建 0.87%，20 次构建 4.52%",
+              "conclusion": "注意力主干优于 MLP 主干，但损失小于替换程序嵌入",
+              "status": "reported"
+            },
+            {
+              "name": "仅代码大小输出头",
+              "setup": "成本模型只保留代码大小头，去掉其他编译期属性头",
+              "result": "第一次构建 0.81%，20 次构建 4.93%",
+              "conclusion": "多任务输出头对列表缩减有贡献",
+              "status": "reported"
+            },
+            {
+              "name": "无权重训练目标",
+              "setup": "训练目标不加各输出头的权重",
+              "result": "第一次构建 0.82%，20 次构建 5.21%",
+              "conclusion": "加权训练目标带来小幅提升",
+              "status": "reported"
+            },
+            {
+              "name": "两个模型的集成",
+              "setup": "模型集成从四个模型减为两个",
+              "result": "第一次构建 0.93%，20 次构建 6.08%",
+              "conclusion": "第一次构建缩减随集成规模减小而下降，两个模型居中",
+              "status": "reported"
+            },
+            {
+              "name": "单模型加逐标志先验",
+              "setup": "不用模型集成，只用单个模型效应与先验平均",
+              "result": "第一次构建 0.71%，20 次构建 6.09%",
+              "conclusion": "集成对第一次构建有贡献；20 次构建与完整方法接近",
+              "status": "reported"
+            },
+            {
+              "name": "集成但无逐标志先验",
+              "setup": "去掉逐标志先验 w，只用模型集成平均",
+              "result": "第一次构建 0.38%，20 次构建 6.05%",
+              "conclusion": "先验对第一次构建有贡献；即使没有先验，符号规则仍平均小于 -Oz",
+              "status": "reported"
+            },
+            {
+              "name": "随机改变标志，不用符号规则",
+              "setup": "每个程序随机改变 26 个标志，与第一次配置平均约 20 个改变相比",
+              "result": "第一次构建 $-$ 6.88%，20 次构建 5.86%",
+              "conclusion": "低改变数本身不能解释缩减；随机改变会显著增大代码",
+              "status": "reported"
+            },
+            {
+              "name": "仅模型引导搜索",
+              "setup": "用模型引导搜索代替符号规则选第一个配置",
+              "result": "第一次构建 $-$ 2.34%，20 次构建 5.85%",
+              "conclusion": "符号规则对第一次构建是关键；搜索单独选第一个配置会增大代码",
+              "status": "reported"
+            },
+            {
+              "name": "仅独立搜索",
+              "setup": "用独立搜索代替符号规则选第一个配置",
+              "result": "第一次构建 $-$ 1.63%，20 次构建 5.11%",
+              "conclusion": "独立搜索单独选第一个配置也增大代码，且列表缩减更低",
+              "status": "reported"
+            },
+            {
+              "name": "20 标志配置按效应排序",
+              "setup": "从 20,000 个随机 20 标志配置中按组合效应选 top pick",
+              "result": "第一次构建 0.47%，20 次构建 4.05%",
+              "conclusion": "限制改变数能改善 top pick，但仍不如符号规则在所有配置上精确最小化",
+              "status": "reported"
+            },
+            {
+              "name": "独立搜索填充列表",
+              "setup": "用独立搜索代替模型引导搜索填充候选列表",
+              "result": "第一次构建 1.03%，20 次构建 5.48%",
+              "conclusion": "模型引导搜索对列表缩减有贡献；第一次构建不变，因为仍由符号规则给出",
+              "status": "reported"
+            },
+            {
+              "name": "构建反馈",
+              "setup": "每次构建后重新拟合贝叶斯线性模型并选择下一个配置",
+              "result": "第一次构建 $-$ 0.81%，20 次构建 6.20%",
+              "conclusion": "在 0.5 个百分点等价边界内，固定列表与构建反馈在 20 次构建时等价；固定列表在 10 次构建时更好（5.61% 对 4.74%），且构建可并行",
+              "status": "reported"
+            },
+            {
+              "name": "训练集规模缩放",
+              "setup": "训练程序数从 20 增加到 1,094",
+              "result": "20 次构建的平均缩减从 3.88% 增加到 6.25%",
+              "conclusion": "列表缩减随训练集增大而提高",
+              "status": "reported"
+            },
+            {
+              "name": "标志对交互的显式建模",
+              "setup": "论文在加性模型之外拟合了包含 6,555 个标志对项的成对模型",
+              "result": "中位交叉验证 R² 从 0.948 升到 0.953",
+              "conclusion": "成对项只解释少量额外变化；论文据此认为一个标志一个效应足够，但没有把成对模型用于选择器",
+              "status": "reported"
+            },
+            {
+              "name": "运行时预测的消融",
+              "setup": "成本模型是否联合预测运行时",
+              "result": "材料未报告联合预测运行时的模型；论文自述成本模型不预测运行时",
+              "conclusion": "论文没有做运行时预测的消融，这是自述局限",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融结果把 Clew 的收益拆成几块。第一，符号规则本身是第一次构建的关键：用模型引导搜索或独立搜索代替它，第一次构建都平均大于 -Oz；随机改变 26 个标志则大 6.88%，说明“改变少”不是原因。第二，符号规则之所以有效，部分是因为它降低了对模型的要求：模型集成对完整配置的 Spearman 相关只有 0.593，但符号规则即使没有先验仍平均小 0.38%。第三，候选列表的收益主要来自模型引导搜索：用独立搜索替换后，20 次构建从 6.25% 降到 5.48%。第四，构建反馈没有带来额外收益：20 次构建为 6.20%，与固定列表的 6.25% 在 0.5 个百分点等价边界内等价，而 10 次构建时固定列表更好。第五，训练集越大，列表缩减越高。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "符号规则适用于标志可以分别决定的情形，这些决定依赖代码大小的近可加性；目标或标志集合若存在更强交互，还需要预测标志对的效应。",
+            "符号规则在标志的两种状态之间选择，带数值的标志需要扩展到多于两种状态。",
+            "成本模型训练的是编译期测量的属性，不预测运行时；在 NPB 上，代码大小与运行时是在列出二进制并计时之后才平衡的。",
+            "论文提出，联合训练代码大小和运行时的成本模型可以让 Clew 在第一次构建前平衡两者，但材料中没有报告这样的模型。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在一个程序内部，代码大小的对数比几乎可以由每个标志一个效应相加来解释：91 个程序的中位交叉验证 R² 为 0.948，加入全部成对项只升到 0.953。",
+            "在 91 个 C 程序上，Clew 的第一次构建在几何平均上比 -Oz 小 1.03%，95% bootstrap 区间不包含零；58 个程序的第一次构建小于 -Oz。",
+            "所评估的十个学习型选择器第一次构建平均都大于 -Oz；三个使用同类成本模型但选 top pick 的学习型排序器平均增加 0.81% 到 2.47%。",
+            "20 次构建时 Clew 平均缩减 6.25%；论文报告随机搜索需要 156 次构建才能匹配，五个自动调优器需要 22 到 73 次构建。",
+            "不重新训练时，Clew 在 11 个留出 HPC 包上第一次构建平均缩减 1.64%，20 次构建平均 2.36%，随机搜索为 0.16%。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "目标函数是代码大小，且标志变化对代码大小近似可加；论文自述更强交互的目标或标志集合需要预测标志对效应。",
+            "标志是开/关两种状态；带数值的标志需要扩展。",
+            "实验条件为 GCC 14、x86-64、115 个调优标志、91 个 C 程序、几何平均；字节加权和去掉 constpool 后数字不同。",
+            "第一次构建的收益在 LTO 和 AArch64 设置下区间包含零；20 次构建的收益在这些设置下仍高于随机搜索。",
+            "运行时不在成本模型预测范围内；NPB 上第一次构建运行时间是 -Oz 的 1.093 倍，按运行时加权三倍后 20 次构建才同时降低大小和运行时。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "论文没有报告联合预测代码大小和运行时的成本模型，也没有报告在第一次构建前平衡两者的结果。",
+            "符号规则在带数值标志上的扩展没有实验。",
+            "标志对交互的显式预测没有用于选择器；成对模型只用于解释 R²。",
+            "训练集与测试集有五个程序相关，其中一个 bzip2 与训练集中的较新版本共享大部分代码；论文报告去掉这些程序后均值可比，但没有给出逐程序影响。",
+            "材料没有提供在更多编译器、更多语言或更大程序集上的系统评估；迁移测试覆盖 GCC 13/15、AArch64 和五种构建设置，但第一次构建在 LTO 和 AArch64 上不显著。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "当代码大小对标志变化近似可加时，把“选整套配置”换成“逐标志看效应符号”，能让学习型成本模型在第一次构建前就稳定地比 -Oz 更小；代价是这套规则依赖可加性和二值标志，且不预测运行时。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§V-A 表 I 及正文第 1 段",
+      "quote": "Without a prior build of the program, Clew’s first build reduces code size by 1.03% relative to -Oz, in geometric mean over the 91 C programs (Table I).",
+      "supports": "Clew 第一次构建在 91 个 C 程序上几何平均比 -Oz 小 1.03%。"
+    },
+    {
+      "id": "S2",
+      "locator": "§V-A 表 I 及正文第 1 段",
+      "quote": "In contrast, the first builds of all ten learned selectors and of random search are larger than with -Oz on average.",
+      "supports": "十个学习型选择器和随机搜索的第一次构建平均都大于 -Oz。"
+    },
+    {
+      "id": "S3",
+      "locator": "§V-C 正文第 1 段",
+      "quote": "With 20 builds, Clew achieves a mean reduction in code size of 6.25%, which is most of the reduction of the oracle, although the oracle requires 2,000 builds per program (Fig. 3(a)).",
+      "supports": "20 次构建时 Clew 平均缩减 6.25%，接近需要 2,000 次构建的 oracle。"
+    },
+    {
+      "id": "S4",
+      "locator": "§III-A 正文第 2 段",
+      "quote": "One effect per flag explains almost all of the variation in log ratio, with a median cross-validated $R^{2}$ of 0.948 (Fig. 2(a)). Adding all pairwise terms increases this median only to 0.953.",
+      "supports": "代码大小在一个程序内近似可加：每个标志一个效应的中位交叉验证 R² 为 0.948，成对项只升到 0.953。"
+    },
+    {
+      "id": "S5",
+      "locator": "§V-B 正文第 1 段",
+      "quote": "The resulting code is 6.88% larger than with -Oz on average (Table II), so the low number of changes alone does not explain the reduction.",
+      "supports": "随机改变 26 个标志平均大 6.88%，说明第一次构建的缩减不能仅由改变标志少来解释。"
+    },
+    {
+      "id": "S6",
+      "locator": "§V-C 正文第 3 段",
+      "quote": "However, the variant with build feedback matches the fixed list at 20 builds, with a mean reduction of 6.20% compared to 6.25% (Table II), a difference within the equivalence margin (test in Appendix XVI), and achieves only 4.74% at 10 builds, compared to 5.61%.",
+      "supports": "构建反馈在 20 次构建时与固定列表等价，10 次构建时固定列表更好。"
+    },
+    {
+      "id": "S7",
+      "locator": "§V-E 正文第 1 段",
+      "quote": "The code size of Clew’s first build is lower than with -Oz for ten of the 11 held-out packages, and the mean reduction over all 11 is 1.64% (Table VI).",
+      "supports": "不重新训练时，11 个留出 HPC 包中 10 个第一次构建小于 -Oz，平均缩减 1.64%。"
+    },
+    {
+      "id": "S8",
+      "locator": "§V-E 正文第 2 段",
+      "quote": "On the seven held-out NPB programs, the first build reduces code size by 4.00% in geometric mean and runs 1.093 times as long as -Oz (Table VII).",
+      "supports": "NPB 上第一次构建几何平均缩减 4.00%，但运行时间是 -Oz 的 1.093 倍。"
+    },
+    {
+      "id": "S9",
+      "locator": "§V-B 正文第 2 段",
+      "quote": "A good top pick requires the model to identify the best among thousands of complete configurations, whereas the sign rule requires only the sign of each effect.",
+      "supports": "符号规则降低了对成本模型的要求：top pick 要识别最好的完整配置，符号规则只需判断每个效应的符号。"
+    },
+    {
+      "id": "S10",
+      "locator": "§VII Limitations 第 1 段",
+      "quote": "The sign rule applies where flags can be decided separately, and these separate decisions rest on the near-additivity of code size.",
+      "supports": "符号规则的适用边界：标志可分别决定，且依赖代码大小近可加性。"
+    },
+    {
+      "id": "S11",
+      "locator": "§VII Limitations 第 2 段",
+      "quote": "Our cost models are trained on properties measured at compile time and do not predict runtime.",
+      "supports": "成本模型不预测运行时，这是论文自述局限。"
+    },
+    {
+      "id": "S12",
+      "locator": "§V-D 正文第 1 段",
+      "quote": "Among four changes to the model, the largest loss at 20 builds occurs when IR2Vec [37], another embedding computed from LLVM IR, replaces the code language model and decreases the mean reduction to 4.19%.",
+      "supports": "消融中替换程序嵌入造成最大损失，20 次构建缩减降到 4.19%。"
+    }
+  ],
+  "limits": [
+    "符号规则适用于标志可以分别决定的情形，这些决定依赖代码大小的近可加性；目标或标志集合若存在更强交互，还需要预测标志对的效应。",
+    "符号规则在标志的两种状态之间选择，带数值的标志需要扩展到多于两种状态。",
+    "成本模型训练的是编译期测量的属性，不预测运行时；在 NPB 上，代码大小与运行时是在列出二进制并计时之后才平衡的。",
+    "论文提出联合训练代码大小和运行时的成本模型可以让 Clew 在第一次构建前平衡两者，但材料中没有报告这样的模型。"
+  ],
+  "suggestedValidation": [
+    "在标志交互更强的目标或标志集合上验证近可加性假设，并测试加入标志对效应预测后符号规则是否仍成立。",
+    "把符号规则扩展到带数值的标志，验证多于两种状态时的选择效果。",
+    "训练联合预测代码大小和运行时的成本模型，验证能否在第一次构建前平衡两者，而不依赖构建后计时。",
+    "在更多编译器版本、架构和程序集上复现第一次构建与 20 次构建的缩减，特别是 LTO 和 AArch64 上第一次构建区间包含零的设置。",
+    "检查训练集与测试集相关程序（如 bzip2）对结果的影响，并报告逐程序影响。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47047.txt",
+    "materialChars": 82252,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 24388,
+      "completion_tokens": 7939,
+      "total_tokens": 32327
+    },
+    "generatedAt": "2026-12-31T00:37:05.489Z"
+  }
+}

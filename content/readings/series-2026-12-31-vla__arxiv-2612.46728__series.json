@@ -1,0 +1,622 @@
+{
+  "paperId": "arxiv-2612.46728",
+  "mode": "series",
+  "seriesId": "series-2026-12-31-vla",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T00:55:29.171Z",
+  "deck": "本篇主线：用固定等变随机傅里叶特征与闭式Koopman近似，为足式机器人RL提供高效可解释的对称状态预测。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "足式机器人运动控制长期面临一个两难：基于模型的方法需要精确动力学模型，但完整模型手工设计成本高、计算重，而简化模型（如质心模型）又牺牲物理保真度；无模型强化学习（RL）虽然能直接学出策略，却依赖大量数据、对任务变化泛化有限，还常需特权观测或运动先验等额外机制，进一步增加计算开销。论文开篇就把这一矛盾作为出发点：既要利用模型先验提升样本效率，又不能让模型本身成为训练瓶颈。"
+        },
+        {
+          "type": "p",
+          "text": "一个自然的先验是机器人结构自带的对称性——例如四足机器人的矢状面反射对称：左右腿互换即可得到镜像姿态。已有工作用数据增强或对称约束网络来利用它，但数据增强增加训练时间，对称网络虽不增加数据却只约束策略搜索空间。与此同时，Koopman算子学习提供了一种数据驱动的全局线性化工具，能把非线性动力学嵌入高维线性空间；但现有把Koopman与RL结合的工作大多只在低维仿真基准上验证，尚未在足式机器人这类复杂非线性系统上得到检验。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它同时处理了三个环节：用固定随机傅里叶特征（RFF）替代需要持续训练的自编码器来构造Koopman提升函数，用闭式回归在线更新Koopman模型，并把对称性同时施加到提升函数、Koopman算子和actor-critic网络上。它还给出了等变Koopman估计的有限样本理论界，试图说明对称性为何能改善样本效率。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇工作属于“足式机器人强化学习 + 对称性先验 + Koopman算子学习”这条研究线。具体任务设定是：在仿真中训练四足机器人完成多种运动任务，包括在Xiaomi CyberDog 2上的三个双足站立/行走任务（stand dance、walk slope、push door），以及在Unitree Go2上的电机故障任务（一条或多条腿失效后仍能在崎岖地形行走）；其中电机故障任务还部署到真实Go2机器人上。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定与输入输出（据材料§V与表I整理）",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入状态 x",
+              "投影重力、投影前向向量、期望线/角速度、关节位置与速度、上一动作、相位时钟等；push door额外含基座位置、门角位置与法向量、镜像指示；维度从43到60不等"
+            ],
+            [
+              "输出动作 u",
+              "期望关节位置 q^des ∈ R^12"
+            ],
+            [
+              "成功标准",
+              "训练奖励收敛；push door以开门≥60°并穿过为成功；镜像任务零样本迁移；真实部署以不摔倒地穿越台阶/岩石地形为成功"
+            ],
+            [
+              "对称群",
+              "矢状面反射群 C2 = {e, g_s}"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "从RL视角看，它要完成的是一个标准的actor-critic策略学习问题：actor输出动作分布，critic估计状态价值，用PPO更新。区别在于critic的输入除了状态x，还额外接收一个由等变Koopman模型预测的“特权”提升状态 z^+；actor和critic分别被约束为等变和不变。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在几个相互关联的位置。第一，无模型RL本身样本效率低、泛化差，常靠特权critic观测或运动先验补救，但这些附加机制带来计算开销。第二，利用对称性的两条常见路线各有代价：数据增强（如对状态做群变换扩充数据）增加训练时间；对称网络架构（如PPOeqic）不增加数据但只约束策略搜索空间，没有把对称性用于动力学模型估计。第三，Koopman与RL结合的工作（如把Koopman预测嵌入价值函数、作为世界模型、或在提升空间直接学策略）大多只在低维仿真基准上验证，未在足式机器人这类复杂非线性系统上检验；而少数把对称性与Koopman结合的工作中，一种用群变换Koopman状态做数据增强，另一种在线学习等变Koopman自编码器（SKooP），两者计算开销都大。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "基于模型的控制（完整模型/简化质心模型）：完整模型手工设计重、计算大；简化模型牺牲物理保真度。",
+            "无模型RL + 特权观测/运动先验：有效但增加计算开销，且无模型时数据需求大、对任务变化鲁棒性有限。",
+            "对称性数据增强：增加训练时间。",
+            "对称约束网络（如PPOeqic）：不增加数据，但只约束策略搜索空间，未用于Koopman动力学估计。",
+            "Koopman + RL（嵌入价值函数、世界模型、提升空间学策略）：仅在低维仿真基准验证，未在足式机器人上验证。",
+            "对称Koopman + RL：群变换数据增强或在线等变Koopman自编码器（SKooP），计算昂贵。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "缺少一种既轻量（无需持续训练自编码器）、又把对称性同时施加到Koopman模型与策略网络、并在真实足式机器人上验证的等变Koopman-RL框架。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改的环节是“Koopman模型的构造方式”和“对称性施加的位置”，而不是改RL算法本身。理由在于：Koopman算子的线性结构使群等变性变成一个矩阵约束，因此对称性不仅能约束策略搜索空间，还能直接约束动力学模型的估计，从而同时改善RL优化和Koopman估计的样本效率。而Koopman模型之所以昂贵，主要贵在提升函数（自编码器需持续更新编码器和解码器）和在线更新方式；如果把提升函数换成固定的随机傅里叶特征、把更新换成闭式最小二乘，就能在不牺牲等变性的前提下大幅降低计算。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "对称性在Koopman框架里是“矩阵约束”而非“数据扩充”：对提升函数按构造等变、对Koopman算子做群平均投影、对actor/critic分别施加等变/不变约束，三处共享同一个群C2。这样既不增加数据量，也不增加每步前向次数（提升函数按构造等变，只需评估一次），却让模型和策略都落在对称子空间里。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：RFF提升函数只需计算一次；EDMD闭式解可用RL rollout数据在线增量更新，无需单独采样；Koopman预测只作为critic的特权输入，部署时不需要。代价与边界：理论分析假设样本独立同分布（需要独立重置），轨迹数据的依赖性问题留作未来工作；实验只考虑矢状面反射这一种对称群C2；Koopman预测是单步的；论文自述eRFF提升表示带来的收益比Koopman预测本身更显著。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "整体流程是：用等变RFF把状态x提升到高维空间，用带控制的EDMD闭式回归在线估计Koopman算子并做群平均投影得到等变算子，再用它预测下一时刻的提升状态z^+，作为critic的特权输入；actor和critic分别被约束为等变和不变，用PPO更新。下面按输入输出、步骤、公式和例子展开。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键组件",
+          "headers": [
+            "组件",
+            "输入",
+            "输出/作用"
+          ],
+          "rows": [
+            [
+              "等变RFF提升 ψ_eq",
+              "状态 x",
+              "m维提升特征，按构造满足 ψ_eq(ρ_X(g)x)=ρ_H(g)ψ_eq(x)"
+            ],
+            [
+              "等变Koopman算子 K_eq",
+              "提升状态ψ_eq(x)与动作u",
+              "预测下一时刻提升状态 z^+ = Aψ_eq(x)+Bu"
+            ],
+            [
+              "Actor π_θ",
+              "状态x",
+              "动作分布，满足等变约束"
+            ],
+            [
+              "Critic V_ξ",
+              "状态x与特权预测z^+",
+              "状态价值，满足不变约束"
+            ],
+            [
+              "在线更新",
+              "RL rollout中的非终止转移",
+              "增量更新Gram矩阵并重解Koopman算子"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "构造按构造等变的RFF提升函数",
+              "text": "把提升空间设计为包含 m/|G| 份正则表示，使 ρ_H(g) 为置换矩阵；从等变基采样频率 ω 使 ω^T ρ_X(g)=ρ_H(g)ω^T；每个正则场分配一个共享偏置 b̃_j~U[0,2π]，组成 b=b̃⊗1_|G|，从而 ρ_H(g)b=b。这样 ψ_eq 只需对每个输入评估一次，而不是群平均所需的 |G| 次。"
+            },
+            {
+              "title": "用带控制的EDMD闭式估计Koopman算子",
+              "text": "收集转移样本 {(x_i,u_i,x_i^+)}，构造提升数据矩阵 Φ_X=[ψ_eq(x);u] 和 Ψ_Y=ψ_eq(x^+)，解正则化最小二乘 K̂=G_XY(G_X+λI)^{-1}，其中 λ=μ λ_max(G_X) 随Gram矩阵增长保持正则强度恒定。"
+            },
+            {
+              "title": "对Koopman算子做群平均投影",
+              "text": "用 K̂_eq = (1/|G|)Σ_g ρ_H(g) K̂ diag(ρ_H(g),ρ_U(g))^{-1} 把无约束解投影到等变子空间。论文指出这种事后群平均比直接在等变子空间做EDMD更便宜，避免了对Gram矩阵做群平均的 O(|G|(m+p)^3) 复杂度。"
+            },
+            {
+              "title": "在线增量更新",
+              "text": "训练前用初始策略的rollout初始化模型（材料称用100000条转移的缓冲区初始化）；训练中每个迭代用当前on-policy批次的非终止转移增量更新 G_X 和 G_XY，再重解K̂并做群平均。数据直接复用RL已生成的转移，无需单独采样或存储。"
+            },
+            {
+              "title": "把预测作为critic特权输入并施加对称约束",
+              "text": "用策略均值动作计算 z^+ = K̂_eq φ(x, μ_θ(x))，critic输入为 V_ξ(x, z^+)；actor满足 π_θ(ρ_X(g)x)=ρ_U(g)π_θ(x)，critic满足 V_ξ(ρ_X(g)x)=V_ξ(x)。用PPO和GAE更新，优势用 V_ξ(x,z^+) 计算。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "ψ(x)=√(2/m) cos(ω^T x + b)，且 ψ_eq(ρ_X(g)x)=ρ_H(g)ψ_eq(x)",
+          "plain": "白话：RFF把状态x通过一组余弦基映射到m维特征；等变版本通过让频率ω和偏置b按群结构采样，使“先变换状态再提升”等于“先提升再按置换矩阵变换特征”，因此提升函数天然等变，每个输入只需算一次。"
+        },
+        {
+          "type": "formula",
+          "expression": "K̂ = G_XY (G_X + λI)^{-1}，λ = μ λ_max(G_X)；K̂_eq = (1/|G|) Σ_g ρ_H(g) K̂ diag(ρ_H(g),ρ_U(g))^{-1}",
+          "plain": "白话：第一式是带控制EDMD的闭式岭回归解，G_X是输入提升特征的Gram矩阵，G_XY是输入与下一时刻提升特征的互协方差；λ随G_X最大特征值缩放，保证正则强度不随数据累积而相对变弱。第二式把解在群上平均，投影到等变算子子空间，使预测满足对称性。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：push door任务中的一次预测",
+          "text": "设机器人当前状态x包含投影重力、关节角、门的位置等43维信息，动作u是12维期望关节位置。提升函数ψ_eq把x映射到m维特征（m为3n_x量级且为偶数）。Koopman模型用当前提升特征和动作预测下一时刻提升状态z^+。这个z^+不直接控制机器人，而是和x一起送入critic估计价值，帮助critic在训练早期更快判断动作好坏。若把状态做左右镜像（交换左右腿关节），由于ψ_eq和K̂_eq都等变、critic不变，镜像状态下的价值估计与镜像动作的预测保持一致，因此训练中只见过右侧开门，策略也能零样本迁移到左侧开门。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在四个任务上进行：CyberDog 2上的stand dance、walk slope、push door（Isaac Gym，30000或18000迭代，8192环境），以及Go2上的motor failure（Isaac Lab，18000迭代，16384环境）。每个消融方法5个种子。评价指标包括训练回报曲线、达到奖励阈值所需迭代数、训练时间、推理时对称行为（成功率SR与对称指数SI）、Koopman谱分析，以及真实Go2部署。"
+        },
+        {
+          "type": "table",
+          "caption": "push door任务推理对称性（表III，5种子，均值±标准差）",
+          "headers": [
+            "方法",
+            "Right SR↑",
+            "Left SR↑",
+            "SI↓",
+            "OOD Right SR↑",
+            "OOD Left SR↑",
+            "OOD SI↓"
+          ],
+          "rows": [
+            [
+              "PPO",
+              "87.86 ± 2.81",
+              "0.04 ± 0.04",
+              "199.81 ± 0.20",
+              "54.61 ± 7.94",
+              "0.03 ± 0.04",
+              "199.78 ± 0.21"
+            ],
+            [
+              "PPOeqic",
+              "42.07 ± 19.33",
+              "42.42 ± 19.12",
+              "1.52 ± 1.49",
+              "26.82 ± 7.73",
+              "27.21 ± 7.59",
+              "3.46 ± 1.49"
+            ],
+            [
+              "SKooP",
+              "66.47 ± 6.37",
+              "65.48 ± 6.46",
+              "2.88 ± 2.17",
+              "43.35 ± 3.48",
+              "42.26 ± 4.24",
+              "4.21 ± 2.32"
+            ],
+            [
+              "RFF",
+              "86.66 ± 1.47",
+              "0.03 ± 0.02",
+              "199.85 ± 0.10",
+              "49.37 ± 5.92",
+              "0.03 ± 0.02",
+              "199.74 ± 0.19"
+            ],
+            [
+              "RFFKooP",
+              "84.34 ± 4.96",
+              "0.02 ± 0.01",
+              "199.91 ± 0.07",
+              "45.59 ± 4.82",
+              "0.02 ± 0.01",
+              "199.84 ± 0.14"
+            ],
+            [
+              "eRFF",
+              "83.38 ± 2.53",
+              "83.23 ± 1.88",
+              "1.22 ± 0.36",
+              "50.83 ± 4.67",
+              "49.59 ± 4.44",
+              "3.93 ± 2.05"
+            ],
+            [
+              "eRFFKooP (Ours)",
+              "85.97 ± 2.44",
+              "84.04 ± 2.82",
+              "2.33 ± 1.27",
+              "47.57 ± 3.62",
+              "45.62 ± 4.44",
+              "4.36 ± 2.51"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "达到奖励阈值所需迭代数（×10^3）与最终回报（表IV，5种子，均值±标准误）",
+          "headers": [
+            "任务/方法",
+            "阈值1",
+            "阈值2",
+            "阈值3",
+            "阈值4",
+            "最终回报↑"
+          ],
+          "rows": [
+            [
+              "stand dance: PPOeqic",
+              "2.25±0.12 (到5)",
+              "4.98±0.18 (到10)",
+              "8.69±0.49 (到15)",
+              "13.41±0.69 (到17.5)",
+              "20.49±0.46"
+            ],
+            [
+              "stand dance: SKooP",
+              "2.65±0.31",
+              "5.00±0.40",
+              "9.32±0.57",
+              "13.13±0.58",
+              "19.30±1.08"
+            ],
+            [
+              "stand dance: eRFFKooP",
+              "1.97±0.22",
+              "5.15±0.51",
+              "8.43±0.74",
+              "12.42±1.35",
+              "20.45±0.20"
+            ],
+            [
+              "walk slope: PPOeqic",
+              "1.72±0.11 (到5)",
+              "3.80±0.80 (到10)",
+              "10.42±0.61 (到12.5)",
+              "15.54±0.95 (到15)",
+              "16.22±0.38"
+            ],
+            [
+              "walk slope: SKooP",
+              "1.52±0.21",
+              "3.22±0.75",
+              "7.33±0.94",
+              "12.45±1.26",
+              "19.62±0.50"
+            ],
+            [
+              "walk slope: eRFFKooP",
+              "1.26±0.09",
+              "3.41±0.62",
+              "6.96±0.56",
+              "11.62±0.69",
+              "18.20±0.21"
+            ],
+            [
+              "push door: PPOeqic",
+              "1.35±0.27 (到1)",
+              "3.00±0.16 (到2)",
+              "5.15±0.44 (到3)",
+              "9.93±0.35 (到4)",
+              "4.44±0.40"
+            ],
+            [
+              "push door: SKooP",
+              "1.03±0.02",
+              "2.15±0.24",
+              "7.82±1.00",
+              "11.82±1.02",
+              "5.13±0.21"
+            ],
+            [
+              "push door: eRFFKooP",
+              "1.03±0.03",
+              "2.29±0.22",
+              "4.50±0.86",
+              "6.43±0.85",
+              "6.89±0.88"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：在push door上，eRFFKooP的Right SR为85.97±2.44、Left SR为84.04±2.82，与标准PPO的Right SR（87.86±2.81）相当，但PPO的Left SR仅0.04±0.04，说明eRFFKooP实现了镜像任务的零样本迁移；与PPOeqic（42.07/42.42）和SKooP（66.47/65.48）相比，eRFFKooP在训练任务和镜像任务上的SR都高出数个百分点，SI（2.33±1.27）与它们可比。OOD条件下eRFFKooP的Right/Left SR为47.57/45.62，高于PPOeqic的26.82/27.21和SKooP的43.35/42.26。训练效率方面，表IV显示eRFFKooP在多数阈值上比PPOeqic和SKooP更早达到；论文报告stand dance上eRFFKooP比SKooP少约11%训练时间（约2小时），PPOeqic比SKooP快约3.5小时（约18.2%）。Koopman谱分析显示eRFFKooP的模态严格对称或反对称，且26.4%的模态时间常数τ>0.04s（|λ_i|>0.61），而SKooP仅0.8%。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3",
+            "S4"
+          ],
+          "note": "S1支持零样本镜像迁移与SR对比；S2支持训练时间节省；S3支持谱分析中模态衰减差异；S4支持真实部署中左右故障表现接近。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些结果的条件是：仿真训练（Isaac Gym/Lab），每个方法5个种子；push door的SR在10000个环境中评估；真实部署每个方法仅一次遥操作运行（表V），不是统计意义上的重复实验；训练时间对比基于各自专用A100 GPU；对称群仅考虑矢状面反射C2；Koopman预测是单步的且只用于critic。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "等变约束（eRFFKooP vs RFFKooP）",
+              "setup": "push door任务，5种子，比较有/无actor-critic与Koopman等变约束",
+              "result": "RFFKooP的Left SR为0.02±0.01，eRFFKooP为84.04±2.82；Right SR相近（84.34 vs 85.97）",
+              "conclusion": "等变约束是镜像任务零样本迁移的关键，对训练任务SR影响不大",
+              "status": "reported"
+            },
+            {
+              "name": "Koopman预测作为critic特权输入（eRFFKooP vs eRFF）",
+              "setup": "push door任务，5种子，比较是否使用Koopman预测z^+",
+              "result": "eRFFKooP Right/Left SR为85.97/84.04，eRFF为83.38/83.23；训练曲线显示eRFFKooP初始收敛更快",
+              "conclusion": "Koopman预测在critic尚差时加速初始收敛，但最终回报与等变RFF相当；论文自述eRFF提升表示的收益比Koopman预测更显著",
+              "status": "reported"
+            },
+            {
+              "name": "与Koopman自编码器方法SKooP对比",
+              "setup": "四个任务，5种子，比较训练迭代数、训练时间与谱性质",
+              "result": "eRFFKooP在多数阈值上更早达到；stand dance上比SKooP少约11%训练时间；eRFFKooP的26.4%模态τ>0.04s，SKooP为0.8%",
+              "conclusion": "固定RFF+闭式EDMD在保持可比性能的同时降低训练时间，并得到衰减更慢的模态",
+              "status": "reported"
+            },
+            {
+              "name": "非等变Koopman预测（RFFKooP vs PPO）",
+              "setup": "stand dance和walk slope任务，5种子",
+              "result": "RFFKooP在stand dance和walk slope上初始收敛略快于vanilla PPO；push door上收敛到高奖励但镜像任务失败率高",
+              "conclusion": "非等变Koopman预测对初始收敛有温和帮助，但不能带来镜像泛化",
+              "status": "reported"
+            },
+            {
+              "name": "多步Koopman预测",
+              "setup": "材料未报告该实验",
+              "result": "论文在结论中将其列为未来工作",
+              "conclusion": "当前方法只使用单步预测，多步预测的效果未验证",
+              "status": "not_reported"
+            },
+            {
+              "name": "轨迹数据（非i.i.d.）下的理论界",
+              "setup": "理论分析假设独立同分布转移样本",
+              "result": "论文明确将轨迹数据的依赖性问题留作未来工作",
+              "conclusion": "有限样本界在独立重置采样假设下成立，轨迹数据下的推广未给出",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的整体图景是——等变约束主要贡献于镜像泛化和对称行为（RFFKooP镜像SR几乎为0，eRFFKooP为84.04）；Koopman预测主要贡献于训练早期的收敛速度，但在最终回报上与仅用等变RFF相当，论文也明确承认eRFF提升表示的收益比Koopman预测更显著。与SKooP的对比说明固定RFF+闭式EDMD在训练时间上有优势，且学到的模态衰减更慢、更均衡。motor failure任务上各消融差异不明显，论文解释是该任务更稳定（3-4个接触点比2个接触点更易平衡），基线已接近解决任务。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "理论分析假设独立同分布的转移样本（需要独立重置），轨迹数据的依赖性问题留作未来工作。",
+            "论文自述eRFF提升表示带来的收益比Koopman预测本身更显著，暗示Koopman预测的增量价值有限。",
+            "未来工作将研究多步Koopman预测和直接用Koopman预测学习actor。",
+            "实验仅考虑矢状面反射对称群C2。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "eRFFKooP用固定等变RFF和闭式EDMD在线估计Koopman模型，无需训练自编码器。",
+            "在push door任务上实现镜像任务零样本迁移（Left SR 84.04±2.82 vs RFFKooP的0.02±0.01）。",
+            "在多数奖励阈值上比PPOeqic和SKooP更早达到；stand dance上比SKooP少约11%训练时间。",
+            "学到的Koopman模态严格对称或反对称，且衰减比SKooP更慢（26.4% vs 0.8%的模态τ>0.04s）。",
+            "在真实Go2机器人上，仅用左腿故障训练的策略在右腿故障时表现接近（表V中RL/RR故障的CoT为1.46/1.45）。",
+            "理论界表明等变约束不会恶化、且可能改善Koopman估计的样本效率。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "对称群为矢状面反射C2，且系统动力学确实满足该对称性。",
+            "Koopman预测为单步，且仅作为critic特权输入，部署时不使用。",
+            "理论界假设独立同分布转移样本和紧群、平移不变核等条件。",
+            "真实部署结果基于每个方法一次遥操作运行，非重复统计实验。",
+            "训练时间对比基于各自专用GPU（A100/L40S）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "多步Koopman预测的效果未验证。",
+            "直接用Koopman预测学习actor的效果未验证。",
+            "轨迹数据（非i.i.d.）下的理论保证未给出。",
+            "C2以外的对称群（如旋转对称）未在实验中检验。",
+            "Koopman预测相对等变RFF的增量收益在最终回报上不明显，其适用场景需进一步界定。",
+            "与同方向其他工作的比较需与其他篇的证据对照后再比较。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "把对称性同时施加到提升函数、Koopman算子和actor-critic上，并用固定RFF+闭式EDMD替代自编码器，可以在不增加数据采集的前提下获得镜像泛化和更低的训练成本；但Koopman预测本身的增量价值有限，主要收益来自等变提升表示。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§VI-A3 表III",
+      "quote": "eRFFKooP (Ours) | 85.97 $\\pm$ 2.44 | 84.04 $\\pm$ 2.82 | 2.33 $\\pm$ 1.27 | 47.57 $\\pm$ 3.62 | 45.62 $\\pm$ 4.44 | 4.36 $\\pm$ 2.51",
+      "supports": "eRFFKooP在push door训练任务和镜像任务上的成功率与对称指数"
+    },
+    {
+      "id": "S2",
+      "locator": "§VI-A2 第2段",
+      "quote": "For stand dance, PPOeqic is $\\sim$ 3.5 h ( $\\sim$ 18.2%) faster and eRFFKooP is $\\sim$ 2 h ( $\\sim$ 10.7%) faster.",
+      "supports": "eRFFKooP比SKooP节省约11%训练时间"
+    },
+    {
+      "id": "S3",
+      "locator": "§VI-A5 第2段",
+      "quote": "26.4% of eRFFKooP’s modes have time constant $\\tau>0.04$ s, or 2 control timesteps ( $|\\lambda_{i}|>0.61$ ), compared to 0.8% for SKooP.",
+      "supports": "eRFFKooP学到的Koopman模态衰减比SKooP更慢"
+    },
+    {
+      "id": "S4",
+      "locator": "§VI-B 第1段",
+      "quote": "This shows that the left and right failure results are nearly identical for both methods, meaning that the left failure-trained policy generalizes to the mirrored right failure.",
+      "supports": "真实Go2部署中左右故障表现接近，支持镜像泛化"
+    },
+    {
+      "id": "S5",
+      "locator": "摘要",
+      "quote": "Results show zero-shot transfer to mirrored tasks, convergence to most reward thresholds in fewer iterations than equivariant baselines, and 11% less training time on a bipedal balancing task than a Koopman autoencoder method.",
+      "supports": "论文主张的零样本镜像迁移、更少迭代达到阈值、11%训练时间节省"
+    },
+    {
+      "id": "S6",
+      "locator": "§VII Conclusion",
+      "quote": "While we observe that eRFFKooP performs comparably to SKooP, we find that the equivariant lifted representation used by eRFF provides more significant benefits than the Koopman prediction, in terms of final returns and policy equivariance.",
+      "supports": "论文自述eRFF提升表示的收益比Koopman预测更显著"
+    },
+    {
+      "id": "S7",
+      "locator": "§IV 第1段",
+      "quote": "Extending the analysis to trajectory data would require additional mixing or ergodicity assumptions [50] and concentration bounds for dependent samples, typically involving a reduced effective sample size. We leave this dependence aspect for future work",
+      "supports": "理论分析假设独立同分布样本，轨迹数据留作未来工作"
+    },
+    {
+      "id": "S8",
+      "locator": "§VI-A1 第1段",
+      "quote": "For the three bipedal CyberDog 2 tasks displayed in Figure 2, eRFFKooP exhibits initial reward convergence rates steeper than those of SKooP and PPOeqic.",
+      "supports": "eRFFKooP在三个双足任务上初始奖励收敛更快"
+    }
+  ],
+  "limits": [
+    "理论分析假设独立同分布的转移样本（需要独立重置），轨迹数据的依赖性问题留作未来工作。",
+    "论文自述eRFF提升表示带来的收益比Koopman预测本身更显著。",
+    "未来工作将研究多步Koopman预测和直接用Koopman预测学习actor。",
+    "实验仅考虑矢状面反射对称群C2。"
+  ],
+  "suggestedValidation": [
+    "在轨迹数据（非独立重置）条件下验证等变Koopman估计的样本效率与理论界的差距。",
+    "验证多步Koopman预测和直接用Koopman预测学习actor是否能带来额外收益。",
+    "在C2以外的对称群（如旋转对称）上检验框架的适用性。",
+    "增加真实机器人部署的重复实验次数，以统计方式确认左右故障泛化与能耗差异。",
+    "与同方向其他工作在同一任务和种子设置下对照，需与其他篇的证据对照后再比较。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.46728.txt",
+    "materialChars": 84346,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 25548,
+      "completion_tokens": 7744,
+      "total_tokens": 33292
+    },
+    "generatedAt": "2026-12-31T00:55:29.171Z"
+  }
+}

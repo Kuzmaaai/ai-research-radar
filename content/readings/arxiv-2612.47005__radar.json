@@ -1,0 +1,521 @@
+{
+  "paperId": "arxiv-2612.47005",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T00:44:36.327Z",
+  "deck": "这项工作改了什么：T2I模型把主体自身左右塌缩成相机左右；用帧解耦反事实字幕与局部软铰链边距放大微弱方向信号。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "文本到图像（T2I）扩散模型已经能在“画面左侧/右侧”这种相机坐标系里精确控制布局，但当提示词要求“人物自己的左手”“面向镜头的汽车左侧”这类相对于主体自身朝向的方向时，模型会系统性地把主体内在参考系（Frame of Reference, FoR）塌缩成相机参考系。论文把这一现象称为 Frame-of-Reference Collapse。"
+        },
+        {
+          "type": "p",
+          "text": "问题签名给出的现实场景是：当人物或带朝向的物体面向镜头时，其自身“左”在图像上对应观众“右”；模型却把内在“左”直接放到图像左侧。论文在六个主流T2I模型上做了受控最小对实验：主体背对镜头、内在帧与相机帧对齐时，左右准确率为 88%–98%；主体面向镜头、两帧相反时，80.3%–97.8% 的生成把内在“左”绑到图像左侧，且跨 8 个随机种子高度一致。即使显式要求“从主体自身参考系理解方向”，准确率也只有 3%–8%。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它没有停留在“换个提示词”或“加个后处理”的层面，而是先用去噪边距探针量化了方向词在扩散去噪损失中的信号强度：交换方向词只改变全图去噪损失约 0.3%–0.6%，超过 99% 的 SFT 损失被全局重建主导；但方向敏感性在目标局部区域和高噪声时间窗（σ∈[0.65,0.93]）上升到 1.0%–1.5%。这解释了为什么标准 SFT 收益有限，也直接指向了“在局部区域和高噪声步放大弱信号”的训练改动。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "S1 支持“面向镜头时 80.3%–97.8% 生成发生 FoR 塌缩”这一背景观察；S2 支持“方向词只改变全图去噪损失约 0.3%–0.6%”这一机制诊断。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作在空间控制上主要覆盖相机坐标系：布局、边界框、深度图等方法把物体放到图像坐标，GenEval、T2I-CompBench 等基准也几乎只测观众视角。针对参考系的工作里，FoR-T2I 和 GenSpace 揭示了塌缩现象，但缓解手段依赖免训练提示重写、测试时潜变量编辑或刚体 3D 朝向控制；TPO 等负字幕方法则不加区分地扰动空间介词，在全图所有时间步上推负样本，因视角歧义和相机帧捷径而未能改善空间对齐。"
+        },
+        {
+          "type": "list",
+          "title": "前作与缺口",
+          "items": [
+            "空间控制与基准（GLIGEN、BoxDiff、GenEval、T2I-CompBench 等）：主要评估和优化相机帧方向，不覆盖主体内在帧。",
+            "FoR-T2I、GenSpace：揭示内在帧塌缩，但只评估外部放置或单一刚体锚点，缺少人体解剖绑定与多人场景。",
+            "TPO 等负字幕对齐：在同一图像上交换词构造负样本，但不区分参考系、全图全时间步扰动，报告空间对齐退化。",
+            "MLLM 字幕/评判：自身混淆内在帧与相机帧，不能直接当可靠监督或裁判。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有 T2I 训练与评测几乎都在相机帧里做空间对齐，缺少能同时覆盖人体解剖绑定与朝向物体关系、并把内在帧方向信号从全局重建损失中放大出来的训练机制。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路分三层：第一，用实体框、2D 人体姿态关键点、3D 朝向与深度估计加翻转一致性 VLM 校验，构建几何落地的多帧训练数据（约 198K 图像、213K 多帧字幕）和 FoR-Bench（1,000 条中英双语提示，覆盖解剖绑定与朝向锚点关系）。第二，用去噪边距探针定位方向信号：全图弱、局部目标区域和高噪声时间窗强。第三，提出帧解耦对比字幕优化：在共享图像和噪声下，把方向词分成内在帧集合与相机帧集合，每次只翻转一个参考系形成正交硬负样本，并在局部区域和高噪声时间窗上施加无参考模型的软铰链边距损失。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "SFT 失败不是因为模型没见过正确字幕，而是方向词在全局重建损失里只占约 0.3%–0.6%，被背景和外观淹没。改动落在扩散去噪器的训练目标上：用反事实负字幕把“方向错了”的损失差放大成显式边距约束，并且只在探针显示信号集中的局部区域和高噪声步施加，避免全图全时间步扰动带来的跨帧干扰和信号稀释。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文只在 Qwen-Image-2512 单一扩散骨干上验证训练配方，且训练混合中人体解剖绑定占 86%、外部物体关系占 14%；评测方向为规范平视朝向。材料未报告其他骨干、连续 3D 视角或非平视朝向下的训练结果，因此不能直接外推到任意 T2I 模型和任意视角。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法由三部分组成：几何落地的多帧数据与 FoR-Bench 构建、帧解耦负字幕构造、局部软铰链边距优化。训练从 Qwen-Image-2512 基座出发，先在我们的多帧数据集上做一轮 SFT（6,646 步），再继续 4,000 步对比字幕优化；DiT 全参数微调，文本编码器和 VAE 冻结。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "数据构建",
+              "合成图像、实体框、2D 姿态关键点、3D 朝向、深度",
+              "经几何校验的多帧英文图像–字幕对（约 198K 图像、213K 对）"
+            ],
+            [
+              "负字幕构造",
+              "正字幕 c+",
+              "内在帧负字幕 c_intr^-、相机帧守护负字幕 c_cam^-"
+            ],
+            [
+              "边距优化",
+              "共享图像 x0、噪声 ε、时间步 t∈[150,550]、区域掩码 M",
+              "总损失 L_total = L_SFT + λ Σ L_margin"
+            ],
+            [
+              "推理",
+              "中英文提示词",
+              "生成图像；由 FoR-Bench 评估器按渲染朝向检查绑定"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤 1：几何落地数据与基准",
+              "text": "用边界框定位主体和目标，人体姿态估计给出解剖索引关键点，3D 朝向与深度估计建立锚点轴线和相对位置；相机帧关系按图像坐标和相对深度解析，内在帧关系按解剖身份或锚点朝向解析。VLM 提供语义校验和翻转一致性朝向线索，并与几何估计交叉检查。据此用 Qwen3.8 修正初始字幕，过滤低质量和解剖失真图像，得到约 198K 图像、213K 多帧字幕；FoR-Bench 含 1,000 条中英双语提示（640 条解剖绑定、360 条空间关系）。"
+            },
+            {
+              "title": "步骤 2：帧解耦负字幕构造",
+              "text": "对每条正字幕 c+，把方向词解析成两个不相交集合：内在帧集合 W_intr（人体部位上的解剖左右修饰、朝向物体锚定的方向关系）和相机帧集合 W_cam（显式锚定到图像/画布的方向词），歧义短语保持不变。每次只翻转一个集合：c_intr^- 只交换 W_intr 中的 left↔right、front↔back，保持 W_cam 和朝向线索不变；c_cam^- 只交换 W_cam，作为相机帧守护负样本防止跨帧干扰。"
+            },
+            {
+              "title": "步骤 3：局部软铰链边距优化",
+              "text": "在共享图像 x0、时间步 t 和噪声 ε 下，计算区域掩码流匹配 MSE：人体内在负样本的掩码 M 是提及部位关键点及其对称对侧边界框的并集；朝向物体内在负样本的 M 是锚点和目标框的并集；相机帧守护负样本的 M 覆盖全图。反事实时间步从高噪声窗 T_high=[150,550]（σ∈[0.65,0.93]）均匀采样。用归一化相对去噪差 Δ_M 和软铰链损失 L_margin 构造总目标，λ=0.1，m=τ=0.01。"
+            },
+            {
+              "title": "步骤 4：单图顺序反向传播",
+              "text": "为避免全参数微调大扩散 Transformer 时的显存开销，先带梯度计算正样本损失 a、不带梯度计算负样本损失 b，得到标量权重 w，立即反向传播 w·a 释放计算图，再重算并反向传播 -w·b，使峰值显存等于单次前向。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "Δ_M(x_t,c+,c-) = (L_M(x_t,c-) - L_M(x_t,c+)) / sg[L_M(x_t,c+)]；L_margin = τ log(1 + exp((m - Δ_M)/τ))；L_total = L_SFT + λ Σ_{k∈{intr,cam}} L_margin(c+, c_k^-)",
+          "plain": "白话解释：Δ_M 是负字幕比正字幕多出来的去噪误差，除以正字幕误差（sg 表示不回传梯度）做归一化，衡量“方向错了损失差多少”。L_margin 是软铰链：当 Δ_M 小于目标边距 m=1% 时产生推力，超过约 4%–5% 后平滑衰减到零，避免无界推负样本损害画质。总损失是标准 SFT 损失加上内在帧和相机帧两个边距项，λ=0.1 控制权重。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：面向镜头的人“左手拿苹果”",
+          "text": "正字幕 c+ 写“a person facing the camera holds an apple in their left hand”。内在帧集合 W_intr 包含“left hand”，相机帧集合 W_cam 为空。c_intr^- 把“left hand”翻成“right hand”，其余不变；区域掩码 M 取左手关键点框与右手对称框的并集；时间步从 [150,550] 采样。若模型把苹果画到图像左侧（相机帧捷径），则负字幕“right hand”在面向镜头时对应图像左侧，反而与错误图像更匹配，Δ_M 变小，边距损失推动模型增大正负损失差，迫使去噪器依据人物朝向而非图像左右来绑定。若字幕同时含“the woman on the left side of the image”，该短语属于 W_cam，只在 c_cam^- 中翻转，避免把内在镜像规则错误推广到相机帧。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：在 FoR-Bench 全部 1,000 条中英双语提示上，每条提示用四个固定种子生成图像，报告图像级 Strict 通过率、任务级与汇总的 Position、Orientation、Collapse 诊断，以及 LAION Aesthetic V2。外部迁移在 FoR-T2I、GenSpace、GenEval 上评估。训练从 Qwen-Image-2512 出发，先 SFT 一轮 6,646 步，再 4,000 步对比优化，λ=0.1，全局批大小 32，学习率 10^-5。"
+        },
+        {
+          "type": "table",
+          "caption": "FoR-Bench 主结果（材料表 1 节选，百分比）",
+          "headers": [
+            "模型",
+            "Strict↑",
+            "Overall Position↑",
+            "Overall Orientation↑",
+            "Overall Collapse↓",
+            "Aesthetic↑"
+          ],
+          "rows": [
+            [
+              "Qwen-Image-2512（Base）",
+              "31.88",
+              "46.39",
+              "82.73",
+              "54.77",
+              "6.3475"
+            ],
+            [
+              "+ SFT",
+              "44.77",
+              "56.28",
+              "87.84",
+              "44.46",
+              "6.3252"
+            ],
+            [
+              "+ Ours",
+              "62.00",
+              "74.05",
+              "90.05",
+              "18.50",
+              "6.3304"
+            ],
+            [
+              "FLUX.3-klein-Base（最强开源基线）",
+              "43.30",
+              "57.59",
+              "85.15",
+              "35.51",
+              "6.1761"
+            ],
+            [
+              "GPT-Image-2 Low（最强闭源基线）",
+              "49.78",
+              "58.41",
+              "93.80",
+              "35.26",
+              "6.3622"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：Ours 把 Strict 从 SFT 的 44.77% 提升 17.23 个百分点到 62.00%，Overall Position 提升 17.77 个百分点到 74.05%，Overall Collapse 从 44.46% 降到 18.50%。诊断指标显示增益来自真正的视角变换而非仅改善朝向渲染：解剖绑定上 Position 从 55.68% 升到 75.30%（+19.62），Orientation 仅升 3.37 点，Collapse 从 37.84% 降到 10.07%；空间关系上 Position 从 57.57% 升到 71.32%（+13.75），Orientation 仅变 0.13 点（91.52%→91.65%），Collapse 从 74.40% 降到 60.08%。美学分与 SFT 持平（6.3304 vs 6.3252）。"
+        },
+        {
+          "type": "table",
+          "caption": "外部迁移（材料表 2，百分比）",
+          "headers": [
+            "模型",
+            "FoR-T2I Cam",
+            "FoR-T2I FoR",
+            "GenSpace Egocentric",
+            "GenSpace Allocentric",
+            "GenSpace Complex",
+            "GenEval Overall"
+          ],
+          "rows": [
+            [
+              "Base",
+              "33.08",
+              "18.50",
+              "75.27",
+              "12.47",
+              "17.96",
+              "73.05"
+            ],
+            [
+              "+ SFT",
+              "36.83",
+              "22.42",
+              "76.82",
+              "14.94",
+              "19.36",
+              "71.96"
+            ],
+            [
+              "+ Ours",
+              "48.25",
+              "30.75",
+              "79.36",
+              "23.60",
+              "25.02",
+              "72.09"
+            ]
+          ]
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字来自 Qwen-Image-2512 单一骨干、规范平视朝向、每条提示四个固定种子、FoR-Bench 1,000 条提示；训练混合中人体解剖绑定占 86%、外部物体关系占 14%，因此空间关系上的残余 Collapse（60.08%）明显高于解剖绑定（10.07%）。GenEval Overall 相对 Base 有 0.96 个百分点的下降（73.05%→72.09%），论文自述为类别相关权衡；Position 子类从 47.50% 升到 57.25%。材料未报告其他骨干或非平视视角下的结果。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S3",
+            "S4",
+            "S5"
+          ],
+          "note": "S3 支持主结果 Strict 62.00%、Collapse 18.50%；S4 支持诊断指标显示增益来自视角变换而非朝向渲染；S5 支持外部迁移与 GenEval 权衡。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "Continued SFT（去掉反事实边距目标）",
+              "setup": "从同一 SFT 检查点继续训练 4,000 步，仅用标准 SFT 损失",
+              "result": "Strict 49.35%，Position 61.75%，Orientation 86.71%，Collapse 36.74%，Aesthetic 6.3499",
+              "conclusion": "完整方法相对它的 +12.65 点 Strict 增益和 Collapse 减半来自反事实边距监督，而非额外训练步数",
+              "status": "reported"
+            },
+            {
+              "name": "Joint-frame negatives（同时翻转内在帧与相机帧方向词）",
+              "setup": "同一 SFT 初始化、4,000 步预算，负样本同时翻转两个参考系的方向词",
+              "result": "Strict 60.58%，Position 73.22%，Orientation 88.87%，Collapse 18.30%，Aesthetic 6.3358",
+              "conclusion": "相对完整方法 Strict 低 1.42 点、Position 低 0.83 点、Orientation 低 1.18 点，验证帧解耦扰动缓解跨帧干扰",
+              "status": "reported"
+            },
+            {
+              "name": "Full-range timesteps（全时间步采样反事实对）",
+              "setup": "同一 SFT 初始化、4,000 步预算，反事实对在所有时间步采样而非高噪声窗 [150,550]",
+              "result": "Strict 55.50%，Position 68.87%，Orientation 86.53%，Collapse 21.14%，Aesthetic 6.3199",
+              "conclusion": "相对完整方法 Strict 低 6.50 点、Position 低 5.18 点，说明在结构形成窗之外施加空间对比会稀释学习信号",
+              "status": "reported"
+            },
+            {
+              "name": "DPO-style objective（参考模型偏好损失替代软铰链）",
+              "setup": "相同负样本对、空间掩码和时间窗，用基于参考模型的偏好损失替代无参考软铰链；论文说明因 TDPO 官方训练代码不可得而未直接复现",
+              "result": "Strict 59.38%，Position 71.08%，Orientation 90.00%，Collapse 25.77%，Aesthetic 6.3527",
+              "conclusion": "相对完整方法 Strict 低 2.62 点、Position 低 2.97 点、Collapse 高 7.27 点；同时训练效率上 DPO 式目标 5.67–6.58 s/step、峰值显存比 SFT 高 36.5%，而软铰链 5.00 s/step、显存仅高 8.7%",
+              "status": "reported"
+            },
+            {
+              "name": "跨语言泛化分析（英文训练、中文评测）",
+              "setup": "反事实优化仅用英文字幕且文本编码器冻结，在 FoR-Bench 500 条中文子集上评测",
+              "result": "中文 Strict 从 SFT 的 38.70% 升到 56.30%（+17.60），Position 从 51.61% 升到 70.44%（+18.83），Collapse 从 53.96% 降到 25.26%；英文子集 Strict 从 50.85% 升到 67.70%（+16.85），Collapse 从 36.45% 降到 12.80%",
+              "conclusion": "增益在中文提示上直接迁移，说明方法在扩散去噪器内部解决参考系绑定，而非依赖语言特定的文本适配",
+              "status": "reported"
+            },
+            {
+              "name": "直接复现 TDPO 作为负字幕基线",
+              "setup": "论文说明因 TDPO 官方训练代码不可得而未直接复现，改用 DPO 式目标在相同负样本、掩码和时间窗下对比",
+              "result": "材料未给出 TDPO 的直接复现数字",
+              "conclusion": "无法从材料判断与 TDPO 原始实现的直接差距；只能判断在相同条件下 DPO 式目标弱于软铰链",
+              "status": "not_reported"
+            },
+            {
+              "name": "其他扩散骨干上的组件消融",
+              "setup": "论文自述仅在单一扩散骨干上验证训练配方",
+              "result": "材料未报告其他骨干的消融结果",
+              "conclusion": "组件有效性是否跨骨干成立仍不确定",
+              "status": "not_reported"
+            },
+            {
+              "name": "非平视/连续 3D 视角下的消融",
+              "setup": "论文自述当前仅在规范平视朝向下验证",
+              "result": "材料未报告连续 3D 视角下的消融结果",
+              "conclusion": "方法在非平视朝向下的行为仍不确定",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：四组受控消融都在同一 SFT 检查点、4,000 步预算下比较，因此可以把差异归因于设计选择而非训练量。Continued SFT 只到 49.35% Strict，说明反事实边距监督是主要增益来源；Joint-frame negatives 掉 1.42 点 Strict，支持“跨帧干扰”这一机制解释；Full-range timesteps 掉 6.50 点，是四组中最大的单点损失，说明高噪声结构形成窗的定位很关键；DPO-style objective 掉 2.62 点且 Collapse 高 7.27 点，同时训练更慢、显存更高，支持无参考软铰链在效果和效率上的双重优势。跨语言分析显示英文训练的中文增益（+17.60）与英文增益（+16.85）接近，支持“在去噪器内部解决绑定”的解释。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "训练混合中人体解剖绑定占 86%、外部物体关系占 14%，导致朝向锚点放置上的残余塌缩更高（空间关系 Collapse 60.08%）。",
+            "训练配方仅在单一扩散骨干（Qwen-Image-2512）上验证。",
+            "评测与训练仅覆盖规范平视朝向，未扩展到连续 3D 视角。",
+            "论文提出重新平衡以物体为中心的训练对、扩展到更多骨干和连续 3D 视角是未来方向。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "主流 T2I 模型在主体面向镜头时系统性发生 FoR 塌缩：六个模型 80.3%–97.8% 的生成把内在“左”绑到图像左侧。",
+            "方向词只改变全图去噪损失约 0.3%–0.6%，但局部目标区域和高噪声窗（σ∈[0.65,0.93]）敏感性升至 1.0%–1.5%。",
+            "帧解耦对比字幕优化在 Qwen-Image-2512 上把 FoR-Bench Strict 从 SFT 的 44.77% 提到 62.00%，Collapse 从 44.46% 降到 18.50%。",
+            "增益迁移到 FoR-T2I、GenSpace 和中文提示，GenEval Position 子类从 47.50% 升到 57.25%，但 GenEval Overall 相对 Base 有 0.96 点下降。",
+            "四组受控消融支持帧解耦、高噪声窗定位和无参考软铰链三个设计选择。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "骨干为 Qwen-Image-2512，先做一轮 SFT 再继续 4,000 步对比优化，λ=0.1，m=τ=0.01。",
+            "评测在 FoR-Bench 1,000 条中英双语提示、每条四个固定种子、规范平视朝向下进行。",
+            "训练数据以人体解剖绑定为主（86%），外部物体关系仅 14%。",
+            "负字幕构造依赖能把方向词解析为内在帧与相机帧两个集合的字幕；歧义短语保持不变。",
+            "边距损失依赖探针定位的局部掩码和高噪声时间窗 [150,550]。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "其他扩散骨干上的训练效果未报告。",
+            "连续 3D 视角、非平视朝向下的表现未报告。",
+            "TDPO 原始实现的直接复现因官方代码不可得而未做，只能与 DPO 式目标比较。",
+            "空间关系上的残余 Collapse 仍为 60.08%，朝向锚点放置的失败模式（如附录 F 中猪的轮胎例子）仍存在。",
+            "GenEval Overall 的类别相关权衡未给出逐类别分解。",
+            "训练数据中物体类别与 FoR-Bench 并非完全隔离，论文说明基准测试的是新场景描述和空间组合而非通用类别留出。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "当方向词在全局去噪损失里只占约 0.3%–0.6% 时，SFT 很难学会主体自身参考系；把方向词按参考系拆开、每次只翻一个帧，并在探针定位的局部区域和高噪声步上施加软铰链边距，才能在 Qwen-Image-2512 上把 FoR-Bench Strict 从 44.77% 推到 62.00%——但这一结论目前只在单一骨干、平视朝向和以人体绑定为主的训练混合下成立。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§1 Introduction 第 1 段",
+      "quote": "80.3%\\text{--}97.8\\% of generations reverse the binding by placing intrinsic “left” on image-left",
+      "supports": "背景：面向镜头时主流 T2I 模型系统性发生 FoR 塌缩"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.1 Preliminary Study 第 2 段",
+      "quote": "across the full image, swapping directional words alters the denoising loss by only $0.3\\%\\text{--}0.6\\%$ in magnitude",
+      "supports": "机制诊断：方向词在全图去噪损失中信号很弱"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.2 Results 第 1 段",
+      "quote": "Our frame-decoupled optimization further boosts Strict by $17.23$ percentage points over SFT to $62.00\\%$",
+      "supports": "主结果：Ours 相对 SFT 的 Strict 增益"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.2 Results 第 2 段",
+      "quote": "On Spatial Relations, Position improves by $13.75$ points ( $57.57\\%\\rightarrow 71.32\\%$ ) while Orientation changes by only $0.13$ points",
+      "supports": "诊断指标：增益来自视角变换而非朝向渲染改善"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.2 Transfer to external benchmarks 段",
+      "quote": "On GenEval, Ours boosts the Position subcategory from $47.50\\%$ to $57.25\\%$, with an Overall trade-off ( $72.09\\%$ vs. $73.05\\%$ for Base and $71.96\\%$ for SFT).",
+      "supports": "外部迁移与 GenEval 类别相关权衡"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.3 Ablation Study 第 1 段",
+      "quote": "First, Continued SFT (omitting the counterfactual objective) reaches only $49.35\\%$ Strict and $61.75\\%$ Position with $36.74\\%$ Collapse",
+      "supports": "消融：增益来自反事实边距监督而非额外训练步数"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.3 Ablation Study 第 1 段",
+      "quote": "Third, Full-range timesteps (sampling counterfactual pairs across all timesteps instead of the high-noise window $\\mathcal{T}_{\\text{high}}=[150,550]$ ) drops Strict by $6.50$ points to $55.50\\%$",
+      "supports": "消融：高噪声时间窗定位的重要性"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.3 Cross-lingual generalization 段",
+      "quote": "Ours improves over SFT by $17.60$ percentage points in Strict ( $38.70\\%\\rightarrow 56.30\\%$ ) and $18.83$ points in Position ( $51.61\\%\\rightarrow 70.44\\%$ )",
+      "supports": "跨语言泛化：英文训练在中文提示上的增益"
+    },
+    {
+      "id": "S9",
+      "locator": "§6 Conclusion and Limitations 第 2 段",
+      "quote": "Because our current training mixture emphasizes human anatomical binding ( $86\\%$ ) over external object relations ( $14\\%$ ), residual collapse remains higher on oriented-anchor placement",
+      "supports": "论文自述局限：训练混合偏向人体绑定导致外部关系残余塌缩更高"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.3 Localized Soft-Hinge Margin Optimization 第 3 段",
+      "quote": "we apply a smooth soft-hinge margin loss",
+      "supports": "方法：软铰链边距损失的设计"
+    }
+  ],
+  "limits": [
+    "训练混合中人体解剖绑定占 86%、外部物体关系占 14%，导致朝向锚点放置上的残余塌缩更高。",
+    "训练配方仅在单一扩散骨干（Qwen-Image-2512）上验证。",
+    "评测与训练仅覆盖规范平视朝向，未扩展到连续 3D 视角。",
+    "论文提出重新平衡以物体为中心的训练对、扩展到更多骨干和连续 3D 视角是未来方向。"
+  ],
+  "suggestedValidation": [
+    "在 Qwen-Image-2512 之外的扩散骨干（如 FLUX 系列、SD3 系列）上复现帧解耦对比字幕优化，检验组件是否跨骨干成立。",
+    "在非平视朝向和连续 3D 视角（俯视、仰视、斜侧）下评测 FoR-Bench，检验高噪声窗和局部掩码的定位是否仍适用。",
+    "重新平衡训练混合中外部物体关系的比例，验证空间关系 Collapse（当前 60.08%）能否进一步下降。",
+    "获取 TDPO 官方训练代码后做直接复现，与软铰链目标在相同负样本、掩码和时间窗下比较。",
+    "对 GenEval 做逐类别分解，确认 Overall 0.96 点下降集中在哪些类别，以及 Position 子类增益是否伴随其他类别损失。",
+    "在更大规模或不同语言（非中英）提示上测试跨语言泛化，检验“去噪器内部解决绑定”的解释是否成立。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.47005.txt",
+    "materialChars": 77974,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 23223,
+      "completion_tokens": 7552,
+      "total_tokens": 30775
+    },
+    "generatedAt": "2026-12-31T00:44:36.327Z"
+  }
+}
