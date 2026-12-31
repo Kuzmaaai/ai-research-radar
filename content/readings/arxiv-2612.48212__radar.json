@@ -1,0 +1,579 @@
+{
+  "paperId": "arxiv-2612.48212",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T04:22:17.699Z",
+  "deck": "这项工作改了什么：把信息图学习写成元素级上下文重建：遮住数字或图形，让模型从周边证据补回文本或图像。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "信息图不是“图 + 字”的简单叠加，而是一套视觉语言：柱子的高度表达数量，标签命名这个数量，图标把它连到类别或主题。理解一个元素要读它的上下文，生成一个元素要保住它和上下文的关系。论文的问题签名正是：多模态模型在图表理解和图像生成上都有进步，但它们到底有没有抓住让信息图“有意义”的关系，仍不清楚。"
+        },
+        {
+          "type": "p",
+          "text": "这个方向属于 VLM 与多模态预训练。现有监督有两个缺口：图表问答的整图问题不一定要求把数值和视觉编码连起来——论文引用 Mukherjee et al. (2026) 报告，ChartQA 测试集中 81% 的人工标注问题仅凭文本注释就能回答；生成侧则相反，画出“看起来像”的图不保证数值正确或周边信息被保留。InfoChartQA 也显示信息图特有的呈现方式对当前 VLM 构成挑战。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把“关系”变成了可训练的预测目标：不是问整张图，而是遮住一个元素，让模型从剩余上下文把它补回来。这样同一张信息图可以产生多个重建样本，不需要单独编写问答对，而且同时覆盖文本输出和图像输出。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分三路：图表问答与信息图理解（ChartQA、ChartGalaxy、InfoDet、EncQA、InfoChartQA）、重建式视觉语言预训练（Pix2Struct、MatCha、ChartT5、UniChart、DePlot、NOPD）、以及统一理解生成模型与图像编辑（BAGEL、Qwen-Image-Edit-2511、FireRed-Image-Edit-1.1、LongCat-Image-Edit）。它们各自解决了数据规模、表格化预训练或指令编辑，但没有把“元素—上下文”关系作为显式监督目标。"
+        },
+        {
+          "type": "list",
+          "title": "前作与局限",
+          "items": [
+            "ChartQA / EncQA / InfoChartQA：整图问答，问题可能只靠文本注释就能答，不强制连接数值与视觉编码。",
+            "Pix2Struct / MatCha / ChartT5 / UniChart / DePlot：重建或表格化预训练，主要面向理解，输出以文本/表格为主，不覆盖图像生成方向。",
+            "BAGEL：统一理解与生成，但论文指出其原生目标没有专门监督信息图元素之间的关系。",
+            "Qwen-Image-Edit-2511 / FireRed-Image-Edit-1.1 / LongCat-Image-Edit：指令式编辑，论文的设定要求模型推断指令未指定的内容，而不是照着给定值或描述去改。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有监督要么只问整图、要么只做文本重建、要么依赖指令给出目标内容，缺少一种同时要求“从上下文推断数值”和“把推断结果以兼容的视觉形式画回去”的元素级监督。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是 CoReL（Contextual Reconstruction Learning）：把信息图元素当作条件预测目标，随机遮住数值文本或图形元素，让模型从剩余上下文重建。遮住数值标签时，模型要从其他数值—图形配对推断数值（Numerical Reasoning，输出文本），还要把推断值画回图中（Numerical Rendering，输出图像）；遮住图形元素时，模型要从数值和语义上下文恢复几何或图像内容（Contextual Synthesis，输出图像）。原始元素就是监督信号，一张图可采样出多个重建样本。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "改的是监督信号的组织方式，而不是换一个更大的模型：把“整图问答”换成“遮住元素再补回”，迫使模型显式使用周边数值—图形配对；把文本和图像输出放在同一套遮罩上，让同一批目标同时检验推断和表达。论文在 BAGEL 上直接实例化，不增加额外模块，任务按 1:1:1 采样。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "这套方法依赖元素级标注（数值文本框和图形框）来定位遮罩与目标；训练数据是 ChartGalaxy 的合成信息图，真实 ChartGalaxy 图像只用于评测。下游迁移实验只用了 Numerical Reasoning 一个任务，且 Qwen 骨干不生成图像。论文也承认部分数值目标存在文本捷径或冗余约束，难度分级只能暴露这种差异，不能识别内部推理过程。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "CoReL 把一张信息图写成元素集合，每个元素有边界框、类型和（适用时的）数值转写。对每个任务选一组元素遮住，输入是带实心遮罩框的图像、任务指令和文本上下文，输出是被遮住内容的文本或图像重建。三个任务共享 BAGEL 骨干，用其原生目标训练：Numerical Reasoning 用交叉熵预测数值文本 token，Numerical Rendering 和 Contextual Synthesis 用 flow-matching 损失重建 VAE 图像潜变量。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（按任务）",
+          "headers": [
+            "任务",
+            "遮住什么",
+            "输入",
+            "输出",
+            "监督"
+          ],
+          "rows": [
+            [
+              "Numerical Reasoning",
+              "数值文本元素",
+              "遮罩图 + 指令",
+              "按阅读顺序的数值文本",
+              "原始数值转写（交叉熵）"
+            ],
+            [
+              "Numerical Rendering",
+              "数值文本元素",
+              "遮罩图 + 指令 + 可选标题/给定值",
+              "补全后的整张图",
+              "原始像素（flow-matching）"
+            ],
+            [
+              "Contextual Synthesis",
+              "图形元素（柱、线、图标等）",
+              "遮罩图 + 指令 + 标题",
+              "补全后的整张图",
+              "原始像素（flow-matching）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "构造元素标注",
+              "text": "从 ChartGalaxy 合成信息图出发，用 DeepSeek-OCR-2 抽取文本区域和转写，用 Qwen3.6-27B 检测图形组件，过滤合并后得到 1.7M 图像、27M 数值文本框和 22M 图形框。Contextual Synthesis 训练另用 InfoDet 的 45k 标注图像，不计入 1.7M。"
+            },
+            {
+              "title": "随机遮罩",
+              "text": "数值任务随机遮 1–6 个数值框，至少保留 3 个可见数值框作上下文；图形任务随机遮 1–4 个图形框。若遮罩并集超过图像面积 25%，丢弃部分框直到满足限制，但至少保留一个目标。图像输出任务随机附带原图标题作为文本输入。"
+            },
+            {
+              "title": "联合训练",
+              "text": "三个任务按 1:1:1 采样，在 BAGEL 上训练 60k 步（128 GPU，AdamW，学习率 500 步线性预热到 $2\\times 10^{-5}$ 后恒定）。数值任务贡献交叉熵项，两个图像任务贡献 flow-matching 项。"
+            },
+            {
+              "title": "评测与迁移",
+              "text": "在 InfoContext-Bench 上分别评三个任务；迁移实验只用 Numerical Reasoning 预训练，再在相同 QA SFT 数据上微调 BAGEL 和 Qwen3.5-4B，与 ChartAst 表格化预训练对比。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}=\\lambda_{\\mathrm{CE}}\\mathcal{L}_{\\mathrm{CE}}^{\\mathrm{reason}}+\\lambda_{\\mathrm{FM}}\\mathcal{L}_{\\mathrm{FM}}^{\\mathrm{render}}+\\lambda_{\\mathrm{FM}}\\mathcal{L}_{\\mathrm{FM}}^{\\mathrm{synth}}$，其中 $\\lambda_{\\mathrm{CE}}=0.25$，$\\lambda_{\\mathrm{FM}}=1$",
+          "plain": "白话解释：总损失是三项相加。第一项是数值文本预测的交叉熵，权重 0.25；后两项是图像重建的 flow-matching 损失，权重各为 1。也就是说，文本 token 损失被压到图像损失的 1/4，两个图像任务各占一份。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：遮住一根柱子的数值标签",
+          "text": "假设一张柱状图有若干柱子，每根柱子旁有百分比标签。遮住其中一根柱子的标签后：Numerical Reasoning 要输出这个标签的文本，模型可以比较被遮柱子的高度与可见柱子的高度和数值来推断；Numerical Rendering 要把推断出的数值以匹配的字体、大小、颜色画回遮罩框，同时不改动框外内容；如果遮住的是柱子本身，Contextual Synthesis 要根据可见的数值标签、坐标轴和标题恢复柱子的几何形状。论文的上下文消融（Figure 5）正是这个例子的变体：目标固定为六个方块，擦掉目标值 $+6\\%$ 会破坏六单位编码，擦掉左侧 $+3\\%$ 和 $+63\\%$ 的数值—图形配对后，CoReL 改画成圆形，与右侧剩余的圆形编码一致。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：主模型是 BAGEL（7B 激活 / 14B 总语言模型参数）经 CoReL 三任务联合训练 60k 步。数值推理对比通用 VLM 和图表/文档模型，图像重建对比 Qwen-Image-Edit-2511、FireRed-Image-Edit-1.1、LongCat-Image-Edit，GPT-5.5-Pro 作为商业参考单独列出。评测集 InfoContext-Bench 的数值部分有 1,157 张图、5,353 个人工标注数值框（378 合成 + 779 真实），分 Easy/Medium/Hard；图形部分 Structural Targets 200 个（柱、线、线下面积、堆叠柱各 50），Semantic Targets 219 张图各一个 HRO。所有基准图像均排除在训练之外。"
+        },
+        {
+          "type": "table",
+          "caption": "Numerical Reasoning：单遮罩与多遮罩 Micro 分数（材料 Table 2 摘录）",
+          "headers": [
+            "模型",
+            "单遮罩 Micro",
+            "Easy",
+            "Medium",
+            "Hard",
+            "5 遮罩 Micro"
+          ],
+          "rows": [
+            [
+              "GPT-5.5-Pro（商业参考）",
+              "97.03",
+              "98.33",
+              "97.30",
+              "87.55",
+              "94.29"
+            ],
+            [
+              "Qwen3.6-27B",
+              "82.05",
+              "87.71",
+              "81.77",
+              "55.22",
+              "61.20"
+            ],
+            [
+              "Qwen3.5-9B",
+              "64.50",
+              "58.07",
+              "70.28",
+              "44.07",
+              "51.13"
+            ],
+            [
+              "CoReL（ours）",
+              "85.19",
+              "92.71",
+              "84.10",
+              "56.22",
+              "83.55"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "Numerical Rendering 与 Contextual Synthesis 关键数字（材料 Table 3、4、5 摘录）",
+          "headers": [
+            "任务/指标",
+            "最佳基线",
+            "CoReL"
+          ],
+          "rows": [
+            [
+              "Rendering 仅上下文 Score",
+              "22.56（FireRed）",
+              "75.51"
+            ],
+            [
+              "Rendering 仅上下文 Exact (%)",
+              "1.61（FireRed）",
+              "55.67"
+            ],
+            [
+              "Rendering 给定值 Score",
+              "59.83（Qwen-Edit）",
+              "82.78"
+            ],
+            [
+              "Rendering 给定值 Exact (%)",
+              "51.13（Qwen-Edit）",
+              "78.85"
+            ],
+            [
+              "Synthesis Structural MAE",
+              "43.46（Qwen-Edit）",
+              "20.26"
+            ],
+            [
+              "Synthesis Semantic 全图 FID",
+              "26.31（LongCat）",
+              "21.00"
+            ],
+            [
+              "Synthesis Semantic 裁剪 FID",
+              "235.33（LongCat）",
+              "118.70"
+            ],
+            [
+              "ChartEval GraphBERT F1",
+              "94.61（LongCat）",
+              "96.64"
+            ],
+            [
+              "ChartEval 归一化 GED",
+              "0.6021（LongCat）",
+              "0.4449"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：数值推理上，CoReL 单遮罩 85.19 超过所有被评开放模型，包括更大的 Qwen3.6-27B（82.05）；遮罩数从 1 增到 5 时所有模型都下降，但 CoReL 降得更慢，对 Qwen3.6-27B 的领先从 3.14 扩大到 22.35 分（83.55 对 61.20）。图像渲染上，仅上下文条件下 CoReL 的 75.51 远高于最佳基线 22.56；即使给三个公开编辑器提供正确目标值，它们最好的 59.83 仍低于 CoReL 的仅上下文分数。上下文合成上，CoReL 在 Structural Targets 的七个裁剪指标和 ChartEval 四个指标上均领先，Semantic Targets 的全图和裁剪 FID 也更低。下游迁移上，CoReL 预训练使 BAGEL/Qwen 在 ChartGalaxy 上比仅 QA SFT 提高 2.00/2.17 个百分点，在 EncQA 上提高 9.48/4.22 个百分点。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持数值推理单遮罩领先；S2 支持多遮罩下领先扩大；S3 支持渲染任务中仅上下文分数超过给定值基线。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，GPT-5.5-Pro 是 API 默认工具配置下的商业参考，模型规模和推理算力不匹配，且只在 API 返回预测的输入上计分（2–5 遮罩分别为 1,127、1,105、1,079、1,070 张图），其他模型在全基准上计分、缺失预测记零。第二，多遮罩的 n 是上限，增加 n 会改变计分框的数量和难度分布，聚合 Micro 不能单独隔离上下文损失；论文用嵌套遮罩和共享目标评测（Table 14）控制这一点。第三，数值分数是连续近似分，5 遮罩 Micro 83.55 对应的全对准确率只有 29.30%。第四，单位感知评分下 CoReL 在 735 个“其他单位”目标上落后于 Qwen3.6-27B（58.18 对 77.15）。第五，图像指标中像素指标对缩放/重采样敏感，Semantic Targets 上 LongCat 的裁剪 PSNR/SSIM 高于 CoReL，但 FID、CLIP-FID、DISTS 更差。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "上下文消融（固定目标，改变可见线索）",
+              "setup": "目标固定为六个方块，分别保留完整上下文、擦除目标值 $+6\\%$、擦除左侧 $+3\\%$ 和 $+63\\%$ 的数值—图形配对但保留 $+6\\%$。",
+              "result": "完整上下文下 CoReL 画出六个橙色方块；擦除目标值后六单位编码被破坏；擦除左侧配对后 CoReL 改画圆形，与右侧剩余圆形编码一致。",
+              "conclusion": "论文据此认为目标值引导数量、周边数值—图形配对引导视觉形式，说明模型在推理时使用了相关上下文。",
+              "status": "reported"
+            },
+            {
+              "name": "嵌套遮罩与共享目标评测",
+              "setup": "保持两遮罩条件下的计分目标不变，在 3–5 遮罩条件下额外遮住其他区域，比较共享目标分数和全对准确率。",
+              "result": "2 到 5 遮罩，CoReL 共享目标分数从 84.31 降到 82.48，Qwen3.6-27B 从 71.70 降到 65.38；5 遮罩全对准确率 29.30% 对 11.32%。",
+              "conclusion": "控制目标身份后优势仍在，并延伸到精确联合恢复。",
+              "status": "reported"
+            },
+            {
+              "name": "单位感知评分",
+              "setup": "对同一批单遮罩预测，比较只解析数字与要求单位/量级后缀匹配两种规则。",
+              "result": "单位感知规则下 CoReL 总体 84.01 对 Qwen3.6-27B 80.63，但在 735 个其他单位目标上 58.18 对 77.15。",
+              "conclusion": "CoReL 的数值优势并非在所有单位类型上都成立，量级后缀是弱点。",
+              "status": "reported"
+            },
+            {
+              "name": "单任务 vs 联合训练（Appendix H）",
+              "setup": "每个任务单独训练一个模型，与 60k 步联合训练的第 30k 步检查点比较，每个任务看到的样本数相同。",
+              "result": "Numerical Rendering 仅上下文 Score 从 64.61 升到 78.64，Exact 从 31.10% 升到 59.55%；Contextual Synthesis 七项指标全部改善（Structural 裁剪 MAE 28.50 到 21.24，Semantic 裁剪 FID 133.23 到 117.58）；Numerical Reasoning 总体略降（89.89 到 89.05），Hard 略升（57.90 到 58.74）。",
+              "conclusion": "联合训练对两个图像输出任务有明显增益，对数值推理总体影响很小。",
+              "status": "reported"
+            },
+            {
+              "name": "训练步数选择（30k vs 60k）",
+              "setup": "比较联合训练 30k 与 60k 检查点。",
+              "result": "60k 在 Contextual Synthesis 多数指标上继续改善（Structural 裁剪 MAE 21.24 到 20.26，全图 FID 21.79 到 21.00），但数值任务有代价（单遮罩 Micro 89.05 到 85.19，渲染 Score 78.64 到 75.51）。",
+              "conclusion": "主结果用 60k 是因为优先 Contextual Synthesis，数值结果因此偏保守。",
+              "status": "reported"
+            },
+            {
+              "name": "各辅助任务对下游 QA 的单独贡献",
+              "setup": "论文在 Appendix I 自述：联合训练比较匹配了每任务样本数，但没有隔离每个辅助任务的贡献，也没有测量其对下游 QA 的影响。",
+              "result": "材料未报告该实验。",
+              "conclusion": "无法从现有材料判断 Numerical Rendering 或 Contextual Synthesis 是否单独帮助下游 QA。",
+              "status": "not_reported"
+            },
+            {
+              "name": "损失权重 $\\lambda_{\\mathrm{CE}}$ 与 $\\lambda_{\\mathrm{FM}}$ 的敏感性",
+              "setup": "论文给出 $\\lambda_{\\mathrm{CE}}=0.25$、$\\lambda_{\\mathrm{FM}}=1$，但材料中没有权重扫描或敏感性分析。",
+              "result": "材料未报告。",
+              "conclusion": "无法判断 0.25/1 的比例是否关键。",
+              "status": "not_reported"
+            },
+            {
+              "name": "遮罩数量与面积上限的消融",
+              "setup": "训练时数值任务遮 1–6 个框、图形任务遮 1–4 个框、并集不超过 25% 面积；材料未报告对这些超参数的单独消融。",
+              "result": "材料未报告。",
+              "conclusion": "遮罩策略的敏感性未知。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融里最直接支持机制的是上下文消融——固定目标、只改变可见线索，CoReL 的输出随线索变化（方块变圆形），说明它确实在用周边数值—图形配对，而不是只记住目标外观。联合训练的比较显示两个图像任务互相受益，但数值推理几乎不受益，这与主结果中数值任务在 60k 时反而下降一致：三任务联合的收益不是均匀的。单位感知评分则暴露了一个具体弱点：CoReL 在带量级后缀的“其他单位”目标上明显落后，说明它的数值优势集中在无单位和常见单位（%、$）上。需要说明的是，论文没有做损失权重、遮罩数量、各辅助任务对下游 QA 贡献的消融，这些判断只能停留在“未报告”。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（Appendix I）",
+          "items": [
+            "归因与比较：直接重建结果比较的是任务适配模型与已发布基线；ChartAst 与 CoReL 迁移实验匹配了预训练图像曝光和 QA SFT，但 ChartAst 每张图预测更多输出 token；联合训练比较匹配了每任务样本数，但没有隔离每个辅助任务的贡献，也没有测量其对下游 QA 的影响；商业参考在模型和推理资源上都不同。",
+            "证据与歧义：部分数值目标存在文本捷径或冗余约束，难度分级暴露了这种差异，但分数不能识别内部推理；图形目标可以有多种合适补全；无参考的裁判评估只在 50 个 Semantic Targets 上评估上下文兼容性，自动判断不能替代人工评估。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "把信息图学习写成元素级上下文重建（遮住数值文本或图形元素，从剩余上下文补回），可以在同一骨干上同时覆盖文本输出和图像输出。",
+            "在 InfoContext-Bench 上，CoReL 在数值推理、数值渲染、上下文合成三个任务上均优于被评开放基线；数值推理的领先随遮罩数增加而扩大（单遮罩 85.19 对 82.05，五遮罩 83.55 对 61.20）。",
+            "仅用 Numerical Reasoning 预训练，就能在相同 QA SFT 数据下提升 BAGEL 和 Qwen3.5-4B 在 ChartGalaxy 和 EncQA 上的图表问答准确率。",
+            "上下文消融显示模型在推理时使用周边数值—图形配对：目标值引导数量，周边配对引导视觉形式。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "依赖元素级标注（数值文本框、图形框）来定位遮罩和目标；训练数据是 ChartGalaxy 合成信息图，真实图像只用于评测。",
+            "主结果来自 BAGEL 三任务联合训练 60k 步的检查点；数值任务在 60k 时比 30k 略低，论文称数值结果偏保守。",
+            "下游迁移只验证了 Numerical Reasoning 一个任务，且 Qwen 骨干不生成图像；EncQA 是无域内训练和调参的域外测试。",
+            "数值优势集中在无单位和常见单位目标；单位感知评分下在“其他单位”目标上落后于 Qwen3.6-27B。",
+            "图像重建比较中，公开编辑器在仅上下文条件下没有获得目标值或描述；即使给正确值或对象描述，最佳基线仍低于 CoReL 的仅标题结果。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "各辅助任务（Numerical Rendering、Contextual Synthesis）对下游 QA 的单独贡献未测量。",
+            "损失权重、遮罩数量与面积上限的敏感性未报告。",
+            "分数不能识别内部推理过程；部分数值目标存在文本捷径，模型是否真正“理解”关系无法从分数判断。",
+            "图形补全存在多种合理答案，无参考裁判评估只在 50 个 Semantic Targets 上做，自动判断不能替代人工评估。",
+            "商业参考 GPT-5.5-Pro 的模型规模和推理算力不匹配，且只在部分输入上计分，不能作为受控对比。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "CoReL 的贡献不是某个新模块，而是把“信息图元素之间的关系”变成遮住再补回的监督信号：在合成信息图和元素级标注可得的条件下，它同时改善了数值推断、图像补全和下游图表问答，但数值优势在带量级后缀的单位上并不成立，且各辅助任务对下游的单独贡献尚未隔离。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.1 表 2 下方 Results 段",
+      "quote": "With one mask, the 7B-parameter CoReL scores 85.19 Micro, outperforming all evaluated open models, including the larger Qwen3.6-27B (82.05).",
+      "supports": "数值推理单遮罩下 CoReL 超过所有被评开放模型，包括更大的 Qwen3.6-27B。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.1 表 2 下方 Results 段",
+      "quote": "its lead over Qwen3.6-27B grows from 3.14 to 22.35 points with one to five masks (83.55 versus 61.20).",
+      "supports": "遮罩数增加时 CoReL 相对 Qwen3.6-27B 的领先扩大。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.2 表 3 下方 Results 段",
+      "quote": "In context-only completion, CoReL scores 75.51, compared with 22.56 for the best baseline.",
+      "supports": "数值渲染仅上下文条件下 CoReL 远高于最佳基线。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.2 表 3 下方 Results 段",
+      "quote": "their best value-conditioned score, 59.83, remains below CoReL’s context-only score.",
+      "supports": "即使给公开编辑器正确目标值，其最佳分数仍低于 CoReL 的仅上下文分数。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.3 表 4 下方 Results 段",
+      "quote": "CoReL leads on all seven crop metrics for Structural Targets (Appendix F.1), reducing MAE from the best baseline’s 43.46 to 20.26.",
+      "supports": "上下文合成 Structural Targets 上 CoReL 在七个裁剪指标上领先。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.3 表 5 下方 Results 段",
+      "quote": "CoReL raises GraphBERT F1 from 94.61 to 96.64 and lowers GED from 0.6021 to 0.4449.",
+      "supports": "ChartEval 图表级一致性上 CoReL 优于最强基线 LongCat。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.4 Context ablation 第 2 段",
+      "quote": "This suggests CoReL uses relevant context during inference: the target value guides quantity, while surrounding value–mark pairs guide visual form.",
+      "supports": "上下文消融支持模型在推理时使用周边数值—图形配对。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.5 表 7 下方 Results 段",
+      "quote": "CoReL improves overall accuracy over QA SFT alone by 2.00/2.17 percentage points on ChartGalaxy and 9.48/4.22 on EncQA for BAGEL/Qwen, respectively (Table 7).",
+      "supports": "Numerical Reasoning 预训练在两个骨干和两个基准上提升下游图表问答。"
+    },
+    {
+      "id": "S9",
+      "locator": "Appendix D 表 14 下方 Holding the scored targets fixed 段",
+      "quote": "From two to five masks, CoReL’s shared-target score changes from 84.31 to 82.48, while Qwen3.6-27B drops from 71.70 to 65.38.",
+      "supports": "控制计分目标身份后，CoReL 的多遮罩优势仍然存在。"
+    },
+    {
+      "id": "S10",
+      "locator": "Appendix D 表 15 下方 Unit-aware scoring 段",
+      "quote": "Under this rule, CoReL leads Qwen3.6-27B overall (84.01 vs. 80.63) but trails on the 735 targets with other units, including magnitude suffixes (58.18 vs. 77.15).",
+      "supports": "单位感知评分下 CoReL 在“其他单位”目标上落后，数值优势有条件。"
+    },
+    {
+      "id": "S11",
+      "locator": "Appendix H 表 21 下方段落",
+      "quote": "Joint training improves both image-output tasks (Table 21).",
+      "supports": "联合训练对两个图像输出任务有增益。"
+    },
+    {
+      "id": "S12",
+      "locator": "Appendix H 表 21 下方段落",
+      "quote": "This comes at some cost on the two numerical tasks (single-mask Micro 89.05 to 85.19; rendering Score 78.64 to 75.51), so the numerical results in the main tables are conservative.",
+      "supports": "60k 检查点在数值任务上有代价，主表数值结果偏保守。"
+    },
+    {
+      "id": "S13",
+      "locator": "Appendix I Limitations 第 1 段",
+      "quote": "It does not isolate the contribution of each auxiliary task or measure its effect on downstream QA.",
+      "supports": "论文自述未隔离各辅助任务对下游 QA 的贡献。"
+    },
+    {
+      "id": "S14",
+      "locator": "Appendix I Limitations 第 2 段",
+      "quote": "Some numerical targets admit textual shortcuts or redundant constraints; the difficulty levels expose this variation, but scores do not identify internal reasoning.",
+      "supports": "部分数值目标存在文本捷径，分数不能识别内部推理。"
+    },
+    {
+      "id": "S15",
+      "locator": "§1 Introduction 第 2 段",
+      "quote": "Mukherjee et al. (2026) report that 81% of the human-labeled ChartQA test questions can be answered from textual annotations alone.",
+      "supports": "整图问答监督不强制连接数值与视觉编码。"
+    },
+    {
+      "id": "S16",
+      "locator": "§3 One backbone, complementary objectives 段",
+      "quote": "We instantiate CoReL in BAGEL (Deng et al., 2025) without additional modules, sampling tasks at 1:1:1.",
+      "supports": "CoReL 在 BAGEL 上直接实例化，不增加额外模块，三任务等比例采样。"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.1 InfoContext 第 1 段",
+      "quote": "Filtering and merging detections yield 1.7M images with 27M numerical-text boxes and 22M graphical boxes (Figure 2).",
+      "supports": "InfoContext 的规模：1.7M 图像、27M 数值文本框、22M 图形框。"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.2 Numerical targets 段",
+      "quote": "The two numerical tasks share 5,353 manually annotated numerical-text boxes across 1,157 images (378 synthetic and 779 real; Table 1).",
+      "supports": "数值基准的规模与合成/真实构成。"
+    },
+    {
+      "id": "S19",
+      "locator": "§5.3 Contextual fit 段",
+      "quote": "All three judges rank CoReL first on all six dimensions (Table 6).",
+      "supports": "无参考裁判评估中 CoReL 在六个维度上均排第一。"
+    },
+    {
+      "id": "S20",
+      "locator": "Appendix A.4 Models and naming 段",
+      "quote": "GPT-5.5-Pro is queried through the API with the default tool configuration, with tool access left at its defaults.",
+      "supports": "商业参考使用 API 默认工具配置，不是受控对比。"
+    }
+  ],
+  "limits": [
+    "直接重建结果比较的是任务适配模型与已发布基线；ChartAst 与 CoReL 迁移实验匹配了预训练图像曝光和 QA SFT，但 ChartAst 每张图预测更多输出 token。",
+    "联合训练比较匹配了每任务样本数，但没有隔离每个辅助任务的贡献，也没有测量其对下游 QA 的影响。",
+    "商业参考 GPT-5.5-Pro 在模型和推理资源上都与开放模型不同，且只在 API 返回预测的输入上计分。",
+    "部分数值目标存在文本捷径或冗余约束，难度分级暴露了这种差异，但分数不能识别内部推理过程。",
+    "图形目标可以有多种合适补全；无参考裁判评估只在 50 个 Semantic Targets 上评估上下文兼容性，自动判断不能替代人工评估。"
+  ],
+  "suggestedValidation": [
+    "在真实信息图（非 ChartGalaxy 合成）上复现 CoReL 预训练与评测，检验合成到真实的迁移。",
+    "分别隔离 Numerical Rendering 与 Contextual Synthesis 对下游图表问答的贡献，补上论文未做的辅助任务归因。",
+    "对损失权重 $\\lambda_{\\mathrm{CE}}/\\lambda_{\\mathrm{FM}}$、遮罩数量与面积上限做敏感性扫描。",
+    "针对带量级后缀的“其他单位”目标做专项分析或数据增强，验证单位感知评分下的落后是否可修复。",
+    "在受控算力与模型规模下与商业模型对比，并报告全基准计分而非仅 API 返回预测的输入。",
+    "对无参考裁判评估补充人工评估，检验自动裁判与人类判断的一致性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48212.txt",
+    "materialChars": 91505,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 27517,
+      "completion_tokens": 8185,
+      "total_tokens": 35702
+    },
+    "generatedAt": "2026-12-31T04:22:17.699Z"
+  }
+}

@@ -1,0 +1,640 @@
+{
+  "paperId": "arxiv-2612.48278",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T04:01:31.747Z",
+  "deck": "这项工作改了什么：在构造图上用被杀死马尔可夫链生成结构化对象，路径最短且最大熵，样本天然合法。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "很多结构化对象可以一步一步搭出来：分子通过逐个加原子或提高键级构建，图通过逐条加边构建，独立集通过逐个加入不相邻的节点构建。论文把这类对象放在一张“构造图”上：顶点是对象，边是一步构造操作。生成一个新对象，就是在这张图上走一条随机游走，每一步从当前对象可用的少数几步里选一个，或者选择停止并返回当前状态。"
+        },
+        {
+          "type": "p",
+          "text": "这个视角的现实意义在于：全部对象通常多到无法枚举，但模拟这条游走只需要当前对象出边的少数几步上的分布。因此，只要学到一个“走到哪停、停在哪”的分布，就能从数据分布里采样。论文的问题签名正是“Many structured objects can be built one step at a time”。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把“怎么学这条游走”从第一性原理推了出来：学习目标被四条自然要求唯一确定为整条路径的交叉熵，模型类被证明为“被杀死马尔可夫链”是最小的充分类；当只有最终对象、没有构造序列时，它又给出“路径尽量短 + 最大熵”的参考路径设计原则。实验覆盖约束图生成、分子生成和最大独立集搜索，报告样本质量匹配或超过离散扩散与流模型，且按构造 100% 合法、网络调用更少。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作已经能从结构化对象中学习生成模型，但各有缺口。离散流匹配（DFM）在固定长度序列上学连续时间马尔可夫链，掩码设定下其最优过程与本文的测地参考路径对应，但离开掩码设定后最优核可能依赖时间 t，对应不再精确。轨迹匹配（TM）同样在构造图上逐步生成，但用带外部时钟的连续时间链，生成时用 Euler 步，一步可能同时施加多步，可能离开构造图，样本可能不合法。GFlowNet 也逐步构造并终止，但它学的是与数据密度成比例的正奖励，而不是从数据分布样本学习，且没有样本时只能从自身当前策略抽训练路径。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（材料所述）",
+          "items": [
+            "离散流匹配（DFM）：固定长度序列上的连续时间链；掩码设定下与本文测地参考对应，非掩码设定下最优核可能依赖 t，对应不再精确。",
+            "轨迹匹配（TM）：带外部时钟的连续时间链，Euler 步可能一次施加多步并离开构造图，样本可能包含不合法分子。",
+            "GFlowNet：用与数据密度成比例的奖励而非数据样本学习；没有样本时只能从自身策略抽训练路径。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法要么模型类比必要的大（依赖历史或时间），要么生成步可能离开构造图导致不合法，要么学习信号不是数据分布本身；缺少一个从第一性原理确定损失与最小模型类、且每一步都留在构造图内的生成框架。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是：把生成建模为构造图上的“被杀死马尔可夫链”——每一步只依赖当前对象，并允许在任何状态停止（杀死）并返回当前状态。论文先证明：在四条自然要求（properness、可估计性、局部性、光滑性）下，损失只能是整条路径的交叉熵；再证明被杀死马尔可夫链是能对任意图、任意参考过程都复现终止分布的最小模型类。当只有最终对象时，论文自己设计参考路径：先最小化期望路径长度（这同时最小化网络调用次数并给出误差累积上界），再在最短路径中取最大熵，得到测地路径上的均匀分布，并用最优传输配对起点与终点。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "关键改动是把“模型类”和“参考路径”都从原则推出来，而不是凭经验选：模型类取最小充分类（马尔可夫链），参考路径取最短且最大熵。最短路径直接固定推理成本并约束误差累积；最大熵避免无依据地偏好某条路径。每一步都留在构造图内，因此合法性由构造保证，而不是靠后处理过滤。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法要求对象能按构造步骤逐步搭建，且每一步的可用操作集合可枚举或可采样。测地参考路径需要计算到终点的距离；在一般图上计数测地路径是难解的（论文指出有限偏序的线性扩张计数是 #P-complete），因此论文用“每步局部最大熵”的廉价近似。最大熵整路径参考在一般图上不可行，只在部件可任意顺序添加时三种测地参考重合。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Kill Matching 把生成建模为在构造图 G=(V,E) 上学习一条被杀死马尔可夫链 P：从初始分布出发，每一步按核 p(·|当前状态) 选择下一步或停止（进入墓地状态 ∂），停止时返回最后访问的顶点。训练目标是整条被杀死路径的交叉熵，最小化它的马尔可夫链是参考过程 Q 的“马尔可夫投影”，其终止分布与 Q 相同。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "训练（有构造序列）",
+              "参考过程 Q 的样本路径 ω=(ω0,…,ωT)，初始分布 ι",
+              "参数化核 pθ(·|v)，通过梯度下降最小化路径交叉熵"
+            ],
+            [
+              "训练（只有最终对象）",
+              "数据分布 τ 的样本；自行设计的参考路径 Q",
+              "同上，参考路径由最短+最大熵原则设计"
+            ],
+            [
+              "生成",
+              "训练好的核 pθ 与初始分布 ι",
+              "从 X0∼ι 出发逐步采样直到 ∂，返回最终状态 XT−1"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "构造构造图与参考路径",
+              "text": "把对象作为顶点、构造操作作为边，加入墓地状态 ∂ 表示停止。若有构造序列，直接用其作为参考 Q；若只有最终对象，按最短+最大熵原则设计参考路径（测地路径上的均匀分布，起点与终点用最优传输配对）。"
+            },
+            {
+              "title": "采样路径与步",
+              "text": "按与路径长度成正比的概率 Q(ω)T(ω)/EQ[T] 抽一条参考路径 ω，再从其 T(ω) 步中均匀抽一步 n。"
+            },
+            {
+              "title": "计算损失并更新",
+              "text": "对抽到的转移 (ωn, ωn+1) 计算 −log pθ(ωn+1|ωn) 的梯度并更新参数；该估计是路径交叉熵梯度的无偏估计（差一个可吸收进学习率的 EQ[T] 因子）。若参考路径的步分布已知，可用软目标 Y(w|v,z) 替代采样到的下一顶点以降低方差。"
+            },
+            {
+              "title": "生成",
+              "text": "从 X0∼ι 出发，每步从 pθ(·|Xn) 采样，直到采到 ∂，返回最终状态 XT−1。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "L_Q(P) = H(ι) + E_Q[ Σ_{n<T} −log p(X_{n+1} | X_n) ]",
+          "plain": "白话解释：整条路径的交叉熵可以拆成初始分布的熵 H(ι) 加上沿参考路径 Q 每一步的负对数转移概率之和的期望。因为初始分布固定为 ι，训练时只需最小化第二项，也就是让模型核 p 在参考路径访问的每个状态上尽量贴近参考过程的平均转移。"
+        },
+        {
+          "type": "formula",
+          "expression": "p*(v | u) = Σ_{n∈N} Q(X_n=u, X_{n+1}=v) / Σ_{n∈N} Q(X_n=u)",
+          "plain": "白话解释：最优核 p* 在状态 u 处的转移概率，等于参考过程 Q 从 u 出发到 v 的期望次数除以访问 u 的期望次数。也就是说，不管参考路径在到达 u 之前经历了什么历史，p* 都按参考路径在 u 处的平均下一步来走。论文证明这条马尔可夫投影的终止分布仍是 τ，且期望长度与 Q 相同。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：在分子构造图上生成一个分子",
+          "text": "设构造图顶点是分子，边是“加一个原子或提高一个键级”。参考路径从空分子 ∅ 出发，逐步加原子/键，最后停在某个训练分子 x 上（进入 ∂）。训练时抽一条参考路径和其中一步，比如当前状态是“一个碳原子”，下一步是“加一个氧原子”，模型核 pθ 在这一步上被推高。生成时从 ∅ 出发，每步按 pθ 选下一步或停止；若模型在某个状态选择 ∂，就返回该状态作为生成的分子。由于每一步都是构造图上的合法操作，生成的分子天然合法。论文在 QM9 上报告 Kill Matching 生成的分子 100% 合法，且 FCD 为 0.070（原子步）或 0.068（motif 步）。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验覆盖三类任务：约束图生成（Tree、Planar、Lobster 家族，ConStruct 基准）、分子生成（QM9、MOSES、GuacaMol）和最大独立集搜索（DIFUSCO 基准的 ER 图与 SATLIB 图，作为条件生成）。约束图生成中，状态是（剩余边预算 m，当前图 H），每步加一条边并减 m，模型只在 m=0 时允许停止，因此生成图必然属于约束家族。分子生成中，状态是训练价态范围内的连通分子，每步加原子/键或插入 motif，模型可在任意状态停止。最大独立集搜索中，状态是独立集，每步加入一个与集合中所有节点不相邻的节点，模型只在无法再加入节点时停止，因此输出必然是极大独立集。"
+        },
+        {
+          "type": "table",
+          "caption": "约束图生成（表 1 摘录，数字来自材料）",
+          "headers": [
+            "数据集",
+            "方法",
+            "Ratio ↓",
+            "Pop. ratio ↓",
+            "V.U.N. ↑",
+            "Calls ↓"
+          ],
+          "rows": [
+            [
+              "Planar",
+              "Exact",
+              "1.05 ± 0.06",
+              "1",
+              "100.0",
+              "—"
+            ],
+            [
+              "Planar",
+              "ConStruct*",
+              "1.49 ± 0.42",
+              "6.34 ± 2.07",
+              "100.0",
+              "500"
+            ],
+            [
+              "Planar",
+              "DeFoG*",
+              "1.91 ± 0.14",
+              "4.03",
+              "99.6 ± 0.1",
+              "1000"
+            ],
+            [
+              "Planar",
+              "Kill Matching",
+              "1.76 ± 0.07",
+              "3.51 ± 0.18",
+              "100.0",
+              "178"
+            ],
+            [
+              "Tree",
+              "Exact",
+              "1.51 ± 0.11",
+              "1",
+              "100.0",
+              "—"
+            ],
+            [
+              "Tree",
+              "ConStruct*",
+              "2.05 ± 0.37",
+              "1.47 ± 0.18",
+              "76.2 ± 2.9",
+              "500"
+            ],
+            [
+              "Tree",
+              "DeFoG*",
+              "1.34 ± 0.12",
+              "1.08",
+              "94.8 ± 0.6",
+              "1000"
+            ],
+            [
+              "Tree",
+              "Kill Matching",
+              "1.90 ± 0.04",
+              "0.85 ± 0.03",
+              "100.0",
+              "63"
+            ],
+            [
+              "Lobster",
+              "Exact",
+              "0.81 ± 0.03",
+              "1",
+              "99.7",
+              "—"
+            ],
+            [
+              "Lobster",
+              "ConStruct*",
+              "1.13 ± 0.20",
+              "4.23 ± 1.11",
+              "76.8 ± 3.4",
+              "500"
+            ],
+            [
+              "Lobster",
+              "Kill Matching",
+              "0.94 ± 0.01",
+              "1.86 ± 0.09",
+              "97.40 ± 0.09",
+              "48"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "分子生成（表 2 摘录，数字来自材料）",
+          "headers": [
+            "数据集",
+            "方法",
+            "Valid ↑",
+            "FCD ↓",
+            "Calls ↓"
+          ],
+          "rows": [
+            [
+              "QM9",
+              "Real molecules",
+              "—",
+              "0.065",
+              "—"
+            ],
+            [
+              "QM9",
+              "DeFoG",
+              "99.3",
+              "0.12",
+              "500"
+            ],
+            [
+              "QM9",
+              "Kill Matching",
+              "100.0",
+              "0.070",
+              "13, 32, 42"
+            ],
+            [
+              "QM9",
+              "KM, motifs",
+              "100.0",
+              "0.068",
+              "5, 7, —"
+            ],
+            [
+              "MOSES",
+              "Real molecules",
+              "—",
+              "0.518",
+              "—"
+            ],
+            [
+              "MOSES",
+              "DeFoG",
+              "92.8",
+              "1.95",
+              "500"
+            ],
+            [
+              "MOSES",
+              "Kill Matching",
+              "100.0",
+              "0.547",
+              "13, 32, 42"
+            ],
+            [
+              "GuacaMol",
+              "Real molecules",
+              "—",
+              "88.2",
+              "—"
+            ],
+            [
+              "GuacaMol",
+              "DeFoG",
+              "99.0",
+              "73.8",
+              "500"
+            ],
+            [
+              "GuacaMol",
+              "Kill Matching",
+              "100.0",
+              "82.7",
+              "13, 32, 42"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "最大独立集搜索（表 3，数字来自材料）",
+          "headers": [
+            "数据集",
+            "DIFUSCO 设置",
+            "Kill Matching 设置",
+            "Difference ↑",
+            "W / T / L"
+          ],
+          "rows": [
+            [
+              "ER",
+              "20 × 8 (160 calls)",
+              "greedy (43.3 calls)",
+              "+2.256 ± 0.076",
+              "127 / 1 / 0"
+            ],
+            [
+              "ER",
+              "50 × 1 (50 calls)",
+              "greedy (43.3 calls)",
+              "+4.925 ± 0.138",
+              "128 / 0 / 0"
+            ],
+            [
+              "SATLIB",
+              "50 × 4 (200 calls)",
+              "top-3 (142.4 calls)",
+              "+0.166 ± 0.033",
+              "181 / 234 / 85"
+            ],
+            [
+              "SATLIB",
+              "50 × 1 (50 calls)",
+              "top-12 (36.2 calls)",
+              "+0.437 ± 0.041",
+              "287 / 139 / 74"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：约束图生成中，按论文自己计算的 population ratio（对 2,000 个新生成图、相对精确采样器），Kill Matching 在三个家族上都是所运行模型中离数据最近的（Planar 3.51、Tree 0.85、Lobster 1.86），且调用次数远少于基线（178/63/48 对 500–1000）。但按 Ratio 列，Kill Matching 在 Planar（1.76）和 Tree（1.90）上不如 DeFoG*（1.91 和 1.34 中 Tree 更低）和 NSPSG（1.12、1.38），论文也指出 Ratio 因训练/测试集小而噪声大。分子生成中，Kill Matching 在三个数据集上 100% 合法，FCD 在 QM9（0.070）和 MOSES（0.547）上低于 DeFoG（0.12、1.95），GuacaMol 上 FCD 分数 82.7 高于 DeFoG 的 73.8（该分数是 FCD 的递减函数，越高越好）；调用次数 13/32/42 远少于 500。最大独立集搜索中，Kill Matching 在 ER 和 SATLIB 上都找到比 DIFUSCO 更大的独立集，且调用更少；SATLIB 上需要 top-k 解码才能把调用压到 DIFUSCO 以下。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“约束图生成中 Kill Matching 按 population ratio 最接近数据且调用更少”；S2 支持“分子生成中 100% 合法、FCD 在 QM9/MOSES 上更优、调用更少”；S3 支持“最大独立集搜索中 Kill Matching 找到更大独立集且调用更少”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 1 的 Ratio 列噪声大（训练/测试集小），论文自己更看重 population ratio；且 Kill Matching 的调用次数等于生成图的边数（由训练集经验分布抽样），不同数据集不可直接横比。表 2 中 QM9 的 FCD 是在 DeFoG 的元素表示下计算的，且映射后失败的样本被丢弃（论文报告至少 99.97% 存活）；MOSES 的 FCD 是对 scaffold 测试集。表 3 的 Difference 是 Kill Matching 独立集大小减 DIFUSCO 的均值±标准误，W/T/L 是逐图胜负平计数；SATLIB 上 top-k 解码的调用数（142.4、36.2）与 DIFUSCO 设置（200、50）不可直接等同。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "三种测地参考路径（整路径均匀 Qgeo、前向局部 Q→、后向局部 Q←）",
+              "setup": "QM9 分子生成，分别用三种参考路径训练，比较测试似然",
+              "result": "论文报告三者给出相似的测试似然，且都优于每条分子固定一条随机测地路径或 RDKit SMILES 顺序的条件分布",
+              "conclusion": "在部件可任意顺序添加的设定下三种参考重合；一般设定下局部近似与整路径参考效果相近，但论文未给出具体数值对比",
+              "status": "reported"
+            },
+            {
+              "name": "motif 步 vs 原子步（更丰富的步集合）",
+              "setup": "QM9/MOSES 分子生成，比较原子步与 motif 步（含固定 motif 分解）",
+              "result": "motif 步减少网络调用（QM9 从 13/32/42 降到 5/7/—，MOSES 从 13/32/42 降到 8/13/20），FCD 无可检测的代价（QM9 0.068 vs 0.070，MOSES 0.530 vs 0.547）",
+              "conclusion": "更丰富的步集合以每步更多选择为代价缩短路径，降低调用次数且不损失保真度",
+              "status": "reported"
+            },
+            {
+              "name": "软目标 vs 硬目标（单转移估计器）",
+              "setup": "附录 B.3 理论分析：比较单转移估计器用软目标 Y 与硬目标 δ 的协方差",
+              "result": "Lemma B.7 证明软目标估计器的协方差矩阵不大于硬目标（Cov Ĝ_Z′ − Cov Ĝ_Z ⪰ 0）；但 Remark B.9 给出反例：整路径估计器用软目标可能反而增大方差（Var S_hard=0 < 1=Var S_Z）",
+              "conclusion": "软目标在单转移估计器下保证降方差，在整路径估计器下不保证；论文在 QM9 上比较后未发现单转移估计器带来更好似然，因此 MOSES/GuacaMol 未重训",
+              "status": "reported"
+            },
+            {
+              "name": "top-k 并行解码对分子生成的影响",
+              "setup": "论文脚注 7 提到 Table 11：在分子生成中并行采样 k 步",
+              "result": "论文报告并行采样 k 步会损害分子生成（Table 11），但材料中未给出 Table 11 的具体数字",
+              "conclusion": "top-k 解码在最大独立集搜索中可行，但不适用于分子生成",
+              "status": "missing_material"
+            },
+            {
+              "name": "ConStruct 检查点选择规则对基线的影响",
+              "setup": "表 4：ConStruct* 按“先验证 V.U.N. 再 ratio”与“仅按 ratio”两种规则选检查点",
+              "result": "两种规则下各条目差异小于表 1 的标准误（Planar 相同；Tree 2.05 vs 2.11；Lobster 1.13 vs 1.02）",
+              "conclusion": "基线检查点选择规则不改变主要结论",
+              "status": "reported"
+            },
+            {
+              "name": "Kill Matching 自身组件的消融（如去掉最大熵原则、去掉最短路径原则）",
+              "setup": "材料未提供此类消融实验",
+              "result": "材料未报告",
+              "conclusion": "论文未做“去掉某一设计原则”的消融，无法从材料判断各原则的独立贡献",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：论文的消融与分析集中在参考路径设计和估计器选择上。三种测地参考在 QM9 上似然相近，说明局部最大熵近似在部件可任意顺序添加时足够；motif 步的对比直接支持“更丰富的步集合缩短路径、降低调用且不损失 FCD”的结论。软目标的理论分析区分了单转移估计器（保证降方差）与整路径估计器（不保证，有反例），但论文在 QM9 上实测未发现单转移估计器带来更好似然，因此没有在更大数据集上重训。top-k 并行解码在分子生成上的负面结果只在脚注和 Table 11 中提及，材料未给出具体数字。论文没有做“去掉最短路径原则”或“去掉最大熵原则”的消融，因此这两个设计原则的独立贡献只能从理论推导和间接对比中推断。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "每次网络调用对应一步，调用次数由路径长度固定；论文指出可探索少步方法进一步减少调用。",
+            "从记录的构造序列直接学习（如化学合成路线）留作未来工作，尚未实验。",
+            "top-k 并行解码在最大独立集搜索中可行，但并行采样 k 步会损害分子生成（Table 11）。",
+            "在 GuacaMol 上 motif 参考路径的测地缓存对 75% 的抽样训练分子在 10 秒内无法完成，因此未训练 motif 模型。",
+            "论文指出约束图生成的 Ratio 因训练/测试集小而噪声大，因此额外报告 population ratio。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在四条自然要求下，学习目标只能是整条被杀死路径的交叉熵（Proposition 3.1）。",
+            "被杀死马尔可夫链是能对任意图、任意参考过程复现终止分布的最小模型类（Proposition 3.2、3.3）。",
+            "只有最终对象时，最短路径原则最小化网络调用并给出误差累积上界 KL ≤ EQ[T]·ε̄（Proposition 3.4）；最大熵原则在最短路径中唯一选出测地路径上的均匀分布（Proposition 3.5）。",
+            "在约束图生成、分子生成和最大独立集搜索上，Kill Matching 的样本质量匹配或超过离散扩散与流模型，按构造 100% 合法，且调用更少（表 1–3）。",
+            "更丰富的步集合（motif 步）减少调用次数且不损失 FCD（表 2）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "对象必须能按构造步骤逐步搭建，且每步可用操作可枚举或可采样。",
+            "测地参考路径需要计算到终点的距离；整路径最大熵参考在一般图上不可行，只在部件可任意顺序添加时三种测地参考重合。",
+            "约束图生成中 Kill Matching 只在 m=0 时停止，最大独立集搜索中只在无法再加入节点时停止，合法性依赖这些停止规则。",
+            "分子生成的 FCD 比较在 DeFoG 的元素表示下进行，且映射后失败样本被丢弃（至少 99.97% 存活）。",
+            "最大独立集搜索中 SATLIB 上需要 top-k 解码才能把调用压到 DIFUSCO 以下。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "论文未做“去掉最短路径原则”或“去掉最大熵原则”的消融，各设计原则的独立贡献未直接测量。",
+            "从记录的构造序列直接学习（如化学合成路线）未实验。",
+            "少步方法以减少调用次数未实验。",
+            "top-k 并行解码损害分子生成的具体数字在材料中未给出（Table 11 未包含在材料中）。",
+            "GuacaMol 上未训练 motif 模型，motif 步在更大分子上的效果未验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "Kill Matching 把结构化生成归结为构造图上的被杀死马尔可夫链：损失由四条自然要求唯一确定，模型类取最小充分类，参考路径取最短且最大熵；在约束图、分子和最大独立集任务上，它以更少调用达到匹配或更好的样本质量，且合法性由构造保证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.1 表 1 及正文第 2 段",
+      "quote": "By this ratio, Kill Matching is the closest to the data of the models we ran. It also takes fewer steps on average, one per edge.",
+      "supports": "约束图生成中 Kill Matching 按 population ratio 最接近数据且调用更少"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 正文第 2 段",
+      "quote": "Every molecule Kill Matching generates is valid and, by FCD (Preuer et al., 2018), its samples are the closest to the data on all three datasets.",
+      "supports": "分子生成中 Kill Matching 100% 合法且 FCD 在三个数据集上最接近数据"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.3 正文第 2 段",
+      "quote": "Kill Matching finds larger independent sets than DIFUSCO, with fewer calls (Table 3).",
+      "supports": "最大独立集搜索中 Kill Matching 找到更大独立集且调用更少"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.1 Proposition 3.1",
+      "quote": "Hence LQ has the same minimisers as the path cross-entropy EQ[− log P].",
+      "supports": "四条自然要求下损失只能是路径交叉熵"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.1 Proposition 3.3",
+      "quote": "Since (L, M) is sound, M is the smallest class of the form C∼ for which (L, C∼) is sound.",
+      "supports": "被杀死马尔可夫链是最小充分模型类"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.2 Proposition 3.4",
+      "quote": "KL [Q(XT −1 ∈ ·)∥P(XT −1 ∈ ·)] ≤ E Q [T] ¯ϵ.",
+      "supports": "最短路径原则给出误差累积上界"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.2 Proposition 3.5",
+      "quote": "Among the killed random walks Q on G with initial distribution ι and terminal distribution τ that minimise EQ[T], the entropy H(Q) has a unique maximiser Qgeo.",
+      "supports": "最大熵原则在最短路径中唯一选出测地路径均匀分布"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.2 正文第 2 段",
+      "quote": "Kill Matching also takes fewer calls than the baselines, further reduced by motif steps, at no detectable cost to FCD.",
+      "supports": "motif 步减少调用且不损失 FCD"
+    },
+    {
+      "id": "S9",
+      "locator": "§6 Conclusion",
+      "quote": "However, with one call per step, the number of calls is fixed by the path length. Few-step approaches could be explored to reduce it further.",
+      "supports": "论文自述局限：调用次数由路径长度固定，少步方法留作未来工作"
+    },
+    {
+      "id": "S10",
+      "locator": "§6 Conclusion",
+      "quote": "Finally, learning directly from recorded construction sequences could be examined, as on chemical synthesis routes, for example, it would let Kill Matching generate molecules together with a route to synthesise them.",
+      "supports": "论文自述局限：从记录构造序列直接学习留作未来工作"
+    },
+    {
+      "id": "S11",
+      "locator": "附录 B.3 Remark B.9",
+      "quote": "Thus, VarShard = 0 < 1 = VarSZ.",
+      "supports": "软目标在整路径估计器下可能反而增大方差"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.1 正文第 2 段",
+      "quote": "This ratio is noisy because the training and test sets are small.",
+      "supports": "表 1 的 Ratio 列噪声大，读数字需谨慎"
+    }
+  ],
+  "limits": [
+    "每次网络调用对应一步，调用次数由路径长度固定；论文指出可探索少步方法进一步减少调用。",
+    "从记录的构造序列直接学习（如化学合成路线）留作未来工作，尚未实验。",
+    "top-k 并行解码在最大独立集搜索中可行，但并行采样 k 步会损害分子生成（Table 11）。",
+    "在 GuacaMol 上 motif 参考路径的测地缓存对 75% 的抽样训练分子在 10 秒内无法完成，因此未训练 motif 模型。",
+    "论文指出约束图生成的 Ratio 因训练/测试集小而噪声大，因此额外报告 population ratio。"
+  ],
+  "suggestedValidation": [
+    "在更大规模或更复杂的构造图上验证测地参考路径的可计算性与近似质量（论文仅在 QM9 上比较了三种测地参考）。",
+    "设计消融实验分别去掉最短路径原则和最大熵原则，量化各设计原则对样本质量和调用次数的独立贡献。",
+    "在真实化学合成路线数据上验证从记录构造序列直接学习的可行性。",
+    "探索少步生成方法（如并行或跳跃步）在保持合法性的前提下进一步减少网络调用。",
+    "在 GuacaMol 等更大分子数据集上验证 motif 步的效果，并报告 top-k 并行解码损害分子生成的具体数字。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48278.txt",
+    "materialChars": 175433,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 57859,
+      "completion_tokens": 7476,
+      "total_tokens": 65335
+    },
+    "generatedAt": "2026-12-31T04:01:31.747Z"
+  }
+}

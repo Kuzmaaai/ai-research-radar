@@ -1,0 +1,542 @@
+{
+  "paperId": "arxiv-2612.48302",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T03:51:46.222Z",
+  "deck": "这项工作改了什么：用牙齿轮廓引导的退化端点，让薛定谔桥在去运动伪影时保住牙髓细结构。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "口腔锥形束CT（CBCT）因辐射剂量低于常规CT、能提供高分辨率三维可视化，被广泛用于牙科诊断与治疗规划。但它的采集时间相对较长，患者不自主的头部或下颌运动会在投影视图间破坏几何一致性，重建后出现条纹、重影、双轮廓和锐度下降。这些伪影会扭曲牙齿轮廓，并遮蔽牙髓及其细窄根管分支等诊断关键结构；严重退化还可能迫使患者重复扫描、承受额外辐射。"
+        },
+        {
+          "type": "p",
+          "text": "论文的问题签名是：患者运动使口腔CBCT中的牙齿轮廓失真，并损害细小临床相关结构的准确可视化，尤其是牙髓和根管。作者进一步指出一个评价层面的矛盾：PSNR、SSIM等常用指标强调像素级保真，而牙髓只占CBCT体积很小一部分，它的缺失、收缩或断裂对全局PSNR/SSIM影响有限，却具有临床重要性。因此论文假设：全局图像保真度的提升不一定意味着细小牙科解剖被完整保留。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把“评价指标看不见的细结构”直接变成方法设计约束：不是再堆一个更强的去噪网络，而是先构造一个带牙齿区域与边界引导的退化端点，再交给图像到图像薛定谔桥（I2SB）做随机精修。它同时给出模拟运动数据上的定量对比、真实运动数据上的探索性观察，以及组件消融和计算开销，读者可以据此判断“解剖保真”这一主张在什么条件下成立。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有口腔CBCT运动伪影校正大致分两类。运动补偿方法估计患者运动轨迹并把它纳入重建，能利用采集几何，但通常需要原始投影数据、反复重建和准确运动估计，在复杂或突发运动下难以获得。基于学习的方法直接从重建图像或反投影表示中校正退化，避免显式轨迹估计，但多数方法被期望同时去除全局伪影并恢复细解剖细节，往往忽略牙齿几何。"
+        },
+        {
+          "type": "list",
+          "title": "前作与局限",
+          "items": [
+            "运动补偿类（Gu等2017；Eldib等2018；Niebler等2019；Sun等2021；Birklein等2023）：依赖原始投影、重复重建与准确运动估计，复杂或突发运动下估计困难。",
+            "学习类图像域校正（Hu等2019；Ko等2021；Lin等2024；Zeng等2025）：避免显式轨迹估计，但多数同时承担去全局伪影与恢复细解剖，常忽略牙齿几何。",
+            "确定性复原网络（Restormer等）：优化与评价以像素级保真为中心，牙髓这类小结构被遗漏时全局PSNR/SSIM变化有限。",
+            "扩散/桥模型（CoreDiff、I2SB等）：I2SB从退化图像而非高斯噪声出发，但端点引导的精修依赖退化端点保留可靠结构信息；CBCT运动可能先扭曲牙齿轮廓，直接精修会传播轮廓错误。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "I2SB这类端点引导的桥式精修假设退化端点仍保留可靠结构信息，而口腔CBCT运动恰恰可能在精修之前就把牙齿轮廓扭曲、引入解剖上错误的牙齿结构；缺少显式的牙齿区域与边界引导时，直接精修可能传播轮廓错误并难以可靠恢复细牙髓结构。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是两阶段：第一阶段用牙齿轮廓引导模块（TCGM）从运动损坏切片和其Restormer初步复原中联合预测牙齿区域响应与边界响应，融合成门控图去调制复原残差，得到“结构引导的退化端点”；第二阶段用I2SB从这个端点出发做随机精修，抑制残余伪影并恢复局部解剖细节。改动逻辑不是替换I2SB，而是改变它的起点：把结构引导放进端点构造，而不是在桥的精修目标里再加一个分割损失。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的论证是：I2SB的端点引导精修依赖退化端点保留可靠结构信息；如果运动已经把牙齿轮廓弄错，后续随机精修会沿着错误结构走。因此把牙齿区域与边界响应用于调制确定性复原的残差，先构造一个结构上更可靠的退化端点，再让桥去补细结构。消融也显示TCGM主要恢复粗牙齿解剖，I2SB精修主要补牙髓等细结构。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "这是图像域方法，不显式估计投影视图相关的运动参数，因此不利用原始投影几何；它依赖第一阶段能给出可用的初步复原与结构响应。论文自述：在严重运动、牙齿结构几乎无法分辨时，不准确的第一阶段初始化会让I2SB生成局部不一致或无支撑的结构。此外，结构监督与评价共用同一个TIPs模型，可能引入评价偏差，仍需人工或临床标注的独立验证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "TCGSB是一个两阶段图像域框架。输入是一张运动损坏的口腔CBCT切片X（训练时还有干净参考切片Y、牙齿区域伪标签M和边界伪标签B），输出是校正后的切片Ŷ。第一阶段TCGM用Restormer得到初步复原Y0，再用结构预测头从[X,Y0]预测牙齿区域响应M̂和边界响应B̂，融合成门控图A，调制残差R=Y0−X，得到结构引导的退化端点Y1。第二阶段I2SB把Y1当作源端点，学习从Y1到Y的剩余传输，输出最终校正切片。对三维数据，逐张二维切片独立推理后按原空间顺序拼回三维体。"
+        },
+        {
+          "type": "table",
+          "caption": "输入、中间量与输出",
+          "headers": [
+            "符号",
+            "含义",
+            "在流程中的角色"
+          ],
+          "rows": [
+            [
+              "X",
+              "运动损坏的重建切片",
+              "唯一推理输入；保留观测内容与伪影分布"
+            ],
+            [
+              "Y0",
+              "Restormer初步复原",
+              "仅由X预测；训练时Y只作监督"
+            ],
+            [
+              "R = Y0 − X",
+              "复原残差",
+              "被门控图A逐位置调制"
+            ],
+            [
+              "M̂, B̂",
+              "软牙齿区域响应、边界响应",
+              "由结构预测头从[X,Y0]预测，经sigmoid约束到[0,1]"
+            ],
+            [
+              "A = 1 + αM̂ + βB̂",
+              "门控图",
+              "两响应都低时接近1，保留基础Restormer校正；响应高处放大残差"
+            ],
+            [
+              "Y1 = X + A⊙R",
+              "结构引导的退化端点",
+              "第一阶段输出，也是I2SB的源端点"
+            ],
+            [
+              "Ŷ",
+              "最终校正切片",
+              "I2SB从Y1反向采样得到"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "第一步：初步复原与残差",
+              "text": "用单通道Restormer Fθ从运动损坏切片X得到Y0=Fθ(X)，定义残差R=Y0−X。训练时配对干净图像Y只用于监督。"
+            },
+            {
+              "title": "第二步：预测牙齿区域与边界响应",
+              "text": "把X与Y0沿通道维拼接成两通道张量，送入结构预测头Hψ（3×3卷积、GELU、1×1卷积），经sigmoid得到软响应[M̂,B̂]=σ(Hψ([X,Y0]))。"
+            },
+            {
+              "title": "第三步：门控调制残差，构造退化端点",
+              "text": "融合响应为门控图A=1+αM̂+βB̂，输出Y1=X+A⊙R。响应低处门控接近1，保留基础校正；牙齿区域与边界处放大残差，使端点结构更可靠。"
+            },
+            {
+              "title": "第四步：结构感知监督训练TCGM",
+              "text": "用冻结的TIPs模型在干净模拟训练图像上生成牙齿区域伪标签M，并由其牙齿分割导出边界伪标签B；用BCE+Dice定义L_M与L_B，总目标L_TCGM=||Y1−Y||_1+λ_M L_M+λ_B L_B。"
+            },
+            {
+              "title": "第五步：冻结第一阶段，训练I2SB桥",
+              "text": "冻结Fθ*与Hψ*，为每个训练样本生成Y1，把(Y,Y1)作为干净与退化端点对，用L_SB训练噪声预测网络Gφ。结构引导只通过源端点Y1进入桥，不额外加分割损失。"
+            },
+            {
+              "title": "第六步：推理",
+              "text": "只输入X：先由TCGM得到Y1，再由训练好的桥网络从Y1反向采样得到Ŷ；三维体逐切片处理后再拼回。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "Y1 = X + A ⊙ R,  A = 1 + αM̂ + βB̂,  R = Y0 − X",
+          "plain": "白话解释：R是初步复原相对输入的改动量；M̂和B̂是0到1之间的牙齿区域与边界响应；A是逐像素的门控图，两个响应都低时A≈1，等于保留Restormer的改动，响应高处A变大，把改动放大。⊙表示逐元素相乘。所以Y1不是简单取Y0，而是在牙齿区域和边界处更用力地采用初步复原的改动。"
+        },
+        {
+          "type": "formula",
+          "expression": "U_t = (v̄_t/(v_t+v̄_t))Y + (v_t/(v_t+v̄_t))Y1 + sqrt(v_t v̄_t/(v_t+v̄_t)) ξ,  ξ~N_std",
+          "plain": "白话解释：这是I2SB在连续时间t∈[0,1]的中间状态采样公式。v_t和v̄_t是从两个端点累积的扩散方差，ξ是与图像同尺寸的逐元素标准高斯噪声。t=0时U_t退化为干净图像Y，t=1时退化为结构引导的退化端点Y1；反向采样就是从Y1向Y走。"
+        },
+        {
+          "type": "formula",
+          "expression": "L_SB = E_{t,ξ}[ || G_φ(U_t,t) − (U_t − Y)/sqrt(v_t) ||_2^2 ]",
+          "plain": "白话解释：桥网络Gφ从中间状态U_t和时间t预测“朝干净端点Y的归一化复原方向”，训练目标是让预测接近(U_t−Y)/sqrt(v_t)。第二阶段保留标准I2SB目标，结构引导不在这里加新损失，而是通过源端点Y1进入。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一颗牙的切片从损坏到校正",
+          "text": "设输入切片X中某颗牙的轮廓因运动出现双轮廓，牙髓区域模糊。第一步Restormer给出Y0，轮廓略好但牙髓仍不连续，残差R=Y0−X在牙齿附近有改动。第二步结构预测头从[X,Y0]预测：牙齿区域响应M̂在牙体内部高、边界响应B̂沿牙轮廓高。第三步门控图A在牙体内部和轮廓处大于1，在背景处接近1，于是Y1=X+A⊙R在牙齿区域更充分地采用Y0的改动，得到轮廓更规整的端点，但牙髓仍可能缺失。第四步训练时，冻结TIPs在干净训练图像上给出牙齿区域伪标签M和边界伪标签B，约束M̂、B̂学对位置。第五步把(Y,Y1)作为端点对训练桥。推理时桥从Y1反向采样，补出连续的牙髓分支，得到Ŷ。论文的消融观察与此一致：TCGM主要恢复粗牙齿解剖，I2SB精修主要补细结构。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：从48例无明显运动伪影的临床CBCT中按患者划分34/6/8例用于训练/验证/测试。模拟运动数据通过对投影几何施加视图相关的六自由度刚体运动合成，轨迹结合平滑变化与偶发突变；每个重建体含332张488×488轴位切片。训练与验证每例选83对切片，测试每例保留全部332张切片。另收集16例有可见运动伪影的真实运动病例，多数伴不同程度金属伪影；定量评价时把每例第二次采集刚性配准后作为参考。对比基线为U-Net、NAFNet、DFPIR、CoreDiff和I2SB，均用公开实现并在同一数据上训练测试。全局指标为PSNR、SSIM；解剖指标用同一个固定TIPs模型，报告三维测试体的平均recall、DSC和HD95，并在8个配对患者级测量上做配对t检验。"
+        },
+        {
+          "type": "table",
+          "caption": "模拟运动数据上的定量对比（数字来自材料表1；Recall/DSC为%，HD95为mm，PSNR为dB）",
+          "headers": [
+            "方法",
+            "牙齿Recall",
+            "牙齿DSC",
+            "牙齿HD95",
+            "牙髓Recall",
+            "牙髓DSC",
+            "牙髓HD95",
+            "PSNR",
+            "SSIM"
+          ],
+          "rows": [
+            [
+              "Uncorrected",
+              "37.66",
+              "60.63",
+              "8.73",
+              "8.55",
+              "16.30",
+              "25.58",
+              "29.90",
+              "0.7665"
+            ],
+            [
+              "DFPIR",
+              "23.16",
+              "55.21",
+              "12.78",
+              "7.83",
+              "18.97",
+              "26.89",
+              "30.98",
+              "0.8460"
+            ],
+            [
+              "U-Net",
+              "49.09",
+              "71.51",
+              "5.27",
+              "16.49",
+              "30.11",
+              "13.85",
+              "32.21",
+              "0.8770"
+            ],
+            [
+              "CoreDiff",
+              "48.49",
+              "69.10",
+              "5.20",
+              "19.62",
+              "27.13",
+              "11.00",
+              "30.58",
+              "0.8505"
+            ],
+            [
+              "NAFNet",
+              "58.66",
+              "76.92",
+              "4.16",
+              "28.14",
+              "38.37",
+              "8.96",
+              "33.85",
+              "0.9029"
+            ],
+            [
+              "I2SB",
+              "69.19",
+              "80.06",
+              "1.53",
+              "29.10",
+              "40.52",
+              "2.69",
+              "32.57",
+              "0.8798"
+            ],
+            [
+              "TCGSB (Ours)",
+              "78.63",
+              "86.77",
+              "1.06",
+              "54.25",
+              "57.26",
+              "1.32",
+              "34.15",
+              "0.9085"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：TCGSB在牙齿与牙髓的全部六项TIPs指标上最好。相对最强的牙髓指标基线I2SB，牙髓recall和DSC分别提高25.15和16.74个百分点，HD95降低1.37 mm；PSNR和SSIM分别提高1.58 dB和0.0287。但论文明确说，TCGSB相对全局指标第二名NAFNet的领先未达统计显著（p_PSNR=0.3153，p_SSIM=0.0998）。作者据此论证：小牙髓结构的误差对PSNR/SSIM影响有限，而解剖指标能反映这种差异。真实运动数据上，论文报告16例中TCGSB相对I2SB把牙髓recall/DSC从35.64%/43.57%提升到53.22%/53.33%，并称在金属伪影区域也能抑制伪影、恢复邻牙轮廓；但论文同时说明这些临床测量是探索性病例级观察，不是对GT的独立验证。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持“TCGSB在模拟数据六项解剖指标上最好、相对I2SB的牙髓增益”；S2支持“全局指标领先NAFNet不显著”这一条件；S3支持“真实运动数据上的探索性牙髓增益”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，模拟数据的“干净参考”来自对无运动临床病例施加合成运动，真实运动数据没有无伪影GT，只能用刚性配准的第二次采集作近似参考，论文自己把临床测量定位为探索性观察。第二，解剖指标依赖同一个固定TIPs模型，而该模型也用于生成训练时的结构伪标签，论文承认这可能引入评价偏差。第三，显著性检验只有n=8个配对患者，且PSNR/SSIM相对NAFNet不显著。第四，真实运动病例多数伴金属伪影，结果不能简单外推到纯运动场景。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "Restormer初步复原（相对未校正）",
+              "setup": "仅用Restormer从运动损坏切片复原，作为TCGM的初步复原骨干",
+              "result": "论文称Restormer相对表1未校正结果改善所有指标；表2/表3给出Restormer的牙齿Recall 23.95、DSC 36.41、HD95 8.64，PSNR 31.09、SSIM 0.8604",
+              "conclusion": "初步复原本身有贡献，但解剖指标仍有限，说明仅靠确定性复原不足以保住细结构",
+              "status": "reported"
+            },
+            {
+              "name": "TCGM（相对Restormer）",
+              "setup": "在Restormer基础上加入牙齿区域与边界响应门控调制残差，输出Y1",
+              "result": "牙齿Recall 31.35、DSC 47.37、HD95 8.46，PSNR 33.78、SSIM 0.9031，均优于Restormer",
+              "conclusion": "牙齿区域与边界引导的残差调制在初步复原骨干之外带来额外增益",
+              "status": "reported"
+            },
+            {
+              "name": "完整TCGSB（TCGM + I2SB，相对TCGM与直接I2SB）",
+              "setup": "以TCGM输出Y1作为I2SB的退化端点，再经桥精修",
+              "result": "牙齿Recall 54.25、DSC 57.26、HD95 1.32，PSNR 34.15、SSIM 0.9085；论文称优于表1直接I2SB和表2/3的TCGM单独使用",
+              "conclusion": "两阶段互补：TCGM主要恢复粗牙齿解剖，I2SB精修主要补牙髓等细结构；相对TCGM的PSNR/SSIM增益较小，但解剖指标提升明显",
+              "status": "reported"
+            },
+            {
+              "name": "计算效率对比（TCGM only / I2SB only / TCGSB）",
+              "setup": "表4比较每切片时间、每体积时间、峰值GPU显存与参数量",
+              "result": "TCGM only：169.412 ms/slice、56.245±0.152 s/volume、34620.4 MiB、31.105 M；I2SB only：50.299 ms/slice、16.699±0.020 s/volume、12844.2 MiB、29.005 M；TCGSB：219.676 ms/slice、72.932±0.141 s/volume、34620.4 MiB、60.110 M",
+              "conclusion": "两阶段顺序执行带来额外参数与推理时间，但峰值显存与TCGM单独相同，论文称这是效率与解剖保真之间有利的权衡",
+              "status": "reported"
+            },
+            {
+              "name": "门控系数α、β与损失权重λ_M、λ_B的敏感性分析",
+              "setup": "论文给出α=0.2、β=0.5、λ_M=0.025、λ_B=0.05的取值",
+              "result": "材料未报告对这些超参数做扫描或敏感性实验",
+              "conclusion": "无法从现有材料判断这些取值是否最优或结果对它们多敏感",
+              "status": "not_reported"
+            },
+            {
+              "name": "结构预测头Hψ的独立消融（如去掉边界响应或区域响应）",
+              "setup": "论文只比较Restormer、TCGM、TCGSB三种配置",
+              "result": "材料未报告分别去掉M̂或B̂的消融",
+              "conclusion": "无法判断区域响应与边界响应各自的贡献大小",
+              "status": "not_reported"
+            },
+            {
+              "name": "TIPs伪标签质量对训练的影响",
+              "setup": "结构监督使用冻结TIPs在干净模拟训练图像上生成的伪标签",
+              "result": "材料未报告用人工标注替代伪标签或扰动伪标签的对照实验",
+              "conclusion": "伪标签误差对TCGM学习的影响未被量化",
+              "status": "not_reported"
+            },
+            {
+              "name": "投影域运动补偿组件的消融",
+              "setup": "TCGSB是图像域方法，不包含投影域运动估计或补偿模块",
+              "result": "该组件在本文设定下不存在",
+              "conclusion": "谈不上组件消融",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的主线是“Restormer → TCGM → TCGSB”三级递进。Restormer到TCGM的牙齿DSC从36.41升到47.37，说明门控调制残差在初步复原之外有独立贡献；TCGM到TCGSB的牙髓DSC从47.37升到57.26，而PSNR只从33.78升到34.15、SSIM从0.9031升到0.9085，作者据此认为桥精修主要受益于细结构保留而非全局像素保真。定性消融（图5）也显示：直接I2SB能部分恢复牙齿外观但牙髓不连续；TCGM给出更干净规整的牙齿轮廓但牙髓仍缺失；完整TCGSB进一步改善牙齿连续性与牙髓形态。效率上，TCGSB每切片219.676 ms、每体积72.932 s，约为I2SB单独使用的4倍多时间，参数量约翻倍，但峰值显存与TCGM单独相同，因为两阶段顺序执行而非同时驻留。需要说明：材料没有提供α、β、λ_M、λ_B的敏感性分析，也没有分别去掉区域响应或边界响应的消融，因此无法判断这些设计选择各自的边际贡献。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "在严重运动、牙齿结构几乎无法分辨时，不准确的第一阶段初始化会让I2SB生成局部不一致或无支撑的结构。",
+            "结构监督与评价共用同一个TIPs模型，可能引入评价偏差；仍需人工或临床标注的独立验证。",
+            "真实运动数据没有无伪影GT，只能用刚性配准的第二次采集作近似参考，临床测量被定位为探索性病例级观察。",
+            "未来工作将聚焦于提升严重运动下的校正鲁棒性。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "TCGSB用牙齿区域与边界响应调制确定性复原残差，构造结构引导的退化端点，再由I2SB精修，是一个两阶段图像域框架。",
+            "在模拟运动数据上，TCGSB在牙齿与牙髓的全部六项TIPs指标上最好；相对I2SB，牙髓recall和DSC分别提高25.15和16.74个百分点，HD95降低1.37 mm。",
+            "TCGSB相对NAFNet的PSNR/SSIM领先未达统计显著（p_PSNR=0.3153，p_SSIM=0.0998），作者据此论证全局像素保真不能完全反映细牙科解剖的保留。",
+            "在16例真实运动数据上，TCGSB相对I2SB把牙髓recall/DSC从35.64%/43.57%提升到53.22%/53.33%，论文称在金属伪影区域也表现稳定。",
+            "消融显示TCGM主要恢复粗牙齿解剖，I2SB精修主要补牙髓等细结构；两阶段顺序执行带来额外时间与参数，但峰值显存与TCGM单独相同。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模拟运动数据由无运动临床病例施加视图相关六自由度刚体运动合成，测试集为8例患者、每例332张切片。",
+            "解剖指标由同一个固定TIPs模型计算，该模型也用于生成训练时的结构伪标签。",
+            "真实运动数据的参考是刚性配准的第二次采集，不是无伪影GT；16例中多数伴金属伪影。",
+            "显著性检验基于n=8个配对患者级测量；PSNR/SSIM相对NAFNet不显著。",
+            "方法在二维切片上逐张处理，三维体由切片拼回；推理时桥使用一个采样步。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "严重运动下第一阶段初始化不可靠时，TCGSB可能产生局部不一致或无支撑结构；论文未给出该情形的定量边界。",
+            "结构监督与评价共用TIPs带来的评价偏差有多大，材料未报告用人工标注或独立分割模型复核的结果。",
+            "门控系数α、β与损失权重λ_M、λ_B的敏感性，以及区域响应与边界响应各自的贡献，材料未报告。",
+            "真实运动数据上的定量结果只有牙髓recall/DSC的汇总，材料未给出逐病例分布或与模拟数据的系统对比。",
+            "方法不利用原始投影几何，与投影域运动补偿方法结合是否有额外收益，材料未涉及。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "TCGSB的启示是：当评价指标看不见临床关键的小结构时，先把结构引导放进桥的起点而不是终点，往往比单纯追求全局PSNR/SSIM更能保住解剖；但这一结论目前建立在合成运动、共享TIPs评价和8例配对检验之上，严重运动与独立标注验证仍是待补的缺口。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "Abstract 第 1 段",
+      "quote": "Compared with I2SB, TCGSB increases recall and the Dice similarity coefficient (DSC) for dental pulp segmentation by 25.15 and 16.74 percentage points, respectively, while reducing the 95th percentile Hausdorff distance (HD95) by 1.37 mm.",
+      "supports": "TCGSB相对I2SB在牙髓recall、DSC和HD95上的核心增益数字。"
+    },
+    {
+      "id": "S2",
+      "locator": "Experiments · Main Results · Performance on Simulated Motion Data 第 1 段",
+      "quote": "However, its margins over NAFNet, the runner-up on these global metrics, do not reach statistical significance ( $p_{\\mathrm{PSNR}}=0.3153$ and $p_{\\mathrm{SSIM}}=0.0998$ ).",
+      "supports": "TCGSB在PSNR/SSIM上相对NAFNet的领先未达统计显著，是读全局指标结果的条件。"
+    },
+    {
+      "id": "S3",
+      "locator": "Experiments · Main Results · Performance on Real Motion Data 第 2 段",
+      "quote": "Across the 16 real-motion cases, TCGSB improves pulp recall/DSC over I2SB from 35.64%/43.57% to 53.22%/53.33%.",
+      "supports": "真实运动数据上TCGSB相对I2SB的牙髓指标提升，属于探索性病例级观察。"
+    },
+    {
+      "id": "S4",
+      "locator": "Experiments · Experiment Settings · Baselines and Evaluation 第 1 段",
+      "quote": "Since artifact-free clinical ground truth (GT) is unavailable, the rigidly registered second scan is used only as an approximate reference. Accordingly, the clinical measurements are interpreted as exploratory case-level observations rather than independent validation against GT.",
+      "supports": "真实运动数据没有无伪影GT，临床测量只是探索性观察，不是独立验证。"
+    },
+    {
+      "id": "S5",
+      "locator": "Experiments · Main Results · Performance on Real Motion Data 第 3 段",
+      "quote": "Moreover, sharing TIPs for both structural supervision and evaluation may introduce evaluation bias; independent validation with manual or clinical annotations remains needed.",
+      "supports": "结构监督与评价共用TIPs可能引入评价偏差，需要独立标注验证。"
+    },
+    {
+      "id": "S6",
+      "locator": "Experiments · Ablation Studies · Component Analysis 第 2 段",
+      "quote": "Although the PSNR and SSIM gains over TCGM are relatively small, the improved anatomical metrics and the recovered pulp details in the second row of Figure 5 indicate that bridge refinement mainly benefits fine-structure preservation rather than global pixel fidelity.",
+      "supports": "I2SB精修主要改善细结构保留而非全局像素保真，是两阶段分工的消融结论。"
+    },
+    {
+      "id": "S7",
+      "locator": "Experiments · Ablation Studies · Computational Efficiency 第 1 段",
+      "quote": "Nevertheless, its peak memory consumption remains manageable because the two models are executed independently rather than simultaneously, with the intermediate result passed from the first stage to the second.",
+      "supports": "TCGSB峰值显存与TCGM单独相同的原因：两阶段顺序执行而非同时驻留。"
+    },
+    {
+      "id": "S8",
+      "locator": "Methodology · Tooth Contour-Guided Degraded Endpoint Construction · Structure-Guided Residual Modulation 第 2 段",
+      "quote": "Because $\\widehat{\\boldsymbol{M}},\\widehat{\\boldsymbol{B}}\\in[0,1]$ , the gate remains close to one where both responses are low, retaining the base Restormer correction, and increases the residual magnitude at locations emphasized by the tooth-region and boundary responses.",
+      "supports": "门控图A的机制：响应低处保留基础校正，响应高处放大残差。"
+    },
+    {
+      "id": "S9",
+      "locator": "Experiments · Main Results · Performance on Real Motion Data 第 3 段",
+      "quote": "Under severe motion where tooth structures are barely distinguishable, an inaccurate first-stage initialization can cause I2SB to generate locally inconsistent or unsupported structures (red zoomed regions in Figure 2).",
+      "supports": "论文自述的严重运动局限：第一阶段初始化不准确会导致桥生成局部不一致结构。"
+    },
+    {
+      "id": "S10",
+      "locator": "Experiments · Experiment Settings · Implementation Details 第 1 段",
+      "quote": "The bridge used 1,000 diffusion timesteps and one sampling step during inference.",
+      "supports": "I2SB桥在推理时使用一个采样步，是效率数字的成立条件。"
+    }
+  ],
+  "limits": [
+    "在严重运动、牙齿结构几乎无法分辨时，不准确的第一阶段初始化会让I2SB生成局部不一致或无支撑的结构。",
+    "结构监督与评价共用同一个TIPs模型，可能引入评价偏差；仍需人工或临床标注的独立验证。",
+    "真实运动数据没有无伪影GT，只能用刚性配准的第二次采集作近似参考，临床测量被定位为探索性病例级观察。",
+    "未来工作将聚焦于提升严重运动下的校正鲁棒性。"
+  ],
+  "suggestedValidation": [
+    "用人工或临床专家标注的牙齿与牙髓分割替代TIPs伪参考，复核模拟与真实运动数据上的解剖指标，量化共享TIPs带来的评价偏差。",
+    "在严重运动病例上分层报告结果，并测试第一阶段初始化失败时的失效模式与可检测性。",
+    "补充门控系数α、β与损失权重λ_M、λ_B的敏感性分析，以及分别去掉牙齿区域响应或边界响应的消融。",
+    "在更多真实运动病例上做患者级统计检验，并区分纯运动与伴金属伪影病例分别报告。",
+    "与投影域运动补偿方法结合或对比，检验图像域端点构造与投影几何信息是否互补。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48302.txt",
+    "materialChars": 49202,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 13860,
+      "completion_tokens": 7673,
+      "total_tokens": 21533
+    },
+    "generatedAt": "2026-12-31T03:51:46.222Z"
+  }
+}

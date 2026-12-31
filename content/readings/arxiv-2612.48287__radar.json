@@ -1,0 +1,603 @@
+{
+  "paperId": "arxiv-2612.48287",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T03:56:26.560Z",
+  "deck": "这项工作改了什么：SegDetail用解耦强化学习与三类奖励，训练小VLM生成可定位、细粒度、少重复的视频事件描述。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文面向视频理解中的一个基础问题：如何让视觉语言模型（VLM）生成结构化的、带时间戳的事件描述，使纯文本智能体无需直接处理视频就能检索和推理。论文的问题签名指出，基于LLM的智能体越来越多地充当多模态信息检索与推理的接口，而结构化视频描述提供了一种高效的文本表示。"
+        },
+        {
+          "type": "p",
+          "text": "现有密集视频描述主要依赖监督微调（SFT）和人工整理的指令-响应对，成本高、难扩展，且固定标注会限制泛化。强化学习（RL）提供了基于奖励的替代方案，但近期视频理解中的RL进展多聚焦于查询特定目标（如给定查询定位事件），而不是生成开放式的、查询无关的事件描述。"
+        },
+        {
+          "type": "p",
+          "text": "论文认为，生成开放式事件描述需要同时解决三件事：在复杂时空动态中识别并定位不同事件；从冗余视频内容中保留细粒度视觉细节；在长文本生成中避免重复和退化。SegDetail的贡献在于把奖励评估与描述生成解耦，用稀疏时间监督加片段级视觉反馈来训练小VLM，并在五个时间定位基准上验证生成描述的下游可用性。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分三类：早期密集视频描述采用“先定位再描述”或端到端联合定位与描述；近期工作用LLM/指令微调VLM做视频描述与时间理解；RLVR方向则把可验证奖励用于视频时间定位、时空感知和长视频推理。论文指出，这些方法要么依赖昂贵的人工指令数据，要么主要优化查询特定任务，难以生成整体性、事件驱动、可复用的视频描述。"
+        },
+        {
+          "type": "list",
+          "title": "前作与局限",
+          "items": [
+            "SFT式密集视频描述：依赖人工整理的指令-响应数据，成本高、难扩展，固定参考描述可能限制有效输出的多样性。",
+            "Time-R1、TaRO等RL视频定位方法：用时间定位奖励优化查询特定的事件定位与推理，但主要直接面向查询任务，难以生成整体事件描述。",
+            "CapRL++：把图像描述中的问答式奖励扩展到视频描述，但依赖更大的训练数据集（LLaVA-Video-178K与VideoQA-20K），而SegDetail仅用约2.5K训练视频。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有视频描述方法要么依赖昂贵固定标注，要么只优化查询特定目标，缺少一种用稀疏时间监督和片段级视觉反馈来训练查询无关、细粒度、少重复事件描述的强化学习框架。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是“解耦”：策略模型在看不到查询的情况下为视频生成n条带时间戳的事件描述；奖励评估则独立进行，由三个互补奖励组成——文本时间定位奖励用稀疏grounding标注鼓励准确事件边界；教师模型片段级奖励用特权视觉信息和token受限打分评估细粒度细节；二元退化奖励惩罚重复和结构违规。三者通过GRPO组合，更新策略。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文没有改生成模型结构，而是改奖励信号：把“描述是否支持定位”“细节是否与画面匹配”“文本是否退化”拆成三个可分别计算的项。这样稀疏的时间标注可以驱动事件结构，教师模型补足稀疏标注覆盖不到的视觉细节，退化奖励则专门压住长文本生成中的重复循环。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法训练的是小规模VLM（2B/4B），依赖冻结的文本reader做下游定位评估，也依赖冻结教师模型做片段级打分；训练数据为TimeRFT约2.5K视频，且查询在描述生成时不可见。材料未报告更大模型、更多训练数据或不同教师模型下的表现，因此结论应限定在论文设定内。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "SegDetail是一个on-policy强化学习框架：给定未裁剪视频V，策略πθ生成带时间戳的结构化描述o，把视频分解为连贯视觉事件并保留细粒度时空细节。描述是查询无关的，作为视频的自包含文本表示。训练用GRPO，不需要单独学习价值函数。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "策略生成",
+              "未裁剪视频V（训练时2 fps、最多128帧）",
+              "n条带时间戳的事件描述{o_i}"
+            ],
+            [
+              "文本时间定位奖励",
+              "查询q_l、生成描述o_i、ground-truth区间[t_s,t_e]",
+              "预测区间[\\hat{t}_s,\\hat{t}_e]与tIoU加权奖励r_txt_loc"
+            ],
+            [
+              "片段级细节奖励",
+              "采样片段描述、对应视频片段帧、适用rubric",
+              "0/1/2三档分数的期望值，平均为r_detail"
+            ],
+            [
+              "退化奖励",
+              "生成描述o_i",
+              "二元奖励r_degen（结构有效且不重复为1，否则0）"
+            ],
+            [
+              "策略更新",
+              "n条rollout的标量奖励",
+              "GRPO优势A_i与裁剪目标J_GRPO"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "查询无关地生成多条描述",
+              "text": "对每个视频V，策略πθ生成n条候选事件描述{o_i}，不访问定位查询。训练配置中n=8，batch size为16个视频，rollout温度1、top-p 1，响应上限1024 token。"
+            },
+            {
+              "title": "计算文本时间定位奖励",
+              "text": "一个纯文本奖励模型接收查询q_l和生成描述o_i，预测时间区间[\\hat{t}_s,\\hat{t}_e]；用tIoU与起止边界误差计算r_txt_loc，鼓励与ground-truth区间重叠且边界准确。"
+            },
+            {
+              "title": "计算片段级细节奖励",
+              "text": "从每条描述中采样最多n_segs个片段（实现中最多2个），对每个片段用冻结教师模型看对应视频片段和描述，按适用rubric分别提问，输出限制为0/1/2三个token，取期望分数并平均为r_detail。"
+            },
+            {
+              "title": "计算退化奖励",
+              "text": "检查描述是否以EOS结束、是否至少有一个无前导文本的时间戳片段、时间戳格式是否标准、最新结束时间是否在视频时长允许范围内；同时检查片段词集Jaccard相似度和8-gram重复率，全部通过给1，否则给0。"
+            },
+            {
+              "title": "组合奖励并用GRPO更新",
+              "text": "总奖励为r(o_i)=r_txt_loc+β_degen·r_degen+β_detail·r_detail，训练中β_degen=β_detail=0.2。GRPO用同一视频n条rollout的奖励均值与标准差计算优势A_i，再用裁剪的重要性加权目标更新策略。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "r(o_i)=r_{\\mathrm{txt\\_loc}}(o_i)+\\beta_{\\mathrm{degen}}r_{\\mathrm{degen}}(o_i)+\\beta_{\\mathrm{detail}}r_{\\mathrm{detail}}(o_i)",
+          "plain": "白话解释：每条生成描述的总奖励由三部分组成——文本时间定位奖励、退化奖励和片段细节奖励；β_degen与β_detail控制后两项的权重，训练配置中二者均为0.2。"
+        },
+        {
+          "type": "formula",
+          "expression": "r_{\\mathrm{txt\\_loc}}(o_i)=\\operatorname{tIoU}_i\\max\\left(0,1-\\frac{|t_s-\\hat{t}_s|}{D}\\right)\\cdot\\max\\left(0,1-\\frac{|t_e-\\hat{t}_e|}{D}\\right)",
+          "plain": "白话解释：先看预测区间与真实区间的tIoU，再分别乘上起点误差和终点误差的衰减因子；D是视频时长。重叠越好、起止边界越准，奖励越高。"
+        },
+        {
+          "type": "formula",
+          "expression": "s_{ji}=\\frac{\\sum_{c=0}^{2}c\\,p_{ji}(c)}{\\sum_{c=0}^{2}p_{ji}(c)},\\quad r_{\\mathrm{detail}}=\\frac{1}{K}\\sum_{j=1}^{K}\\frac{1}{|\\mathcal{R}_j|}\\sum_{i\\in\\mathcal{R}_j}\\frac{s_{ji}}{2}",
+          "plain": "白话解释：对片段j的rubric i，教师模型给出0/1/2三个分数的下一token概率p_ji(c)，用概率加权得到期望分数s_ji；再对适用rubric和采样片段取平均并除以2，得到0到1之间的细节奖励。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一段烹饪视频的查询无关描述",
+          "text": "假设输入是一段长烹饪视频，查询是“把醋倒进碗里”。策略在看不到查询时生成若干条带时间戳描述，例如“0-12s: 一个人从架子上拿下一个碗”“12-20s: 他把醋瓶里的醋倒进碗中”“20-30s: 他搅拌碗里的东西”。文本时间定位奖励让纯文本reader根据描述和查询预测区间，并与真实区间算tIoU；片段级细节奖励让教师模型只看“12-20s”片段，检查描述中的“醋瓶”“倒进碗中”等细节是否与画面匹配；退化奖励检查描述是否格式规范、是否重复同一事件。三条描述中，定位准、细节对、无重复的那条获得更高总奖励，GRPO据此提高策略生成类似描述的概率。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：基座为Qwen3-VL-2B-Instruct和Qwen3-VL-4B-Instruct，训练3个epoch，LoRA rank 128、alpha 256，作用于语言模型线性层；学习率1×10^-5，batch size 16个视频，每个clip生成8条摘要；β_degen=β_detail=0.2。训练视频采样2 fps、最多128帧，训练数据为TimeRFT，过滤零平均tIoU视频后从2,491降到2,257个样本。评估时视频采样2 fps、最多768帧，贪心生成最多1,024 token；所有模型用同一个固定纯文本reader（Qwen-3.6-35A3-FP8，8 bit cache，vLLM）从描述和查询预测区间。"
+        },
+        {
+          "type": "table",
+          "caption": "零样本时间定位主结果（同reader设置，数字来自表1）",
+          "headers": [
+            "方法",
+            "规模",
+            "QVHighlights R1@0.5",
+            "Charades-STA R1@0.5",
+            "TVGBench R1@0.5"
+          ],
+          "rows": [
+            [
+              "Baseline",
+              "2B",
+              "28.5",
+              "24.7",
+              "15.9"
+            ],
+            [
+              "Ours",
+              "2B",
+              "55.4",
+              "38.4",
+              "23.8"
+            ],
+            [
+              "Baseline",
+              "4B",
+              "49.5",
+              "27.8",
+              "19.8"
+            ],
+            [
+              "Ours-4B",
+              "4B",
+              "63.8",
+              "38.3",
+              "22.1"
+            ],
+            [
+              "CapRL++",
+              "4B",
+              "56.5",
+              "24.4",
+              "19.1"
+            ],
+            [
+              "Time-R1",
+              "3B",
+              "37.9",
+              "18.4",
+              "14.0"
+            ],
+            [
+              "TaRO",
+              "3B",
+              "32.7",
+              "19.5",
+              "12.9"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在相同文本reader下，SegDetail相对各自基座在三个基准上都有明显提升。4B模型在QVHighlights上R1@0.5达到63.8，高于CapRL++的56.5，也高于直接视频定位的Gemini-2.5-Flash的62.6和MiMo-VL-7B的43.3（表1）。在ActivityNet Captions上，4B模型R1@0.5为40.0，比CapRL++的31.4高8.6个百分点；在TACoS上，4B模型R1@0.5为21.2、mIoU为23.6，均高于基座。论文还报告2B模型在多个指标上超过4B基座，说明增益并非单纯来自模型规模。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持摘要中三个基准R1@0.3提升17.6、9.1、4.7个百分点的核心主张；S2支持4B模型在QVHighlights上R1@0.5达到63.8并超过CapRL++；S3支持ActivityNet Captions上4B模型R1@0.5为40.0、比CapRL++高8.6个百分点。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表1中带⋆的方法由论文在相同设置下用同一个纯文本reader复现；CapRL++训练数据大得多（LLaVA-Video-178K与VideoQA-20K），而SegDetail只用约2.5K训练视频。部分对比数字来自不同评估设置，论文明确提示其设置可能不同。所有定位结果都是零样本文本到定位，reader只看到生成描述和查询，不看视频；因此这些数字衡量的是描述作为文本表示的可用性，不是端到端视频定位上限。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "仅时间定位奖励（tIoU）",
+              "setup": "Qwen3-VL-2B，epoch 1，TVGBench子集；只启用tIoU奖励，不加Format和SegDetail",
+              "result": "mIoU 23.8，R@0.5 19.6，R8 14.6%；基座为mIoU 20.0、R@0.5 14.7、R8 52.8%",
+              "conclusion": "时间定位奖励是任务驱动监督的核心，单独使用即可显著提升定位并降低重复",
+              "status": "reported"
+            },
+            {
+              "name": "时间定位+片段细节奖励",
+              "setup": "启用tIoU与SegDetail，不加Format",
+              "result": "mIoU 25.5，R@0.5 22.9，R8 23.9%",
+              "conclusion": "细节奖励把定位指标推到最高，但文本重复率上升，说明细节与重复控制存在张力",
+              "status": "reported"
+            },
+            {
+              "name": "时间定位+格式奖励",
+              "setup": "启用tIoU与Format，不加SegDetail",
+              "result": "mIoU 23.6，R@0.5 21.2，R8 19.7%",
+              "conclusion": "格式奖励在定位奖励基础上进一步改善R@0.5，但单独看重复率仍高于完整组合",
+              "status": "reported"
+            },
+            {
+              "name": "三项奖励全开",
+              "setup": "tIoU+Format+SegDetail",
+              "result": "mIoU 25.0，R@0.5 22.2，R8 6.7%",
+              "conclusion": "格式奖励把重复率从23.9%压到6.7%，定位性能仅小幅下降，三者形成互补",
+              "status": "reported"
+            },
+            {
+              "name": "仅格式+片段细节（无时间定位）",
+              "setup": "启用Format与SegDetail，不加tIoU",
+              "result": "mIoU 18.0，R@0.5 10.9，R8 0.0%",
+              "conclusion": "低重复本身不足以产生有用的时间描述，时间定位奖励不可替代",
+              "status": "reported"
+            },
+            {
+              "name": "片段细节奖励权重消融",
+              "setup": "Qwen3-VL-2B，TVGBench子集；detail权重0.0/0.2/0.5",
+              "result": "权重0.2时mIoU 25.0、R@0.5 22.2、R8 6.7%；权重0.5时mIoU 22.8、R@0.5 20.1、R8 3.1%",
+              "conclusion": "权重从0.2升到0.5会降低重复但也会降低定位指标；论文明确说单点设置不能解释为一般单调关系",
+              "status": "reported"
+            },
+            {
+              "name": "直接视频定位能力分析",
+              "setup": "TVGBench上比较基座与SegDetail的直接视频到定位和文本到定位",
+              "result": "直接定位R@0.3从34.0升到39.1，R@0.5从21.6升到25.0，mIoU从23.7升到26.7",
+              "conclusion": "即使没有直接定位训练目标，方法也改善了模型直接看视频定位的能力",
+              "status": "reported"
+            },
+            {
+              "name": "描述退化与时间结构分析",
+              "setup": "ActivityNet Captions val_2，比较基座与SegDetail的Rep8、gzip压缩比和片段时长变异系数",
+              "result": "两种重复指标均下降；片段时长CV分布更接近人工标注，KS距离从0.36降到0.09",
+              "conclusion": "方法不仅减少文本重复，还生成更接近人类标注的事件时长变化",
+              "status": "reported"
+            },
+            {
+              "name": "TVGBench分来源配对分析",
+              "setup": "归档的2B基座与epoch-3 SegDetail预测，同一800个查询索引和同一文本reader",
+              "result": "净增63个查询达到IoU 0.5（104个新成功、41个丢失）；ActivityNet与Charades贡献主要增益，EgoNLQ仍困难且丢失1个成功查询",
+              "conclusion": "总体提升掩盖了来源差异；TACoS的mIoU升5.7点而R1@0.5仅升1.8点，说明平均重叠与阈值成功率可能给出不同结论",
+              "status": "reported"
+            },
+            {
+              "name": "教师模型规模/类型消融",
+              "setup": "材料未提供不同教师模型或教师规模下的对比",
+              "result": "材料未报告",
+              "conclusion": "无法判断片段细节奖励对教师模型选择的敏感性",
+              "status": "not_reported"
+            },
+            {
+              "name": "训练数据规模消融",
+              "setup": "材料只说明SegDetail用约2.5K训练视频，未提供不同数据量下的对照",
+              "result": "材料未报告",
+              "conclusion": "无法判断性能增益中有多少来自数据效率、多少来自奖励设计",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：表7的消融显示三个奖励各有分工。时间定位奖励是基础，单独使用就把mIoU从20.0提到23.8；片段细节奖励把定位指标推到最高（mIoU 25.5、R@0.5 22.9），但8-gram重复率从14.6%升到23.9%；格式奖励把重复率压到6.7%，同时定位性能只从25.5降到25.0。去掉时间定位、只保留格式和细节时，mIoU只有18.0，说明“不重复”不等于“有用”。补充材料还指出，细节权重从0.2升到0.5会进一步降低重复，但也降低定位指标，且论文明确不把单点设置解释为一般单调关系。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "片段细节奖励的rubric选择依赖词法线索启发式，可能漏掉改写表达或误触发，因此分数不是视觉保真度或遗漏信息的完整度量。",
+            "片段细节奖励只验证描述中提到的细节是否与片段匹配，不直接惩罚对象或事件的遗漏。",
+            "退化检查只能抑制某些循环和格式错误，不能建立事实正确性或完整时间覆盖。",
+            "TVGBench分来源配对分析中，重复问题可能共享视频，计数不应视为独立观测；该比较未量化训练运行间方差，也未建立统计显著性。",
+            "补充材料明确说，可用表格未报告不确定性或配对显著性检验。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "SegDetail用解耦强化学习框架和三个互补奖励，训练小VLM生成查询无关、带时间戳的事件描述。",
+            "在相同文本reader的零样本设置下，方法在QVHighlights、Charades-STA、TVGBench、ActivityNet Captions和TACoS上均优于各自基座。",
+            "4B模型在QVHighlights上R1@0.5达到63.8，超过CapRL++的56.5，也超过直接视频定位的Gemini-2.5-Flash的62.6。",
+            "消融显示时间定位奖励是基础，片段细节奖励提升定位但增加重复，格式奖励压低重复且基本保留定位性能。",
+            "生成描述在重复指标和事件时长分布上更接近人工标注，KS距离从0.36降到0.09。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型规模限定为Qwen3-VL-2B/4B，训练数据为TimeRFT约2.5K视频，训练3个epoch、LoRA rank 128。",
+            "评估使用固定纯文本reader（Qwen-3.6-35A3-FP8）从生成描述和查询预测区间，reader不看视频。",
+            "描述生成时查询不可见，评估视频采样2 fps、最多768帧，贪心生成最多1,024 token。",
+            "消融结果来自Qwen3-VL-2B、epoch 1、TVGBench子集，不能直接外推到完整训练或4B模型。",
+            "部分对比数字来自不同评估设置，论文明确提示其设置可能不同。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告不同教师模型或教师规模对片段细节奖励的影响。",
+            "材料未报告不同训练数据规模下的对照，无法分离数据效率与奖励设计的贡献。",
+            "片段细节奖励不直接惩罚遗漏，rubric选择依赖词法启发式，可能漏掉改写表达。",
+            "可用表格未报告不确定性或配对显著性检验，训练运行间方差未知。",
+            "TVGBench分来源分析显示EgoNLQ仍困难，方法在不同视频域上的收益不均衡。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "SegDetail的启示是：与其用固定标注教模型写描述，不如把“能否定位”“细节是否对得上”“文本是否退化”拆成三个可计算的奖励，让稀疏时间监督和片段级视觉反馈共同塑造查询无关的视频文本表示；但这一结论目前只在2B/4B小模型、约2.5K训练视频和固定文本reader的设定下被验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要",
+      "quote": "improving description-based localization performance over the base model by 17.6, 9.1, and 4.7 percentage points in R1@0.3 on QVHighlights, Charades-STA, and TVGBench, respectively.",
+      "supports": "论文核心结果：三个基准上R1@0.3相对基座分别提升17.6、9.1、4.7个百分点。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.1 表1 讨论段",
+      "quote": "On QVHighlights, our 4B model achieves 63.8 R1@0.5 compared with 56.5 for CapRL++, despite CapRL++ being trained on much larger datasets",
+      "supports": "4B模型在QVHighlights上R1@0.5为63.8，超过CapRL++的56.5，且训练数据更少。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.1 ActivityNet Captions 讨论段",
+      "quote": "Compared with CapRL++, our 4B model achieves an 8.6 percentage-point improvement in R1@0.5.",
+      "supports": "ActivityNet Captions上4B模型R1@0.5比CapRL++高8.6个百分点。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.3 表7 讨论段",
+      "quote": "Adding the segment-detail reward further improves mIoU to 25.5 and R@0.5 to 22.9, achieving the highest localization performance across all evaluated metrics. However, this comes at the cost of increased textual repetition, with the 8-gram repetition rate rising from 14.6% to 23.9%.",
+      "supports": "片段细节奖励提升定位指标但增加文本重复，体现细节与重复控制的张力。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 表7 讨论段",
+      "quote": "Incorporating the format reward substantially reduces repetition to 6.7%, while largely preserving localization performance (25.0 vs. 25.5 mIoU and 22.2 vs. 22.9 R@0.5).",
+      "supports": "格式奖励把重复率压到6.7%，同时基本保留定位性能。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.3 表7 讨论段",
+      "quote": "Notably, combining the format and segment-detail rewards without temporal localization supervision yields only 18.0 mIoU, highlighting the importance of the localization reward in guiding the generation of useful event-driven descriptions.",
+      "supports": "去掉时间定位奖励后mIoU仅18.0，说明低重复本身不足以产生有用描述。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.3 Analysis of Caption Degeneration",
+      "quote": "Notably, our method produces a distribution of segment-length variation substantially closer to human annotations, reducing the Kolmogorov-Smirnov (KS) distance from 0.36 to 0.09.",
+      "supports": "生成描述的事件时长分布更接近人工标注，KS距离从0.36降到0.09。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.3 Direct Video Localization",
+      "quote": "For direct localization, our method improves R@0.3 from 34.0 to 39.1, R@0.5 from 21.6 to 25.0, and mIoU from 23.7 to 26.7.",
+      "supports": "即使没有直接定位训练目标，方法也改善了模型直接看视频定位的能力。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4 Experimental Setup",
+      "quote": "We adopt a simple filtering strategy that excludes videos with zero mean temporal IoU after each epoch, reducing the training set from 2,491 to 2,257 samples",
+      "supports": "训练数据过滤策略与训练集规模。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4 Experimental Setup",
+      "quote": "To keep results comparable across models, we use a fixed text-only model (Qwen-3.6-35A3-FP8 with 8 bit cache, served via vLLM) which predicts a temporal interval from each summary and query.",
+      "supports": "评估使用固定纯文本reader，保证跨模型可比性。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.1 表2 讨论段",
+      "quote": "Our 4B model achieves 21.2 R1@0.5 and 23.6 mIoU, improving over the Qwen3-VL-4B baseline by 7.6 and 9.5 percentage points, respectively.",
+      "supports": "TACoS上4B模型R1@0.5为21.2、mIoU为23.6，分别比基座高7.6和9.5个百分点。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.2 表4 讨论段",
+      "quote": "As shown in Table 4, our 4B model achieves the highest HIT@1 of 61.9 among the evaluated methods, surpassing Moment-GPT [37] (60.3) and TRACE [10] (42.7).",
+      "supports": "QVHighlights高光检测上4B模型HIT@1为61.9，超过Moment-GPT和TRACE。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.2 表5 讨论段",
+      "quote": "As shown in Table 5, our method achieves 40.0% average event recall and 34.0% F1 under zero-shot settings, outperforming Time-R1 and TaRO.",
+      "supports": "ActivityNet Captions事件定位上零样本平均召回40.0%、F1 34.0%，优于Time-R1和TaRO。"
+    },
+    {
+      "id": "S14",
+      "locator": "§8.1 表9 讨论段",
+      "quote": "The net improvement is 63 queries: 104 newly reach an IoU 0.5 and 41 fall below it.",
+      "supports": "TVGBench配对分析净增63个查询达到IoU 0.5，但存在41个丢失成功查询。"
+    },
+    {
+      "id": "S15",
+      "locator": "§8.1 表9 讨论段",
+      "quote": "ActivityNet and Charades account for much of the gain, whereas EgoNLQ remains challenging for both models and loses one successful query.",
+      "supports": "TVGBench分来源收益不均衡，EgoNLQ仍困难。"
+    },
+    {
+      "id": "S16",
+      "locator": "§8 表10 讨论段",
+      "quote": "In these recorded results, increasing the detail weight from 0.2 to 0.5 lowers R8 but also lowers mIoU and R@0.5.",
+      "supports": "细节权重从0.2升到0.5会降低重复但也降低定位指标。"
+    },
+    {
+      "id": "S17",
+      "locator": "§6 Segment-Detail Verification",
+      "quote": "Because these heuristics may miss paraphrases or trigger on words that do not express the intended category, the resulting score is not a complete measure of visual fidelity or omitted information.",
+      "supports": "片段细节奖励的rubric选择依赖词法启发式，分数不是视觉保真度或遗漏信息的完整度量。"
+    },
+    {
+      "id": "S18",
+      "locator": "§6 Segment-Detail Verification",
+      "quote": "This score verifies the accuracy of mentioned details, but it does not directly penalize omissions of objects or events.",
+      "supports": "片段细节奖励不直接惩罚对象或事件遗漏。"
+    },
+    {
+      "id": "S19",
+      "locator": "§7 Degeneration check",
+      "quote": "These checks discourage certain loops and malformed outputs but do not establish factual correctness or complete temporal coverage.",
+      "supports": "退化检查只能抑制循环和格式错误，不能建立事实正确性或完整时间覆盖。"
+    },
+    {
+      "id": "S20",
+      "locator": "§8 Additional Quantitative Analysis",
+      "quote": "These differences are descriptive; the available tables do not report uncertainty or paired significance tests.",
+      "supports": "可用表格未报告不确定性或配对显著性检验。"
+    },
+    {
+      "id": "S21",
+      "locator": "§8.1 表9 讨论段",
+      "quote": "Repeated questions may share videos; the counts should not be treated as independent observations, and this comparison does not quantify variation across training runs or establish statistical significance.",
+      "supports": "TVGBench配对计数不应视为独立观测，且未量化训练运行间方差或统计显著性。"
+    },
+    {
+      "id": "S22",
+      "locator": "§2 Related Work",
+      "quote": "However, CapRL++ relies on substantially larger training datasets, including LLaVA-Video-178K [45] and VideoQA-20K [38], whereas SegDetail achieves stronger temporal grounding performance using only approximately 2.5K training videos.",
+      "supports": "SegDetail仅用约2.5K训练视频，而CapRL++依赖大得多的训练数据集。"
+    },
+    {
+      "id": "S23",
+      "locator": "§3.2 Description Degeneration Reward",
+      "quote": "To discourage near-duplicate segments, we require the pairwise word-set Jaccard similarity to remain below a threshold $\\tau_{\\mathrm{seg}}$.",
+      "supports": "退化奖励通过Jaccard相似度阈值抑制近重复片段。"
+    },
+    {
+      "id": "S24",
+      "locator": "§3.2 Teacher-based Rubrics Reward",
+      "quote": "The teacher’s output is constrained to a single token representing one of three scores: $0$ , $1$ , or $2$ .",
+      "supports": "教师模型输出被限制为0/1/2三个单token分数。"
+    }
+  ],
+  "limits": [
+    "片段细节奖励的rubric选择依赖词法线索启发式，可能漏掉改写表达或误触发，分数不是视觉保真度或遗漏信息的完整度量。",
+    "片段细节奖励只验证描述中提到的细节是否与片段匹配，不直接惩罚对象或事件的遗漏。",
+    "退化检查只能抑制某些循环和格式错误，不能建立事实正确性或完整时间覆盖。",
+    "TVGBench分来源配对分析中，重复问题可能共享视频，计数不应视为独立观测；该比较未量化训练运行间方差，也未建立统计显著性。",
+    "补充材料明确说，可用表格未报告不确定性或配对显著性检验。"
+  ],
+  "suggestedValidation": [
+    "在不同教师模型或教师规模下重复片段细节奖励消融，检验奖励对教师选择的敏感性。",
+    "在更大训练数据规模或更多训练视频下做对照，分离数据效率与奖励设计的贡献。",
+    "在4B模型和完整训练集上重复表7的奖励消融，确认2B、epoch 1、TVGBench子集上的结论是否外推。",
+    "报告多次训练运行的方差和配对显著性检验，验证主结果与消融差异的统计稳定性。",
+    "针对EgoNLQ等困难来源单独分析失败案例，检验方法在不同视频域上的收益边界。",
+    "设计能直接惩罚遗漏的奖励或评估指标，补足当前片段细节奖励只验证已提及细节的缺口。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48287.txt",
+    "materialChars": 63588,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 18492,
+      "completion_tokens": 8366,
+      "total_tokens": 26858
+    },
+    "generatedAt": "2026-12-31T03:56:26.560Z"
+  }
+}

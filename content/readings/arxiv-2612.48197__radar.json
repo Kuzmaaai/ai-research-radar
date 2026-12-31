@@ -1,0 +1,1515 @@
+{
+  "paperId": "arxiv-2612.48197",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T04:23:54.831Z",
+  "deck": "这项工作改了什么：ViMo用当前帧查询检索前两帧空间证据，以共享残差补偿并融合预测，缓解遮挡歧义与时间干扰。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "3D手部姿态重建从RGB图像恢复关节位置，为理解手-物交互中的手部运动提供几何基础。论文指出，可靠重建仍面临两个挑战：遮挡会掩盖关键视觉线索，使手指构型模糊并可能导致关节定位错误；手与物体运动又会改变历史观测的相关性，使不加选择的时间聚合容易引入误导性修正。"
+        },
+        {
+          "type": "p",
+          "text": "方向与任务：论文属于VLM·arXiv cs.CV方向，任务签名是“3D hand pose reconstruction provides a geometric basis for understanding hand motion during hand--object interactions.” 也就是说，它关注的是从单目RGB视频中因果地恢复3D手部姿态，而不是生成式理解或动作分类。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：现有单帧方法依赖当前帧视觉证据和结构先验，当多个相连关节被遮挡时，当前图像可能同时支持多种手指构型；现有时间方法虽然引入前序观测，但时间邻近不等于相关，过度时间修正还可能扰动当前帧已经可靠估计的关节。ViMo试图同时处理“遮挡歧义”和“时间干扰”，并保持因果推理，不使用未来帧。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作缺口：单帧方法通过更强的视觉表示和手部结构建模提升重建，但当前帧证据不足时，结构先验只能偏好“合理”姿态，未必能区分实际关节构型；时间方法利用前序帧，但往往不区分历史观测与当前姿态的相关性，也不控制时间修正的幅度。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "HaMeR：用视觉Transformer学习表达性视觉表示，但仍是单帧重建，遮挡下受当前帧证据限制。",
+            "Hamba：用图引导状态空间建模捕捉手部关节结构依赖，但结构先验不能替代缺失的视觉证据。",
+            "HandOccNet：用特征注入和自增强Transformer增强遮挡下手部特征，但当前图像支持多种构型时仍可能歧义。",
+            "SeqHAND：循环建模时间依赖并加一致性约束，但时间邻近不保证历史观测与当前姿态相关。",
+            "H2ONet：用预测的手指级遮挡引导跨帧视觉特征融合，但未显式控制时间修正对可靠当前预测的扰动。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法要么只看当前帧而无法消解遮挡歧义，要么不加选择地聚合历史而可能引入时间干扰；缺少一种因果地检索相关历史证据、并控制其修正幅度的机制。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：ViMo以冻结的预训练HaMeR编码器提取当前帧空间token和参考3D姿态；用当前帧token聚合出的紧凑查询，从前两帧历史空间token中检索相关证据；检索到的上下文通过一个空间共享残差加到当前token上，保持token两两差异不变；再用部分适配的解码器得到补偿姿态，并与当前帧参考姿态按系数α融合，控制时间修正幅度。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文没有重新设计单帧骨干，而是在“当前帧特征如何被历史证据补充”这一环节做选择性检索和受控补偿：历史证据只通过共享通道残差进入，不改变当前空间token之间的相对差异；融合系数再把补偿预测拉回当前帧估计，避免过度修正。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文自述：时间补偿的有效性取决于历史观测是否提供补充当前缺失证据、且与当前手部构型相关的视觉线索。若历史观测与当前手部无关，当前条件查询和融合并不能可靠拒绝无关观测；材料中“Unrelated”干预导致MPJPE大幅上升。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "ViMo是一个因果框架：推理时每帧只使用当前观测和前两帧编码器特征图，不访问未来帧。它建立在预训练HaMeR之上，编码器和参考解码器保持冻结；补偿解码器从参考解码器初始化，在最后阶段只适配最后一个Transformer块和MANO姿态/形状头。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "当前手部裁剪图像 $\\mathbf{I}_{t}$，以及前两帧缓存编码器特征图（历史空间token）"
+            ],
+            [
+              "当前帧特征",
+              "$\\mathbf{X}_{t}=\\mathcal{E}(\\mathbf{I}_{t})\\in\\mathbb{R}^{N\\times C}$，$N=192$个空间token，$C=1280$"
+            ],
+            [
+              "参考姿态",
+              "$\\mathbf{Y}_{t}^{B}=\\mathcal{P}_{0}(\\mathbf{X}_{t})\\in\\mathbb{R}^{21\\times 3}$，腕部相对参考3D姿态"
+            ],
+            [
+              "输出",
+              "$\\mathbf{Y}_{t}^{\\mathrm{ViMo}}=\\mathbf{Y}_{t}^{B}+\\alpha(\\mathbf{Y}_{t}^{U}-\\mathbf{Y}_{t}^{B})$，融合后的21关节3D姿态"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "提取当前帧特征与参考姿态",
+              "text": "用冻结的HaMeR编码器$\\mathcal{E}$得到当前帧空间token $\\mathbf{X}_{t}$，用冻结参考解码器$\\mathcal{P}_{0}$得到参考姿态$\\mathbf{Y}_{t}^{B}$。"
+            },
+            {
+              "title": "构造当前条件查询",
+              "text": "对当前帧每个token做层归一化并线性投影到$d=128$维，再在空间维平均，得到紧凑查询$\\mathbf{q}_{t}$；原始空间token $\\mathbf{X}_{t}$保留用于后续解码。"
+            },
+            {
+              "title": "编码历史键值并检索",
+              "text": "对前两帧历史token分别做层归一化、投影为key和value，并在key上加时间槽嵌入$\\mathbf{a}_{\\ell}$；追加零key零value的null token，用多头注意力计算当前查询对历史token的权重并聚合value，得到上下文$\\mathbf{r}_{t}$。"
+            },
+            {
+              "title": "共享残差补偿",
+              "text": "把$\\mathbf{r}_{t}$投影为通道残差$\\boldsymbol{\\delta}_{t}$，广播加到每个当前token：$\\widetilde{\\mathbf{X}}_{t}=\\mathbf{X}_{t}+\\mathbf{1}_{N}\\boldsymbol{\\delta}_{t}$。因为所有token加同一个残差，token两两差异保持不变。"
+            },
+            {
+              "title": "补偿解码与融合",
+              "text": "用部分适配的解码器$\\mathcal{P}_{\\theta}$解码$\\widetilde{\\mathbf{X}}_{t}$得到$\\mathbf{Y}_{t}^{U}$，再按$\\mathbf{Y}_{t}^{\\mathrm{ViMo}}=\\mathbf{Y}_{t}^{B}+\\alpha(\\mathbf{Y}_{t}^{U}-\\mathbf{Y}_{t}^{B})$与参考姿态融合。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathbf{q}_{t}=\\frac{1}{N}\\sum_{i=1}^{N}\\operatorname{LN}_{c}(\\mathbf{X}_{t,i})\\mathbf{W}_{q}$；$\\mathbf{A}_{t}^{(h)}=\\operatorname{softmax}(\\frac{\\mathbf{q}_{t}^{(h)}(\\mathbf{K}_{t}^{(h)})^{\\top}}{\\sqrt{d_{h}}}+\\mathbf{M}_{t})$；$\\mathbf{r}_{t}^{(h)}=\\mathbf{A}_{t}^{(h)}\\mathbf{V}_{t}^{(h)}$",
+          "plain": "白话解释：先把当前帧192个空间token归一化、投影到128维再平均，得到一个“当前帧在问什么”的查询；然后用这个查询与两帧历史token的key做点积相似度，softmax得到注意力权重，再对历史value加权求和。$\\mathbf{M}_{t}$把不可用历史槽置为$-\\infty$，null token提供“不取历史”的零内容选项。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\widetilde{\\mathbf{X}}_{t}=\\mathbf{X}_{t}+\\mathbf{1}_{N}\\boldsymbol{\\delta}_{t}$；$\\widetilde{\\mathbf{X}}_{t,i}-\\widetilde{\\mathbf{X}}_{t,j}=\\mathbf{X}_{t,i}-\\mathbf{X}_{t,j}$；$\\mathbf{Y}_{t}^{\\mathrm{ViMo}}=\\mathbf{Y}_{t}^{B}+\\alpha(\\mathbf{Y}_{t}^{U}-\\mathbf{Y}_{t}^{B})$",
+          "plain": "白话解释：历史上下文被压成一个通道向量$\\boldsymbol{\\delta}_{t}$，广播加到所有当前token上；任意两个token相减时这个共享残差抵消，所以空间token之间的相对差异不变。最后融合式表示：从参考姿态出发，沿“补偿预测减参考预测”的方向走$\\alpha$比例，$\\alpha$控制修正幅度而不改变修正方向。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：被物体遮住指尖的一帧",
+          "text": "假设当前帧$t$中食指指尖被物体遮住，当前帧token无法区分“指尖弯曲”和“指尖伸直”两种构型。ViMo用当前帧token平均出的查询$\\mathbf{q}_{t}$去匹配前两帧历史token：如果$t-1$或$t-2$中指尖曾可见，对应空间位置的key与查询相似度高，注意力权重集中到这些token，聚合出的上下文$\\mathbf{r}_{t}$携带“指尖曾在该位置”的证据。该证据经$\\mathbf{W}_{o}$变成共享残差$\\boldsymbol{\\delta}_{t}$加到所有当前token上，补偿解码器$\\mathcal{P}_{\\theta}$据此输出$\\mathbf{Y}_{t}^{U}$。但若当前帧其他关节已经估计可靠，融合系数$\\alpha$把最终姿态拉回$\\mathbf{Y}_{t}^{B}$附近，避免历史证据扰动可靠关节。若历史帧也遮挡或与当前手无关，null token和融合系数提供退路，但材料显示无关历史仍会造成大幅误差。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：在DexYCB s0和HO3Dv3上评估两种遮挡设定——当前帧遮挡（历史未遮挡）和持续遮挡（当前与历史帧都被遮挡）。所有方法使用相同真值框、手侧和$96\\times96$遮挡掩码（在$256\\times256$裁剪内）。持续遮挡持续30个连续帧，评估只统计被遮挡帧；原始输入用于评估精度保持。指标为21关节MPJPE（mm）、PA-MPJPE、PCK@20 mm和0–50 mm上的AUC。ViMo在DexYCB上训练，直接在HO3Dv3上评估，不做额外适配。"
+        },
+        {
+          "type": "table",
+          "caption": "DexYCB与HO3Dv3上的MPJPE对比（mm，越低越好；数字来自材料表1、表2）",
+          "headers": [
+            "方法",
+            "DexYCB 当前帧遮挡",
+            "DexYCB 持续遮挡",
+            "HO3Dv3 当前帧遮挡",
+            "HO3Dv3 持续遮挡"
+          ],
+          "rows": [
+            [
+              "MobRecon",
+              "47.40",
+              "46.58",
+              "96.01",
+              "95.58"
+            ],
+            [
+              "HandOccNet",
+              "85.38",
+              "84.61",
+              "73.74",
+              "74.66"
+            ],
+            [
+              "HaMeR",
+              "14.94",
+              "13.72",
+              "20.76",
+              "20.46"
+            ],
+            [
+              "HandBooster + HON",
+              "26.97",
+              "26.16",
+              "68.62",
+              "69.01"
+            ],
+            [
+              "Hamba",
+              "17.88",
+              "16.45",
+              "21.37",
+              "21.15"
+            ],
+            [
+              "WiLoR",
+              "17.21",
+              "16.16",
+              "19.85",
+              "19.85"
+            ],
+            [
+              "H2ONet",
+              "31.24",
+              "30.38",
+              "71.52",
+              "72.04"
+            ],
+            [
+              "Pose-Guided",
+              "34.82",
+              "34.04",
+              "80.05",
+              "82.91"
+            ],
+            [
+              "ViMo (ours)",
+              "11.83",
+              "11.71",
+              "18.53",
+              "19.04"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：ViMo在四种数据集-遮挡设定下都取得最低MPJPE。论文报告，在DexYCB上相对重训HaMeR，当前帧/持续遮挡下MPJPE分别降低3.12/2.00 mm，PA-MPJPE、PCK和AUC也一致改善；在HO3Dv3上ViMo取得18.53/19.04 mm的最低MPJPE，同时PCK和AUC最高。论文还指出，当两帧历史都被遮挡时增益仍然存在，说明部分可见的历史仍提供有用上下文。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "表1和表2支持ViMo在DexYCB与HO3Dv3的当前帧遮挡和持续遮挡下均取得最低MPJPE。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字是在统一真值框、手侧和$96\\times96$遮挡掩码下、按各自原生预处理得到的完整系统比较；HaMeR基线在DexYCB上重训，而ViMo的参考分支使用冻结预训练HaMeR权重。HO3Dv3上ViMo未做额外适配，但材料说明HaMeR预训练已包含HO3D，因此“未适配”仅指ViMo训练阶段。此外，ViMo在HO3Dv3持续遮挡下的PA-MPJPE为7.95，高于WiLoR的7.84，并非所有指标都领先。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "历史输入（H）",
+              "setup": "对比“Current repeat”（把当前表示放入历史槽）与ViMo使用前两帧历史；表3中H列。",
+              "result": "ViMo相对Current repeat在当前帧遮挡下DexYCB/HO3Dv3分别降低2.31/2.38 mm；表S4给出持续遮挡下降低1.23/1.53 mm。",
+              "conclusion": "历史观测提供当前帧缺失的互补视觉证据，是增益的主要来源。",
+              "status": "reported"
+            },
+            {
+              "name": "选择性聚合（S）",
+              "setup": "对比“Uniform history”（均匀聚合历史token）与ViMo的当前条件匹配；表3中S列。",
+              "result": "Uniform history在DexYCB当前/持续遮挡为13.70/12.80 mm，ViMo为11.83/11.71 mm；HO3Dv3为18.63/19.87 mm对18.53/19.04 mm。",
+              "conclusion": "完整检索设计有效；论文明确说明两个reader参数容量不同，因此该对比支持完整检索设计而非单独隔离注意力机制。",
+              "status": "reported"
+            },
+            {
+              "name": "解码器适配（D）",
+              "setup": "对比“Frozen decoder”（不适配解码器）与ViMo适配最后一个Transformer块和MANO头；表3中D列。",
+              "result": "Frozen decoder在DexYCB当前/持续遮挡为11.84/11.79 mm，ViMo为11.83/11.71 mm；HO3Dv3为18.59/19.09 mm对18.53/19.04 mm。",
+              "conclusion": "历史补偿在冻结解码器下已带来主要改善；解码器适配只带来小幅额外提升。",
+              "status": "reported"
+            },
+            {
+              "name": "预测融合（α）",
+              "setup": "对比“ViMo w/o fusion”（α=1）与ViMo使用继承的融合系数；表S4。",
+              "result": "去掉融合在当前帧遮挡下降低平均MPJPE（DexYCB 11.28对11.83 mm；HO3Dv3 18.01对18.53 mm），但恶化率在所有条件下上升（DexYCB当前帧8.94%对3.73%；HO3Dv3当前帧16.08%对9.11%），原始输入平均误差也变差。",
+              "conclusion": "融合以部分平均遮挡恢复为代价换取预测保持；它控制修正幅度，不是单纯提升平均精度。",
+              "status": "reported"
+            },
+            {
+              "name": "历史输入干预：交换顺序、单帧、空历史、无关历史",
+              "setup": "表4/表S5在相同模型权重下交换两帧顺序、只保留最近/较旧帧、清空历史、替换为无关记录历史。",
+              "result": "交换顺序对当前帧遮挡MPJPE影响至多0.02 mm；空历史使DexYCB当前帧遮挡MPJPE从11.83升至15.85 mm；无关历史使DexYCB当前帧遮挡MPJPE升至40.28 mm。",
+              "conclusion": "相关视觉内容比两帧顺序更重要；当前条件查询和融合不能可靠拒绝无关历史。",
+              "status": "reported"
+            },
+            {
+              "name": "查询来源（当前条件查询 vs 历史查询）",
+              "setup": "表S4“History query”用历史特征平均构造查询，保留相同reader参数和训练设置。",
+              "result": "ViMo在DexYCB两种遮挡下误差更低；History query在HO3Dv3当前/持续遮挡下MPJPE低0.23/0.88 mm，但恶化率高2.35/1.29个百分点。",
+              "conclusion": "当前条件影响平均精度与预测保持之间的平衡，并非在所有设定下同时改善两项指标。",
+              "status": "reported"
+            },
+            {
+              "name": "遮挡尺寸敏感性",
+              "setup": "表S7在固定掩码中心、历史不变下改变掩码边长0/48/96/144像素。",
+              "result": "ViMo相对预训练模型的MPJPE降低随遮挡增大而增大，144像素时DexYCB降低11.57 mm、HO3Dv3降低9.61 mm；但两者绝对误差都上升。",
+              "conclusion": "当前视觉证据越少，历史证据越有价值；但大遮挡下绝对误差仍高。",
+              "status": "reported"
+            },
+            {
+              "name": "端到端流式延迟",
+              "setup": "材料S1.1只统计reader投影与注意力的乘加次数，并说明未测量流式延迟。",
+              "result": "材料未报告端到端推理延迟或吞吐。",
+              "conclusion": "无法从现有材料判断ViMo的实时性。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融显示增益主要来自“使用历史观测”本身，而不是解码器适配；选择性聚合和融合各自解决不同问题——前者决定取哪些历史证据，后者决定修正多少。融合的代价是平均遮挡误差略高，但显著降低相对参考模型的恶化率。历史干预进一步表明，模型对两帧顺序不敏感，却对历史相关性高度敏感：无关历史会造成远大于空历史的误差，说明当前条件查询和融合并不能替代正确的历史关联。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "时间补偿的有效性取决于历史观测是否提供补充当前缺失证据、且与当前手部构型相关的视觉线索。",
+            "未来工作将研究自然遮挡和高效流式处理。",
+            "材料S1.1说明reader成本不等于端到端效率，流式延迟尚未测量。",
+            "材料S2说明测试集在早期开发中已被查看，跨种子变化不应解释为独立确认性评估。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张",
+          "items": [
+            "ViMo通过当前帧查询从前两帧检索空间视觉证据，以因果方式支持遮挡下的3D手部姿态重建。",
+            "共享残差补偿在加入历史信息的同时保持当前空间token的两两差异。",
+            "预测融合控制时间修正幅度，在遮挡恢复与当前帧可靠预测保持之间取得平衡。",
+            "在DexYCB和HO3Dv3的当前帧遮挡与持续遮挡设定下，ViMo取得最低MPJPE，并在多数其他指标上领先。",
+            "增益依赖历史相关性，并随当前可见性下降而增大；指尖关节的改善通常更大。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "历史观测与当前手部构型相关，且提供当前帧缺失的互补视觉线索。",
+            "评估使用统一真值框、手侧和$96\\times96$遮挡掩码，且ViMo在DexYCB上训练、HO3Dv3上零适配评估。",
+            "融合系数继承自校准阶段，并在最终适配和评估中固定；它不保证每个查询都保持预测。",
+            "比较对象是完整系统，训练来源和预算存在差异；HaMeR基线在DexYCB上重训，ViMo参考分支使用冻结预训练权重。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "自然遮挡下的表现：论文自述未来工作将研究自然遮挡，材料中的主要遮挡是受控掩码。",
+            "高效流式处理与端到端延迟：材料明确未测量流式延迟。",
+            "无关历史下的鲁棒性：Unrelated干预导致MPJPE大幅上升，当前条件查询和融合不能可靠拒绝无关观测。",
+            "选择性聚合的独立贡献：论文说明Uniform history与ViMo的reader参数容量不同，对比支持完整检索设计而非单独隔离注意力机制。",
+            "跨数据集泛化细节：HO3Dv3上ViMo未额外适配，但HaMeR预训练已包含HO3D，材料对此有说明。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "ViMo的启示是：时间信息不是越多越好，关键是因果地检索与当前帧相关的历史证据，并用融合系数控制修正幅度；它的增益以历史相关性为前提，且以部分平均遮挡恢复换取预测保持。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 表1 DexYCB",
+      "quote": "ViMo (ours) | $\\mathbf{11.83}$ | $\\mathbf{5.15}$ | $\\mathbf{87.92}$ | $\\mathbf{78.14}$ | $\\mathbf{11.71}$ | $\\mathbf{5.41}$ | $\\mathbf{86.81}$ | $\\mathbf{77.40}$",
+      "supports": "ViMo在DexYCB当前帧遮挡和持续遮挡下取得最低MPJPE，并领先PA、PCK和AUC。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 表2 HO3Dv3",
+      "quote": "ViMo (ours) | $\\mathbf{18.53}$ | $\\mathbf{7.72}$ | $\\mathbf{64.40}$ | $\\mathbf{64.10}$ | $\\mathbf{19.04}$ | $7.95$ | $\\mathbf{62.68}$ | $\\mathbf{63.10}$",
+      "supports": "ViMo在HO3Dv3两种遮挡下取得最低MPJPE、最高PCK和AUC，但持续遮挡PA-MPJPE并非最低。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.3 表3",
+      "quote": "ViMo | $\\checkmark$ | $\\checkmark$ | $\\checkmark$ | $\\mathbf{11.83}{\\scriptstyle\\pm 0.12}$ | $\\mathbf{11.71}{\\scriptstyle\\pm 0.06}$ | $\\mathbf{18.53}{\\scriptstyle\\pm 0.17}$ | $\\mathbf{19.04}{\\scriptstyle\\pm 0.18}$",
+      "supports": "完整ViMo在表3所有变体中取得最低MPJPE。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.3 表3",
+      "quote": "Frozen decoder | $\\checkmark$ | $\\checkmark$ | – | $11.84{\\scriptstyle\\pm 0.07}$ | ${11.79}{\\scriptstyle\\pm 0.04}$ | $18.59{\\scriptstyle\\pm 0.17}$ | $19.09{\\scriptstyle\\pm 0.19}$",
+      "supports": "冻结解码器已接近ViMo，说明历史补偿是主要增益来源，解码器适配只带来小幅提升。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 表3",
+      "quote": "Uniform history | $\\checkmark$ | – | $\\checkmark$ | $13.70{\\scriptstyle\\pm 0.09}$ | $12.80{\\scriptstyle\\pm 0.06}$ | $18.63{\\scriptstyle\\pm 0.14}$ | ${19.87}{\\scriptstyle\\pm 0.17}$",
+      "supports": "均匀聚合历史弱于ViMo的当前条件检索设计。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.3 表3",
+      "quote": "Current repeat | – | $\\checkmark$ | $\\checkmark$ | $14.14{\\scriptstyle\\pm 0.11}$ | $12.94{\\scriptstyle\\pm 0.13}$ | $20.91{\\scriptstyle\\pm 0.28}$ | $20.57{\\scriptstyle\\pm 0.30}$",
+      "supports": "把当前表示放入历史槽不能替代真实历史观测。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.4 表4",
+      "quote": "Unrelated | $40.28{\\scriptstyle\\pm 1.44}$ | $36.24{\\scriptstyle\\pm 1.51}$ | $49.30{\\scriptstyle\\pm 0.55}$ | $46.48{\\scriptstyle\\pm 0.27}$",
+      "supports": "无关历史导致MPJPE大幅上升，说明模型依赖历史相关性且不能可靠拒绝无关观测。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.4 表4",
+      "quote": "No history | $15.85{\\scriptstyle\\pm 0.11}$ | $14.51{\\scriptstyle\\pm 0.10}$ | $21.02{\\scriptstyle\\pm 0.14}$ | $20.71{\\scriptstyle\\pm 0.14}$",
+      "supports": "移除历史后误差显著上升，支持历史证据的贡献。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.4 表4",
+      "quote": "Swap order | $11.85{\\scriptstyle\\pm 0.11}$ | $11.72{\\scriptstyle\\pm 0.06}$ | $18.53{\\scriptstyle\\pm 0.17}$ | $19.04{\\scriptstyle\\pm 0.18}$",
+      "supports": "交换两帧历史顺序对结果影响很小，说明相关视觉内容比顺序更重要。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.5 融合强度",
+      "quote": "Fig. 7 further shows that fusion reduces recovery-phase excess MPJPE relative to pretrained HaMeR from 0.75 to 0.29 mm.",
+      "supports": "融合在恢复阶段降低相对预训练HaMeR的超额MPJPE。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.5 遮挡范围",
+      "quote": "ViMo’s gains over pretrained HaMeR increase with occlusion severity, reaching 11.57 mm on DexYCB and 9.61 mm on HO3Dv3 for $144\\times 144$ masks.",
+      "supports": "遮挡越严重，ViMo相对预训练HaMeR的增益越大。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5 Conclusion Limitations",
+      "quote": "The effectiveness of temporal compensation depends on whether historical observations provide visual cues that supplement missing current-frame evidence while remaining relevant to the current hand configuration.",
+      "supports": "论文自述时间补偿有效性的前提条件。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5 Conclusion Limitations",
+      "quote": "Future work will study natural occlusion and efficient streaming.",
+      "supports": "论文自述未来工作方向，说明自然遮挡和高效流式处理尚未覆盖。"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.1 Experimental Settings",
+      "quote": "Trained on DexYCB, ViMo is directly evaluated on HO3Dv3 without any further adaptation, using the same model parameters and fusion coefficients.",
+      "supports": "ViMo在DexYCB训练后直接零适配评估HO3Dv3。"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.1 Experimental Settings",
+      "quote": "The tabulated HaMeR baseline is retrained on DexYCB, whereas ViMo’s reference branch uses frozen pretrained HaMeR weights.",
+      "supports": "比较中HaMeR基线重训而ViMo参考分支使用冻结预训练权重，读数字需注意训练条件差异。"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Since the two readers differ in parameter capacity, the comparison supports the effectiveness of the complete retrieval design rather than isolating the attention mechanism.",
+      "supports": "选择性聚合消融不能单独隔离注意力机制，只支持完整检索设计。"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.4 Analysis of Temporal Compensation",
+      "quote": "Under current-frame occlusion, removing history raises MPJPE by 4.02 mm on DexYCB and 2.50 mm on HO3Dv3, whereas exchanging the slots changes the reported error by at most 0.02 mm.",
+      "supports": "移除历史显著提高误差，而交换历史槽位影响很小。"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.4 Spatial Distribution of Gains",
+      "quote": "Fig. 8 reveals non-uniform reconstruction improvements across hand joints, with larger gains generally observed toward the fingertips.",
+      "supports": "关节级增益不均匀，指尖通常获益更大。"
+    },
+    {
+      "id": "S19",
+      "locator": "§4.2 Reconstruction under Occlusion",
+      "quote": "On DexYCB, it reduces MPJPE by 3.12/2.00 mm over retrained HaMeR under current/persistent occlusion, with consistent improvements in PA-MPJPE, PCK, and AUC",
+      "supports": "ViMo在DexYCB两种遮挡下相对重训HaMeR的MPJPE降低幅度及多指标一致改善。"
+    },
+    {
+      "id": "S20",
+      "locator": "§4.2 Reconstruction under Occlusion",
+      "quote": "On HO3Dv3, ViMo achieves the lowest MPJPE of 18.53/19.04 mm under current/persistent occlusion, together with the highest PCK and AUC.",
+      "supports": "ViMo在HO3Dv3两种遮挡下取得最低MPJPE及最高PCK、AUC。"
+    },
+    {
+      "id": "S21",
+      "locator": "§4.2 Reconstruction under Occlusion",
+      "quote": "ViMo’s gains persist when both historical frames are masked, suggesting that partially observed history still provides useful context for reconstruction.",
+      "supports": "两帧历史都被遮挡时增益仍存在，部分可见历史仍提供上下文。"
+    },
+    {
+      "id": "S22",
+      "locator": "§4.2 Occlusion Sensitivity",
+      "quote": "On DexYCB, current-frame increases are 2.52 mm for ViMo and 5.72 mm for HaMeR.",
+      "supports": "遮挡引起的MPJPE增量ViMo小于HaMeR。"
+    },
+    {
+      "id": "S23",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Compared with the current-repeat variant, ViMo reduces current-occlusion MPJPE by 2.31/2.38 mm on DexYCB/HO3Dv3.",
+      "supports": "历史证据相对当前重复变体的MPJPE降低幅度。"
+    },
+    {
+      "id": "S24",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Historical compensation already provides substantial improvements with a frozen decoder, indicating that the retrieved context contributes directly to pose reconstruction.",
+      "supports": "冻结解码器下历史补偿已带来主要改善。"
+    },
+    {
+      "id": "S25",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Further adapting selected decoder layers helps accommodate the compensated features, enabling more effective integration of historical information with current spatial representations.",
+      "supports": "解码器适配进一步帮助整合补偿特征。"
+    },
+    {
+      "id": "S26",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Among the variants in Table 3, ViMo achieves the lowest MPJPE under both occlusion conditions on DexYCB and HO3Dv3.",
+      "supports": "完整ViMo在表3所有变体中取得最低MPJPE。"
+    },
+    {
+      "id": "S27",
+      "locator": "§4.4 Historical Evidence and Retrieval",
+      "quote": "Reordering or retaining only one frame causes minor performance changes, suggesting overlapping visual evidence across adjacent frames.",
+      "supports": "相邻帧视觉证据重叠，重排或单帧保留只造成小幅变化。"
+    },
+    {
+      "id": "S28",
+      "locator": "§4.4 Historical Evidence and Retrieval",
+      "quote": "In contrast, removing history substantially degrades reconstruction accuracy, while unrelated observations introduce much larger errors, emphasizing the importance of historical relevance.",
+      "supports": "移除历史显著降低精度，无关观测引入更大误差，强调历史相关性。"
+    },
+    {
+      "id": "S29",
+      "locator": "§4.4 Occlusion and Recovery",
+      "quote": "Once current visibility is restored, pose fusion reduces deviations from reliable current-frame predictions, supporting recovery while limiting residual temporal interference.",
+      "supports": "可见性恢复后融合减少对可靠当前帧预测的偏离。"
+    },
+    {
+      "id": "S30",
+      "locator": "§4.4 Spatial Distribution of Gains",
+      "quote": "Although shared residual compensation introduces common historical context, it preserves spatial differences among current-frame tokens.",
+      "supports": "共享残差保持当前帧token空间差异。"
+    },
+    {
+      "id": "S31",
+      "locator": "§4.5 Fusion Strength",
+      "quote": "Coefficient sweeps in the supplement show that increasing $\\alpha$ generally lowers occlusion error but increases the fraction of queries with a mean non-wrist error at least 2 mm above the reference.",
+      "supports": "增大α通常降低遮挡误差但增加相对参考的恶化比例，体现融合的权衡。"
+    },
+    {
+      "id": "S32",
+      "locator": "§4.5 Occlusion Extent",
+      "quote": "Historical evidence thus becomes more valuable as current visual cues diminish, although absolute errors increase for both models.",
+      "supports": "当前视觉线索减少时历史证据更有价值，但两模型绝对误差都上升。"
+    },
+    {
+      "id": "S33",
+      "locator": "§3.1 Visual Query Construction",
+      "quote": "Both components remain frozen.",
+      "supports": "编码器和参考解码器保持冻结。"
+    },
+    {
+      "id": "S34",
+      "locator": "§3.1 Attention-Based Context Aggregation",
+      "quote": "To provide a zero-content alternative, a null token with zero key and value is appended to the encoded history",
+      "supports": "null token提供零内容替代选项。"
+    },
+    {
+      "id": "S35",
+      "locator": "§3.2 Shared Residual Compensation",
+      "quote": "As the shared residual cancels in pairwise subtraction, historical information is incorporated without altering spatial-token differences.",
+      "supports": "共享残差在token两两相减时抵消，不改变空间token差异。"
+    },
+    {
+      "id": "S36",
+      "locator": "§3.2 Calibrated Pose Fusion",
+      "quote": "Since $\\alpha$ scales the difference between the compensated and reference predictions, it controls the magnitude of pose correction without changing its direction.",
+      "supports": "α控制修正幅度而不改变修正方向。"
+    },
+    {
+      "id": "S37",
+      "locator": "§3.3 Causal Inference",
+      "quote": "During inference, each frame is reconstructed using only the current observation and two preceding encoder feature maps, without accessing future frames.",
+      "supports": "ViMo推理是因果的，只使用当前帧和前两帧特征。"
+    },
+    {
+      "id": "S38",
+      "locator": "§3.3 Causal Inference",
+      "quote": "When no historical observations are available, all historical slots are masked and only the zero-valued null token remains, yielding $\\mathbf{r}_{t}=\\mathbf{0}$, $\\boldsymbol{\\delta}_{t}=\\mathbf{0}$, and $\\widetilde{\\mathbf{X}}_{t}=\\mathbf{X}_{t}$.",
+      "supports": "无历史时补偿为零，但适配解码器仍可不同于参考。"
+    },
+    {
+      "id": "S39",
+      "locator": "§3.3 Training Objective",
+      "quote": "During training, samples with added occlusion use the ground-truth pose as the target, $\\mathbf{Z}_{t}=\\mathbf{Y}_{t}^{\\star}$, whereas clean and post-occlusion recovery samples use the original current-frame estimate, $\\mathbf{Z}_{t}=\\mathbf{Y}_{t}^{B}$.",
+      "supports": "训练目标按样本类型分配：遮挡样本用真值，干净和恢复样本用当前帧参考。"
+    },
+    {
+      "id": "S40",
+      "locator": "§3.3 Staged Optimization",
+      "quote": "The encoder $\\mathcal{E}$ and reference decoder $\\mathcal{P}_{0}$ remain frozen throughout training.",
+      "supports": "训练全程冻结编码器和参考解码器。"
+    },
+    {
+      "id": "S41",
+      "locator": "§4.1 Implementation Details",
+      "quote": "ViMo builds on pretrained HaMeR [23] with four attention heads and a retrieval dimension of 128.",
+      "supports": "ViMo使用四个注意力头和128维检索空间。"
+    },
+    {
+      "id": "S42",
+      "locator": "§4.1 Implementation Details",
+      "quote": "The temporal reader is trained for 4,500 updates, followed by 1,500 joint optimization updates with selected decoder layers.",
+      "supports": "训练分两阶段：先训练时间reader 4,500步，再联合优化1,500步。"
+    },
+    {
+      "id": "S43",
+      "locator": "§4.1 Implementation Details",
+      "quote": "AdamW [20] is used with a batch size of 24, $\\lambda=0.1$, and reader/decoder learning rates of $10^{-4}$ / $10^{-5}$.",
+      "supports": "优化器、批大小、λ和学习率设置。"
+    },
+    {
+      "id": "S44",
+      "locator": "§4.1 Experimental Settings",
+      "quote": "All methods use identical ground-truth bounding boxes, hand sides, and $96\\times 96$ occlusion masks within $256\\times 256$ crops.",
+      "supports": "所有方法使用相同真值框、手侧和遮挡掩码。"
+    },
+    {
+      "id": "S45",
+      "locator": "§4.1 Experimental Settings",
+      "quote": "Persistent occlusion lasts 30 consecutive frames, with evaluation restricted to masked frames, while original inputs assess accuracy preservation.",
+      "supports": "持续遮挡持续30帧，评估只统计被遮挡帧，原始输入评估精度保持。"
+    },
+    {
+      "id": "S46",
+      "locator": "§4.1 Experimental Settings",
+      "quote": "We report 21-joint MPJPE (mm), PA-MPJPE, PCK@20 mm, and AUC over 0-50 mm",
+      "supports": "评估指标为21关节MPJPE、PA-MPJPE、PCK@20 mm和0–50 mm AUC。"
+    },
+    {
+      "id": "S47",
+      "locator": "§4.2 Qualitative Comparison",
+      "quote": "HaMeR, Hamba, and H2ONet exhibit deviations in finger articulation and joint localization under persistent occlusion, whereas ViMo reconstructs more accurate finger configurations with lower 3D joint errors.",
+      "supports": "定性比较显示ViMo在持续遮挡下手指构型和关节定位更准确。"
+    },
+    {
+      "id": "S48",
+      "locator": "§4.4 Occlusion and Recovery",
+      "quote": "Figs. 6 and 7 show sustained improvements when both cached frames are partially occluded, suggesting that the reader exploits complementary evidence from remaining visible regions.",
+      "supports": "两帧缓存都部分遮挡时仍有持续改善，说明reader利用剩余可见区域的互补证据。"
+    },
+    {
+      "id": "S49",
+      "locator": "§4.4 Occlusion and Recovery",
+      "quote": "During recovery, historical maps can still contain masked observations even after the current image becomes clear. Regulating the correction therefore remains useful until these observations leave the cache through subsequent memory updates.",
+      "supports": "恢复阶段历史缓存仍可能含遮挡观测，因此需要调节修正直到这些观测离开缓存。"
+    },
+    {
+      "id": "S50",
+      "locator": "§4.4 Spatial Distribution of Gains",
+      "quote": "The adapted decoder can therefore combine historical evidence with distinct spatial features to generate joint-specific corrections, providing a plausible explanation for the observed variation in reconstruction gains.",
+      "supports": "适配解码器结合历史证据与不同空间特征生成关节特定修正，是增益差异的合理解释。"
+    },
+    {
+      "id": "S51",
+      "locator": "§4.5 Fusion Strength",
+      "quote": "The main comparisons retain the original fusion coefficients.",
+      "supports": "主比较保留原始融合系数。"
+    },
+    {
+      "id": "S52",
+      "locator": "§4.5 Occlusion Extent",
+      "quote": "Fig. 9 compares different mask sizes on DexYCB and HO3Dv3 with fixed mask centers and unchanged history.",
+      "supports": "遮挡范围敏感性实验固定掩码中心且历史不变。"
+    },
+    {
+      "id": "S53",
+      "locator": "§5 Conclusion",
+      "quote": "Experiments demonstrate improved reconstruction under current-frame and persistent occlusion while maintaining competitive accuracy on original inputs.",
+      "supports": "论文总结：遮挡下重建改善，原始输入精度保持竞争力。"
+    },
+    {
+      "id": "S54",
+      "locator": "§5 Conclusion",
+      "quote": "Analyses show that gains depend on historical relevance and increase as current visibility decreases.",
+      "supports": "分析表明增益依赖历史相关性并随当前可见性下降而增大。"
+    },
+    {
+      "id": "S55",
+      "locator": "§5 Conclusion",
+      "quote": "Joint-level results reveal larger gains toward the fingertips, while recovery analysis supports moderating corrections after occlusion.",
+      "supports": "关节级结果指尖增益更大，恢复分析支持遮挡后调节修正。"
+    },
+    {
+      "id": "S56",
+      "locator": "§1 Introduction",
+      "quote": "Occlusion obscures essential visual cues, leaving finger configurations ambiguous and potentially causing errors in joint localization",
+      "supports": "遮挡歧义是论文提出的第一个挑战。"
+    },
+    {
+      "id": "S57",
+      "locator": "§1 Introduction",
+      "quote": "Hand and object motion alter the relevance of historical observations, making unselective temporal aggregation prone to misleading corrections.",
+      "supports": "时间干扰是论文提出的第二个挑战。"
+    },
+    {
+      "id": "S58",
+      "locator": "§1 Introduction",
+      "quote": "temporal proximity does not guarantee relevance: finger configurations may change across frames, while excessive temporal correction can perturb joints already estimated reliably from the current frame.",
+      "supports": "时间邻近不保证相关，过度时间修正会扰动当前帧可靠估计的关节。"
+    },
+    {
+      "id": "S59",
+      "locator": "§1 Introduction",
+      "quote": "Structural priors can favor plausible poses but may not distinguish the actual articulation from these alternatives.",
+      "supports": "结构先验只能偏好合理姿态，未必能区分实际关节构型。"
+    },
+    {
+      "id": "S60",
+      "locator": "§1 Introduction",
+      "quote": "A causal framework retrieves spatial visual evidence from two preceding observations to support current pose reconstruction under occlusion, without accessing any future observations.",
+      "supports": "ViMo的因果框架只使用前两帧观测，不访问未来帧。"
+    },
+    {
+      "id": "S61",
+      "locator": "§1 Introduction",
+      "quote": "An asymmetric reader combines a compact current-frame query with historical spatial tokens and temporal-slot encoding to retrieve complementary visual evidence for pose reconstruction.",
+      "supports": "非对称reader用当前帧紧凑查询、历史空间token和时间槽编码检索互补证据。"
+    },
+    {
+      "id": "S62",
+      "locator": "§1 Introduction",
+      "quote": "A shared historical residual preserves token differences before decoding; fusion regulates correction from the current-frame estimate, thereby limiting interference with reliable predictions.",
+      "supports": "共享历史残差保持token差异，融合限制对可靠预测的干扰。"
+    },
+    {
+      "id": "S63",
+      "locator": "§2 Related Work",
+      "quote": "Despite advances in visual representation learning and hand-structure modeling, single-image reconstruction remains constrained by the visual evidence available in the current frame and learned structural priors.",
+      "supports": "单帧重建受当前帧视觉证据和结构先验限制。"
+    },
+    {
+      "id": "S64",
+      "locator": "§2 Related Work",
+      "quote": "However, historical observations may become inconsistent with the current pose as hand configurations and visibility change over time.",
+      "supports": "历史观测可能随时间和可见性变化而与当前姿态不一致。"
+    },
+    {
+      "id": "S65",
+      "locator": "§2 Related Work",
+      "quote": "Effective temporal reconstruction therefore requires identifying relevant historical cues and carefully regulating their influence on the current prediction.",
+      "supports": "有效时间重建需要识别相关历史线索并调节其对当前预测的影响。"
+    },
+    {
+      "id": "S66",
+      "locator": "§3.1 Spatiotemporal Context Aggregation",
+      "quote": "ViMo selectively retrieves complementary spatial evidence from two immediately preceding frames via current-conditioned matching, while preserving their temporal identities.",
+      "supports": "ViMo通过当前条件匹配从前两帧选择性检索互补空间证据并保留时间身份。"
+    },
+    {
+      "id": "S67",
+      "locator": "§3.1 Historical Key–Value Encoding",
+      "quote": "The learned embedding $\\mathbf{a}_{\\ell}\\in\\mathbb{R}^{1\\times d}$ is added to each key to encode the temporal identity of its corresponding frame",
+      "supports": "时间槽嵌入加到key上编码帧的时间身份。"
+    },
+    {
+      "id": "S68",
+      "locator": "§3.1 Attention-Based Context Aggregation",
+      "quote": "The mask $\\mathbf{M}_{t}$ assigns $-\\infty$ to unavailable history slots and zero to available tokens and the null token.",
+      "supports": "掩码把不可用历史槽置为$-\\infty$，可用token和null token为0。"
+    },
+    {
+      "id": "S69",
+      "locator": "§3.2 Compensated Pose Decoding",
+      "quote": "During the final training stage, only the last transformer block and the MANO [27] pose and shape heads are adapted",
+      "supports": "最终训练阶段只适配最后一个Transformer块和MANO姿态/形状头。"
+    },
+    {
+      "id": "S70",
+      "locator": "§3.2 Calibrated Pose Fusion",
+      "quote": "The calibrated coefficient is kept fixed during final decoder adaptation and evaluation.",
+      "supports": "校准后的融合系数在最终解码器适配和评估中保持固定。"
+    },
+    {
+      "id": "S71",
+      "locator": "§3.3 Training Objective",
+      "quote": "The first term encourages the compensated prediction to match the assigned target, whereas the second penalizes increases in joint errors relative to the reference prediction.",
+      "supports": "损失第一项鼓励匹配目标，第二项惩罚相对参考预测的误差增加。"
+    },
+    {
+      "id": "S72",
+      "locator": "§3.3 Staged Optimization",
+      "quote": "Both stages directly optimize $\\mathbf{Y}_{t}^{U}$ using Eq. (9), allowing the compensated branch to learn the assigned target independently of the fusion coefficient.",
+      "supports": "两阶段都直接优化补偿预测，使其独立于融合系数学习目标。"
+    },
+    {
+      "id": "S73",
+      "locator": "§3.3 Causal Inference",
+      "quote": "After each prediction, the current encoder output replaces the oldest cached map to maintain a history of original visual features, while compensated features are excluded from the cache to prevent previous corrections from affecting subsequent retrieval.",
+      "supports": "缓存只存原始编码器特征，补偿特征不入缓存，防止先前修正影响后续检索。"
+    },
+    {
+      "id": "S74",
+      "locator": "§4.2 Reconstruction under Occlusion",
+      "quote": "These results further demonstrate its effectiveness across different datasets without additional adaptation.",
+      "supports": "ViMo在HO3Dv3上无额外适配仍有效。"
+    },
+    {
+      "id": "S75",
+      "locator": "§4.2 Reconstruction under Occlusion",
+      "quote": "ViMo achieves the lowest MPJPE across all four dataset–occlusion settings.",
+      "supports": "ViMo在四种数据集-遮挡设定下均取得最低MPJPE。"
+    },
+    {
+      "id": "S76",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Repeating the current frame cannot provide additional visual evidence for occluded regions, whereas preceding observations may reveal previously visible hand configurations.",
+      "supports": "重复当前帧不能提供遮挡区域的额外视觉证据，前序观测可能揭示先前可见的手部构型。"
+    },
+    {
+      "id": "S77",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Uniform aggregation treats historical tokens equally, potentially introducing irrelevant or inconsistent visual cues.",
+      "supports": "均匀聚合历史token可能引入无关或不一致的视觉线索。"
+    },
+    {
+      "id": "S78",
+      "locator": "§4.3 Ablation Study",
+      "quote": "In contrast, ViMo employs current-conditioned matching to emphasize more relevant historical evidence, contributing to improved reconstruction accuracy.",
+      "supports": "ViMo用当前条件匹配强调更相关的历史证据。"
+    },
+    {
+      "id": "S79",
+      "locator": "§4.4 Historical Evidence and Retrieval",
+      "quote": "This redistribution across historical tokens shows that retrieval responds to current visual conditions through query-dependent weighting across historical frames and spatial locations.",
+      "supports": "注意力重分布表明检索通过查询依赖加权响应当前视觉条件。"
+    },
+    {
+      "id": "S80",
+      "locator": "§4.4 Historical Evidence and Retrieval",
+      "quote": "These comparisons suggest that relevant visual content contributes more than the ordering of two adjacent observations.",
+      "supports": "相关视觉内容比两帧相邻观测的顺序贡献更大。"
+    },
+    {
+      "id": "S81",
+      "locator": "§4.4 Occlusion and Recovery",
+      "quote": "Regulating the correction therefore remains useful until these observations leave the cache through subsequent memory updates.",
+      "supports": "在历史遮挡观测离开缓存前，调节修正仍然有用。"
+    },
+    {
+      "id": "S82",
+      "locator": "§4.5 Occlusion Extent",
+      "quote": "Historical evidence thus becomes more valuable as current visual cues diminish, although absolute errors increase for both models.",
+      "supports": "当前视觉线索减少时历史证据更有价值，但绝对误差上升。"
+    },
+    {
+      "id": "S83",
+      "locator": "§5 Conclusion",
+      "quote": "Current-conditioned retrieval selects spatial context, shared residual compensation preserves current token differences, and prediction fusion regulates temporal corrections.",
+      "supports": "论文总结三个核心机制：当前条件检索、共享残差补偿、预测融合。"
+    },
+    {
+      "id": "S84",
+      "locator": "§5 Conclusion",
+      "quote": "Analyses show that gains depend on historical relevance and increase as current visibility decreases.",
+      "supports": "增益依赖历史相关性并随当前可见性下降而增大。"
+    },
+    {
+      "id": "S85",
+      "locator": "§5 Conclusion",
+      "quote": "Joint-level results reveal larger gains toward the fingertips, while recovery analysis supports moderating corrections after occlusion.",
+      "supports": "指尖增益更大，恢复分析支持遮挡后调节修正。"
+    },
+    {
+      "id": "S86",
+      "locator": "§5 Conclusion Limitations",
+      "quote": "The effectiveness of temporal compensation depends on whether historical observations provide visual cues that supplement missing current-frame evidence while remaining relevant to the current hand configuration.",
+      "supports": "论文自述时间补偿有效性的前提条件。"
+    },
+    {
+      "id": "S87",
+      "locator": "§5 Conclusion Limitations",
+      "quote": "Future work will study natural occlusion and efficient streaming.",
+      "supports": "论文自述未来工作方向，说明自然遮挡和高效流式处理尚未覆盖。"
+    },
+    {
+      "id": "S88",
+      "locator": "§4.1 Experimental Settings",
+      "quote": "Trained on DexYCB, ViMo is directly evaluated on HO3Dv3 without any further adaptation, using the same model parameters and fusion coefficients.",
+      "supports": "ViMo在DexYCB训练后直接零适配评估HO3Dv3。"
+    },
+    {
+      "id": "S89",
+      "locator": "§4.1 Experimental Settings",
+      "quote": "The tabulated HaMeR baseline is retrained on DexYCB, whereas ViMo’s reference branch uses frozen pretrained HaMeR weights.",
+      "supports": "比较中HaMeR基线重训而ViMo参考分支使用冻结预训练权重，读数字需注意训练条件差异。"
+    },
+    {
+      "id": "S90",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Since the two readers differ in parameter capacity, the comparison supports the effectiveness of the complete retrieval design rather than isolating the attention mechanism.",
+      "supports": "选择性聚合消融不能单独隔离注意力机制，只支持完整检索设计。"
+    },
+    {
+      "id": "S91",
+      "locator": "§4.4 Analysis of Temporal Compensation",
+      "quote": "Under current-frame occlusion, removing history raises MPJPE by 4.02 mm on DexYCB and 2.50 mm on HO3Dv3, whereas exchanging the slots changes the reported error by at most 0.02 mm.",
+      "supports": "移除历史显著提高误差，而交换历史槽位影响很小。"
+    },
+    {
+      "id": "S92",
+      "locator": "§4.4 Spatial Distribution of Gains",
+      "quote": "Fig. 8 reveals non-uniform reconstruction improvements across hand joints, with larger gains generally observed toward the fingertips.",
+      "supports": "关节级增益不均匀，指尖通常获益更大。"
+    },
+    {
+      "id": "S93",
+      "locator": "§4.2 Reconstruction under Occlusion",
+      "quote": "On DexYCB, it reduces MPJPE by 3.12/2.00 mm over retrained HaMeR under current/persistent occlusion, with consistent improvements in PA-MPJPE, PCK, and AUC",
+      "supports": "ViMo在DexYCB两种遮挡下相对重训HaMeR的MPJPE降低幅度及多指标一致改善。"
+    },
+    {
+      "id": "S94",
+      "locator": "§4.2 Reconstruction under Occlusion",
+      "quote": "On HO3Dv3, ViMo achieves the lowest MPJPE of 18.53/19.04 mm under current/persistent occlusion, together with the highest PCK and AUC.",
+      "supports": "ViMo在HO3Dv3两种遮挡下取得最低MPJPE及最高PCK、AUC。"
+    },
+    {
+      "id": "S95",
+      "locator": "§4.2 Reconstruction under Occlusion",
+      "quote": "ViMo’s gains persist when both historical frames are masked, suggesting that partially observed history still provides useful context for reconstruction.",
+      "supports": "两帧历史都被遮挡时增益仍存在，部分可见历史仍提供上下文。"
+    },
+    {
+      "id": "S96",
+      "locator": "§4.2 Occlusion Sensitivity",
+      "quote": "On DexYCB, current-frame increases are 2.52 mm for ViMo and 5.72 mm for HaMeR.",
+      "supports": "遮挡引起的MPJPE增量ViMo小于HaMeR。"
+    },
+    {
+      "id": "S97",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Compared with the current-repeat variant, ViMo reduces current-occlusion MPJPE by 2.31/2.38 mm on DexYCB/HO3Dv3.",
+      "supports": "历史证据相对当前重复变体的MPJPE降低幅度。"
+    },
+    {
+      "id": "S98",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Historical compensation already provides substantial improvements with a frozen decoder, indicating that the retrieved context contributes directly to pose reconstruction.",
+      "supports": "冻结解码器下历史补偿已带来主要改善。"
+    },
+    {
+      "id": "S99",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Further adapting selected decoder layers helps accommodate the compensated features, enabling more effective integration of historical information with current spatial representations.",
+      "supports": "解码器适配进一步帮助整合补偿特征。"
+    },
+    {
+      "id": "S100",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Among the variants in Table 3, ViMo achieves the lowest MPJPE under both occlusion conditions on DexYCB and HO3Dv3.",
+      "supports": "完整ViMo在表3所有变体中取得最低MPJPE。"
+    },
+    {
+      "id": "S101",
+      "locator": "§4.4 Historical Evidence and Retrieval",
+      "quote": "Reordering or retaining only one frame causes minor performance changes, suggesting overlapping visual evidence across adjacent frames.",
+      "supports": "相邻帧视觉证据重叠，重排或单帧保留只造成小幅变化。"
+    },
+    {
+      "id": "S102",
+      "locator": "§4.4 Historical Evidence and Retrieval",
+      "quote": "In contrast, removing history substantially degrades reconstruction accuracy, while unrelated observations introduce much larger errors, emphasizing the importance of historical relevance.",
+      "supports": "移除历史显著降低精度，无关观测引入更大误差，强调历史相关性。"
+    },
+    {
+      "id": "S103",
+      "locator": "§4.4 Occlusion and Recovery",
+      "quote": "Once current visibility is restored, pose fusion reduces deviations from reliable current-frame predictions, supporting recovery while limiting residual temporal interference.",
+      "supports": "可见性恢复后融合减少对可靠当前帧预测的偏离。"
+    },
+    {
+      "id": "S104",
+      "locator": "§4.4 Spatial Distribution of Gains",
+      "quote": "Although shared residual compensation introduces common historical context, it preserves spatial differences among current-frame tokens.",
+      "supports": "共享残差保持当前帧token空间差异。"
+    },
+    {
+      "id": "S105",
+      "locator": "§4.5 Fusion Strength",
+      "quote": "Coefficient sweeps in the supplement show that increasing $\\alpha$ generally lowers occlusion error but increases the fraction of queries with a mean non-wrist error at least 2 mm above the reference.",
+      "supports": "增大α通常降低遮挡误差但增加相对参考的恶化比例，体现融合的权衡。"
+    },
+    {
+      "id": "S106",
+      "locator": "§4.5 Occlusion Extent",
+      "quote": "Historical evidence thus becomes more valuable as current visual cues diminish, although absolute errors increase for both models.",
+      "supports": "当前视觉线索减少时历史证据更有价值，但两模型绝对误差都上升。"
+    },
+    {
+      "id": "S107",
+      "locator": "§3.1 Visual Query Construction",
+      "quote": "Both components remain frozen.",
+      "supports": "编码器和参考解码器保持冻结。"
+    },
+    {
+      "id": "S108",
+      "locator": "§3.1 Attention-Based Context Aggregation",
+      "quote": "To provide a zero-content alternative, a null token with zero key and value is appended to the encoded history",
+      "supports": "null token提供零内容替代选项。"
+    },
+    {
+      "id": "S109",
+      "locator": "§3.2 Shared Residual Compensation",
+      "quote": "As the shared residual cancels in pairwise subtraction, historical information is incorporated without altering spatial-token differences.",
+      "supports": "共享残差在token两两相减时抵消，不改变空间token差异。"
+    },
+    {
+      "id": "S110",
+      "locator": "§3.2 Calibrated Pose Fusion",
+      "quote": "Since $\\alpha$ scales the difference between the compensated and reference predictions, it controls the magnitude of pose correction without changing its direction.",
+      "supports": "α控制修正幅度而不改变修正方向。"
+    },
+    {
+      "id": "S111",
+      "locator": "§3.3 Causal Inference",
+      "quote": "During inference, each frame is reconstructed using only the current observation and two preceding encoder feature maps, without accessing future frames.",
+      "supports": "ViMo推理是因果的，只使用当前帧和前两帧特征。"
+    },
+    {
+      "id": "S112",
+      "locator": "§3.3 Causal Inference",
+      "quote": "When no historical observations are available, all historical slots are masked and only the zero-valued null token remains, yielding $\\mathbf{r}_{t}=\\mathbf{0}$, $\\boldsymbol{\\delta}_{t}=\\mathbf{0}$, and $\\widetilde{\\mathbf{X}}_{t}=\\mathbf{X}_{t}$.",
+      "supports": "无历史时补偿为零，但适配解码器仍可不同于参考。"
+    },
+    {
+      "id": "S113",
+      "locator": "§3.3 Training Objective",
+      "quote": "During training, samples with added occlusion use the ground-truth pose as the target, $\\mathbf{Z}_{t}=\\mathbf{Y}_{t}^{\\star}$, whereas clean and post-occlusion recovery samples use the original current-frame estimate, $\\mathbf{Z}_{t}=\\mathbf{Y}_{t}^{B}$.",
+      "supports": "训练目标按样本类型分配：遮挡样本用真值，干净和恢复样本用当前帧参考。"
+    },
+    {
+      "id": "S114",
+      "locator": "§3.3 Staged Optimization",
+      "quote": "The encoder $\\mathcal{E}$ and reference decoder $\\mathcal{P}_{0}$ remain frozen throughout training.",
+      "supports": "训练全程冻结编码器和参考解码器。"
+    },
+    {
+      "id": "S115",
+      "locator": "§4.1 Implementation Details",
+      "quote": "ViMo builds on pretrained HaMeR [23] with four attention heads and a retrieval dimension of 128.",
+      "supports": "ViMo使用四个注意力头和128维检索空间。"
+    },
+    {
+      "id": "S116",
+      "locator": "§4.1 Implementation Details",
+      "quote": "The temporal reader is trained for 4,500 updates, followed by 1,500 joint optimization updates with selected decoder layers.",
+      "supports": "训练分两阶段：先训练时间reader 4,500步，再联合优化1,500步。"
+    },
+    {
+      "id": "S117",
+      "locator": "§4.1 Implementation Details",
+      "quote": "AdamW [20] is used with a batch size of 24, $\\lambda=0.1$, and reader/decoder learning rates of $10^{-4}$ / $10^{-5}$.",
+      "supports": "优化器、批大小、λ和学习率设置。"
+    },
+    {
+      "id": "S118",
+      "locator": "§4.1 Experimental Settings",
+      "quote": "All methods use identical ground-truth bounding boxes, hand sides, and $96\\times 96$ occlusion masks within $256\\times 256$ crops.",
+      "supports": "所有方法使用相同真值框、手侧和遮挡掩码。"
+    },
+    {
+      "id": "S119",
+      "locator": "§4.1 Experimental Settings",
+      "quote": "Persistent occlusion lasts 30 consecutive frames, with evaluation restricted to masked frames, while original inputs assess accuracy preservation.",
+      "supports": "持续遮挡持续30帧，评估只统计被遮挡帧，原始输入评估精度保持。"
+    },
+    {
+      "id": "S120",
+      "locator": "§4.1 Experimental Settings",
+      "quote": "We report 21-joint MPJPE (mm), PA-MPJPE, PCK@20 mm, and AUC over 0-50 mm",
+      "supports": "评估指标为21关节MPJPE、PA-MPJPE、PCK@20 mm和0–50 mm AUC。"
+    },
+    {
+      "id": "S121",
+      "locator": "§4.2 Qualitative Comparison",
+      "quote": "HaMeR, Hamba, and H2ONet exhibit deviations in finger articulation and joint localization under persistent occlusion, whereas ViMo reconstructs more accurate finger configurations with lower 3D joint errors.",
+      "supports": "定性比较显示ViMo在持续遮挡下手指构型和关节定位更准确。"
+    },
+    {
+      "id": "S122",
+      "locator": "§4.4 Occlusion and Recovery",
+      "quote": "Figs. 6 and 7 show sustained improvements when both cached frames are partially occluded, suggesting that the reader exploits complementary evidence from remaining visible regions.",
+      "supports": "两帧缓存都部分遮挡时仍有持续改善，说明reader利用剩余可见区域的互补证据。"
+    },
+    {
+      "id": "S123",
+      "locator": "§4.4 Occlusion and Recovery",
+      "quote": "During recovery, historical maps can still contain masked observations even after the current image becomes clear. Regulating the correction therefore remains useful until these observations leave the cache through subsequent memory updates.",
+      "supports": "恢复阶段历史缓存仍可能含遮挡观测，因此需要调节修正直到这些观测离开缓存。"
+    },
+    {
+      "id": "S124",
+      "locator": "§4.4 Spatial Distribution of Gains",
+      "quote": "The adapted decoder can therefore combine historical evidence with distinct spatial features to generate joint-specific corrections, providing a plausible explanation for the observed variation in reconstruction gains.",
+      "supports": "适配解码器结合历史证据与不同空间特征生成关节特定修正，是增益差异的合理解释。"
+    },
+    {
+      "id": "S125",
+      "locator": "§4.5 Fusion Strength",
+      "quote": "The main comparisons retain the original fusion coefficients.",
+      "supports": "主比较保留原始融合系数。"
+    },
+    {
+      "id": "S126",
+      "locator": "§4.5 Occlusion Extent",
+      "quote": "Fig. 9 compares different mask sizes on DexYCB and HO3Dv3 with fixed mask centers and unchanged history.",
+      "supports": "遮挡范围敏感性实验固定掩码中心且历史不变。"
+    },
+    {
+      "id": "S127",
+      "locator": "§5 Conclusion",
+      "quote": "Experiments demonstrate improved reconstruction under current-frame and persistent occlusion while maintaining competitive accuracy on original inputs.",
+      "supports": "论文总结：遮挡下重建改善，原始输入精度保持竞争力。"
+    },
+    {
+      "id": "S128",
+      "locator": "§5 Conclusion",
+      "quote": "Analyses show that gains depend on historical relevance and increase as current visibility decreases.",
+      "supports": "分析表明增益依赖历史相关性并随当前可见性下降而增大。"
+    },
+    {
+      "id": "S129",
+      "locator": "§5 Conclusion",
+      "quote": "Joint-level results reveal larger gains toward the fingertips, while recovery analysis supports moderating corrections after occlusion.",
+      "supports": "关节级结果指尖增益更大，恢复分析支持遮挡后调节修正。"
+    },
+    {
+      "id": "S130",
+      "locator": "§1 Introduction",
+      "quote": "Occlusion obscures essential visual cues, leaving finger configurations ambiguous and potentially causing errors in joint localization",
+      "supports": "遮挡歧义是论文提出的第一个挑战。"
+    },
+    {
+      "id": "S131",
+      "locator": "§1 Introduction",
+      "quote": "Hand and object motion alter the relevance of historical observations, making unselective temporal aggregation prone to misleading corrections.",
+      "supports": "时间干扰是论文提出的第二个挑战。"
+    },
+    {
+      "id": "S132",
+      "locator": "§1 Introduction",
+      "quote": "temporal proximity does not guarantee relevance: finger configurations may change across frames, while excessive temporal correction can perturb joints already estimated reliably from the current frame.",
+      "supports": "时间邻近不保证相关，过度时间修正会扰动当前帧可靠估计的关节。"
+    },
+    {
+      "id": "S133",
+      "locator": "§1 Introduction",
+      "quote": "Structural priors can favor plausible poses but may not distinguish the actual articulation from these alternatives.",
+      "supports": "结构先验只能偏好合理姿态，未必能区分实际关节构型。"
+    },
+    {
+      "id": "S134",
+      "locator": "§1 Introduction",
+      "quote": "A causal framework retrieves spatial visual evidence from two preceding observations to support current pose reconstruction under occlusion, without accessing any future observations.",
+      "supports": "ViMo的因果框架只使用前两帧观测，不访问未来帧。"
+    },
+    {
+      "id": "S135",
+      "locator": "§1 Introduction",
+      "quote": "An asymmetric reader combines a compact current-frame query with historical spatial tokens and temporal-slot encoding to retrieve complementary visual evidence for pose reconstruction.",
+      "supports": "非对称reader用当前帧紧凑查询、历史空间token和时间槽编码检索互补证据。"
+    },
+    {
+      "id": "S136",
+      "locator": "§1 Introduction",
+      "quote": "A shared historical residual preserves token differences before decoding; fusion regulates correction from the current-frame estimate, thereby limiting interference with reliable predictions.",
+      "supports": "共享历史残差保持token差异，融合限制对可靠预测的干扰。"
+    },
+    {
+      "id": "S137",
+      "locator": "§2 Related Work",
+      "quote": "Despite advances in visual representation learning and hand-structure modeling, single-image reconstruction remains constrained by the visual evidence available in the current frame and learned structural priors.",
+      "supports": "单帧重建受当前帧视觉证据和结构先验限制。"
+    },
+    {
+      "id": "S138",
+      "locator": "§2 Related Work",
+      "quote": "However, historical observations may become inconsistent with the current pose as hand configurations and visibility change over time.",
+      "supports": "历史观测可能随时间和可见性变化而与当前姿态不一致。"
+    },
+    {
+      "id": "S139",
+      "locator": "§2 Related Work",
+      "quote": "Effective temporal reconstruction therefore requires identifying relevant historical cues and carefully regulating their influence on the current prediction.",
+      "supports": "有效时间重建需要识别相关历史线索并调节其对当前预测的影响。"
+    },
+    {
+      "id": "S140",
+      "locator": "§3.1 Spatiotemporal Context Aggregation",
+      "quote": "ViMo selectively retrieves complementary spatial evidence from two immediately preceding frames via current-conditioned matching, while preserving their temporal identities.",
+      "supports": "ViMo通过当前条件匹配从前两帧选择性检索互补空间证据并保留时间身份。"
+    },
+    {
+      "id": "S141",
+      "locator": "§3.1 Historical Key–Value Encoding",
+      "quote": "The learned embedding $\\mathbf{a}_{\\ell}\\in\\mathbb{R}^{1\\times d}$ is added to each key to encode the temporal identity of its corresponding frame",
+      "supports": "时间槽嵌入加到key上编码帧的时间身份。"
+    },
+    {
+      "id": "S142",
+      "locator": "§3.1 Attention-Based Context Aggregation",
+      "quote": "The mask $\\mathbf{M}_{t}$ assigns $-\\infty$ to unavailable history slots and zero to available tokens and the null token.",
+      "supports": "掩码把不可用历史槽置为$-\\infty$，可用token和null token为0。"
+    },
+    {
+      "id": "S143",
+      "locator": "§3.2 Compensated Pose Decoding",
+      "quote": "During the final training stage, only the last transformer block and the MANO [27] pose and shape heads are adapted",
+      "supports": "最终训练阶段只适配最后一个Transformer块和MANO姿态/形状头。"
+    },
+    {
+      "id": "S144",
+      "locator": "§3.2 Calibrated Pose Fusion",
+      "quote": "The calibrated coefficient is kept fixed during final decoder adaptation and evaluation.",
+      "supports": "校准后的融合系数在最终解码器适配和评估中保持固定。"
+    },
+    {
+      "id": "S145",
+      "locator": "§3.3 Training Objective",
+      "quote": "The first term encourages the compensated prediction to match the assigned target, whereas the second penalizes increases in joint errors relative to the reference prediction.",
+      "supports": "损失第一项鼓励匹配目标，第二项惩罚相对参考预测的误差增加。"
+    },
+    {
+      "id": "S146",
+      "locator": "§3.3 Staged Optimization",
+      "quote": "Both stages directly optimize $\\mathbf{Y}_{t}^{U}$ using Eq. (9), allowing the compensated branch to learn the assigned target independently of the fusion coefficient.",
+      "supports": "两阶段都直接优化补偿预测，使其独立于融合系数学习目标。"
+    },
+    {
+      "id": "S147",
+      "locator": "§3.3 Causal Inference",
+      "quote": "After each prediction, the current encoder output replaces the oldest cached map to maintain a history of original visual features, while compensated features are excluded from the cache to prevent previous corrections from affecting subsequent retrieval.",
+      "supports": "缓存只存原始编码器特征，补偿特征不入缓存，防止先前修正影响后续检索。"
+    },
+    {
+      "id": "S148",
+      "locator": "§4.2 Reconstruction under Occlusion",
+      "quote": "These results further demonstrate its effectiveness across different datasets without additional adaptation.",
+      "supports": "ViMo在HO3Dv3上无额外适配仍有效。"
+    },
+    {
+      "id": "S149",
+      "locator": "§4.2 Reconstruction under Occlusion",
+      "quote": "ViMo achieves the lowest MPJPE across all four dataset–occlusion settings.",
+      "supports": "ViMo在四种数据集-遮挡设定下均取得最低MPJPE。"
+    },
+    {
+      "id": "S150",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Repeating the current frame cannot provide additional visual evidence for occluded regions, whereas preceding observations may reveal previously visible hand configurations.",
+      "supports": "重复当前帧不能提供遮挡区域的额外视觉证据，前序观测可能揭示先前可见的手部构型。"
+    },
+    {
+      "id": "S151",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Uniform aggregation treats historical tokens equally, potentially introducing irrelevant or inconsistent visual cues.",
+      "supports": "均匀聚合历史token可能引入无关或不一致的视觉线索。"
+    },
+    {
+      "id": "S152",
+      "locator": "§4.3 Ablation Study",
+      "quote": "In contrast, ViMo employs current-conditioned matching to emphasize more relevant historical evidence, contributing to improved reconstruction accuracy.",
+      "supports": "ViMo用当前条件匹配强调更相关的历史证据。"
+    },
+    {
+      "id": "S153",
+      "locator": "§4.4 Historical Evidence and Retrieval",
+      "quote": "This redistribution across historical tokens shows that retrieval responds to current visual conditions through query-dependent weighting across historical frames and spatial locations.",
+      "supports": "注意力重分布表明检索通过查询依赖加权响应当前视觉条件。"
+    },
+    {
+      "id": "S154",
+      "locator": "§4.4 Historical Evidence and Retrieval",
+      "quote": "These comparisons suggest that relevant visual content contributes more than the ordering of two adjacent observations.",
+      "supports": "相关视觉内容比两帧相邻观测的顺序贡献更大。"
+    },
+    {
+      "id": "S155",
+      "locator": "§4.4 Occlusion and Recovery",
+      "quote": "Regulating the correction therefore remains useful until these observations leave the cache through subsequent memory updates.",
+      "supports": "在历史遮挡观测离开缓存前，调节修正仍然有用。"
+    },
+    {
+      "id": "S156",
+      "locator": "§4.5 Occlusion Extent",
+      "quote": "Historical evidence thus becomes more valuable as current visual cues diminish, although absolute errors increase for both models.",
+      "supports": "当前视觉线索减少时历史证据更有价值，但绝对误差上升。"
+    },
+    {
+      "id": "S157",
+      "locator": "§5 Conclusion",
+      "quote": "Current-conditioned retrieval selects spatial context, shared residual compensation preserves current token differences, and prediction fusion regulates temporal corrections.",
+      "supports": "论文总结三个核心机制：当前条件检索、共享残差补偿、预测融合。"
+    },
+    {
+      "id": "S158",
+      "locator": "§5 Conclusion",
+      "quote": "Analyses show that gains depend on historical relevance and increase as current visibility decreases.",
+      "supports": "增益依赖历史相关性并随当前可见性下降而增大。"
+    },
+    {
+      "id": "S159",
+      "locator": "§5 Conclusion",
+      "quote": "Joint-level results reveal larger gains toward the fingertips, while recovery analysis supports moderating corrections after occlusion.",
+      "supports": "指尖增益更大，恢复分析支持遮挡后调节修正。"
+    },
+    {
+      "id": "S160",
+      "locator": "§5 Conclusion Limitations",
+      "quote": "The effectiveness of temporal compensation depends on whether historical observations provide visual cues that supplement missing current-frame evidence while remaining relevant to the current hand configuration.",
+      "supports": "论文自述时间补偿有效性的前提条件。"
+    },
+    {
+      "id": "S161",
+      "locator": "§5 Conclusion Limitations",
+      "quote": "Future work will study natural occlusion and efficient streaming.",
+      "supports": "论文自述未来工作方向，说明自然遮挡和高效流式处理尚未覆盖。"
+    },
+    {
+      "id": "S162",
+      "locator": "§4.1 Experimental Settings",
+      "quote": "Trained on DexYCB, ViMo is directly evaluated on HO3Dv3 without any further adaptation, using the same model parameters and fusion coefficients.",
+      "supports": "ViMo在DexYCB训练后直接零适配评估HO3Dv3。"
+    },
+    {
+      "id": "S163",
+      "locator": "§4.1 Experimental Settings",
+      "quote": "The tabulated HaMeR baseline is retrained on DexYCB, whereas ViMo’s reference branch uses frozen pretrained HaMeR weights.",
+      "supports": "比较中HaMeR基线重训而ViMo参考分支使用冻结预训练权重，读数字需注意训练条件差异。"
+    },
+    {
+      "id": "S164",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Since the two readers differ in parameter capacity, the comparison supports the effectiveness of the complete retrieval design rather than isolating the attention mechanism.",
+      "supports": "选择性聚合消融不能单独隔离注意力机制，只支持完整检索设计。"
+    },
+    {
+      "id": "S165",
+      "locator": "§4.4 Analysis of Temporal Compensation",
+      "quote": "Under current-frame occlusion, removing history raises MPJPE by 4.02 mm on DexYCB and 2.50 mm on HO3Dv3, whereas exchanging the slots changes the reported error by at most 0.02 mm.",
+      "supports": "移除历史显著提高误差，而交换历史槽位影响很小。"
+    },
+    {
+      "id": "S166",
+      "locator": "§4.4 Spatial Distribution of Gains",
+      "quote": "Fig. 8 reveals non-uniform reconstruction improvements across hand joints, with larger gains generally observed toward the fingertips.",
+      "supports": "关节级增益不均匀，指尖通常获益更大。"
+    },
+    {
+      "id": "S167",
+      "locator": "§4.2 Reconstruction under Occlusion",
+      "quote": "On DexYCB, it reduces MPJPE by 3.12/2.00 mm over retrained HaMeR under current/persistent occlusion, with consistent improvements in PA-MPJPE, PCK, and AUC",
+      "supports": "ViMo在DexYCB两种遮挡下相对重训HaMeR的MPJPE降低幅度及多指标一致改善。"
+    },
+    {
+      "id": "S168",
+      "locator": "§4.2 Reconstruction under Occlusion",
+      "quote": "On HO3Dv3, ViMo achieves the lowest MPJPE of 18.53/19.04 mm under current/persistent occlusion, together with the highest PCK and AUC.",
+      "supports": "ViMo在HO3Dv3两种遮挡下取得最低MPJPE及最高PCK、AUC。"
+    },
+    {
+      "id": "S169",
+      "locator": "§4.2 Reconstruction under Occlusion",
+      "quote": "ViMo’s gains persist when both historical frames are masked, suggesting that partially observed history still provides useful context for reconstruction.",
+      "supports": "两帧历史都被遮挡时增益仍存在，部分可见历史仍提供上下文。"
+    },
+    {
+      "id": "S170",
+      "locator": "§4.2 Occlusion Sensitivity",
+      "quote": "On DexYCB, current-frame increases are 2.52 mm for ViMo and 5.72 mm for HaMeR.",
+      "supports": "遮挡引起的MPJPE增量ViMo小于HaMeR。"
+    },
+    {
+      "id": "S171",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Compared with the current-repeat variant, ViMo reduces current-occlusion MPJPE by 2.31/2.38 mm on DexYCB/HO3Dv3.",
+      "supports": "历史证据相对当前重复变体的MPJPE降低幅度。"
+    },
+    {
+      "id": "S172",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Historical compensation already provides substantial improvements with a frozen decoder, indicating that the retrieved context contributes directly to pose reconstruction.",
+      "supports": "冻结解码器下历史补偿已带来主要改善。"
+    },
+    {
+      "id": "S173",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Further adapting selected decoder layers helps accommodate the compensated features, enabling more effective integration of historical information with current spatial representations.",
+      "supports": "解码器适配进一步帮助整合补偿特征。"
+    },
+    {
+      "id": "S174",
+      "locator": "§4.3 Ablation Study",
+      "quote": "Among the variants in Table 3, ViMo achieves the lowest MPJPE under both occlusion conditions on DexYCB and HO3Dv3.",
+      "supports": "完整ViMo在表3所有变体中取得最低MPJPE。"
+    },
+    {
+      "id": "S175",
+      "locator": "§4.4 Historical Evidence and Retrieval",
+      "quote": "Reordering or retaining only one frame causes minor performance changes, suggesting overlapping visual evidence across adjacent frames.",
+      "supports": "相邻帧视觉证据重叠，重排或单帧保留只造成小幅变化。"
+    },
+    {
+      "id": "S176",
+      "locator": "§4.4 Historical Evidence and Retrieval",
+      "quote": "In contrast, removing history substantially degrades reconstruction accuracy, while unrelated observations introduce much larger errors, emphasizing the importance of historical relevance.",
+      "supports": "移除历史显著降低精度，无关观测引入更大误差，强调历史相关性。"
+    },
+    {
+      "id": "S177",
+      "locator": "§4.4 Occlusion and Recovery",
+      "quote": "Once current visibility is restored, pose fusion reduces deviations from reliable current-frame predictions, supporting recovery while limiting residual temporal interference.",
+      "supports": "可见性恢复后融合减少对可靠当前帧预测的偏离。"
+    },
+    {
+      "id": "S178",
+      "locator": "§4.4 Spatial Distribution of Gains",
+      "quote": "Although shared residual compensation introduces common historical context, it preserves spatial differences among current-frame tokens.",
+      "supports": "共享残差保持当前帧token空间差异。"
+    },
+    {
+      "id": "S179",
+      "locator": "§4.5 Fusion Strength",
+      "quote": "Coefficient sweeps in the supplement show that increasing $\\alpha$ generally lowers occlusion error but increases the fraction of queries with a mean non-wrist error at least 2 mm above the reference.",
+      "supports": "增大α通常降低遮挡误差但增加相对参考的恶化比例，体现融合的权衡。"
+    },
+    {
+      "id": "S180",
+      "locator": "§4.5 Occlusion Extent",
+      "quote": "Historical evidence thus becomes more valuable as current visual cues diminish, although absolute errors increase for both models.",
+      "supports": "当前视觉线索减少时历史证据更有价值，但两模型绝对误差都上升。"
+    }
+  ],
+  "limits": [
+    "时间补偿的有效性取决于历史观测是否提供补充当前缺失证据、且与当前手部构型相关的视觉线索。",
+    "未来工作将研究自然遮挡和高效流式处理。",
+    "材料S1.1说明reader成本不等于端到端效率，流式延迟尚未测量。",
+    "材料S2说明测试集在早期开发中已被查看，跨种子变化不应解释为独立确认性评估。"
+  ],
+  "suggestedValidation": [
+    "在自然遮挡（非受控掩码）场景下验证ViMo的遮挡恢复与预测保持，因为论文自述未来工作将研究自然遮挡。",
+    "测量端到端流式推理延迟与吞吐，因为材料明确未测量流式延迟，reader乘加次数不足以说明实时性。",
+    "在历史观测与当前手部无关或关联错误的条件下测试鲁棒性，因为Unrelated干预导致MPJPE大幅上升，当前条件查询和融合不能可靠拒绝无关历史。",
+    "在更多数据集和手部动作类型上验证跨数据集泛化，因为ViMo仅在DexYCB训练并在HO3Dv3零适配评估。",
+    "对选择性聚合做参数容量匹配的对照实验，以单独隔离注意力机制而非完整检索设计的贡献。",
+    "在独立确认性测试集上重新评估，因为材料说明测试集在早期开发中已被查看。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48197.txt",
+    "materialChars": 92703,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 26120,
+      "completion_tokens": 20654,
+      "total_tokens": 46774
+    },
+    "generatedAt": "2026-12-31T04:23:54.831Z"
+  }
+}

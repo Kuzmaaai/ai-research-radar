@@ -1,0 +1,526 @@
+{
+  "paperId": "arxiv-2612.48290",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T03:54:06.235Z",
+  "deck": "这项工作改了什么：用反事实信息增益教视频智能体何时看、看哪里，避免冗余检索。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "长视频理解是当前多模态智能体的重要任务。视频智能体在推理过程中主动调用视觉证据检索工具，已被证明比只依赖固定采样帧的静态方法更有潜力。但每次检索都会把上下文扩展数千 token，且无关检索会引入噪声、干扰推理。因此，一个高效的视频智能体必须同时回答两个耦合问题：何时看（当前证据是否足够，还是需要再检索）与看哪里（检索哪个视频片段才能最大化信息收益）。"
+        },
+        {
+          "type": "p",
+          "text": "论文的问题签名是：Video agents that actively retrieve fine-grained visual evidence during reasoning have shown strong potential for long video understanding. 现有训练方法通常用答案正确性、标注匹配或裁判分数来奖励工具调用，但这些奖励并不直接刻画“在智能体已知信息下，额外一次工具调用相对于直接回答的边际收益”。论文观察到现有视频智能体的检索行为往往不随问题可用证据的充分性而调整，导致冗余调用与性能下降。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它把“何时看”和“看哪里”统一到一个反事实强化学习框架中，用同一推理前缀下的 STOP 与 LOOK 反事实 rollout 来度量信息增益，并且只用 4.8K 训练样本、不做 SFT，就在六个基准上取得有竞争力的结果。它提供了一个可复用的训练信号设计思路，而不是依赖大规模教师蒸馏轨迹或人工标注的停止标签。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作在视频智能体训练上已有多种路线：有的用检索相关性与时间定位作为训练信号，有的用导航效率或持续工具交互，有的用答案正确性做结果奖励，还有的用信息增益方法给每一轮工具调用记功。但这些方法存在共同缺口：它们要么在整条轨迹上给奖励，无法比较同一状态下不同动作的边际价值；要么只沿自身轨迹度量信息增益，不与“直接回答”或“换一个检索区间”的反事实动作比较。因此，模型学不到“这次调用是否必要”以及“换一个调用是否更 informative”。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "结果奖励类方法（如 GRPO 加正确性奖励）：轨迹级奖励不能直接识别哪次调用改善了答案，且当上下文已足够时，不必要的调用也可能获得高奖励。",
+            "标注/裁判类方法：用预计算标签、外部模型或停止网络判断调用必要性，但不与同一状态下可采取的其他动作比较。",
+            "信息增益类方法（如 IGPO）：沿自身轨迹度量检索后信息增益，但不比较同一前缀下的替代动作，无法揭示调用是否必要或换一个调用是否更有信息量。",
+            "停止学习类方法：依赖必要性标签或离线轨迹中的反事实续写，或单独训练价值模型，而不是在同一状态下直接比较 STOP 与 LOOK 的信息增益。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有奖励没有直接度量“在智能体已知信息下，额外一次工具调用相对于直接回答的边际收益”，因此无法同时教会智能体何时看与看哪里。"
+        },
+        {
+          "type": "p",
+          "text": "CIGO 的解决思路是：从同一推理前缀采样反事实 rollout，一条直接推理并回答（STOP），另一条先发一次检索工具调用再回答（LOOK）。用冻结参考模型计算每个续写对正确答案的对数概率（信息势），并在同一前缀的组内归一化，得到反事实信息增益。比较检索与直接回答，教会“何时看”；比较不同检索动作，教会“看哪里”。训练时只学单步决策，推理时迭代应用直到回答或达到工具预算。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "关键改动在信用分配环节：不再用整条轨迹的结果奖励或沿自身轨迹的信息增益，而是从同一状态采样 STOP 与 LOOK 的反事实续写，用组内归一化的信息势差作为优势。这样，共享前缀的起始信息势在归一化中抵消，剩下的就是“这次调用相对于替代动作的边际信息增益”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "CIGO 依赖冻结参考模型对正确答案的对数概率作为信息势，因此需要任务有可计算的正确答案 token（如 MCQ 选项字母或 TG 时间区间文本）。它面向有工具调用预算的视频检索场景，训练时每条续写最多一次额外调用；推理时预算 K 和提示模板需与训练一致。材料未报告在无正确答案标注或开放式生成任务上的表现。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "CIGO 把视频推理建模为马尔可夫决策过程。输入是文本查询 q 和均匀采样的初始帧 V_init。每一轮，策略先生成推理轨迹 R_t，再生成动作 a_t=(c_t,u_t)，其中 c_t 是 STOP 或 LOOK。STOP 时 u_t 是最终答案 y，回合结束；LOOK 时 u_t 是请求的视频区间，工具返回该区间内均匀采样的帧 V_t，上下文更新为 s_t=s_{t-1}⊕(R_t,a_t,V_t)。训练时从同一前缀采样 G 条反事实续写，每条最多一次额外工具调用；推理时不采样反事实，智能体在预算 K 内迭代应用学到的决策。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "文本查询 q；初始均匀采样帧 V_init；每轮上下文 s_{t-1}（含历史推理、动作与检索帧）"
+            ],
+            [
+              "输出",
+              "每轮动作 c_t∈{STOP, LOOK}；STOP 时输出最终答案 y；LOOK 时输出请求的视频区间 u_t"
+            ],
+            [
+              "训练信号",
+              "同一前缀下 G 条反事实续写（STOP 或 LOOK 后回答）的信息势与正确性奖励"
+            ],
+            [
+              "推理行为",
+              "在工具预算 K 内迭代决策，预算耗尽必须回答"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "采样反事实续写",
+              "text": "给定前缀 s_{t-1}，策略采样 G 条续写，每条选择 STOP（直接推理并回答）或 LOOK（发一次检索、收到帧后再回答）。LOOK 分支在工具返回后追加提示，说明是否还有工具预算，以强制第二轮终止。"
+            },
+            {
+              "title": "计算信息势",
+              "text": "用冻结参考模型 π_ref 计算续写在最终答案前的上下文 s̃_i 对正确答案 y* 的对数概率 Φ(s̃_i)=log π_ref(y*|s̃_i)。MCQ 时对选项字母重归一化；TG 时对起止时间的整秒数字重归一化后取平均。"
+            },
+            {
+              "title": "组内归一化得到反事实信息增益",
+              "text": "对同一前缀的 G 条续写的信息势做组内归一化，得到信息优势 Â_inf,i。由于共享前缀的起始信息势在归一化中抵消，它等价于归一化的 ΔΦ_i=Φ(s̃_i)-Φ(s_{t-1})。"
+            },
+            {
+              "title": "加入正确性奖励并更新策略",
+              "text": "每条续写还获得任务奖励 m_i（MCQ 为准确率，TG 为 IoU），格式错误给 -1。LOOK 续写的任务奖励按 γ 折扣，实践中 γ=1。总优势 Â_i=λÂ_inf,i+Â_corr,i，用带 token 级损失和 clip-higher 的 GRPO 变体更新策略。"
+            },
+            {
+              "title": "回放前缀学习后续轮决策",
+              "text": "把 LOOK 续写产生的状态 s_t 存入回放缓冲区 B（去掉第二轮思考与答案），训练批次中最多 ρ 比例来自回放前缀，以学习更深轮次的决策。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "Φ(s)=log π_ref(y*|s)；Â_inf,i=(r_inf,i-μ(r_inf))/(σ(r_inf)+ε)=(ΔΦ_i-μ(ΔΦ))/(σ(ΔΦ)+ε)，其中 ΔΦ_i=Φ(s̃_i)-Φ(s_{t-1})",
+          "plain": "白话解释：Φ(s) 是冻结参考模型在看到上下文 s 后对正确答案 y* 的对数概率，称为信息势；上下文里证据越相关，这个值越高。r_inf,i 是第 i 条续写在最终回答前的信息势。组内归一化后，因为所有续写共享同一前缀 s_{t-1}，起始信息势在减均值时抵消，所以归一化后的优势等于归一化的信息势增量 ΔΦ_i。ε 是稳定训练的小常数。"
+        },
+        {
+          "type": "formula",
+          "expression": "r_corr,i = -1（格式错误）；m_i（STOP 续写）；γ m_i（LOOK 续写）。总优势 Â_i=λÂ_inf,i+Â_corr,i",
+          "plain": "白话解释：正确性奖励对格式错误的续写给 -1；STOP 续写直接拿任务奖励 m_i；LOOK 续写因为多一轮，任务奖励乘折扣 γ。实践中 γ=1，避免扭曲动作价值。总优势是信息优势与正确性优势的加权和，λ 是权重。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个长视频选择题",
+          "text": "假设问题是“安装轮胎后接下来做什么”，初始帧已经包含轮胎安装和加油画面。CIGO 从当前前缀采样 8 条续写：若多条 STOP 续写直接答对，且其信息势高于 LOOK 续写（LOOK 检索到的片段可能无关），则 STOP 续写获得正的信息优势，模型学会“已有足够证据时不调用”。反之，若初始帧不足以回答，STOP 续写的信息势低，而某条 LOOK 续写检索到关键片段后信息势升高，则该 LOOK 续写获得正优势，模型学会“该看时看”，并且不同检索区间之间的信息势差异教会它“看哪里”。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：训练数据来自 Video-R1、LongVideo-Reason、CG-Bench 和 Charades-STA，经两阶段过滤后共 4800 样本（303/1449/1608/1440）。基座为 Qwen3-VL-8B-Thinking，不做 SFT，训练 1 epoch，学习率 1×10^-5，rollout batch size 32，group size 8，每轮 4096 token 预算，λ=0.5，ε=10^-2，ρ=0.5，回放缓冲区容量 6400 前缀、最大 staleness 25 步。训练用 4×NVIDIA RTX PRO 6000 跑 1.5 天。评估在六个基准：Video-MME、MLVU、LVBench、LongVideoBench、Video-MMMU（MCQ）和 Charades-STA（TG）。默认给 1024 初始帧（Video-MMMU 和 Charades-STA 为 256 帧、384×384），最多 3 次工具调用，每次最多 64 帧。"
+        },
+        {
+          "type": "table",
+          "caption": "CIGO 与基座及部分开源方法在六个基准上的结果（数字来自材料 Table 1）",
+          "headers": [
+            "方法",
+            "Video-MME",
+            "MLVU",
+            "LVBench",
+            "LongVideoBench",
+            "Video-MMMU",
+            "Charades-STA"
+          ],
+          "rows": [
+            [
+              "Qwen3-VL-8B-Thinking（基座，0 工具调用）",
+              "67.4",
+              "72.0",
+              "45.1",
+              "62.3",
+              "67.5",
+              "49.9"
+            ],
+            [
+              "CIGO-8B",
+              "68.1 ± 1.1",
+              "72.7 ± 1.1",
+              "47.9 ± 1.1",
+              "63.8 ± 1.2",
+              "68.4 ± 1.3",
+              "57.5 ± 1.3"
+            ],
+            [
+              "Δ vs. 基座",
+              "+0.7",
+              "+0.7",
+              "+2.8",
+              "+1.5",
+              "+0.9",
+              "+7.6"
+            ],
+            [
+              "Video-o3-7B（8 次工具预算）",
+              "66.5",
+              "72.1",
+              "47.6",
+              "60.5",
+              "51.7",
+              "60.7"
+            ],
+            [
+              "ParaVT-8B（15 次工具预算）",
+              "62.1",
+              "65.0",
+              "39.8",
+              "60.4",
+              "–",
+              "50.1"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：CIGO 在全部 6 个基准上超过基座，提升 +0.7 到 +7.6 点；在比较的开源方法中，于 Video-MME（68.1）、MLVU（72.7）、LongVideoBench（63.8）和 Video-MMMU（68.4）取得最高，LVBench（47.9）第二高。它只用 4800 样本、无 SFT、最多 3 次工具调用，而 Video-o3 允许最多 8 次、VideoSEAL 最多 16 次。Charades-STA 上 +7.6 mIoU 的提升最大。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "S1 支持 CIGO 在四个基准上取得开源方法最高性能、且只用 4.8K 样本和无 SFT；S2 支持 CIGO 相对基座在六个基准上的提升范围。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字是在特定评估协议下得到的：初始帧数、工具预算、每工具返回帧数、基座模型和提示模板都固定。CIGO 的 3 次工具预算低于 Video-o3 的 8 次和 VideoSEAL 的 16 次，比较时不能忽略预算差异。表中部分基线分数来自原论文或复现，标记为 ∗ 或 †；CIGO 结果是三次独立训练的平均并带标准差。材料未报告在更大工具预算或不同初始帧设置下的完整对比。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "反事实 rollout（CF）",
+              "setup": "对比标准全轨迹 rollout 的 GRPO、GRPO+AR、GRPO+IR、IGPO 与 CIGO；所有变体共享基座、数据混合和训练配方。",
+              "result": "CIGO 在全部六个基准上优于 GRPO+IR 和 IGPO；标准 rollout 方法超过 90% 的评估轨迹恰好一次调用，而 CIGO 的调用分布为 0 次 65.6%、1 次 13.6%、2 次 17.3%、3 次 3.6%。",
+              "conclusion": "反事实 rollout 与信息奖励一起帮助 CIGO 学到自适应停止策略，而不是坍缩到固定一次调用。",
+              "status": "reported"
+            },
+            {
+              "name": "信息势奖励（IR）",
+              "setup": "对比 CF（只有反事实 rollout 和正确性奖励，无 IR）与 CIGO（CF+IR）。",
+              "result": "加入 IR 在六个基准中的五个上提升，LVBench +2.7、Charades-STA +2.6 mIoU 最大；但 GRPO+IR 在六个基准中的五个上不如 GRPO+AR。",
+              "conclusion": "信息奖励在反事实 rollout 下有效；当工具调用跨不同前缀比较时，信息奖励可能效果较差。",
+              "status": "reported"
+            },
+            {
+              "name": "折扣因子 γ",
+              "setup": "对比 γ=1.0（CIGO 默认）、γ=0.95、γ=0.85。",
+              "result": "γ=1.0 时 Video-MME 68.1、LVBench 47.9、Charades-STA 57.5，平均调用 0.59；γ=0.95 时分别为 67.6、46.8、55.7，平均调用 0.01；γ=0.85 时 67.2、46.5、54.4，平均调用 0.00。",
+              "conclusion": "折扣会显著抑制工具调用并降低性能，因此默认 γ=1.0。",
+              "status": "reported"
+            },
+            {
+              "name": "信息势打分位置（post-rationale vs post-retrieval）",
+              "setup": "默认在续写推理后打分；变体在检索帧后、进一步推理前打分，且 STOP 续写信息优势为 0。",
+              "result": "post-retrieval 变体在六个基准上比默认高 +0.4 到 +1.6 点，但只有 12.5% 的问题直接回答（默认 65.6%）。",
+              "conclusion": "两种实例化都有效；默认选择 post-rationale 以换取更强的选择性工具使用，代价是少量准确率。",
+              "status": "reported"
+            },
+            {
+              "name": "自由采样 vs 强制分支",
+              "setup": "强制变体在每组 8 条续写中强制 2 条 STOP、2 条 LOOK，其余 4 条自由采样；对比自由采样（CIGO）。",
+              "result": "强制分支在六个基准上比自由采样低 1.4–2.4 点。",
+              "conclusion": "不强制动作分布的自由采样更好。",
+              "status": "reported"
+            },
+            {
+              "name": "工具调用行为分析（充分性自适应）",
+              "setup": "在 ReXTime 和 LVBench 各 200 例上，按参考模型成功率将问题分为 overview 充分/不充分，比较各智能体工具调用次数。",
+              "result": "CIGO 在信息不充分时调用更多（LVBench 1.33×，ReXTime 4.41×），而 Video-o3、VideoTemp-o3、ParaVT 的比率接近 1。",
+              "conclusion": "CIGO 学到随证据充分性调整工具调用。",
+              "status": "reported"
+            },
+            {
+              "name": "检索证据质量",
+              "setup": "强制每个智能体执行一次工具调用，测量参考模型成功率提升 ΔSR 与检索区间和真值窗口的 mIoU、R@0.5。",
+              "result": "CIGO 在 LVBench（ΔSR +1.7，mIoU 8.6）和 ReXTime（ΔSR +2.3，mIoU 29.4）上均为最强。",
+              "conclusion": "CIGO 检索到的证据更有用且定位更准。",
+              "status": "reported"
+            },
+            {
+              "name": "推理成本与延迟",
+              "setup": "对比五个开源智能体，在默认和缩减初始帧设置下测量 token、延迟和轮数。",
+              "result": "CIGO 处理 21.5k token/问题，ParaVT 为 37.1k；初始帧从 1024 降到 256 使 CIGO 的 token 减少 2.4×，但延迟只降 17%；CIGO 延迟高于多数基线，因为继承了 Thinking 模型生成更多文本 token。",
+              "conclusion": "CIGO 在准确率–token 帕累托前沿上，但延迟受生成推理主导，并非视觉 token 主导。",
+              "status": "reported"
+            },
+            {
+              "name": "按工具调用次数分组的性能分析",
+              "setup": "按 CIGO 在推理时的调用次数分组，与基座无工具模型比较。",
+              "result": "CIGO 在至少一次调用的问上于五个基准超过基座（如 Video-MME +6.6、LVBench +10.4、Charades-STA +22.1 mIoU）；在直接回答的问上，Charades-STA +3.5、Video-MMMU +1.5，但 Video-MME -1.7、MLVU -0.3、LVBench -7.1、LongVideoBench -6.1。",
+              "conclusion": "性能增益集中在 CIGO 使用工具的问题上；直接回答组在部分基准上低于基座，说明停止决策仍有改进空间。",
+              "status": "reported"
+            },
+            {
+              "name": "多轮长程 rollout 消融",
+              "setup": "材料未提供在训练中直接采样多轮完整轨迹的消融实验。",
+              "result": "材料未报告。",
+              "conclusion": "无法判断多轮 rollout 与单步反事实 rollout 的对比效果。",
+              "status": "not_reported"
+            },
+            {
+              "name": "不同基座模型上的消融",
+              "setup": "材料只报告了 Qwen3-VL-8B-Thinking 基座。",
+              "result": "材料未报告其他基座。",
+              "conclusion": "无法判断方法在其他模型规模或家族上的可迁移性。",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融显示两个组件缺一不可。没有反事实 rollout，标准 RL 方法几乎坍缩到固定一次调用；没有信息势奖励，反事实 rollout 仍能工作但提升有限。信息奖励在跨前缀比较时效果变差（GRPO+IR 不如 GRPO+AR），说明“同一前缀下比较”是信息增益信号有效的关键条件。折扣因子实验表明，对 LOOK 续写做折扣会强烈抑制工具调用，因此默认 γ=1。打分位置实验揭示了一个准确率与调用选择性之间的权衡：post-retrieval 变体准确率更高但几乎总在调用，默认 post-rationale 变体更选择性。按调用次数分组的分析进一步显示，CIGO 的增益集中在它选择调用工具的问题上，而在它选择直接回答的问题上，部分基准仍低于基座，说明“何时停止”的决策并非完美。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "材料未明确列出论文自述局限；正文与附录未设“Limitations”章节。",
+            "从材料可推断的边界（非论文自述）：CIGO 依赖冻结参考模型对正确答案 token 的对数概率，需要 MCQ 或 TG 这类有明确正确答案的任务。",
+            "推理延迟高于多数基线，因为继承了 Thinking 模型生成更多文本 token；材料将其归因于基座而非方法本身。",
+            "在直接回答的问题上，CIGO 在 Video-MME、MLVU、LVBench、LongVideoBench 上低于基座，说明停止决策仍有改进空间。",
+            "训练只覆盖单步反事实续写，多轮长程行为是涌现的，材料未提供多轮 rollout 的直接消融。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张",
+          "items": [
+            "CIGO 用同一推理前缀下的 STOP 与 LOOK 反事实 rollout 和冻结参考模型的信息势，度量工具调用的边际信息增益，同时教视频智能体何时看与看哪里。",
+            "在六个视频理解基准上，CIGO 相对 Qwen3-VL-8B-Thinking 基座提升 +0.7 到 +7.6 点，并在四个基准上取得比较的开源方法最高性能，只用 4.8K 训练样本、无 SFT、最多 3 次工具调用。",
+            "CIGO 学到自适应工具调用：在视频概览不足时调用更多（LVBench 1.33×、ReXTime 4.41×），而现有智能体在充分与不充分组调用率接近。",
+            "CIGO 检索到的证据更有用且定位更准：LVBench ΔSR +1.7、mIoU 8.6；ReXTime ΔSR +2.3、mIoU 29.4。",
+            "CIGO 在准确率–token 帕累托前沿上，处理 21.5k token/问题，低于 ParaVT 的 37.1k。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "任务有可计算的正确答案 token（MCQ 选项字母或 TG 时间区间文本），以便冻结参考模型计算信息势。",
+            "评估协议固定：初始帧数、工具预算、每工具返回帧数、提示模板与训练一致；CIGO 的 3 次工具预算低于部分基线。",
+            "基座为 Qwen3-VL-8B-Thinking，训练数据为 4800 样本的混合集，训练 1 epoch。",
+            "信息奖励与反事实 rollout 同时使用；单独使用信息奖励跨前缀比较时效果可能变差。",
+            "折扣因子 γ=1.0；对 LOOK 续写做折扣会抑制工具调用并降低性能。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告在其他基座模型或更大规模上的表现，无法判断可迁移性。",
+            "材料未报告在开放式生成任务或无正确答案标注任务上的表现。",
+            "材料未提供多轮长程 rollout 的直接消融，多轮行为（自纠正、由粗到细搜索）是定性观察与假设。",
+            "推理延迟高于多数基线，材料归因于 Thinking 基座生成更多文本 token；在延迟敏感场景下的实际代价未充分量化。",
+            "在直接回答的问题上，CIGO 在四个基准上低于基座，停止决策的改进空间未完全解决。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "CIGO 的核心不是“多调用工具”，而是用同一前缀下的反事实信息增益教会智能体判断“这次调用是否值得”，从而在有限预算下同时改善何时看与看哪里。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 1 段",
+      "quote": "CIGO achieves the highest performance on four of six benchmarks among compared open-source methods, using only 4.8K training samples and no supervised fine-tuning.",
+      "supports": "CIGO 在四个基准上取得比较的开源方法最高性能，且只用 4.8K 样本、无 SFT。"
+    },
+    {
+      "id": "S2",
+      "locator": "§1 Introduction 第 3 段",
+      "quote": "CIGO improves over its base model by +0.7–7.6 points and achieves the best results among compared open-source methods on Video-MME, MLVU, LongVideoBench and Video-MMMU, using only 4.8K training samples and no SFT.",
+      "supports": "CIGO 相对基座提升 +0.7–7.6 点，并在四个基准上取得开源方法最佳。"
+    },
+    {
+      "id": "S3",
+      "locator": "§3.3 公式 (3) 后段落",
+      "quote": "Comparing alternative retrievals teaches the agent where to look, and comparing retrieval with direct answering teaches it when to look.",
+      "supports": "反事实比较同时教会“看哪里”和“何时看”。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.3 表 2 后段落",
+      "quote": "CIGO spreads its tool calls across zero (65.6%), one (13.6%), two (17.3%) and three (3.6%) calls.",
+      "supports": "CIGO 学到自适应调用分布，而非坍缩到固定一次调用。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.4 表 3 后段落",
+      "quote": "CIGO allocates more tool calls when information is insufficient (e.g., $1.33\\times$ on LVBench, and $4.41\\times$ on ReXTime).",
+      "supports": "CIGO 在信息不充分时调用更多工具。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 表 4 后段落",
+      "quote": "CIGO results in video agents that achieve the strongest retrieval quality across all metrics on both LVBench (+1.7 $\\Delta SR$, 8.6 mIoU) and ReXTime (+2.3 $\\Delta SR$, 29.4 mIoU).",
+      "supports": "CIGO 检索到的证据更有用且定位更准。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.5 第 1 段",
+      "quote": "Comparing with the 8B baseline ParaVT, CIGO processes 21.5k tokens, whereas ParaVT reaches 37.1k tokens per question.",
+      "supports": "CIGO 在 token 成本上优于 ParaVT。"
+    },
+    {
+      "id": "S8",
+      "locator": "附录 D.1 表 9 前段落",
+      "quote": "We observe that with $\\gammaTable 9: Effect of the discount factor $\\gamma$ . Agent performance and share of evaluation",
+      "supports": "折扣因子实验显示 γ<1 会抑制工具调用并降低性能。"
+    },
+    {
+      "id": "S9",
+      "locator": "附录 D.2 结果段",
+      "quote": "the post-retrieval CIGO variant outperforms the default post-rationale variant on all six benchmarks (+0.4 to +1.6 points). However, the post-retrieval CIGO variant calls tools far more often, answering only 12.5% of questions directly compared with 65.6% of questions answered directly by the default variant.",
+      "supports": "打分位置存在准确率与调用选择性的权衡。"
+    },
+    {
+      "id": "S10",
+      "locator": "附录 D.3 第 1 段",
+      "quote": "We find that forced branching reduces performance by 1.4-2.4 points across all six benchmarks, relative to free sampling (Table 11).",
+      "supports": "强制 STOP/LOOK 分支不如自由采样。"
+    },
+    {
+      "id": "S11",
+      "locator": "附录 E 第 2 段",
+      "quote": "On questions answered directly, CIGO outperforms the base model on Charades-STA (+3.5) and Video-MMMU (+1.5), but underperforms on Video-MME ( $-$ 1.7), MLVU ( $-$ 0.3), LVBench ( $-$ 7.1), and LongVideoBench ( $-$ 6.1).",
+      "supports": "CIGO 在直接回答组的部分基准上低于基座，停止决策仍有改进空间。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.3 第 2 段",
+      "quote": "First, counterfactual rollouts improve performance over GRPO + IR and IGPO on all six benchmarks.",
+      "supports": "反事实 rollout 在全部六个基准上优于标准 rollout 的信息增益方法。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.3 第 3 段",
+      "quote": "Adding IR improves five of six benchmarks, with the largest gains on LVBench (+2.7) and Charades-STA (+2.6 mIoU).",
+      "supports": "信息势奖励在反事实 rollout 下带来提升。"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.5 第 3 段",
+      "quote": "Reducing the overview from 1,024 to 256 frames cuts CIGO’s processed tokens by 2.4 $\\times$ on Video-MME but its latency by only 17%.",
+      "supports": "延迟受生成推理主导，而非视觉 token。"
+    }
+  ],
+  "limits": [
+    "材料未明确列出论文自述局限；正文与附录未设“Limitations”章节。",
+    "从材料可推断的边界（非论文自述）：CIGO 依赖冻结参考模型对正确答案 token 的对数概率，需要 MCQ 或 TG 这类有明确正确答案的任务。",
+    "推理延迟高于多数基线，因为继承了 Thinking 模型生成更多文本 token；材料将其归因于基座而非方法本身。",
+    "在直接回答的问题上，CIGO 在 Video-MME、MLVU、LVBench、LongVideoBench 上低于基座，说明停止决策仍有改进空间。",
+    "训练只覆盖单步反事实续写，多轮长程行为是涌现的，材料未提供多轮 rollout 的直接消融。"
+  ],
+  "suggestedValidation": [
+    "在其他基座模型（不同规模或家族）上复现 CIGO，验证可迁移性。",
+    "在开放式生成任务或无正确答案标注的任务上测试信息势的替代定义。",
+    "增加多轮完整轨迹 rollout 与单步反事实 rollout 的直接消融对比。",
+    "在延迟敏感场景下测量端到端推理成本，并尝试减少 Thinking 模型生成文本 token 的优化。",
+    "在更大工具预算（如 8 或 16 次）下比较 CIGO 与 Video-o3、VideoSEAL 等基线，排除预算差异的影响。",
+    "针对直接回答组低于基座的问题，分析停止决策的失败模式并验证改进方案。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 2,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48290.txt",
+    "materialChars": 88522,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 59013,
+      "completion_tokens": 15910,
+      "total_tokens": 74923
+    },
+    "generatedAt": "2026-12-31T03:54:06.235Z"
+  }
+}

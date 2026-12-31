@@ -1,0 +1,566 @@
+{
+  "paperId": "arxiv-2612.48247",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T04:12:38.872Z",
+  "deck": "这项工作改了什么：CodeDrive用可执行3D场景代码解耦世界表示与像素渲染，实现可编辑驾驶世界模型。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "自动驾驶仿真需要在已录制的驾驶场景中改变相机视角或场景布局，并生成与这些干预一致的逼真视频。这是闭环仿真、数据增强和安全评估的共同需求。论文的问题签名正是：在录制场景内改变相机视角或场景布局，并生成与干预一致的逼真视频。"
+        },
+        {
+          "type": "p",
+          "text": "现有生成式世界模型通常缺少可直接编辑的3D世界状态，视角变化时难以保持空间关系；传统3D仿真器支持精确编辑，但构建逼真道路场景成本高昂。论文指出，生成式视频世界模型的条件（HD地图、3D框、文本）通常是投影到单帧的稀疏线索，缺少编码实体身份和遮挡关系的持久显式3D状态；NeRF/3DGS类重建虽能多视角一致渲染，但几何与外观耦合在隐式场或稠密点云中，难以隔离语义对象进行插入、删除或替换。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它提出一个反直觉的观察：可编辑的驾驶世界模型不必从逼真的3D重建开始。紧凑的3D场景代码可以显式描述有哪些物体、在哪里、如何运动，而生成模型从真实视频中学习纹理和光照等视角相关外观。由此形成Real-to-Code-to-Real流水线：真实驾驶日志→可执行3D场景代码→生成式世界渲染器合成逼真视频。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作在“视觉逼真”和“精确3D一致编辑”之间难以兼得。论文在Related Work中梳理了几条路线："
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "生成式驾驶视频模型（GAIA-1、DriveDreamer、Vista）：以动作、文本或道路结构为条件，视觉质量有进展，但条件通常是稀疏线索，缺少持久显式3D状态，难以保证长期几何一致和可复现的反事实控制。",
+            "显式3D重建（NeRF、3DGS、Street Gaussians）：可多视角一致渲染，但几何与外观耦合，难以隔离语义对象进行插入/删除/替换，也难以泛化到大幅反事实编辑暴露的未见区域。",
+            "代理几何条件世界模型（WorldRender）：关注仿真，对从真实驾驶录像重建场景处理有限。",
+            "代码世界模型（Code World Model、CoDeR、FastCWM、World2Code、CodeWAM）：用可执行程序维护世界状态，但CodeDrive的差异在于用几何残差构建轻量反馈环，多模态智能体收集额外语义观测，几何求解器直接优化场景代码，避免重建阶段反复调用视频生成模型。",
+            "3D框估计与SLAM类方法（Deep3DBox、CubeSLAM、QuadricSLAM、OA-SLAM）：通常需要跨帧关联同一实例的观测，而远处相邻路边物体难区分、遮挡改变可见范围。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法要么缺少可直接编辑的持久3D世界状态，要么把几何与外观耦合导致难以语义级编辑，要么构建逼真场景成本过高；论文要补的缺口是：用紧凑可执行场景代码承载可编辑3D状态，同时用生成模型补足逼真外观。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是解耦：可执行场景代码描述物体的位置、形状和运动，生成模型合成外观。这样重建阶段不必恢复逼真细节。具体地，MLLM从真实驾驶日志提取语义观测；用跨视角投影误差选择需要进一步检查的视角，收集额外观测并精化3D布局；通过显式编辑场景代码构造不同物体布局、运动轨迹和视角的反事实世界状态，这些状态作为结构条件引导生成式世界渲染器合成与干预一致的逼真驾驶视频。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的关键改动是把“重建逼真3D”换成“重建紧凑3D代码”，把“让MLLM直接预测3D参数”换成“MLLM给2D语义观测、几何求解器做3D估计”。前者避免在重建阶段恢复纹理光照，后者让求解器复用同一批2D观测反复检验候选布局，而不必每步都让模型预测新3D参数。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法依赖驾驶日志中的相机标定与位姿、HD地图和道路使用者轨迹；静态物体（建筑、树木）无3D标注，靠MLLM观测和几何求解器估计。局部地面被近似为z=0的平面，碰撞检查只覆盖几何近似和标注轨迹。论文自述这些假设在复杂坡道等场景可能引入系统误差。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "CodeDrive分两阶段。第一阶段，Geometry-Guided Scene Coding Agent从录制视频和伴随标注中恢复场景代码，指定出现哪些物体以及如何运动。第二阶段，执行代码生成带显式几何和简化外观的代理视频，生成式世界渲染器再添加纹理、光照等外观细节。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "场景重建",
+              "真实视频 $V_{\\mathrm{real}}$、驾驶日志 $\\mathrm{Log}$（相机标定与位姿、HD地图、道路使用者轨迹）",
+              "优化后的场景代码 $\\mathcal{S}_{\\mathrm{final}}$"
+            ],
+            [
+              "世界状态",
+              "$\\mathcal{S}_{\\mathrm{final}}$ 与相机参数 $\\mathrm{Camera}$",
+              "世界状态 $\\mathcal{W}$"
+            ],
+            [
+              "代理渲染",
+              "$\\mathcal{W}$",
+              "代理视频 $V_{\\mathrm{proxy}}$"
+            ],
+            [
+              "视频生成",
+              "$V_{\\mathrm{proxy}}$、首帧 $I_{\\mathrm{first}}$、文本 $c_{\\mathrm{text}}$",
+              "生成视频 $V_{\\mathrm{generated}}$"
+            ]
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{S}_{\\mathrm{final}}=\\operatorname{Reconstruct}(V_{\\mathrm{real}},\\mathrm{Log}),\\; \\mathcal{W}=(\\mathcal{S}_{\\mathrm{final}},\\mathrm{Camera}),\\; V_{\\mathrm{proxy}}=\\operatorname{Render}(\\mathcal{W}),\\; V_{\\mathrm{generated}}=\\operatorname{WorldRenderer}(V_{\\mathrm{proxy}},I_{\\mathrm{first}},c_{\\mathrm{text}})$",
+          "plain": "白话：先从真实视频和日志重建出场景代码；场景代码加相机参数构成世界状态；用Blender渲染世界状态得到代理视频；生成式世界渲染器以代理视频、首帧和文本为条件合成逼真视频。"
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤1：轻量资产库与场景初始化",
+              "text": "用参数化低多边形资产库（车辆、行人、建筑、植被、道路、路边设施）表示场景。有几何标注的元素（道路、车道线、车辆）直接从日志获取空间状态；车辆由VLM子智能体识别类型和颜色并绑定标注轨迹。无3D标注的静态物体由MLLM联合检查关键帧估计类别、位置、尺寸和外观，用VGGT-Omega相对深度结合已知相机位移转成度量深度，几何求解器反投影2D观测生成候选实例，得到初始场景代码 $\\mathcal{S}_{\\mathrm{init}}$。"
+            },
+            {
+              "title": "步骤2：几何反馈驱动的场景代码优化",
+              "text": "从 $\\mathcal{S}^{(0)}=\\mathcal{S}_{\\mathrm{init}}$ 开始，固定相机、道路结构和标注动态轨迹，调整静态实例的位置、尺寸或组成。求解器在当前状态的物理可行邻域内搜索能更好解释多视角2D语义观测的候选，用按类别的投影框并集IoU作为跨视角一致性分数。离散更新按投影面积降序处理实例，采样平移、缩放及组合；用增量公式避免重算全图并集。"
+            },
+            {
+              "title": "步骤3：主动视角选择与补洞",
+              "text": "计算当前状态每帧的平均投影残差，按时间顺序配对观测帧、保留残差较大者，并选相邻未采样区间的中点作为新视角，让智能体直接从真实图像收集额外2D观测（不渲染预览视频）。合并两轮观测后做一次离散更新，再沿穿过未覆盖观测区域的射线生成候选实例，按增益最大逐步添加，直到增益低于阈值或达到数量上限。"
+            },
+            {
+              "title": "步骤4：连续精化与长序列融合",
+              "text": "实例集合固定后，固定相机和实例朝向，对合并观测做联合连续优化，精化各类实例的地面位置和尺寸。用sigmoid平滑的软框覆盖和软并集构造可微软IoU损失，但只有通过物理检查且不降低硬分数的更新才写回场景代码。长序列按重叠窗口重建并在共享世界坐标系融合，最后检查静态足迹与道路使用者扫过区域是否冲突。"
+            },
+            {
+              "title": "步骤5：生成式世界渲染与反事实干预",
+              "text": "沿录制相机轨迹回放场景代码，逐帧渲染代理视频并与真实视频配对，用flow matching目标微调预训练视频生成模型作为世界渲染器。推理时，对世界状态施加干预 $u$（改物体布局、外观、轨迹、相机视角或组合），重新渲染代理视频，再用同一渲染器生成反事实视频，无需重训练。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathrm{IoU}_{\\mathrm{multi}}(\\mathcal{S},\\mathcal{O}^{(k)})=\\frac{\\sum_{t}|M_{\\mathrm{observed}}^{t}\\cap M_{\\mathrm{projected}}^{t}(\\mathcal{S})|}{\\sum_{t}|M_{\\mathrm{observed}}^{t}\\cup M_{\\mathrm{projected}}^{t}(\\mathcal{S})|}$",
+          "plain": "白话：对每个类别，把候选场景中该类所有实例的3D包围体投影到各帧并取并集，与观测到的2D框并集比较；先跨帧累加交集和并集面积再相除，可见面积大的视角权重更大。每个像素只计一次，重复覆盖已覆盖区域没有增益。这样避免跨帧实例匹配。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}_{\\mathrm{refine}}=1-\\frac{A_{\\mathrm{intersection}}}{A_{\\mathrm{intersection}}+\\alpha A_{\\mathrm{excess}}+\\beta A_{\\mathrm{missing}}}+\\lambda\\mathcal{L}_{\\mathrm{offset}}$",
+          "plain": "白话：软IoU损失。$A_{\\mathrm{intersection}}$ 是投影落在观测区域内的软面积，$A_{\\mathrm{excess}}$ 是投影超出观测的软面积，$A_{\\mathrm{missing}}$ 是观测未被投影覆盖的软面积；$\\alpha,\\beta$ 控制两类惩罚权重（建筑用0.8和1.2，树用1和1），$\\mathcal{L}_{\\mathrm{offset}}$ 惩罚参数相对离散解的变化，$\\lambda$ 控制强度。软目标提供梯度，硬投影分数决定是否接受更新。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：nuScenes clip scene_027 的布局修正",
+          "text": "初始拟合在路口左侧放置了几棵录制中不存在的大树，造成遮挡。直接编辑和几何优化都减少了这些遮挡。直接编辑在左侧建筑与图像边界之间留下明显空隙；几何优化进一步调整建筑的投影范围，使左侧立面和远处屋顶线的覆盖更接近录制视角。在Table 3的16帧协议下，初始拟合、两轮直接编辑、CodeDrive的clip级mBoxIoU分别为54.92%、59.39%、69.16%。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：结构消融和标准视频生成基准仅在nuScenes训练集的配对代理/真实视频上微调，在nuScenes验证集评估。冻结预训练MiniMax-H3视频骨干，用SolarRenderer的控制权重初始化LoRA，只更新注意力与前馈层的rank-384 LoRA参数。AdamW，学习率 $2\\times10^{-5}$，BF16混合精度。主实验用124连续帧、$832\\times480$、12 Hz，推理30步采样；结构条件消融训练1,000步，主实验联合微调4,000步。重建评估用nuScenes和Waymo验证集各48个clip、每clip均匀采样16帧共768帧，用独立于重建流程的Grounding DINO检测建筑和树作为参考框。视频生成评估用150个nuScenes验证场景，指标包括FID、FVD-16、车辆FID、ATE、ARE、RPE-t、RPE-r。"
+        },
+        {
+          "type": "table",
+          "caption": "Table 5（节选）：nuScenes验证集视频生成对比，越低越好",
+          "headers": [
+            "方法",
+            "帧数",
+            "FID",
+            "FVD",
+            "Vehicle FID",
+            "ATE",
+            "ARE",
+            "RPE-t",
+            "RPE-r",
+            "训练数据"
+          ],
+          "rows": [
+            [
+              "HorizonDrive",
+              "72",
+              "13.953",
+              "96.033",
+              "24.591",
+              "0.168",
+              "0.564",
+              "0.208",
+              "0.421",
+              "nuScenes + private data"
+            ],
+            [
+              "H3 + HD Map + Box",
+              "72",
+              "17.500",
+              "149.751",
+              "44.251",
+              "0.611",
+              "2.312",
+              "0.707",
+              "1.866",
+              "—"
+            ],
+            [
+              "H3 + Blender Proxy",
+              "72",
+              "15.786",
+              "137.940",
+              "38.220",
+              "0.535",
+              "2.252",
+              "0.623",
+              "1.836",
+              "—"
+            ],
+            [
+              "CodeDrive (Ours)",
+              "72",
+              "11.004",
+              "69.538",
+              "22.930",
+              "0.122",
+              "0.309",
+              "0.158",
+              "0.261",
+              "nuScenes"
+            ],
+            [
+              "HorizonDrive",
+              "120",
+              "14.672",
+              "98.818",
+              "24.135",
+              "0.333",
+              "0.781",
+              "0.296",
+              "0.406",
+              "nuScenes + private data"
+            ],
+            [
+              "MagicDrive-V2",
+              "120",
+              "30.187",
+              "197.093",
+              "48.866",
+              "0.868",
+              "0.919",
+              "0.860",
+              "0.644",
+              "nuScenes"
+            ],
+            [
+              "H3 + HD Map + Box",
+              "120",
+              "15.741",
+              "137.603",
+              "48.655",
+              "1.296",
+              "3.265",
+              "1.069",
+              "1.882",
+              "—"
+            ],
+            [
+              "H3 + Blender Proxy",
+              "120",
+              "14.530",
+              "129.817",
+              "40.216",
+              "1.480",
+              "3.186",
+              "1.049",
+              "1.803",
+              "—"
+            ],
+            [
+              "CodeDrive (Ours)",
+              "120",
+              "10.280",
+              "58.842",
+              "22.769",
+              "0.224",
+              "0.392",
+              "0.218",
+              "0.254",
+              "nuScenes"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在72帧和120帧两个时长匹配的对比中，CodeDrive的FVD-16和位姿误差都低于HorizonDrive。长clip共享时间戳上，CodeDrive的ATE为0.224 m，HorizonDrive为0.333 m，MagicDrive-V2为0.868 m。零样本H3在两个窗口中使用场景代码渲染的Blender代理都比HD地图+3D框取得更低的FID、FVD-16和车辆FID；与H3+Blender Proxy相比，CodeDrive的FVD-16和轨迹误差更低，说明训练过的渲染器更紧密地跟随代理视频中的相机运动。论文摘要称CodeDrive在6秒和10秒评估中取得所评估方法里最低的FVD-16，且仅用公开数据微调。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "S1支持“CodeDrive在72帧和120帧两个窗口的FVD-16低于HorizonDrive”；S2支持“长clip共享时间戳上CodeDrive的ATE低于HorizonDrive和MagicDrive-V2”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "Table 5中HorizonDrive使用nuScenes+私有数据训练，CodeDrive仅用nuScenes；HorizonDrive跳过11个条件帧、从帧11开始评估，CodeDrive等从帧1开始，两组评估起始时间有10帧偏移。长clip的位姿和车辆指标在帧12–119共享时间戳上计算。DriveDreamer、Panacea、DreamForge是论文引用的已发表结果，帧数分别为8、8、16，与72/120帧设置不同，不能直接横向比较。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "结构条件：HD Map vs RGB proxy",
+              "setup": "Table 1上半部分，150个nuScenes验证场景，各训练1,000步，相同12 Hz短clip协议",
+              "result": "RGB proxy使FVD-16从104.037降到90.259（降13.2%），ATE从0.190 m降到0.168 m，FID从15.630降到15.312，车辆FID从27.023降到26.660，ARE从0.384降到0.362",
+              "conclusion": "用RGB代理替代HD地图作为结构条件，在视觉质量和相机运动一致性上都有改善",
+              "status": "reported"
+            },
+            {
+              "name": "代理渲染风格：RGB proxy vs 颜色编码深度 vs 无纹理网格",
+              "setup": "Table 1下半部分，同一模型、首帧和时间窗口",
+              "result": "RGB proxy的FID 13.095、FVD-16 90.808、车辆FID 25.716最低；颜色编码深度ATE 0.156 m最低；无纹理网格ARE 0.372最低",
+              "conclusion": "RGB代理在全帧和车辆外观上有一致优势，论文据此选用RGB代理",
+              "status": "reported"
+            },
+            {
+              "name": "代理布局质量对生成视频的影响",
+              "setup": "Table 2，固定世界渲染器、首帧、文本和随机种子，变化建筑和树布局；四种设置：完整重建、初始拟合、强扰动、移除建筑和树",
+              "result": "完整重建的生成视频mBoxIoU 62.88，初始拟合62.00，强扰动60.72，移除建筑和树58.37；相对完整重建，强扰动和移除分别降低2.16和4.51个百分点",
+              "conclusion": "更准确的3D布局能改善生成视频的空间一致性，保留路边物体有助于复现原始录像的空间布局",
+              "status": "reported"
+            },
+            {
+              "name": "重建方法：直接编辑 vs 几何优化流水线",
+              "setup": "Table 3，nuScenes和Waymo各48个clip，相同初始布局、相同模型和两轮真实图像（每轮12帧）",
+              "result": "nuScenes上完整方法mBoxIoU 58.08，两轮直接编辑50.65，提升7.43个百分点；Waymo上54.76 vs 46.21，提升8.54个百分点；token用量分别减少超过45%（附录A.2：仅计成功请求时减少40.62%和43.12%）",
+              "conclusion": "几何优化流水线比直接编辑更准确且更省token；直接编辑第二轮收益递减（nuScenes从+3.30降到+1.36）",
+              "status": "reported"
+            },
+            {
+              "name": "不同MLLM的逐阶段重建",
+              "setup": "Table 4，Qwen3.5-9B、DeepSeek、Codex在相同48个nuScenes clip上，固定相机、深度、地图和求解器",
+              "result": "三个模型相对各自初始拟合的mBoxIoU提升都超过12个百分点；Qwen3.5-9B补洞贡献最大，DeepSeek和Codex独立观测与离散优化贡献最大；主动审查和精化对三者都有改善",
+              "conclusion": "同一求解器能利用不同模型的额外观测修正布局",
+              "status": "reported"
+            },
+            {
+              "name": "求解器连续精化策略",
+              "setup": "Table 8，补洞后固定布局，相同DeepSeek观测，比较无精化、额外一轮离散搜索、对称损失连续精化、表面深度、建筑朝向、加权建筑损失",
+              "result": "无精化nuScenes 57.246/Waymo 53.959；加权建筑损失连续精化58.084/54.755，相对无精化提升0.84和0.80个百分点",
+              "conclusion": "连续精化有增益但幅度较小，加权建筑损失最好",
+              "status": "reported"
+            },
+            {
+              "name": "主动视角选择对重建的独立贡献",
+              "setup": "附录A.2说明直接编辑对比中两方法使用相同录制帧，无法隔离主动帧选择的贡献",
+              "result": "材料未提供单独隔离主动视角选择的消融实验",
+              "conclusion": "主动视角选择的独立贡献在现有材料中无法判断",
+              "status": "missing_material"
+            },
+            {
+              "name": "物体级编辑的时间一致性评估",
+              "setup": "论文结论指出未来工作将评估物体级编辑的时间一致性",
+              "result": "材料未报告该评估",
+              "conclusion": "论文自述为未来工作，当前未做",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：结构条件消融显示RGB代理优于HD地图，且RGB风格在FID/FVD/车辆FID上一致最好，但颜色编码深度在ATE上更低、无纹理网格在ARE上更低，说明不同渲染风格在不同指标上有取舍。布局扰动实验表明大幅布局变化对生成视频空间一致性影响更明显，而初始拟合与完整重建之间生成mBoxIoU只差0.88个百分点，说明生成渲染器对小幅布局误差有一定容忍度。重建对比中直接编辑第二轮token成本几乎与第一轮相当但mBoxIoU增益下降，几何优化通过复用2D观测避免了这种递减。逐阶段消融显示不同MLLM的增益来源不同，但求解器对三者都有效。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "2D框覆盖只能捕捉建筑和树在驾驶视角中的位置和范围，不能唯一确定3D布局（例如单个大建筑和一排房子可能产生相似的投影框并集）。",
+            "类别级分数无法捕捉立面风格、树种或车辆颜色的保真度。",
+            "参考检测器在夜间或逆光场景的漏检会影响分数。",
+            "局部平坦地面假设可能在复杂坡道上引入系统误差。",
+            "碰撞检查只覆盖所用的几何近似和标注轨迹。",
+            "未来工作将评估物体级编辑的时间一致性，并扩展局部地面模型到复杂坡道。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "解耦3D世界表示与像素渲染：可执行场景代码描述物体位置、形状和运动，生成模型合成外观，重建阶段无需恢复逼真细节。",
+            "几何反馈驱动的场景代码优化：跨视角投影残差引导MLLM收集额外2D观测，求解器在物理约束下通过离散搜索和连续优化精化3D布局；在两个数据集上比同一MLLM两轮直接编辑mBoxIoU更高且token更少。",
+            "显式干预世界状态实现反事实视频生成：编辑物体属性、运动轨迹和相机参数可单独或组合进行，无需重训练；在抬升视角和自车换道控制上取得最低轨迹跟踪误差。",
+            "仅用公开数据微调，在nuScenes的6秒和10秒评估中取得所评估方法里最低的FVD-16。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "依赖驾驶日志中的相机标定与位姿、HD地图和道路使用者轨迹；静态物体无3D标注，靠MLLM观测和几何求解器估计。",
+            "局部地面近似为z=0的平面，碰撞检查只覆盖几何近似和标注轨迹。",
+            "视频生成主实验仅在nuScenes上微调，反事实实验在nuScenes和nuPlan上联合微调；评估在nuScenes验证集。",
+            "重建评估的参考框来自独立检测器Grounding DINO，类别级IoU不能区分重叠实例，也不能反映外观保真度。",
+            "Table 5中与HorizonDrive的对比存在训练数据差异（私有数据 vs 仅nuScenes）和评估起始帧偏移（帧11 vs 帧1）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "主动视角选择的独立贡献未在材料中单独消融（附录A.2说明直接编辑对比固定了观测视角）。",
+            "物体级编辑的时间一致性未评估，论文列为未来工作。",
+            "复杂坡道上的地面模型误差未量化。",
+            "类别级分数无法反映立面风格、树种、车辆颜色等外观保真度。",
+            "夜间或逆光场景下参考检测器漏检对分数的影响未单独分析。",
+            "材料未报告跨数据集（如Waymo）的视频生成结果，视频生成评估仅在nuScenes验证集。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "CodeDrive的启示是：可编辑驾驶世界模型不必先做逼真3D重建——用紧凑可执行场景代码承载可编辑3D状态，让几何求解器管结构、生成模型管外观，就能在公开数据上同时获得更好的重建一致性、更低的token成本和更可控的反事实视频生成。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.4 表 5",
+      "quote": "CodeDrive achieves lower FVD-16 and pose errors than HorizonDrive in both duration-matched comparisons.",
+      "supports": "CodeDrive在72帧和120帧两个时长匹配对比中FVD-16和位姿误差低于HorizonDrive"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.4 表 5 后段落",
+      "quote": "At the shared timestamps for long clips, CodeDrive achieves an ATE of 0.224 m, compared with 0.333 m for HorizonDrive and 0.868 m for MagicDrive-V2.",
+      "supports": "长clip共享时间戳上CodeDrive的ATE低于HorizonDrive和MagicDrive-V2"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 表 1 前段落",
+      "quote": "replacing HD maps with RGB proxies reduces FVD-16 by 13.2% and ATE from 0.190 m to 0.168 m.",
+      "supports": "RGB代理替代HD地图使FVD-16降低13.2%、ATE从0.190 m降到0.168 m"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.3.1 表 3 后段落",
+      "quote": "CodeDrive outperforms two rounds of direct editing by 7.43 and 8.54 percentage points, respectively, while using over 45% fewer tokens on each dataset.",
+      "supports": "完整方法在两个数据集上mBoxIoU分别高出两轮直接编辑7.43和8.54个百分点，token用量减少超过45%"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.5 表 7 后段落",
+      "quote": "CodeDrive reduces ATE and ARE by 47.7% and 68.6%, respectively, relative to HorizonDrive.",
+      "supports": "自车换道控制中CodeDrive相对HorizonDrive降低ATE 47.7%、ARE 68.6%"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.6 Discussion and Limitations",
+      "quote": "Coverage by 2D boxes captures the positions and extent of buildings and trees in driving views but cannot uniquely determine the 3D layout.",
+      "supports": "论文自述局限：2D框覆盖不能唯一确定3D布局"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.6 Discussion and Limitations",
+      "quote": "The locally flat ground assumption may introduce systematic errors on complex slopes, and collision checks cover only the geometric approximations and annotated trajectories used here.",
+      "supports": "论文自述局限：局部平坦地面假设和碰撞检查覆盖范围有限"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.2 表 2 后段落",
+      "quote": "Relative to the full reconstruction, strong perturbations and removing buildings and trees reduce generated mBoxIoU by 2.16 and 4.51 percentage points, respectively.",
+      "supports": "代理布局质量影响生成视频空间一致性，强扰动和移除建筑树分别降低2.16和4.51个百分点"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.3.2 表 4 后段落",
+      "quote": "In Table 4, all three models gain more than 12 mBoxIoU points over their initial fits.",
+      "supports": "三个MLLM在相同求解器下相对初始拟合mBoxIoU提升都超过12个百分点"
+    },
+    {
+      "id": "S10",
+      "locator": "附录 A.2",
+      "quote": "This design holds observed viewpoints fixed and cannot isolate the contribution of active frame selection.",
+      "supports": "直接编辑对比固定了观测视角，无法隔离主动帧选择的贡献"
+    },
+    {
+      "id": "S11",
+      "locator": "§5 Conclusion",
+      "quote": "Future work will evaluate the temporal consistency of object-level edits and extend the local ground model to complex slopes.",
+      "supports": "论文自述未来工作：物体级编辑时间一致性和复杂坡道地面模型"
+    }
+  ],
+  "limits": [
+    "2D框覆盖只能捕捉建筑和树在驾驶视角中的位置和范围，不能唯一确定3D布局（例如单个大建筑和一排房子可能产生相似的投影框并集）。",
+    "类别级分数无法捕捉立面风格、树种或车辆颜色的保真度。",
+    "参考检测器在夜间或逆光场景的漏检会影响分数。",
+    "局部平坦地面假设可能在复杂坡道上引入系统误差。",
+    "碰撞检查只覆盖所用的几何近似和标注轨迹。",
+    "未来工作将评估物体级编辑的时间一致性，并扩展局部地面模型到复杂坡道。"
+  ],
+  "suggestedValidation": [
+    "在Waymo或其他驾驶数据集上评估视频生成质量（FID/FVD/轨迹误差），验证跨数据集泛化。",
+    "设计单独消融隔离主动视角选择的贡献，例如固定观测帧与主动选帧对比。",
+    "评估物体级编辑（如车辆插入、删除、换色）的时间一致性，例如跨帧身份保持和遮挡变化合理性。",
+    "在含坡道的场景中量化局部平坦地面假设带来的布局误差。",
+    "在夜间和逆光场景中检查参考检测器漏检对重建评估分数的影响，或使用更鲁棒的参考标注。",
+    "在相同训练数据条件下与HorizonDrive等基线对比，消除私有数据差异和评估起始帧偏移的影响。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48247.txt",
+    "materialChars": 76229,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 19959,
+      "completion_tokens": 7488,
+      "total_tokens": 27447
+    },
+    "generatedAt": "2026-12-31T04:12:38.872Z"
+  }
+}
