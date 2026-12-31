@@ -1,0 +1,522 @@
+{
+  "paperId": "arxiv-2612.48631",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T05:19:09.111Z",
+  "deck": "这项工作改了什么：MarisSim用GPU相干声学仿真复现前视声呐相位干涉，合成数据训练分割达真实数据92.7%。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "高频前视声呐（FLS）在水下机器人感知中扮演重要角色，尤其在光学相机失效的浑浊水域。但真实声呐数据的采集与标注成本高、难度大，因此合成数据成为训练和评估感知模型的诱人资源。合成数据是否有用，取决于仿真器能否忠实复现真实声学现象——声呐成像不仅由回波强度决定，还受声学相位与干涉支配，目标位置的微小变化就可能显著改变成像结果。"
+        },
+        {
+          "type": "p",
+          "text": "论文给出的问题签名是：准确仿真高频FLS需要建模声学相位、表面散射和接收器响应。在2.1 MHz下，反射体仅位移0.179 mm就能反转往返相位，导致接收信号近乎完全抵消。常规机器人仿真器通常在信号求和前丢弃相位信息，难以复现这类相干效应。这正是本文值得读的原因：它把“相位”从被忽略的细节提升为仿真器的核心建模对象，并给出了可量化的物理验证与下游感知收益。"
+        },
+        {
+          "type": "p",
+          "text": "从方向与任务看，本文属于VLA（视觉-语言-动作）方向的arXiv cs.RO论文，但实际聚焦的是水下机器人感知中的声呐仿真基础设施：为下游学习提供成对的干净/含噪IQ数据，并验证合成数据能否零样本迁移到真实声呐图像的分割任务。它不直接提出VLA策略，而是补齐“声呐感知数据从哪来”这一环。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分两类。一类是强度/光栅化仿真器，侧重几何可见性与高效成像；另一类是通道级合成，保留复信号但难以扩展到一般3D场景与递归多径。论文在表1中做了定性对比，指出没有前作同时显式支持相干IQ、宽带、多径、互易+能量守恒、弹性/分层边界、近场聚焦和成对干净/含噪输出。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（据§2.1与表1）",
+          "items": [
+            "Stonefish [1,2]：GPU渲染从可见表面生成声呐回波；强度表示不保留完整复声压场，无法复现相位干涉与相干散斑统计。",
+            "HoloOcean [3]：基于射线的仿真并考虑多径混响；仍为强度表示，表1中相干IQ、互易+能量、弹性/分层、近场聚焦均为“–”。",
+            "OceanSim [4]：把GPU光线追踪集成进Isaac Sim做多模态水下机器人仿真；多径仅部分支持，无相干IQ。",
+            "ACSim [5]：递归光线追踪+声呐伪影建模+真值生成；多径显式支持，但无相干IQ、无互易/能量守恒、无弹性/分层。",
+            "Choi et al. [6]：相干叠加点散射体建模多波束声呐响应；保留复信号，但单次散射、对一般3D场景与递归多径支持有限。",
+            "Blachet et al. [7]：用空间脉冲响应仿真多波束测深仪；保留复信号与宽带，但多径仅部分支持。",
+            "BELLHOP [8,9]：经典海洋声学模型，面向长程传播；本文目标区间是0.5–10 m的短程成像与水下操作。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有仿真器要么在求和前丢掉相位（强度类），要么保留复信号但难以在一般3D场景中同时处理粗糙弹性/分层边界、递归多径与近场阵列接收——没有统一框架把这几件事一起做对。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是“通道优先”的GPU管线：用OptiX做场景遍历与多径追踪，用CUDA做阵元信号合成、确定性累加与近场波束形成。核心改动逻辑有三点：把平面边界反射（决定可用反射能量）与粗糙面散射（决定能量如何分配到出射方向）解耦，用累积坐标耦合算子同时保住互易性与能量守恒；用双权重传输分别跟踪相干均值与未解析方差，避免射线细分时相干场与散斑统计被同一权重带偏；用球面聚焦代替平面波近似，补偿近场波前曲率。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "相位干涉是强度类仿真器结构性缺失的信息，不是调参能补的。论文把“求和前保留复声压”作为管线前提，再在此之上叠加弹性边界、宽带、多径和接收链模型，因此0.179 mm位移导致的半波长抵消这类现象才有可能被复现。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文明确目标区间是短程声呐成像与水下操作（0.5–10 m），不是长程海洋传播；评估基于Oculus M1200d水槽测量，绝对声压未对硬件标定；仿真器省略边缘衍射、整体弹性振动、稠密悬浮液多次散射和超过四次弹跳的传播。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "MarisSim（Marine Acoustic Reciprocal Imaging Sonar Simulator）是一个基于OptiX/CUDA的相干前视声呐仿真器。它采用通道优先架构：OptiX阶段在共享几何上追踪单频或多子带路径，评估表面散射与宽带传输；CUDA阶段把到达事件合成为连续时间阵元信号，确定性累加，再经近场延迟求和波束形成与接收机处理。接收管线在非线性低噪声放大器之前分成干净与含噪两支，共享相同到达与表面实现，输出成对波束IQ数据。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（据§3.1与图2）",
+          "headers": [
+            "类别",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "场景几何、位姿、声学材料与粗糙度参数、介质属性、声呐配置"
+            ],
+            [
+              "中间产物",
+              "直接、间接、体散射到达事件（复幅度、传播延迟、路径几何、到达方向、频带），写入独立到达缓冲"
+            ],
+            [
+              "输出",
+              "成对的干净/含噪波束形成IQ数据；可选16位IQ量化与显示动态范围压缩"
+            ],
+            [
+              "可选模块",
+              "自由表面（高度场/Gerstner）、分层声速剖面、运动接收器、有限元指向性、Francois–Garrison海水吸收、悬浮颗粒与气泡体散射、接收链噪声与失真"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "步骤1：场景遍历与多径追踪（OptiX）",
+              "text": "在共享几何上追踪单频或多子带路径。每次表面交互时，独立于路径延续测试到接收阵列的直接可见性，使被遮挡路径仍可通过高阶多径贡献。直接、间接、体散射贡献分别写入到达缓冲。"
+            },
+            {
+              "title": "步骤2：互易相干散射",
+              "text": "平面边界模型（流体、弹性半空间、有限层板）给出角度与频率相关的反射系数；累积坐标散射算子把可用反射功率分配到相干镜面、长尺度粗糙和短尺度粗糙三个分量，并在变换域施加对称条件散射核，保证互易性与能量守恒。表面微起伏通过保幅Möbius相位变换进入每个散射样本的相位。"
+            },
+            {
+              "title": "步骤3：宽带双权重传输",
+              "text": "分别跟踪相干均值M、未解析方差V和采样复贡献U。多子带共享同一条几何路径，用跨子带的MIS混合采样出射方向，再按式(7)更新三个量，最后按式(8)得到各频带复声压并相干累加不同路径的贡献。"
+            },
+            {
+              "title": "步骤4：阵元信号合成与近场波束形成（CUDA）",
+              "text": "每个到达按精确球面距离差Δm沉积到阵元信号（六抽头脉冲响应、分数样本延迟、相位偏移、球面扩散比）。波束形成用精确球面延迟dm做相位对齐，结合Kaiser加权、导向因子和六抽头高斯窗sinc插值，再按式(9)做子带相位对齐与宽带合成。"
+            },
+            {
+              "title": "步骤5：接收机处理与成对输出",
+              "text": "在非线性放大前分成干净与含噪两支：干净支保留无噪信号，含噪支加入电子噪声、阵元增益/相位误差和Rapp模型非线性饱和。两支共享相同到达与表面实现，输出成对波束IQ。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$A=e^{i\\psi}\\sqrt{D}\\,\\frac{a+u}{1+au}$",
+          "plain": "白话解释：D是总散射功率密度，a=√(D0/D)是相干分量占比，u是由漫散射分量合成的单位相量（含表面起伏引起的相位），ψ是规定的圆均值相位。这个Möbius变换把u映射到复幅度A：当|u|=1且0≤a<1时，|A|=√D保持不变，而样本的相干均值被精确控制为a·e^{iψ}。也就是说，可以在不改变每个样本散射功率的前提下独立调节相干均值，并且固定物体空间表面实现可保持入射/出射交换下的复互易性。"
+        },
+        {
+          "type": "formula",
+          "expression": "$M^{\\prime}=\\sqrt{w}\\,Mm,\\qquad V^{\\prime}=w\\!\\left[VD+|M|^{2}(D_{1}+D_{2})\\right],\\qquad U^{\\prime}=\\sqrt{w}\\,UA$",
+          "plain": "白话解释：M是相干均值，V是未解析方差，U是采样复贡献，w=c_o/q是传输权重，m=E[A]是散射幅度的期望。相干场幅度随采样立体角线性缩放（√w），而独立微粗糙涨落随√ΔΩ缩放，所以两者必须用不同权重更新；这就是“双权重”的含义——避免用单一权重同时偏置相干声压和散斑统计。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：两块相邻面板的半波长抵消",
+          "text": "论文§4.1的相干干涉实验：两块相邻的100×200 mm流体面板，阻抗9 MRayl，共享两个间隔0.002°的发射单元。一块固定在1 m，另一块以c0/(16f0)为步长平移。先分别仿真得到p1和p2，再联合仿真得到p12。在九个位移设置上，相干线性度的相对误差始终低于8.2×10^-8。相干/非相干功率比从零位移时的1.9999，下降到0.179 mm位移时的8.35×10^-5（近乎完全抵消），再在0.357 mm位移时恢复到1.9999。这个例子把“相位为什么重要”变成了可复现的数字：0.179 mm正是2.1 MHz下的半波长量级位移。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验分四组：核心物理性质与计算性能（§4.1）、真实Oculus M1200d数据评估与四个受控3D前向模型基线对比（§4.2）、消融（§4.3）、零样本Sim-to-Real分割（§4.4）。真实数据为水下模型飞机的Oculus M1200d测量，2.1 MHz，352×256极坐标网格，距离0–1.02 m；用541个P2 ping标定参数，在175个留出P2 ping和2098个P5 ping上评估。四个基线在PyTorch CUDA中用相同网格、6-DoF位姿、材料阻抗和声呐配置重新实现，显示增益与噪声底用16个均匀间隔P2帧标定后固定。"
+        },
+        {
+          "type": "table",
+          "caption": "表5：留出P2测试集（175 ping）上与受控3D前向模型基线的定量对比（数字来自材料）",
+          "headers": [
+            "模型",
+            "FWHM (R/Az) ↓",
+            "Nak.-m (T/B) ↓",
+            "SWD-8 ↓",
+            "SWD-16 ↓",
+            "Peak Corr ↑",
+            "DISTS ↓",
+            "DINOv2 ↓",
+            "ms/ping"
+          ],
+          "rows": [
+            [
+              "HoloOcean 3D [3]",
+              "0.19/1.66",
+              "0.37/0.63",
+              "0.0404",
+              "0.0495",
+              "0.256",
+              "0.331",
+              "0.519",
+              "55.1"
+            ],
+            [
+              "Stonefish/Cerq. [1,2]",
+              "0.13/1.79",
+              "0.37/0.38",
+              "0.0365",
+              "0.0347",
+              "0.271",
+              "0.353",
+              "0.591",
+              "37.6"
+            ],
+            [
+              "DAVE/Choi [6]",
+              "0.84/2.08",
+              "0.23/0.18",
+              "0.0286",
+              "0.0279",
+              "0.279",
+              "0.418",
+              "0.538",
+              "37.9"
+            ],
+            [
+              "Incoh. Multipath [5]",
+              "0.16/1.87",
+              "0.26/0.18",
+              "0.0326",
+              "0.0309",
+              "0.323",
+              "0.343",
+              "0.628",
+              "63.7"
+            ],
+            [
+              "MarisSim (Ours)",
+              "0.05/0.17",
+              "0.21/0.15",
+              "0.0121",
+              "0.0130",
+              "0.470",
+              "0.168",
+              "0.234",
+              "6.45*/300.4"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：MarisSim把方位自相关FWHM误差降到0.17 bins，基线为1.66–2.08 bins，论文称这是近一个数量级的改善，说明回波空间组织匹配更好。多尺度纹理距离SWD-8/16降到0.0121/0.0130（基线0.0279–0.0495）；感知距离DISTS和DINOv2为0.168和0.234，比基线降低约一半或更多；孤立强峰剖面相关Peak Corr升到0.470（基线0.256–0.323）。在P5迁移序列的212-ping子集上观察到类似趋势。真实数据评估中，P5序列上飞机掩膜内强度≥70的单元比例为3.63%（MarisSim）对3.68%（真实），但仿真回波在孤立强峰周围有更亮的侧翼（偏移3–6处归一化侧翼亮度0.329对0.290），论文据此认为整体目标覆盖复现良好，局部回波剖面仍需改进。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持“半波长相位抵消被复现”这一核心物理主张；S2支持“纹理与感知误差显著低于基线”；S3支持“合成数据训练的分割达到真实数据oracle的92.7%”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表5中MarisSim的6.45 ms是表3的单频交互式延迟（8,192条射线），而300.4 ms是完整524,288射线、三次弹跳的水槽重放（含弹性层、悬浮物和真值缓冲）；基线统一追踪12,288射线/ping。归一化成本为0.57–0.79 ms/千射线，基线为3.06–5.18 ms/千射线。所有延迟在共享RTX 3090上测得，不是隔离的专用基准机；基线是论文在PyTorch CUDA中重新实现的已发表前向物理方程，不是对上游第三方引擎的基准测试。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "多径传播（限制为单次弹跳，max_bounces=1）",
+              "setup": "在留出P2测试集（175 ping）上，仅把多径限制为单次弹跳，其余设置不变。",
+              "result": "Total Loss从0.374升到0.385；Peak Corr从0.470降到0.463；FWHM (R/Az) 0.06/0.19；Nak.-m (T/B) 0.23/0.14；SWD-8/16 0.0126/0.0133；DISTS 0.174；DINOv2 0.253。",
+              "conclusion": "多径带来较小但一致的改善，主要贡献于目标和环境回波结构，对背景统计影响相对小。",
+              "status": "reported"
+            },
+            {
+              "name": "宽带建模（坍缩为单一2.1 MHz频带，num_subbands=1）",
+              "setup": "在留出P2测试集上，把五子带配置替换为单一2.1 MHz频带，其余设置不变。",
+              "result": "Total Loss升到0.421；SWD-8/16从0.0121/0.0130升到0.0346/0.0391；FWHM (R/Az) 0.11/0.24；Nak.-m (T/B) 0.31/0.13；Peak Corr 0.445；DISTS 0.193；DINOv2 0.274。",
+              "conclusion": "宽带建模对散斑纹理影响特别强，单频近似不能充分复现宽带声呐回波中的频率相关干涉图样。",
+              "status": "reported"
+            },
+            {
+              "name": "弹性边界物理（全部替换为阻抗匹配流体界面，Fluid-only）",
+              "setup": "在留出P2测试集上，把所有弹性与分层材料替换为阻抗匹配流体界面，其余设置不变。",
+              "result": "Total Loss从0.374升到0.437（三项中最大退化）；DINOv2从0.234升到0.357；背景与目标Nakagami-m误差升到0.43和0.32；FWHM (R/Az) 0.04/0.21；SWD-8/16 0.0202/0.0239；Peak Corr 0.412；DISTS 0.185。",
+              "conclusion": "建模剪切波与分层边界效应不仅对局部反射行为重要，也对复现声呐图像更广泛的统计特性重要。",
+              "status": "reported"
+            },
+            {
+              "name": "近场球面聚焦（对同一存储通道IQ改用平面波DAS）",
+              "setup": "对P2测试集存储的通道IQ数据，用平面波DAS替代球面聚焦；160阵元，目标距离0.30–0.85 m。",
+              "result": "平面波处理使平均top-1%峰值幅度降低3.33 dB（中位数3.80 dB），幅度相关降到0.618。",
+              "conclusion": "在测试距离范围内，近场球面聚焦对保持相干阵列响应重要。",
+              "status": "reported"
+            },
+            {
+              "name": "接收链噪声与失真（干净/含噪分支）",
+              "setup": "论文提供成对干净/含噪IQ输出，但未在表6中给出单独关闭接收链噪声的消融。",
+              "result": "材料未报告该消融的定量结果。",
+              "conclusion": "无法从现有材料判断接收链建模对仿真保真度的独立贡献。",
+              "status": "not_reported"
+            },
+            {
+              "name": "体散射（悬浮颗粒与气泡）",
+              "setup": "论文在附录B给出体散射模型与数值验证，但表6消融未包含关闭体散射的变体。",
+              "result": "材料未报告该消融的定量结果。",
+              "conclusion": "无法从现有材料判断体散射对真实数据保真度的独立贡献。",
+              "status": "not_reported"
+            },
+            {
+              "name": "成对干净/含噪IQ对去噪与复域重建的收益",
+              "setup": "论文在§5.1明确说该收益“remain to be evaluated”。",
+              "result": "材料未报告相关实验。",
+              "conclusion": "这是论文自述的待评估项，不是已证实的收益。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：三项机制消融都显示贡献，但作用面不同。弹性/分层边界替换为流体界面造成最大复合损失退化（0.374→0.437），且DINOv2和Nakagami-m误差明显上升，说明它影响的不只是局部反射，还有整体统计特性。宽带坍缩对SWD-8/16的伤害最突出（0.0121/0.0130→0.0346/0.0391），指向频率相关干涉对纹理统计的作用。多径的复合损失变化最小（0.374→0.385），但Peak Corr下降，说明它主要塑造目标与环境回波结构。近场聚焦的独立检验显示平面波近似在0.30–0.85 m损失3.33 dB平均峰值幅度，与§3.4中1 m处3.13 dB的解析预测方向一致。需要强调：这些是论文在留出P2测试集上的内部消融，不是对上游第三方引擎的基准测试；接收链噪声、体散射和成对IQ的下游收益没有在表6中给出消融数字。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（§5.1）",
+          "items": [
+            "评估基于Oculus M1200d水槽测量，绝对声压未对硬件测量标定。",
+            "仿真器省略边缘衍射、整体弹性振动、稠密悬浮液多次散射，以及超过四次弹跳的传播。",
+            "孤立强峰剖面差异表明仍有改进空间。",
+            "成对干净/含噪IQ数据对去噪和复域重建的收益尚待评估。",
+            "累积坐标耦合以略微更宽的广角尾部换取精确能量守恒（相对标量SSA-1），有限板扫描显示系统性亚bin距离质心偏差（中位数约0.07 bins），位于显示压缩上游。",
+            "§4.2的受控基线是在共享网格上用PyTorch CUDA重新实现已发表前向物理方程，而非对上游第三方引擎做基准测试；GPU延迟在共享RTX 3090上测得，不是隔离的专用基准机。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "MarisSim通过互易能量守恒散射、双权重宽带传输和球面聚焦波束形成，在一般3D环境中建模相干前视声呐传播，包括粗糙弹性/分层边界、多径和近场阵列接收。",
+            "在2.1 MHz下复现半波长相位抵消：0.179 mm位移使相干/非相干功率比从1.9999降到8.35×10^-5，0.357 mm恢复到1.9999；相干线性度相对误差低于8.2×10^-8。",
+            "在留出P2测试集上，相对四个受控3D前向模型基线，方位FWHM误差降到0.17 bins（基线1.66–2.08），SWD-8/16降到0.0121/0.0130，DISTS/DINOv2降到0.168/0.234，Peak Corr升到0.470。",
+            "仅用MarisSim数据训练的轻量U-Net在真实声呐图像上达到23.76% IoU，为真实数据训练oracle（25.62% IoU）的92.7%，约为最强基线DAVE/Choi（7.62%）的3.1倍。",
+            "在RTX 3090上单频ping延迟6.45 ms（墙钟），五子带17.07 ms；完整524,288射线三次弹跳水槽重放300.4 ms/ping。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "评估对象是Oculus M1200d水槽测量，2.1 MHz，0–1.02 m距离，352×256极坐标网格；参数用541个P2 ping标定后在175个留出P2和2098个P5 ping上评估。",
+            "基线是论文在PyTorch CUDA中用相同网格、位姿、阻抗和声呐配置重新实现的已发表前向物理方程，不是上游第三方引擎的基准测试。",
+            "延迟在共享RTX 3090上测得；6.45 ms对应8,192射线单频交互式配置，300.4 ms对应524,288射线三次弹跳完整重放。",
+            "分割实验使用相同轻量2D U-Net（约118k参数）、相同Dice+BCE损失、AdamW、20轮、数据增强和三个随机种子，训练541个P2帧，在175个留出真实P2帧上零样本评估，无域适应。",
+            "目标区间是短程声呐成像与水下操作（0.5–10 m），不是长程海洋传播。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "绝对声压未对硬件测量标定；仿真回波在孤立强峰周围侧翼偏亮（偏移3–6处0.329对0.290），局部回波剖面仍需改进。",
+            "边缘衍射、整体弹性振动、稠密悬浮液多次散射和超过四次弹跳的传播未建模。",
+            "接收链噪声、体散射和成对干净/含噪IQ对去噪/复域重建的独立贡献与下游收益未在消融中报告。",
+            "有限板扫描存在系统性亚bin距离质心偏差（中位数约0.07 bins），位于显示压缩上游。",
+            "累积坐标耦合相对标量SSA-1有略宽的广角尾部（40°处-0.7371 dB到+1.2302 dB），是能量守恒与角分布之间的权衡。",
+            "未来硬件验证（平移球体亚bin表征、独立测量材料属性的板角测量、受控双目标干涉测试）尚未完成。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在短程水槽条件下，把相位干涉、弹性边界和近场聚焦一起建模，能让合成声呐数据训练的分割模型零样本达到真实数据oracle的92.7%——但绝对声压标定、局部回波剖面和若干未消融模块仍是待补的账。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.1 Coherent interference 第1段",
+      "quote": "The coherent-to-incoherent power ratio decreases from 1.9999 at zero displacement to $8.35\\times 10^{-5}$ at a displacement of 0.179 mm",
+      "supports": "MarisSim复现半波长相位抵消这一核心物理主张。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 表5 下方第1段",
+      "quote": "SWD-8/16 decreases to 0.0121/0.0130, compared with 0.0279–0.0495 for the baselines.",
+      "supports": "MarisSim在多尺度纹理距离上显著低于四个受控基线。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.4 表7 下方第1段",
+      "quote": "the model trained on MarisSim data achieves 23.76% IoU and 38.40% Dice. This is approximately 3.1 times the IoU of the strongest baseline, DAVE/Choi, and reaches 92.7% of the real-data-trained oracle performance of 25.62% IoU.",
+      "supports": "合成数据训练的零样本分割达到真实数据oracle的92.7%。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.3 表6 下方第1段",
+      "quote": "Replacing all elastic and layered materials with impedance-matched fluid interfaces causes the largest degradation, increasing the composite loss from 0.374 to 0.437.",
+      "supports": "弹性/分层边界物理是三项消融中贡献最大的组件。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 表6 下方第2段",
+      "quote": "Replacing the five-band configuration with a single 2.1 MHz band increases SWD-8/16 from 0.0121/0.0130 to 0.0346/0.0391, while the composite loss rises to 0.421.",
+      "supports": "宽带建模对散斑纹理统计影响特别强。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.3 表6 下方第3段",
+      "quote": "Limiting the simulation to one bounce increases the composite loss from 0.374 to 0.385 and reduces peak-profile correlation from 0.470 to 0.463.",
+      "supports": "多径带来较小但一致的改善，主要影响回波结构。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.3 表6 下方第4段",
+      "quote": "plane-wave processing reduces the mean top-1% peak amplitude by 3.33 dB (median: 3.80 dB) and lowers amplitude correlation to 0.618.",
+      "supports": "近场球面聚焦在0.30–0.85 m范围内对保持相干阵列响应重要。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.1 Deterministic GPU performance 第1段",
+      "quote": "The measured wall-clock latency is 6.45 ms for single-band simulation and 17.07 ms for five-band simulation with 18% fractional bandwidth.",
+      "supports": "单频与五子带ping延迟数字及其配置条件。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.2 表5 下方第2段",
+      "quote": "The full tank replay, using 524,288 rays per ping and three bounces, takes 300.4 ms per ping on an RTX 3090.",
+      "supports": "完整水槽重放的延迟数字及其射线/弹跳配置。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.2 Real-data evaluation 第1段",
+      "quote": "the proportion of aircraft-mask cells above an intensity level of 70 is 3.63% for MarisSim and 3.68% for the real measurements (Table 4).",
+      "supports": "P5迁移序列上目标覆盖强度统计与真实测量接近。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.2 Real-data evaluation 第1段",
+      "quote": "simulated echoes exhibit brighter flanks around isolated strong peaks, with normalized flank brightness of 0.329 compared with 0.290 in the recorded data at offsets 3–6.",
+      "supports": "仿真回波局部剖面仍有偏差，侧翼偏亮。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.1 Reciprocity and energy conservation 第1段",
+      "quote": "cumulative-coordinate coupling satisfies both properties to numerical precision, with errors no greater than $4.3\\times 10^{-14}$ across the tested concentration parameters",
+      "supports": "累积坐标耦合同时满足互易性与能量守恒到数值精度。"
+    },
+    {
+      "id": "S13",
+      "locator": "§3.4 第2段",
+      "quote": "For a 50 mm aperture with 160 elements at 2.1 MHz and a target range of 1 m, plane-wave steering introduces a residual path difference of 0.312 mm at the aperture edge, resulting in a 3.13 dB loss in broadside coherent pressure relative to exact spherical focusing (Figure 5).",
+      "supports": "近场波前曲率在1 m处造成平面波近似的解析损失。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.1 Limitations and Future Work 第1段",
+      "quote": "The current evaluation is based on Oculus M1200d tank measurements, and absolute acoustic pressure has not been calibrated against hardware measurements.",
+      "supports": "论文自述的评估范围与绝对声压未标定局限。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.1 Limitations and Future Work 第2段",
+      "quote": "the controlled baselines in Section 4.2 re-implement published forward-physics equations in PyTorch CUDA on shared meshes rather than benchmarking upstream third-party engines",
+      "supports": "基线对比是重新实现而非上游引擎基准测试这一条件。"
+    }
+  ],
+  "limits": [
+    "评估基于Oculus M1200d水槽测量，绝对声压未对硬件测量标定。",
+    "仿真器省略边缘衍射、整体弹性振动、稠密悬浮液多次散射，以及超过四次弹跳的传播。",
+    "孤立强峰剖面差异表明局部回波剖面仍有改进空间。",
+    "成对干净/含噪IQ数据对去噪和复域重建的收益尚待评估。",
+    "累积坐标耦合以略微更宽的广角尾部换取精确能量守恒（相对标量SSA-1），有限板扫描显示系统性亚bin距离质心偏差（中位数约0.07 bins）。",
+    "§4.2的受控基线是在共享网格上用PyTorch CUDA重新实现已发表前向物理方程，而非对上游第三方引擎做基准测试；GPU延迟在共享RTX 3090上测得，不是隔离的专用基准机。"
+  ],
+  "suggestedValidation": [
+    "按论文§5.1计划，用平移球体做亚bin表征、用独立测量材料属性的板做角度测量、用实测通道IQ做受控双目标干涉测试，以完成硬件验证。",
+    "在更多声呐型号、频率和真实水域（非水槽）条件下重复真实数据评估与零样本分割，检验92.7% oracle比例的泛化性。",
+    "补充接收链噪声、体散射和成对干净/含噪IQ的独立消融，量化各模块对保真度与下游去噪/复域重建的贡献。",
+    "在隔离的专用基准机上复测GPU延迟，并与上游第三方引擎（而非重新实现）做同条件对比。",
+    "针对孤立强峰侧翼偏亮（0.329对0.290）和亚bin距离质心偏差，验证脉冲沉积、分数延迟滤波与导向量化的改进方案。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48631.txt",
+    "materialChars": 68996,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 19945,
+      "completion_tokens": 8276,
+      "total_tokens": 28221
+    },
+    "generatedAt": "2026-12-31T05:19:09.111Z"
+  }
+}

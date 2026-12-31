@@ -1,0 +1,587 @@
+{
+  "paperId": "arxiv-2612.48877",
+  "mode": "single",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T05:04:37.834Z",
+  "deck": "核心主张：按动作阶段分配决策权，让VLM只在关键节点介入，降低机器人操作推理成本。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "机器人操作智能体（Robot-Use Agents, RUAs）让通用视觉语言模型（VLM）通过调用感知、测量和运动控制工具来完成操作任务。这种范式的吸引力在于：不需要大规模机器人演示数据，也不需要针对下游任务微调VLM，就能跨任务、跨场景甚至跨机器人本体迁移。但代价是执行延迟很高——VLM需要反复处理视觉观测、分析执行反馈、选择工具并生成参数，一个任务往往需要多轮推理。论文引用Robo-Harness K1的数据：在LIBERO-PRO上，模型请求分别占Gemini和Astra评估总回合时间的77%和83%。"
+        },
+        {
+          "type": "p",
+          "text": "论文的核心观察是：操作过程中不同动作阶段对语义推理的需求差异很大，而不同任务中相似阶段的局部几何决策却高度重复。例如搬运阶段一旦确定目标路点，运动控制器就能根据位置反馈自主调整；但放置阶段如果夹爪夹住碗沿，即使夹爪精确到达指定路点，碗身仍可能撞到篮筐边缘，需要根据被持物体的几何形状、相对夹爪的偏移和目标区域空间来调整放置位姿。放牛奶盒进篮子也涉及类似的几何决策。这些决策在VLM识别出物体和目标区域后，仅凭视觉观测和本体感知反馈就能完成，不需要原始语言指令。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它没有去优化单次VLM推理的速度（如后训练或投机执行），而是追问一个更根本的问题：VLM是否需要在操作的每一步都参与？当它必须参与时，又需要重新考虑多少任务内容？论文提出PhaseRUA，通过动作阶段计划和可复用的无语言操作技能，把决策权在VLM、运动控制器和无语言技能之间按阶段需求重新分配。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于VLM驱动的机器人操作智能体（RUA）方向，具体关注推理效率问题。与视觉-语言-动作（VLA）模型直接端到端预测动作不同，RUA让VLM在闭环中通过工具调用与环境交互。PhaseRUA在这一框架下增加了一个决策分配层：决定何时由VLM介入、介入时聚焦什么决策、哪些决策可以委托给本地控制器或学习到的技能。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "语言指令 $g$、场景与腕部图像、感知工具输出、执行反馈"
+            ],
+            [
+              "输出",
+              "动作阶段计划 $\\Pi$、每轮VLM选择的工具 $u_k$ 及参数 $a_k$、本地控制器与技能执行的动作"
+            ],
+            [
+              "成功标准",
+              "模拟器原生成功判据（LIBERO-PRO的Spatial、Object、Goal套件）"
+            ],
+            [
+              "评估指标",
+              "成功回合数/成功率、平均墙钟时间、每回合VLM调用次数、每次调用推理token数、每回合推理token数"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "任务设定是零样本评估：整个PhaseRUA系统不在LIBERO-PRO上训练或微调，两个技能网络仅使用独立生成的随机合成场景训练。评估使用DeepSeek-V4.1-Flash-1214，推理努力设为low，每回合默认限制为1200控制步、400次VLM调用和1小时墙钟时间。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有RUA的效率瓶颈有两层。第一层是调用频率：VLM在操作过程中反复被调用，即使局部反馈已经足够做出运动调整。论文举例：在Robo-Harness K1的一次抓取序列中，VLM被调用六次，分别用于深度测量、夹爪对齐、下降、闭合和测试抬升。第二层是每次调用的推理开销：没有显式动作阶段时，VLM可能需要从交互历史和当前观测中反复重建任务进度、识别当前目标并选择合适工具。即使目标已经明确，机器人仍需要根据反馈做一系列运动调整，如果每次调整都依赖VLM，频繁调用和跨轮重复推理会进一步推高执行成本。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "VLA模型（RT-2、OpenVLA）：端到端从图像和指令预测动作，但通常依赖大量机器人操作数据，适配新任务往往需要额外数据采集和微调。",
+            "RUA框架（VIA、Show-Harness、Robo-Harness K1）：通过工具调用实现零样本迁移，但VLM频繁参与每一步运动决策，执行延迟高。",
+            "效率优化路线（Fast-RUA后训练、SpecRUA投机执行、FlashRUA可中断动作队列、Robo-Pi本地反馈控制）：分别从单轮延迟、推理与执行重叠、规划器调用次数等角度优化，但没有系统性地按动作阶段重新分配决策权。",
+            "任务分解路线（ReKep几何子目标、ChunkAct离线编译动作块、AtomHarness原子动作分配）：将部分决策交给解析原语或冻结VLA，但PhaseRUA选择保持VLM在控制回路中，不依赖VLA。",
+            "可复用技能路线（SayCan可行性估计、Skill4Harness语言条件VLA策略、M2T2统一抓取放置模型、AnyPlace区域选择加合成数据放置模型）：技能复用依赖规划器如何指定技能目标，部分方法需要语言命令或演示分段标注。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有RUA没有显式区分动作阶段，导致VLM在局部反馈已足够的运动调整上被反复调用，且每次调用都要重新重建任务进度和当前目标——问题不在于VLM推理不够快，而在于决策权没有按阶段需求分配。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“决策分配”这个环节，而不是去优化VLM单次推理速度或增加投机执行。理由来自两个观察：其一，不同动作阶段对语义推理的需求不同——搬运阶段确定路点后控制器可自主调整，放置阶段则需要根据被持物体几何和夹爪偏移做决策；其二，不同任务中相似阶段的局部几何决策高度重复——放碗和放牛奶盒涉及类似的几何判断。因此，与其让VLM在每一步都重新推理，不如显式划分动作阶段，让VLM只在关键决策点介入，把重复的局部决策委托出去。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "PhaseRUA用两个互补机制同时攻击两个成本来源：动作阶段计划把当前决策目标显式化，缩小每次VLM调用的推理范围（降低每次调用的token开销）；可复用无语言操作技能把原本需要多轮VLM交互的局部几何决策合并到一次技能调用中（降低调用频率）。执行反馈在关键阶段交接点把控制权交还VLM，保留处理复杂交互和意外事件的能力。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：VLM本身的任务理解和规划能力用于生成阶段计划；相似阶段跨任务共享的几何决策结构用于训练可复用技能；执行反馈用于验证关键结果。代价：阶段计划本身需要VLM推理；技能训练需要合成场景和仿真；技能适用性有边界（抓取技能偏好从上方可及的自由物体，放置技能需要夹爪持物证据，侧向插入或目标不可见时VLM可报告技能不适用）。适用边界：论文在LIBERO-PRO仿真基准上验证，未在真实机器人系统上测试（结论部分将真实系统列为未来工作）。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "PhaseRUA是一个闭环机器人操作智能体，由两个互补机制组成：阶段感知决策分配（把操作组织成动作阶段，将阶段目标和交接条件转化为工具选择与本地执行的约束）和可复用无语言操作技能（把任务解释与局部几何决策解耦，让多次运动决策在一次技能调用中完成）。执行反馈使VLM能够验证关键结果并在必要时介入。下面从输入到输出走一遍流程。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "阶段规划",
+              "指令 $g$、场景与腕部图像、感知工具输出",
+              "有序动作阶段序列 $\\Pi=(\\phi_1,\\ldots,\\phi_N)$，每个阶段含操作类型 $o_i$、目标 $g_i$、角色描述 $R_i$、执行模式 $m_i$、交接条件 $\\kappa_i$"
+            ],
+            [
+              "工具选择",
+              "当前观测 $x_k$、交互历史 $h_k$、当前区间末阶段 $\\phi_i$、执行状态 $s_k$",
+              "可用工具集 $U_k=\\Gamma(\\phi_i,s_k)$，VLM从中选择工具 $u_k$ 及参数 $a_k$"
+            ],
+            [
+              "本地执行",
+              "路点 $w_i$、TCP位置 $p_t$、技能输入（目标区域ID、视觉与本体感知特征）",
+              "有界残差修正、抓取点 $p_{\\mathrm{xy}},p_z$、放置候选位姿评分与选择"
+            ],
+            [
+              "决策交接",
+              "技能返回的执行证据（支撑探测、容器内几何检查）",
+              "VLM判断是否确认阶段交接或继续调整"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤1：观测后生成动作阶段计划",
+              "text": "VLM结合场景和腕部图像与感知工具输出，记录已识别物体、区域ID和未解决指代，然后生成有序动作阶段序列。每个阶段 $\\phi_i=(o_i,\\tau_i,m_i,\\kappa_i)$，其中 $\\tau_i=(g_i,R_i)$ 包含阶段目标 $g_i$ 和角色描述 $R_i$，$m_i$ 区分粗运动与细粒度操作，$\\kappa_i$ 指定推进到下一阶段时要验证的证据（如沿指定轴的搬运误差或测试抬升时物体是否跟随夹爪）。执行器为每种操作类型分配执行模式：接近和撤回为粗运动，抬升和搬运为带抓取监控的粗运动，其余为细粒度操作。"
+            },
+            {
+              "title": "步骤2：按区间目标分配工具",
+              "text": "连续细粒度操作被分组为执行区间，区间目标是该区间最后一个动作阶段的目标。放置或操作阶段结束当前区间；释放阶段和粗运动各自形成独立区间。例如对齐（阶段02）和抓取（阶段03）形成一个区间，目标是建立稳固抓取，抓取技能可在一次调用中完成对齐、闭合和测试抬升；而放置（阶段06）和释放（阶段07）保持为独立区间，因为释放决策依赖放置阶段获得的证据。执行器根据阶段和执行状态 $s_k$（是否持物、已尝试哪些技能、剩余运动预算）用确定性规则 $\\Gamma$ 限制可用工具集 $U_k$。"
+            },
+            {
+              "title": "步骤3：粗运动的有界残差修正",
+              "text": "每个粗运动阶段允许一次主运动，K1跟踪路点 $w_i$。主运动后计算最近 $M$ 步的最大位置误差 $e_i$，默认 $M=1$、容差 $20\\,\\mathrm{mm}$。若未达标，控制器可沿指定轴修正平移，每轴限制在 $\\pm 30\\,\\mathrm{mm}$；若主运动停滞且姿态误差超过K1容差，也可调整姿态。每阶段最多一次修正，不额外调用VLM。只要回合仍活跃且无待处理抓取警报，执行器在主运动和修正后推进到下一阶段，即使仍有残差。"
+            },
+            {
+              "title": "步骤4：调用可复用无语言技能",
+              "text": "VLM用区域ID指定物体或目的地。抓取技能以局部坐标系中的抓取点回归形式工作：网络分别编码目标和场景点云，拼接均值/最大池化特征、腕部图像特征和14维形状与夹爪状态向量，预测归一化抓取点 $\\hat{x}$，再映射到世界坐标。放置技能在夹爪持物时工作：利用闭合前和放置时的指垫位姿，将抓取前和当前物体点云变换到夹爪坐标系，融合匹配表面估计物体相对夹爪的偏移 $b$；对231个候选位姿（当前偏航、$\\pm 15^\\circ$ 至 $\\pm 90^\\circ$ 偏航偏移、四个几何参考方向、沿目标区域主轴采样的偏移）评分，选择效用最高的候选。两个技能网络只接收视觉和本体感知特征，不需要语言输入。"
+            },
+            {
+              "title": "步骤5：执行证据与决策交接",
+              "text": "技能执行后VLM恢复控制，对照当前图像和测量检查阶段目标。支撑探测：控制器保持抓取，从上方接近预接触位姿后短距离向下探测；若夹爪接近估计接触高度且连续两次探测的实测下降小于请求位移的25%，施加一次小预载；只有后续高度、水平位置和夹爪开度检查全部通过才报告支撑证据。容器内放置：仅当目标关系为inside且支撑探测不确定时，执行额外几何检查，估计开口区域 $A$ 和边缘高度 $z_r$，计算被持物体水平投影凸包 $B$ 的包含率 $R_{\\mathrm{xy}}$ 和插入深度 $\\Delta z$；若 $R_{\\mathrm{xy}}\\geq 95\\%$ 且 $\\Delta z\\geq 3\\,\\mathrm{mm}$，报告部分进入容器并将释放决策留给VLM。VLM根据最新观测和支撑证据决定是细化放置位姿还是确认从放置阶段到释放阶段的交接；打开夹爪需要单独命令。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\Pi=(\\phi_1,\\ldots,\\phi_N),\\quad \\phi_i=(o_i,\\tau_i,m_i,\\kappa_i),\\quad \\tau_i=(g_i,R_i)$",
+          "plain": "白话解释：$\\Pi$ 是动作阶段的有序序列；每个阶段 $\\phi_i$ 由操作类型 $o_i$、目标与角色描述 $\\tau_i=(g_i,R_i)$、执行模式 $m_i$ 和交接条件 $\\kappa_i$ 组成。$g_i$ 是阶段目标，$R_i$ 描述物体和目的地等角色，$m_i$ 区分粗运动与细粒度操作，$\\kappa_i$ 指定推进到下一阶段时要验证的证据。"
+        },
+        {
+          "type": "formula",
+          "expression": "$U_k=\\Gamma(\\phi_i,s_k),\\quad (u_k,a_k)\\sim\\pi_{\\mathrm{VLM}}(\\cdot\\mid g,x_k,h_k,\\phi_i,U_k)$",
+          "plain": "白话解释：第 $k$ 轮VLM决策时，执行器根据当前区间末阶段 $\\phi_i$ 和执行状态 $s_k$ 用确定性规则 $\\Gamma$ 确定可用工具集 $U_k$；VLM在指令 $g$、当前观测 $x_k$、交互历史 $h_k$、阶段 $\\phi_i$ 和可用工具集 $U_k$ 的条件下选择工具 $u_k$ 及参数 $a_k$。"
+        },
+        {
+          "type": "formula",
+          "expression": "$e_i=\\max_{0\\leq j<M}\\|P_i(p_{t-j}-w_i)\\|$",
+          "plain": "白话解释：$e_i$ 是最近 $M$ 步中TCP位置 $p_{t-j}$ 与路点 $w_i$ 之差经投影矩阵 $P_i$ 后的最大范数。$P_i$ 保留接近、抬升、撤回的三轴，搬运阶段保留水平面或阶段计划指定的单轴。默认 $M=1$、容差 $20\\,\\mathrm{mm}$。"
+        },
+        {
+          "type": "formula",
+          "expression": "$p_{\\mathrm{xy}}=o_{\\mathrm{xy}}+R(\\theta)\\mathrm{diag}(r_x,r_y)\\hat{x}_{\\mathrm{xy}},\\quad p_z=o_z+0.025\\,\\hat{x}_z$",
+          "plain": "白话解释：抓取点世界坐标由局部原点 $o$、局部到世界平面的旋转 $R(\\theta)$、轮廓半宽 $r_x,r_y$ 和网络预测的归一化抓取点 $\\hat{x}$ 计算。$p_z$ 用 $0.025$ 米缩放。网络只预测位置，抓取侧由执行器根据周围空间和接近方向选择。"
+        },
+        {
+          "type": "formula",
+          "expression": "$p_{j,\\mathrm{xy}}=c+\\delta_j-R(\\psi_j)b$",
+          "plain": "白话解释：放置候选 $j$ 的指垫中点水平目标位置 $p_{j,\\mathrm{xy}}$ 等于目标区域水平中心 $c$ 加上候选偏移 $\\delta_j$，再减去偏航角 $\\psi_j$ 下物体相对指垫中点的偏移 $b$ 的旋转。这样补偿了夹爪夹住碗沿时碗身偏离夹爪中心的问题。"
+        },
+        {
+          "type": "formula",
+          "expression": "$v_j=s_j(0.8+0.2q_j)(1-0.32c_j)$",
+          "plain": "白话解释：候选位姿的效用 $v_j$ 由稳定放置分数 $s_j$、更严格的分数 $q_j$（额外考虑朝向和位移要求）和运动成本 $c_j$ 组合而成。$s_j$ 是基础，$q_j$ 以较小权重加成，$c_j$ 以 $0.32$ 权重惩罚。"
+        },
+        {
+          "type": "formula",
+          "expression": "$R_{\\mathrm{xy}}=\\frac{|A\\cap B|}{|B|},\\quad \\Delta z=z_r-z_b$",
+          "plain": "白话解释：$R_{\\mathrm{xy}}$ 是被持物体水平投影凸包 $B$ 落在容器开口区域 $A$ 内的面积比例；$\\Delta z$ 是容器边缘高度 $z_r$ 减去物体底部高度 $z_b$ 的插入深度。$|\\cdot|$ 表示面积。当 $R_{\\mathrm{xy}}\\geq 95\\%$ 且 $\\Delta z\\geq 3\\,\\mathrm{mm}$ 时，技能报告部分进入容器，释放决策留给VLM。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：把碗放进篮子",
+          "text": "指令是“把碗放进篮子”。VLM先观测场景，识别碗和篮子区域ID，生成阶段计划：接近、对齐、抓取、抬升、搬运、放置、释放。对齐和抓取被合并为一个执行区间，目标是建立稳固抓取；放置和释放保持为独立区间。执行时，VLM指定碗的区域ID，抓取技能在一次调用中完成对齐、闭合和测试抬升——网络预测抓取点，控制器对齐下降、闭合夹爪、抬升到抓取点上方66mm，VLM根据闭合前后和测试抬升的视觉与测量证据判断抓取是否稳固。搬运阶段VLM指定路点，控制器自主跟踪并做有界残差修正。到达篮子上方后，VLM指定篮子区域ID，放置技能估计碗相对夹爪的偏移（因为夹爪夹住碗沿，碗身偏离夹爪中心），对231个候选位姿评分并选择，然后从上方接近预接触位姿并向下探测。若探测不确定，执行容器内几何检查：估计篮子开口区域和边缘高度，计算碗的水平投影包含率和插入深度。若 $R_{\\mathrm{xy}}\\geq 95\\%$ 且 $\\Delta z\\geq 3\\,\\mathrm{mm}$，技能报告部分进入容器，把释放决策交还VLM。VLM查看最新观测和支撑证据，决定确认从放置到释放的交接，然后单独发送打开夹爪命令。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在LIBERO-PRO的Spatial、Object和Goal套件上进行，共60个任务，按任务和初始状态配对（ID 0和1），每个方法运行120个回合。所有智能体使用DeepSeek-V4.1-Flash-1214，推理努力设为low。评估对整个PhaseRUA系统是零样本的：没有任何组件在LIBERO-PRO上训练或微调，两个技能网络保留从独立生成的合成场景学到的权重。"
+        },
+        {
+          "type": "table",
+          "caption": "表I：LIBERO-PRO零样本成功与执行时间（每方法120回合，时间单位mm:ss）",
+          "headers": [
+            "方法",
+            "成功数",
+            "成功率",
+            "平均时间（全部）",
+            "平均时间（成功）"
+          ],
+          "rows": [
+            [
+              "Robo-Harness K1",
+              "112/120",
+              "93.33%",
+              "10:55",
+              "9:01"
+            ],
+            [
+              "PhaseRUA",
+              "113/120",
+              "94.17%",
+              "7:41",
+              "6:22"
+            ],
+            [
+              "变化",
+              "$+1$",
+              "$+0.83$ pp",
+              "$-29.66\\%$",
+              "$-29.37\\%$"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "表II：LIBERO-PRO零样本VLM推理（最后一列排除失败回合）",
+          "headers": [
+            "方法",
+            "每回合调用次数",
+            "每次调用推理token",
+            "每回合推理token",
+            "每成功回合推理token"
+          ],
+          "rows": [
+            [
+              "Robo-Harness K1",
+              "44.68",
+              "2,328",
+              "99,359",
+              "76,470"
+            ],
+            [
+              "PhaseRUA",
+              "36.13",
+              "1,216",
+              "43,946",
+              "36,604"
+            ],
+            [
+              "变化",
+              "$-19.23\\%$",
+              "$-47.76\\%$",
+              "$-55.77\\%$",
+              "$-52.13\\%$"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "读数字：PhaseRUA完成113/120回合，K1完成112/120，其中108个是共同成功，仅PhaseRUA成功5个，仅K1成功4个。在成功率相近的条件下，PhaseRUA把平均墙钟时间从10:55降到7:41，降幅29.66%。推理token的下降比调用频率更陡：每回合调用次数减少19.23%，每次调用推理token减少47.76%，两者叠加使每回合推理token减少55.77%。这说明阶段目标显式化主要压缩了每次调用的推理范围，而技能委托主要减少了调用次数——两个机制分别对应两个成本来源。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字来自LIBERO-PRO仿真基准的60个任务、120个配对回合，使用DeepSeek-V4.1-Flash-1214且推理努力设为low，每回合限制1200控制步、400次VLM调用和1小时。技能网络在独立生成的MuJoCo合成场景上训练，未使用LIBERO-PRO的场景、物体资产或轨迹。论文未报告真实机器人实验，也未报告其他VLM或不同推理努力设置下的结果。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "表I和表II支持主结果：PhaseRUA在成功率相近（113/120对112/120）的条件下，平均时间降低29.66%，每回合调用次数降低19.23%，每次调用推理token降低47.76%，每回合推理token降低55.77%。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "仅阶段感知决策分配（Phases only）",
+              "setup": "使用阶段感知框架但不启用两个学习技能，在60个任务的初始状态0上评估",
+              "result": "调用次数比K1多6.87%，每次调用推理token少46.95%，平均时间从12:50降到11:35（降9.68%），成功率54/60对55/60",
+              "conclusion": "显式阶段目标和工具约束能缩小每次决策的范围，但规划和检查阶段交接条件仍需VLM决策，调用次数反而增加；该对比捕获了阶段约束、提示和上下文的联合效果",
+              "status": "reported"
+            },
+            {
+              "name": "阶段框架+抓取技能（Phases + grasp）",
+              "setup": "在阶段感知框架上仅启用抓取技能",
+              "result": "相比仅阶段智能体，每回合调用次数减少31.93%，成功率57/60，平均时间7:00",
+              "conclusion": "抓取技能一次调用覆盖对齐、闭合和测试抬升，显著减少调用次数",
+              "status": "reported"
+            },
+            {
+              "name": "阶段框架+放置技能（Phases + place）",
+              "setup": "在阶段感知框架上仅启用放置技能；放置单独启用时，智能体在标准K1抓取闭合时缓存物体几何",
+              "result": "相比仅阶段智能体，每回合调用次数减少14.71%，成功率56/60，平均时间9:04",
+              "conclusion": "放置技能减少调用次数的幅度小于抓取技能",
+              "status": "reported"
+            },
+            {
+              "name": "阶段框架+两个技能（PhaseRUA both）",
+              "setup": "同时启用抓取和放置技能",
+              "result": "相比仅阶段智能体，每回合调用次数减少30.92%，每次调用推理token减少17.11%，每回合推理token41,605为所有配置最低，成功率57/60，平均时间7:20",
+              "conclusion": "两个技能同时启用时推理token最低，但平均时间比仅抓取技能（7:00）多20秒；其中10.0秒发生在API请求期间，10.4秒发生在其余执行期间",
+              "status": "reported"
+            },
+            {
+              "name": "阶段计划生成本身的消融",
+              "setup": "材料未提供去掉在线阶段计划生成或改用固定阶段模板的对比实验",
+              "result": "材料未报告",
+              "conclusion": "无法判断阶段计划生成模块的独立贡献",
+              "status": "not_reported"
+            },
+            {
+              "name": "有界残差修正的消融",
+              "setup": "材料未提供去掉残差修正或改变容差/修正上限的对比实验",
+              "result": "材料未报告",
+              "conclusion": "无法判断残差修正机制对成功率或效率的独立影响",
+              "status": "not_reported"
+            },
+            {
+              "name": "技能训练数据规模或合成场景随机化的消融",
+              "setup": "材料未提供不同训练数据量或随机化程度的对比实验",
+              "result": "材料未报告",
+              "conclusion": "无法判断技能泛化对合成数据多样性的敏感度",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融结果揭示了一个值得注意的权衡。仅阶段感知决策分配虽然把每次调用的推理token压低了46.95%，但调用次数增加了6.87%——因为规划和检查阶段交接条件本身需要VLM决策。这说明显式阶段目标解决的是“每次想多少”的问题，而不是“想多少次”的问题。抓取技能把调用次数减少31.93%，放置技能减少14.71%，两者同时启用时每回合推理token最低（41,605），但平均时间比仅抓取技能多20秒。论文把额外20.4秒拆分为10.0秒API请求时间和10.4秒其余执行时间，但没有进一步解释为什么放置技能在降低token的同时增加了墙钟时间——一个可能的推测是放置技能的候选评估和探测步骤增加了本地执行时间，但材料没有提供分项计时来证实这一点。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "结论部分明确将“扩展到更广泛的操作技能和真实机器人系统”列为未来工作，表明当前验证限于仿真环境和有限技能类型。",
+            "附录A.3指出边缘检查使用可见表面的估计，不能保证完整轨迹无碰撞。",
+            "材料未明确列出其他自述局限（如VLM模型依赖性、推理努力设置的影响等）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "PhaseRUA通过动作阶段计划和可复用无语言操作技能，在不需要下游任务特定训练或微调的情况下，同时降低VLM调用频率和每次调用的推理开销。",
+            "在LIBERO-PRO的60个任务、120个配对回合上，PhaseRUA成功率94.17%（113/120）对K1的93.33%（112/120），平均时间降低29.66%，每回合推理token降低55.77%。",
+            "显式阶段目标和工具约束能在调用次数增加的情况下降低每次调用的推理token；可复用无语言技能进一步同时降低两个指标。",
+            "两个技能网络仅在独立生成的随机合成场景上训练，未使用LIBERO-PRO的场景、物体资产或轨迹。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "评估限于LIBERO-PRO的Spatial、Object、Goal套件仿真环境，使用DeepSeek-V4.1-Flash-1214且推理努力设为low。",
+            "每回合限制为1200控制步、400次VLM调用和1小时墙钟时间。",
+            "技能适用性有边界：抓取技能偏好从上方可及的自由物体；放置技能需要夹爪持物证据；侧向插入或目标不可见时VLM可报告技能不适用。",
+            "阶段计划由VLM在线生成，其质量依赖VLM的任务理解能力。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "未在真实机器人系统上验证（论文将真实系统列为未来工作）。",
+            "未报告其他VLM或不同推理努力设置下的结果。",
+            "未报告阶段计划生成、有界残差修正、技能训练数据规模等组件的独立消融。",
+            "放置技能在降低推理token的同时增加墙钟时间的原因未做分项计时分析。",
+            "技能训练和部署参数在附录A中给出，但材料未提供技能在分布外物体或场景上的泛化边界测试。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "PhaseRUA的核心不是让VLM推理更快，而是按动作阶段重新分配决策权——让VLM只在关键节点介入并聚焦当前阶段目标，把重复的局部几何决策交给可复用技能，从而在仿真基准上以相近成功率把推理token减半、执行时间降低约三成。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§IV-B 表I",
+      "quote": "PhaseRUA completes 113 of 120 episodes and K1 completes 112 (Table II).",
+      "supports": "主结果中PhaseRUA与K1的成功回合数相近（113对112）"
+    },
+    {
+      "id": "S2",
+      "locator": "§IV-B 第2段",
+      "quote": "PhaseRUA reduces mean wall-clock time by 29.66%, from 10:55 to 7:41.",
+      "supports": "主结果中平均墙钟时间降低29.66%"
+    },
+    {
+      "id": "S3",
+      "locator": "§IV-B 表II",
+      "quote": "PhaseRUA makes 19.23% fewer calls per episode and uses 47.76% fewer reasoning tokens per call.",
+      "supports": "主结果中调用次数和每次调用推理token分别降低19.23%和47.76%"
+    },
+    {
+      "id": "S4",
+      "locator": "§IV-C 第2段",
+      "quote": "The phase-only agent makes 6.87% more calls than K1 but uses 46.95% fewer reasoning tokens per call.",
+      "supports": "消融中仅阶段感知决策分配降低每次调用推理token但增加调用次数"
+    },
+    {
+      "id": "S5",
+      "locator": "§IV-C 第3段",
+      "quote": "Compared with the phase-only agent, the grasp skill alone reduces calls per episode by 31.93% and the placement skill alone by 14.71%.",
+      "supports": "消融中抓取技能和放置技能分别减少调用次数31.93%和14.71%"
+    },
+    {
+      "id": "S6",
+      "locator": "§IV-C 第4段",
+      "quote": "Adding placement reduces reasoning tokens per episode from 44,568 to 41,605, the lowest of all configurations, but increases mean time from 7:00 to 7:20.",
+      "supports": "消融中同时启用两个技能时推理token最低但平均时间增加20秒"
+    },
+    {
+      "id": "S7",
+      "locator": "§IV-A 第1段",
+      "quote": "All agents use DeepSeek-V4.1-Flash-1214 with reasoning effort set to low.",
+      "supports": "实验条件：所有智能体使用同一VLM且推理努力设为low"
+    },
+    {
+      "id": "S8",
+      "locator": "§IV-B 第1段",
+      "quote": "The evaluation is zero-shot for the entire PhaseRUA system. No component is trained or fine-tuned on LIBERO-PRO.",
+      "supports": "评估对整个PhaseRUA系统是零样本的，无组件在LIBERO-PRO上训练或微调"
+    },
+    {
+      "id": "S9",
+      "locator": "§V Conclusion",
+      "quote": "Future work will extend PhaseRUA to a broader range of manipulation skills and real-world robotic systems.",
+      "supports": "论文自述局限：当前验证限于仿真环境和有限技能类型，真实系统为未来工作"
+    },
+    {
+      "id": "S10",
+      "locator": "Appendix A.3 第2段",
+      "quote": "These margin checks use estimates from visible surfaces, so they cannot guarantee that the full trajectory is free of collisions.",
+      "supports": "论文自述局限：边缘检查基于可见表面估计，不能保证完整轨迹无碰撞"
+    },
+    {
+      "id": "S11",
+      "locator": "§I Introduction 第2段",
+      "quote": "Robo-Harness K1 [5] reports that model requests account for 77% and 83% of total episode time in its Gemini and Astra evaluations on LIBERO-PRO, respectively.",
+      "supports": "背景：RUA中模型请求占回合总时间的大部分，说明执行延迟问题的严重性"
+    },
+    {
+      "id": "S12",
+      "locator": "§III-A 第2段",
+      "quote": "We group consecutive fine-grained operations into execution intervals. The objective of the final action phase in each interval serves as the interval objective.",
+      "supports": "方法：连续细粒度操作分组为执行区间，区间目标为末阶段目标"
+    },
+    {
+      "id": "S13",
+      "locator": "§III-B 第2段",
+      "quote": "By default, $M=1$ and the tolerance is $20\\,\\mathrm{mm}$.",
+      "supports": "方法：有界残差修正的默认参数"
+    },
+    {
+      "id": "S14",
+      "locator": "§III-C 第1段",
+      "quote": "Both skill networks receive only visual and proprioceptive features and require no language input.",
+      "supports": "方法：两个技能网络只接收视觉和本体感知特征，不需要语言输入"
+    },
+    {
+      "id": "S15",
+      "locator": "§III-D 第3段",
+      "quote": "If the opening estimate is reliable and both $R_{\\mathrm{xy}}\\geq 95\\%$ and $\\Delta z\\geq 3\\,\\mathrm{mm}$ hold, the skill reports partial entry into the container and leaves the release decision to the VLM.",
+      "supports": "方法：容器内放置的几何检查条件和释放决策交接"
+    }
+  ],
+  "limits": [
+    "结论部分明确将扩展到更广泛的操作技能和真实机器人系统列为未来工作，表明当前验证限于仿真环境和有限技能类型。",
+    "附录A.3指出边缘检查使用可见表面的估计，不能保证完整轨迹无碰撞。",
+    "材料未明确列出其他自述局限（如VLM模型依赖性、推理努力设置的影响等）。"
+  ],
+  "suggestedValidation": [
+    "在真实机器人平台上验证PhaseRUA的零样本迁移能力和执行效率，检验仿真结论是否成立。",
+    "更换不同VLM或调整推理努力设置，检验阶段感知决策分配和技能委托的收益是否依赖特定模型。",
+    "补充阶段计划生成、有界残差修正、技能训练数据规模等组件的独立消融实验，分离各机制的贡献。",
+    "对放置技能增加墙钟时间的原因做分项计时分析（候选评估、探测、API请求等），验证效率权衡的来源。",
+    "在分布外物体形状、杂乱场景和侧向插入等技能边界条件下测试技能适用性和失败恢复行为。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48877.txt",
+    "materialChars": 49028,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 12987,
+      "completion_tokens": 8744,
+      "total_tokens": 21731
+    },
+    "generatedAt": "2026-12-31T05:04:37.834Z"
+  }
+}

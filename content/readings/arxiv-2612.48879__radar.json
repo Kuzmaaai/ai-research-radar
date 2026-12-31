@@ -1,0 +1,648 @@
+{
+  "paperId": "arxiv-2612.48879",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T05:04:07.548Z",
+  "deck": "这项工作改了什么：把并行环境分成多组、每组一套目标熵与折扣因子，共享网络与数据，一次训练得到多个策略。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "在 GPU 大规模并行仿真器上，PPO 这类 on-policy 方法长期是标准做法，能在几分钟内训练出可迁移到实体的运动控制器。但 on-policy 方法用完即弃数据，样本效率受限。近年来 PQL、FastTD3、FastSAC、FlashSAC 等 off-policy 方法被适配到这一设定，通过回放缓冲区复用数据来提升样本效率。问题在于，这些配方通常只优化一个 actor 和一个 critic、只用一个训练目标，于是所有并行环境都被同一个策略驱动，收集到的经验高度相似；而目标熵、折扣因子这类超参数又往往按任务或按基准套件调，缺乏事先选择的原则性规则。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文的切入点很直接：既然一次运行有几千个并行环境，为什么不把它们分给多个策略，每个策略用不同的训练目标？更探索的策略能到达保守策略很少访问的状态，更长视野的策略会追求短视野策略折现掉奖励。作者进一步假设，这些策略不仅能从彼此的经验中受益，还能共享一个在全部训练目标上训练的网络。HE-FastSAC 就是在这个想法上对 FastSAC 的扩展，值得读的地方在于它把“多样性”从噪声层面提升到了训练目标层面，并且用一组消融把收益来源拆开。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "问题签名",
+          "text": "材料给出的问题签名是：Off-policy reinforcement learning has recently emerged as an alternative to on-policy methods on massively parallel simulators, since…（材料在此处截断）。结合摘要与引言，完整语境是：off-policy 方法靠回放缓冲区复用数据提升样本效率，但现有配方在单一训练目标下优化 actor 与 critic，超参数按任务或套件调。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作把 off-policy RL 搬到了大规模并行仿真上，但都停留在“一个训练目标”的框架内。FastSAC 把 SAC 适配到同步步进的 N 个环境，用大 mini-batch、分类分布 critic 和归一化；FlashSAC 进一步处理稳定性和探索；FastTD3 把 TD3 做成快速版本。它们的共同局限是：所有并行环境由同一策略步进，收集的经验相似；目标熵和折扣因子按任务或按套件设定，而论文引用 Hansen et al. (2024) 指出通常没有原则性规则来预先选择它们。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "FastSAC（Seo et al., 2025a）：把 SAC 适配到大规模并行仿真，但作者按任务调目标熵和折扣因子；论文也指出 FastSAC 未在其使用的基准套件上评估过。",
+            "FlashSAC（Kim et al., 2026）：处理 SAC 在该设定下的稳定性与探索，超参数按套件设定。",
+            "FastTD3（Seo et al., 2025b）：快速 TD3 配方，超参数按任务设定。",
+            "PQL（Li et al., 2023）：异步 actor/learner 的 DDPG，同样使用单一训练目标。",
+            "并行环境多样性方面：SAPG、Shitanda et al. (2026) 用 leader-follower 通过重要性采样把 follower 数据传给 leader；De Paola et al. (2025; 2026) 训练成员最大化集体状态访问熵；HE-FastSAC 则让每个组都在所有组的数据上训练。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有大规模并行 off-policy 配方只用一个训练目标、所有环境收集相似经验，且目标熵与折扣因子需按任务或套件调；论文要回答的是：能否用一次运行、一套固定超参数，同时覆盖多个训练目标并让它们互相受益。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是：把 N 个并行环境按交错方式分成 K 组，每组有自己的目标熵和折扣因子；所有组共享一个 actor 和一个 critic，把这两个值作为条件输入，使同一网络能表示不同策略和值函数；由于 FastSAC 是 off-policy 的，每个组都在所有组收集的经验上训练，具体做法是 cross-mixture relabeling——每条采样到的转移随机指派给一个组，只更新该组的 actor、critic 和温度。这样一次运行就得到 K 个策略，且网络规模不随 K 增长。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "改动落在“训练目标”而不是“探索噪声”上。论文的对照实验显示，单个策略在三个噪声水平上探索并不比基线好（noise scales only 在 12 任务子集上 mean final 0.858，低于 FastSAC+RN+NR 的 0.870），作者推测原因是噪声只扰动一个策略的动作，而更高目标熵的组被训练去重视沿轨迹的熵，因此也会访问不同状态。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法建立在 FastSAC 的同步大规模并行仿真设定上，需要足够多的并行环境来分组（N=4096 时 9 组每组约 455 个环境；HumanoidBench 只有 128 个环境）。它改变的是目标熵与折扣因子这两个超参数，不涉及内在奖励；论文也指出，在 joystick 套件上 FlashSAC 用其按套件设定的折扣因子最终分数更高。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "HE-FastSAC 是 FastSAC 的扩展。它先给 FastSAC 加上两个来自 FlashSAC 的组件——奖励归一化（RN）和噪声重复（NR），得到基线 FastSAC+RN+NR；然后把并行环境分成 K 组，每组有自己的目标熵和折扣因子，用一个以这两个值为条件的 actor 和 critic 表示所有组的策略与值函数，并通过 cross-mixture relabeling 让每个组在所有组的数据上训练。K=1 时退化为 FastSAC+RN+NR。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "N 个并行环境（4096，HumanoidBench 128）；K=9 个组，每组由目标熵 $\\bar{H}_g \\in \\{0.25, 0, -1\\} \\cdot |A|$ 和折扣因子 $\\gamma_g \\in \\{0.97, 0.99, 0.995\\}$ 定义；共享回放缓冲区；一个 actor 和一个 critic"
+            ],
+            [
+              "条件输入",
+              "标准化后的二维向量 $c_g$：目标熵与对数视野 $\\log \\frac{1}{1-\\gamma_g}$"
+            ],
+            [
+              "输出",
+              "一次运行得到 K 个策略；默认部署组为 $\\bar{H}=0, \\gamma=0.99$，也可按任务从同一次运行中选择部署组"
+            ],
+            [
+              "开销",
+              "每迭代比训练单个策略多 2 到 11% 的时间；环境数、网络数、batch size 不变"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "一次训练迭代",
+          "items": [
+            {
+              "title": "分组与条件化",
+              "text": "把 N 个环境按交错方式分成 K 组，环境 i 属于组 i mod K。组 g 由目标熵 $\\bar{H}_g$ 和折扣因子 $\\gamma_g$ 定义。把这两个值标准化成二维条件向量 $c_g$，拼到 actor 和 critic 的输入上。每个组有自己的温度 $\\alpha_g$，由对偶损失调整到 $\\bar{H}_g$；每个折扣因子有一个奖励归一化器，跟踪所有环境的折扣回报。"
+            },
+            {
+              "title": "收集经验",
+              "text": "每个环境用其所属组的策略 $\\pi_\\theta(\\cdot | s_i, c_{g(i)})$ 采样动作，带噪声重复（噪声保持 k 步，k 从 Zeta 分布抽取）。步进环境，把转移存入共享回放缓冲区，并更新各 $\\gamma_g$ 的奖励归一化器。"
+            },
+            {
+              "title": "Cross-mixture relabeling",
+              "text": "每次梯度更新采样 B 条 n-step 转移，为每条转移独立均匀随机抽取一个组 $g'$，与收集它的组无关。该转移只更新 $g'$ 的 actor、critic 和温度。"
+            },
+            {
+              "title": "计算目标并更新",
+              "text": "用 $g'$ 的折扣因子、温度、奖励归一化器和条件向量计算 critic 目标；下一动作 $a'$ 也从 $g'$ 的策略采样。critic 用交叉熵回归到目标头分布投影到支撑上的结果；actor 用重参数化梯度更新；温度用对偶损失更新。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$y = \\tilde{r} + \\gamma_{g'} \\left( Q_{\\bar{\\phi}}(s', a', c_{g'}) - \\alpha_{g'} \\log \\pi_\\theta(a' | s', c_{g'}) \\right), \\quad a' \\sim \\pi_\\theta(\\cdot | s', c_{g'})$",
+          "plain": "白话解释：一条转移 $(s,a,r,s')$ 被重新指派给组 $g'$ 后，它的 critic 目标 $y$ 完全按 $g'$ 的口径计算——$\\tilde{r}$ 是用 $\\gamma_{g'}$ 对应的归一化器归一化后的奖励，$\\gamma_{g'}$ 是 $g'$ 的折扣因子，$Q_{\\bar{\\phi}}$ 是目标 critic，$\\alpha_{g'}$ 是 $g'$ 的温度，$a'$ 从 $g'$ 的策略采样。也就是说，不管这条转移是哪个组收集的，目标估计的都是 $g'$ 自己策略的价值。n-step 分类目标和 actor 损失同样使用 $g'$。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一条转移被重新指派",
+          "text": "假设环境 3 属于组 3（$\\bar{H}=0, \\gamma=0.99$），它收集到一条转移 $(s,a,r,s')$。在梯度更新时，这条转移被随机指派给组 $g'=7$（$\\bar{H}=-|A|, \\gamma=0.995$）。于是：奖励 $r$ 用 $\\gamma=0.995$ 的归一化器归一化；critic 目标用 $\\gamma=0.995$ 折现；下一动作 $a'$ 从条件为 $c_7$ 的策略采样；温度用 $\\alpha_7$。这条转移只更新组 7 的 actor、critic 和温度，不更新组 3。组 7 因此看到了组 3 的探索策略找到的状态和奖励，而组 3 的保守策略也通过其他被指派给它的转移，学到了组 7 的长视野价值。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "两个实现细节",
+          "text": "第一，条件向量 $c_g$ 用目标熵和 $\\log \\frac{1}{1-\\gamma_g}$ 而不是 one-hot 组索引：它对任意 K 都是二维，让数值相近的组有相近输入，并且原则上可以取网格点之间的值（论文未评估）。对数视野把 0.97、0.99、0.995 这三个数值上接近的折扣因子分开，对应约 33、100、200 步的视野。第二，n-step 目标的奖励仍跟随收集转移的策略的动作，论文在附录 H 测量了这一偏差：未校正目标比 Retrace 目标低 1.2%（HE-FastSAC）和 0.8%（FastSAC+RN+NR）个标准差，且跨组转移与同组转移的偏差相当（1.2% 与 1.3%）。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在 56 个连续控制任务上进行，来自四个基准套件：MuJoCo Playground（25 个 DMC 任务 + 4 个 joystick 任务）、IsaacLab（12 个）、HumanoidBench（11 个）、ManiSkill（4 个）。每个套件上所有方法使用相同的并行环境数和梯度更新数；除 HumanoidBench 用 128 个环境外，其余用 4096 个。回报按已发表的参考分数归一化。报告最后三次评估的均值（final score）和学习曲线下面积（AUC），在任务和 5 个种子上聚合为均值与 IQM，附 95% 分层 bootstrap 置信区间。基线是 FastSAC（用作者自己的实现和超参数）、FlashSAC（按套件配置）、FastTD3（按任务配置），以及 FastSAC+RN+NR（HE-FastSAC 的单组版本）。"
+        },
+        {
+          "type": "table",
+          "caption": "56 个任务上的汇总结果（表 5，均值 [95% CI]）",
+          "headers": [
+            "方法",
+            "Mean AUC",
+            "Mean final score"
+          ],
+          "rows": [
+            [
+              "FastTD3",
+              "0.541 [0.530, 0.553]",
+              "0.700 [0.688, 0.711]"
+            ],
+            [
+              "FlashSAC",
+              "0.638 [0.629, 0.646]",
+              "0.811 [0.797, 0.825]"
+            ],
+            [
+              "FastSAC",
+              "0.642 [0.632, 0.652]",
+              "0.778 [0.764, 0.791]"
+            ],
+            [
+              "+RN",
+              "0.650 [0.642, 0.658]",
+              "0.770 [0.758, 0.783]"
+            ],
+            [
+              "+RN+NR",
+              "0.711 [0.705, 0.717]",
+              "0.837 [0.827, 0.846]"
+            ],
+            [
+              "+entropy groups (K=3)",
+              "0.740 [0.734, 0.745]",
+              "0.875 [0.868, 0.882]"
+            ],
+            [
+              "+discount groups (K=9): HE-FastSAC",
+              "0.758 [0.754, 0.763]",
+              "0.887 [0.882, 0.892]"
+            ],
+            [
+              "+deploy-group selection",
+              "0.772 [0.767, 0.776]",
+              "0.901 [0.896, 0.905]"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "解读：HE-FastSAC 在 56 个任务上的平均最终分数是 0.89，三个已发表方法中最好的 FlashSAC 是 0.81。关键在于条件不对等：HE-FastSAC 用一套固定超参数、每个任务部署同一个默认组，而 FlashSAC 按套件设超参数、FastTD3 按任务设。分套件看，HE-FastSAC 在每个套件上 AUC 最高，最终分数除 joystick 外也最高，joystick 上 FlashSAC 更高。消融阶梯显示，从 FastSAC 到 FastSAC+RN+NR 的提升主要来自噪声重复；目标熵组和折扣因子组在最终分数和 AUC 上各再加约 0.05；按任务选择部署组再加 0.014。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“HE-FastSAC 用一套固定超参数和同一默认组在 56 任务上超过三个基线”；S2 支持“平均最终分数 0.89 对 FlashSAC 0.81，且条件不对等”；S3 支持“每个套件 AUC 最高、最终分数除 joystick 外最高”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，归一化分数在零处截断，影响 2.2% 的评估点，其中三分之二在 HumanoidBench push；截断把 FlashSAC 的汇总平均 AUC 抬高 0.104，其他行变动不超过 0.002，所以这个处理有利于 FlashSAC 而不是 HE-FastSAC。第二，置信区间是任务固定为分层、对 5 个种子重采样得到的，描述的是这些任务上的种子不确定性，不是对未见任务的泛化。第三，IQM 是全部任务全部运行中间一半的均值；在 12 任务子集上这个窗口只含 60 次运行中的 30 次，且不同方法覆盖不同任务，所以附录 F 只报均值。第四，部署组选择的增益（+0.014）是在同一批运行上计算的，区间对同源方法偏保守。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "奖励归一化（RN）",
+              "setup": "在 FastSAC 上加 RN，固定 critic 支撑为 [-5, 5]，用 SimbaV2 运行归一化器在线归一化奖励",
+              "result": "汇总 mean final 从 0.778 变为 0.770，mean AUC 从 0.642 变为 0.650；论文称其单独作用很小，因为它的角色是用固定支撑替代按任务的 critic 支撑",
+              "conclusion": "RN 本身不是主要增益来源，但为跨任务固定超参数提供了基础",
+              "status": "reported"
+            },
+            {
+              "name": "噪声重复（NR）",
+              "setup": "在 FastSAC+RN 上加 NR，噪声保持 k 步，k 从 Zeta 分布抽取（指数 2，最大 16）",
+              "result": "mean final 从 0.770 变为 0.837，mean AUC 从 0.650 变为 0.711；论文称与 FlashSAC 报告一致",
+              "conclusion": "NR 是基线提升的主要来源，也是后续比较的基线 FastSAC+RN+NR",
+              "status": "reported"
+            },
+            {
+              "name": "目标熵组（K=3）",
+              "setup": "在 FastSAC+RN+NR 上把环境分成 3 组，只变目标熵 $\\bar{H} \\in \\{0.25, 0, -1\\} \\cdot |A|$，折扣因子固定 0.99",
+              "result": "mean final 从 0.837 变为 0.875，mean AUC 从 0.711 变为 0.740；最终分数上主要在 HumanoidBench 和 ManiSkill 有帮助",
+              "conclusion": "目标熵多样性贡献一部分增益，且与套件有关",
+              "status": "reported"
+            },
+            {
+              "name": "折扣因子组（K=9，完整 HE-FastSAC）",
+              "setup": "扩展到 3×3 网格，$\\gamma \\in \\{0.97, 0.99, 0.995\\}$",
+              "result": "mean final 从 0.875 变为 0.887，mean AUC 从 0.740 变为 0.758；最终分数上主要在 joystick 和 IsaacLab 有帮助，在 HumanoidBench 上有一定代价",
+              "conclusion": "折扣因子多样性贡献另一部分增益，与目标熵互补",
+              "status": "reported"
+            },
+            {
+              "name": "按任务选择部署组",
+              "setup": "用前三次评估的均值选择下一次部署的组，不看到被评分的评估",
+              "result": "mean final 从 0.887 变为 0.901，mean AUC 从 0.758 变为 0.772；增益在 DMC 最大，HumanoidBench 上没有",
+              "conclusion": "选择是可选的额外增益，默认组已提供大部分收益",
+              "status": "reported"
+            },
+            {
+              "name": "与逐任务超参数扫描比较",
+              "setup": "在 12 任务子集上，FastSAC+RN+NR 用 3×3 网格的每个配置各训练一次，按任务选最好配置（in-sample 或 leave-one-seed-out）",
+              "result": "HE-FastSAC 默认组 mean final 0.942，in-sample 上界 0.930，leave-one-seed-out 0.911；mean AUC 0.769 对 0.767 和 0.757",
+              "conclusion": "一次运行、同一默认组即可匹配逐任务调参，且只需一次运行而非九次",
+              "status": "reported"
+            },
+            {
+              "name": "异质收集 vs 联合训练",
+              "setup": "在 12 任务子集上分别只保留一个因素：independent networks（9 个策略收集、各自网络，共享数据）和 homogeneous behavior（一个策略收集、共享网络训练 9 个目标）",
+              "result": "independent networks mean final 0.904，homogeneous behavior 0.912，HE-FastSAC 0.942，FastSAC+RN+NR 0.870；两个因素各贡献约一半增益",
+              "conclusion": "异质收集和联合训练都必要，只有两者同时具备才得到全部增益",
+              "status": "reported"
+            },
+            {
+              "name": "关闭 relabeling",
+              "setup": "每条转移只指派给收集它的组，每组只在自己的数据上训练（共享网络）",
+              "result": "mean final 0.807，低于 FastSAC+RN+NR 的 0.870（差 -0.063）；论文称这来自两个 HumanoidBench 任务，其余十个任务上略高于基线但明显低于 HE-FastSAC",
+              "conclusion": "默认组需要其他组的数据；共享经验在 HE-FastSAC 中有益，与 NGU 和集成方法中的观察不同",
+              "status": "reported"
+            },
+            {
+              "name": "仅变化探索噪声尺度",
+              "setup": "单个策略在训练 rollout 中把 pre-tanh 标准差乘以 $e^{0.25}, 1, e^{-1}$，对应三个目标熵",
+              "result": "mean final 0.858，mean AUC 0.666，均低于 FastSAC+RN+NR（0.870 / 0.681）和仅目标熵组（0.895 / 0.714）",
+              "conclusion": "仅改变噪声不能替代训练目标层面的多样性",
+              "status": "reported"
+            },
+            {
+              "name": "网格敏感性",
+              "setup": "在 12 任务子集上测试 2×2、5×5、半范围和双倍范围四种网格",
+              "result": "默认组在所有网格上都超过 FastSAC+RN+NR；2×2 和 5×5 与 9 组相当（0.943、0.940 对 0.942），半范围 0.930，双倍范围 0.915",
+              "conclusion": "组数影响小，范围影响大；范围选择是折中，论文推测目标相近的组收集的经验多样性少，目标差异大的组共同训练受益少",
+              "status": "reported"
+            },
+            {
+              "name": "换用 FlashSAC 作为基础学习器",
+              "setup": "在 FlashSAC 上加 9 组（三个目标熵对应 FlashSAC 的噪声尺度 0.2、0.15、0.1，三个折扣因子），网格和部署组对所有任务相同",
+              "result": "HE-FlashSAC mean final 0.949，FlashSAC 0.932；mean AUC 0.702 对 0.683；增益来自 DMC、IsaacLab、HumanoidBench；两个 joystick 任务上 FlashSAC 更高",
+              "conclusion": "增益不特定于 FastSAC，但 joystick 上按套件设折扣因子的 FlashSAC 仍占优",
+              "status": "reported"
+            },
+            {
+              "name": "未校正 n-step 回报的依赖",
+              "setup": "在 12 任务子集上用 1-step 回报重训两个方法，并直接测量未校正目标与 Retrace 目标的偏差",
+              "result": "1-step 下两个方法都变差，但 HE-FastSAC 的增益至少一样大（AUC +0.103，final +0.074）；未校正目标比 Retrace 低 1.2%（HE-FastSAC）和 0.8%（基线）个标准差",
+              "conclusion": "增益不依赖未校正 n-step 回报，relabeling 没有引入超出已有偏差的额外偏差",
+              "status": "reported"
+            },
+            {
+              "name": "组间梯度对齐",
+              "setup": "在 12 任务子集上估计组间 critic 和 actor 损失的梯度余弦，并记录一次优化器步是否对某组不利",
+              "result": "critic 平均余弦 0.38，actor 0.50；同折扣因子对 0.70，最短与最长视野对 0.14；没有一对组平均冲突；优化器步对某组不利的比例 critic 11.7% 对参考 9.2%，actor 2.6% 对 2.2%",
+              "conclusion": "训练目标差异足以让梯度方向部分不同，但不足以系统性冲突，与共享网络不劣于独立网络一致",
+              "status": "reported"
+            },
+            {
+              "name": "条件向量取网格点之间的值",
+              "setup": "论文提到 $c_g$ 原则上可以取网格点之间的值",
+              "result": "材料明确写“which we do not evaluate”",
+              "conclusion": "未评估，不能判断插值条件的效果",
+              "status": "not_reported"
+            },
+            {
+              "name": "学习部署组选择或在线调整训练目标",
+              "setup": "论文在结论中提出未来工作可以学习部署哪个组，或在训练中调整各组的训练目标",
+              "result": "材料未报告相关实验",
+              "conclusion": "属于未来工作，不是已报告的消融",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "把这些消融放在一起看，论文的论证链是：基线提升主要来自噪声重复；在此之上，目标熵组和折扣因子组各贡献一部分，且在不同套件上互补；异质收集和联合训练两个因素缺一不可，关闭 relabeling 甚至让默认组低于基线；仅改变噪声尺度不能替代训练目标多样性。逐组分析（表 12）进一步显示，九个组在群体内都比单独训练时好，长视野组提升最大（如 $(-1, 0.995)$ 从 0.641 到 0.934，差 +0.293），作者把这一点归因于共享 critic 让长视野价值与短视野价值一起学习。梯度对齐分析（表 14）支持“目标不同但不冲突”的解释。需要说明的是，这些分析都在 12 个代表性任务上进行，论文没有报告在全部 56 个任务上的逐组或梯度分析。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "n-step 目标的奖励仍跟随收集转移的策略的动作，使目标略有偏差（附录 H 测量为 1.2% 和 0.8% 个标准差）；未校正 n-step 回报在理论上对 off-policy 数据没有依据，只是出于便利和经验收益使用。",
+            "条件向量 $c_g$ 原则上可以取网格点之间的值，但论文明确未评估。",
+            "网格范围的选择是折中：双倍范围时默认组只保留约 60% 的增益；论文推测目标相近的组收集的经验多样性少，目标差异大的组共同训练受益少，但没有给出选择范围的原则。",
+            "在 joystick 套件上，FlashSAC 用其按套件设定的折扣因子最终分数高于 HE-FastSAC；HE-FlashSAC 在两个 joystick 任务上也低于 FlashSAC。",
+            "HumanoidBench stair 和 DMC HopperHop 上 HE-FastSAC 低于 FastSAC+RN+NR；DMC 中基线已解决的任务几乎无增益。",
+            "部署组选择规则在 HumanoidBench 上没有增益；论文指出训练目标只是评估目标的代理，折扣和熵正则化这个代理的程度取决于任务。",
+            "结论中提出未来工作：学习部署哪个组，或在训练中调整各组的训练目标。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在 56 个连续控制任务、四个基准套件上，HE-FastSAC 用一套固定超参数和同一默认组，在样本效率（AUC）和最终分数上超过 FastSAC、FlashSAC、FastTD3；平均最终分数 0.89 对 FlashSAC 的 0.81。",
+            "每个组在群体内都比单独训练时学得更快、最终分数更高；长视野组提升最大。",
+            "增益约一半来自异质收集，一半来自联合训练；关闭 relabeling 会让默认组低于基线。",
+            "一次运行、同一默认组即可匹配逐任务调参的 FastSAC+RN+NR（12 任务子集上 mean final 0.942 对 leave-one-seed-out 0.911）。",
+            "训练 9 个策略只比训练 1 个多 2 到 11% 的时间。",
+            "增益不特定于 FastSAC：加到 FlashSAC 上也提升 AUC 和最终分数。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "大规模并行仿真设定：4096 个环境（HumanoidBench 128 个），同步步进，共享回放缓冲区。",
+            "off-policy 基础学习器（FastSAC 或 FlashSAC），使跨组数据复用成为可能。",
+            "网格范围适中：9 组与 2×2、5×5 组表现相当，但双倍范围时增益明显缩小。",
+            "评估指标是归一化回报的 AUC 和最后三次评估均值，统计为 5 个种子、任务固定为分层的 bootstrap 区间。",
+            "默认部署组为 $\\bar{H}=0, \\gamma=0.99$；按任务选择部署组是可选增益，且需要额外的评估记录。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "条件向量取网格点之间值的效果未评估。",
+            "网格范围的选择没有原则性规则，双倍范围下增益缩小约 40%。",
+            "逐组分析、梯度对齐、异质收集与联合训练的拆分都在 12 个代表性任务上进行，未在全部 56 个任务上报告。",
+            "joystick 套件上按套件设折扣因子的 FlashSAC 仍更高；HumanoidBench stair 和 DMC HopperHop 上 HE-FastSAC 低于基线。",
+            "未校正 n-step 回报的偏差虽被测量为小，但理论上没有依据；论文未报告使用校正目标训练的结果。",
+            "学习部署组选择或在线调整训练目标只是未来工作，材料未报告实验。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在几千个并行环境的大规模 off-policy 训练里，把环境分给多个训练目标、共享一个条件化网络和全部数据，比把所有环境花在单一目标上更划算——前提是网格范围适中，且基础学习器是 off-policy 的。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 4 句",
+      "quote": "When evaluated on 56 continuous-control tasks from four benchmark suites, HE-FastSAC outperforms strong off-policy baselines in sample efficiency and final score, with one fixed hyperparameter set and the same group's policy deployed on every task.",
+      "supports": "HE-FastSAC 用一套固定超参数和同一默认组在 56 任务上超过强 off-policy 基线"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.1 第 1 段",
+      "quote": "Its mean final score is 0.89, compared to 0.81 for FlashSAC, the best of the three published methods.",
+      "supports": "平均最终分数 0.89 对 FlashSAC 0.81"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.1 第 1 段",
+      "quote": "It also has the highest AUC on every suite and the highest final score on every suite except joystick, where FlashSAC ends higher",
+      "supports": "每个套件 AUC 最高，最终分数除 joystick 外最高"
+    },
+    {
+      "id": "S4",
+      "locator": "§3 Cross-mixture relabeling 第 1 段",
+      "quote": "At every gradient update, each sampled transition is assigned a group g′ drawn uniformly at random, independent of the group that collected it.",
+      "supports": "cross-mixture relabeling 的操作方式：每条转移随机指派给一个组"
+    },
+    {
+      "id": "S5",
+      "locator": "§3 公式 (1)",
+      "quote": "y = ˜r + γg′",
+      "supports": "critic 目标完全按被指派组 g' 的折扣因子、温度、归一化器和条件计算"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 第 1 段",
+      "quote": "HE-FastSAC trains nine policies in only 2 to 11% more time than FastSAC+RN+NR needs for one (Table 10).",
+      "supports": "训练 9 个策略只比训练 1 个多 2 到 11% 的时间"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.1 第 1 段",
+      "quote": "HE-FastSAC matches both with the same default group on every task (Figure 5a), and it needs one run per task instead of nine.",
+      "supports": "一次运行、同一默认组即可匹配逐任务调参"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.3 第 2 段",
+      "quote": "Both factors matter, as each of them alone gives about half of the gain in final score.",
+      "supports": "异质收集和联合训练各贡献约一半增益"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.3 第 3 段",
+      "quote": "When relabeling is off and each group is trained only on the transitions it collected itself, as in Agent57 (Badia et al., 2020a), the default group falls below FastSAC+RN+NR on average",
+      "supports": "关闭 relabeling 后默认组低于基线，说明默认组需要其他组的数据"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.3 第 4 段",
+      "quote": "A single policy that explores at three noise levels, matched to our three target entropies, performs no better than FastSAC+RN+NR (noise scales only in Figure 6).",
+      "supports": "仅改变探索噪声尺度不能替代训练目标多样性"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.2 第 1 段",
+      "quote": "Every one of the nine groups reaches a higher final score inside the population than when it is trained alone (Figure 5b to d).",
+      "supports": "每个组在群体内都比单独训练时好"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.4 第 1 段",
+      "quote": "The number of groups, and with it the number of environments per group, has little influence, as four and 25 groups perform on par with our nine.",
+      "supports": "组数影响小，2×2 和 5×5 网格与 9 组相当"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.4 第 1 段",
+      "quote": "The ranges have a larger effect, as the default group retains most of the gain with halved ranges and about 60% of it with doubled ranges.",
+      "supports": "网格范围影响大，双倍范围时只保留约 60% 增益"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.5 第 1 段",
+      "quote": "the gain is not specific to FastSAC, as adding a population of nine groups to FlashSAC (Kim et al., 2026) also improves its AUC and final score (HE-FlashSAC in Table 11).",
+      "supports": "增益不特定于 FastSAC，加到 FlashSAC 上也有效"
+    },
+    {
+      "id": "S15",
+      "locator": "附录 C Statistics 段",
+      "quote": "The floor raises FlashSAC’s pooled mean AUC by 0.104 and moves no other row by more than 0.002, so it favors FlashSAC rather than HE-FastSAC.",
+      "supports": "零处截断有利于 FlashSAC 而非 HE-FastSAC"
+    },
+    {
+      "id": "S16",
+      "locator": "附录 C Statistics 段",
+      "quote": "the intervals describe the uncertainty over seeds on these tasks and not over unseen tasks.",
+      "supports": "置信区间只描述这些任务上的种子不确定性，不是对未见任务的泛化"
+    },
+    {
+      "id": "S17",
+      "locator": "附录 G 第 3 段",
+      "quote": "The gradients of the groups of HE-FastSAC point in partly different directions, in the critic more than in the actor (Table 14).",
+      "supports": "组间梯度方向部分不同，critic 比 actor 更明显"
+    },
+    {
+      "id": "S18",
+      "locator": "附录 G 第 3 段",
+      "quote": "Nevertheless, no pair of groups conflicts, as ρgh is positive on average for every pair.",
+      "supports": "没有一对组平均冲突，支持共享网络不劣于独立网络"
+    },
+    {
+      "id": "S19",
+      "locator": "附录 H 第 2 段",
+      "quote": "The uncorrected target is lower than the Retrace target by 1.2% of this standard deviation for HE-FastSAC and by 0.8% for FastSAC+RN+NR.",
+      "supports": "未校正 n-step 目标的偏差很小"
+    },
+    {
+      "id": "S20",
+      "locator": "附录 H 第 1 段",
+      "quote": "Both methods perform worse with 1-step returns, while the gain of HE-FastSAC over FastSAC+RN+NR is at least as large as with 3-step returns (Table 15).",
+      "supports": "增益不依赖未校正 n-step 回报"
+    },
+    {
+      "id": "S21",
+      "locator": "§3 One actor and one critic 段",
+      "quote": "Unlike a one-hot group index, cg has two dimensions for any K, gives groups with similar values similar inputs, and could in principle take values between the grid points, which we do not evaluate.",
+      "supports": "条件向量取网格点之间的值未评估"
+    },
+    {
+      "id": "S22",
+      "locator": "§7 Conclusion 第 1 段",
+      "quote": "Future work could learn which group to deploy, or adapt the training objectives of the groups during training.",
+      "supports": "学习部署组选择或在线调整训练目标是未来工作"
+    },
+    {
+      "id": "S23",
+      "locator": "§4.2 第 2 段",
+      "quote": "Tasks with sparse rewards, rough terrain, or in-hand manipulation gain more than the others on average, while the DMC tasks that FastSAC+RN+NR already solves gain almost nothing, and HumanoidBench stair and DMC HopperHop get worse (Appendix C).",
+      "supports": "增益依赖任务：稀疏奖励、崎岖地形、手内操作受益更多，部分任务变差"
+    },
+    {
+      "id": "S24",
+      "locator": "§4.3 第 1 段",
+      "quote": "Picking the group that scored best in the evaluations before the one being scored (Appendix D) gives a small additional gain over the default group (Figure 4).",
+      "supports": "按任务选择部署组带来小幅额外增益"
+    },
+    {
+      "id": "S25",
+      "locator": "附录 F 第 1 段",
+      "quote": "The default group matches both in mean final score, and in AUC it matches the in-sample bound (Table 11).",
+      "supports": "默认组在最终分数上匹配逐任务扫描，在 AUC 上匹配 in-sample 上界"
+    },
+    {
+      "id": "S26",
+      "locator": "附录 F 第 1 段",
+      "quote": "Its default group falls below FastSAC+RN+NR by 0.06 in mean final score.",
+      "supports": "关闭 relabeling 后默认组低于基线 0.06"
+    },
+    {
+      "id": "S27",
+      "locator": "附录 F 第 1 段",
+      "quote": "On the two joystick tasks, FlashSAC’s per-suite discount factor is the smallest of the grid, and there FlashSAC scores higher.",
+      "supports": "joystick 上按套件设折扣因子的 FlashSAC 更高"
+    },
+    {
+      "id": "S28",
+      "locator": "附录 A 第 1 段",
+      "quote": "The set was fixed in preliminary experiments before the benchmark runs and was not tuned per task or per suite",
+      "supports": "超参数集在基准运行前固定，未按任务或套件调"
+    },
+    {
+      "id": "S29",
+      "locator": "摘要第 2 句",
+      "quote": "In this paper, we present HE-FastSAC, which instead trains a population of policies under heterogeneous training",
+      "supports": "论文的核心做法是训练一组策略、使用异质训练目标，而不是单一训练目标"
+    },
+    {
+      "id": "S30",
+      "locator": "§1 第 2 段",
+      "quote": "Typically, no principled rule exists for choosing them in advance (Hansen et al., 2024).",
+      "supports": "目标熵和折扣因子缺乏事先选择的原则性规则"
+    }
+  ],
+  "limits": [
+    "n-step 目标的奖励仍跟随收集转移的策略的动作，使目标略有偏差（附录 H 测量为 1.2% 和 0.8% 个标准差）；未校正 n-step 回报在理论上对 off-policy 数据没有依据，只是出于便利和经验收益使用。",
+    "条件向量 cg 原则上可以取网格点之间的值，但论文明确未评估。",
+    "网格范围的选择是折中：双倍范围时默认组只保留约 60% 的增益；论文推测目标相近的组收集的经验多样性少，目标差异大的组共同训练受益少，但没有给出选择范围的原则。",
+    "在 joystick 套件上，FlashSAC 用其按套件设定的折扣因子最终分数高于 HE-FastSAC；HE-FlashSAC 在两个 joystick 任务上也低于 FlashSAC。",
+    "HumanoidBench stair 和 DMC HopperHop 上 HE-FastSAC 低于 FastSAC+RN+NR；DMC 中基线已解决的任务几乎无增益。",
+    "部署组选择规则在 HumanoidBench 上没有增益；论文指出训练目标只是评估目标的代理，折扣和熵正则化这个代理的程度取决于任务。",
+    "结论中提出未来工作：学习部署哪个组，或在训练中调整各组的训练目标。"
+  ],
+  "suggestedValidation": [
+    "在全部 56 个任务上重复逐组分析、梯度对齐和异质收集/联合训练拆分，确认 12 任务子集上的结论是否成立。",
+    "评估条件向量取网格点之间值的效果，检验共享网络能否插值到未训练的目标熵与折扣因子组合。",
+    "在更多基础学习器（如 FastTD3 或其他 off-policy 配方）上验证群体训练目标的增益是否普遍。",
+    "测试使用校正后的 n-step 目标（如 Retrace）训练时，HE-FastSAC 的增益是否保持。",
+    "在 HumanoidBench stair、DMC HopperHop 和 joystick 套件上分析 HE-FastSAC 变差或落后于 FlashSAC 的原因，并检验按套件设折扣因子与群体训练结合的效果。",
+    "验证学习部署组选择或在线调整训练目标能否带来超出当前固定网格和事后选择规则的增益。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 2,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48879.txt",
+    "materialChars": 99065,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 80201,
+      "completion_tokens": 21319,
+      "total_tokens": 101520
+    },
+    "generatedAt": "2026-12-31T05:04:07.548Z"
+  }
+}

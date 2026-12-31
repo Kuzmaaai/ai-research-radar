@@ -1,0 +1,1036 @@
+{
+  "paperId": "arxiv-2612.48582",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T05:27:36.034Z",
+  "deck": "这项工作改了什么：从互联网机器人数据检索演示，让机器人代理在上下文中学会新任务。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前沿模型（如 GPT-6 Astra、Claude Opus 5.6）已经能作为机器人使用代理（robot-use agent, RUA）直接控制真实机器人：在闭环中观察相机图像和机器人状态，推理任务，并发出下一步动作。这类代理在简单和开放式任务上表现不错，例如 GPT-6 Astra 在 RoboDojo 的 42 个仿真任务上超过 40 个公开机器人策略，在 RoboTwin 2.0 上达到 53.2% 成功率。但在需要精确、长时程或接触丰富操作的任务上，它们会明显变弱：在需要精确位姿对齐的几何约束任务上零样本成功率只有 11.1%，推理延迟也可能把单个任务拖到几十分钟。"
+        },
+        {
+          "type": "p",
+          "text": "已有工作表明，在复杂任务上给模型看一个同任务的演示（in-context learning, ICL）能显著提升表现：例如双臂拧瓶盖任务中，GPT-6 Astra 零样本三次全失败，加入遥操作演示的关键帧后三次成功两次，再加入记录的动作后三次全成功；一个演示还能把三个真实机器人任务的平均进度分从 14.45 提到 63.33。但现有机器人 ICL 的演示通常是在机器人自己的设置上、针对目标任务预先采集的，要么由人遥操作同一台机器人录制，要么来自代理自己在同一场景中的先前尝试。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它把“检索增强生成”的思路搬到机器人上下文学习：机器人不必先在本机本场景录演示，而是从互联网上别人录制的、其他机器人和其他场景的公开数据中检索演示，作为上下文示例。作者构建了 RoboDB（从 Hugging Face 上超过 11K 个公开数据集清洗并索引的机器人片段库），并设计了一个四步在线流程：检索、选择、经验推理、引导行动。在真实 SO-101 机械臂上，互联网检索到的演示把任务成功率从 47% 提到 67%，平均进度分从 70 提到 84。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有机器人 ICL 的演示来源有一个共同前提：演示必须是在机器人自己的设置上、针对目标任务制作的。这带来一个实际缺口：当机器人第一次遇到一个新任务、新机器人或新场景时，要么需要人先在这个具体场景里录一个演示，要么机器人得先试错几次。这个开销对每个新任务、新机器人、新场景都要重复支付。与此同时，机器人社区已经在互联网上共享了大量数据：仅 Hugging Face 上就发布了约 100K 个机器人数据集，由数千名贡献者在多种机器人和任务上录制，其中包含大量操作任务演示，只是它们来自其他机器人和其他场景。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "Cheng et al. (2026)：用遥操作机器人或人类视频的关键帧（可选加动作）做上下文演示，能提升复杂任务成功率，但演示来自本机本场景。",
+            "Liu et al. (2026a) RoboICL：把录制演示和模型自身交互历史放进同一格式，在 RoboDojo 各类别上比零样本提升 20–27 个进度点，真实机器人任务平均进度分 78.89（三个演示），但演示仍是本机采集。",
+            "Guo et al. (2026a)：用少量演示教模型命令接口和任务策略，把 RoboTwin 2.0 成功率从 53.2% 提到 73.6%，演示同样来自本机设置。",
+            "Zhao et al. (2026) Self-Shot：让代理从自己的先前尝试中合成演示，避免了人工录制，但仍要求机器人先在同一场景试错。",
+            "RT-Cache (Kwon et al., 2025)、R+X (Papagiannis et al., 2024)、Robota-Embed (Liu et al., 2026d)：把检索与上下文模仿结合，但检索对象是自身轨迹、人类视频或训练好的嵌入模型，不是互联网上其他机器人的公开演示库。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有机器人 ICL 的演示必须在本机本场景预先采集或由机器人自己试错产生，无法利用互联网上其他机器人、其他场景已经录好的公开演示，因此机器人第一次遇到新场景时仍要支付演示采集或试错成本。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是 Robot RAG：类比语言模型的检索增强生成（RAG），在推理时从外部语料检索相关文档，机器人使用代理在推理时从公开机器人数据语料中检索同任务或相似任务的演示，作为上下文示例。具体改动逻辑是：离线把 Hugging Face 上超过 11K 个公开数据集的机器人片段清洗、索引成 RoboDB；在线让代理用任务指令和场景照片查询 RoboDB，从返回的候选里选择有用演示，再推理这段经验如何迁移到自己的机器人和场景，最后带着演示和笔记行动。这样机器人第一次遇到一个场景时，就可以参考互联网上的演示来完成任务，而不需要有人在这个具体场景录演示，也不需要机器人先试错。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文没有改模型权重，也没有改动作接口，只改了“演示上下文 c 从哪里来”：从本机本场景采集改为从互联网公开语料检索。这个环节是现有机器人 ICL 的成本瓶颈——每换一个任务、机器人或场景都要重新采集演示；把它换成检索，就把一次性采集成本摊到了整个公开数据社区上。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文的实测范围是：单台 SO-101 机械臂、冻结的 GPT-6.3 Astra（高推理强度）、三个真实桌面任务（毛巾折叠、杯子倒物、钥匙牌移动），每个任务五种布局、每种上下文设置一次运行。所有检索到的演示都录自同一型号的 SO-101 机械臂（由互联网上其他人录制），跨机器人型号的迁移尚未评估。此外，检索到的演示来自未知第三方，可能错误、不安全或故意误导，系统需要数据检查和机器人安全防护；论文实验是在人工监督下的小型桌面机械臂上进行的。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分离线与在线两个阶段。离线阶段构建 RoboDB：从 Hugging Face 公开机器人数据集中采样片段（每个数据集每个任务最多十个片段），对每个片段做自动检查（视频是否清晰、光照是否足够、关节值是否可解释、动作是否包含抓取和释放的完整操作），只保留全部检查通过的片段，然后用预训练文本编码器和图像编码器分别索引指令文本和视频首帧。在线阶段，机器人使用代理用任务指令和场景照片检索 RoboDB，从返回的 K 个候选中选出一个演示，把演示的关节轨迹转换成自己命令语言下的相对动作步骤，再结合自己场景的照片写出迁移笔记，最后带着演示和笔记闭环行动。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "离线：数据清洗与索引",
+              "Hugging Face 公开机器人数据集中的片段 e=(ℓ_e, V_e, A_e, r_e)：上传者指令、视频、关节轨迹、机器人类型",
+              "通过全部自动检查的片段集合 D+，以及每个片段的文本嵌入 φ_T(ℓ_e) 和首帧图像嵌入 φ_I(v_e)"
+            ],
+            [
+              "在线：检索",
+              "查询 q=(ℓ, I_0)：任务指令 ℓ 和机器人移动前的场景照片 I_0",
+              "融合排序后得分最高的 K 个片段 R_K(q)"
+            ],
+            [
+              "在线：演示选择",
+              "查询 q 和 K 个候选片段（每个显示为指令和几帧关键帧，不带排名和分数）",
+              "选中的演示 e* = M_sel(q, R_K(q))"
+            ],
+            [
+              "在线：经验推理",
+              "转换后的演示 d=τ(e*)、机器人描述 ρ、任务 ℓ、自己场景照片 I_s",
+              "笔记 z = M(ρ, ℓ, d, I_s)：每一步为什么做、在自己场景中变成什么、什么不该照搬"
+            ],
+            [
+              "在线：引导行动",
+              "ρ、ℓ、d、z 和逐步观测 o_{1:t}",
+              "每步动作 u_t（最多 B 条相对命令），直到任务完成、放弃或达到 T 步预算"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "在线四步流程",
+          "items": [
+            {
+              "title": "1. 检索",
+              "text": "代理用任务指令 ℓ 和场景照片 I_0 查询 RoboDB。每个片段得到文本分数（ℓ 与 ℓ_e 的文本嵌入余弦相似度）和图像分数（I_0 与 v_e 的图像嵌入余弦相似度）。两个分数尺度不同，RoboDB 用加权倒数排名融合（weighted reciprocal rank fusion）合并它们诱导的排名，返回融合分数最高的 K 个片段。"
+            },
+            {
+              "title": "2. 选择",
+              "text": "嵌入空间里最相似的片段不一定是最有用的演示，所以代理从返回的 K 个候选中选择要用的演示。选择器模型 M_sel（可以与行动模型 M 不同）看到每个候选的指令和几帧关键帧（不带排名和分数），选出最贴合查询的演示。论文为简化只描述选一个演示的情况。"
+            },
+            {
+              "title": "3. 经验推理",
+              "text": "转换 τ 先把演示记录的关节轨迹改写成代理自己的命令语言：夹爪尖端的路径在夹爪事件处切开，最多 J 步，每步带图片、相对命令和实测效果，因此结果 d 不含其他场景的绝对位置。行动模型再对照自己场景的照片 I_s 研究 d，写出笔记 z：对演示的每一步说明演示机器人为什么这样做、在自己场景中变成什么、什么不该照搬。演示上下文 c=(d, z)。"
+            },
+            {
+              "title": "4. 引导行动",
+              "text": "代理带着 ρ、ℓ、d、z 在闭环中控制机器人。每一步模型写一段简短观察和下一步计划，发出最多 B 条命令（如夹爪尖端的相对移动、夹爪旋转、开合）。机器人执行命令并返回新图像和实际发生的回执。循环在代理报告任务完成、放弃或达到 T 步预算时结束。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$u_{t}=\\mathcal{M}\\bigl(\\rho,\\,\\ell,\\,c,\\,o_{1:t},\\,u_{1:t-1}\\bigr)$",
+          "plain": "白话解释：第 t 步的动作 u_t 由冻结的前沿模型 M 生成，条件包括机器人描述 ρ（告诉模型它控制什么机械臂、有哪些相机、能用什么命令和工具）、任务指令 ℓ、演示上下文 c、到第 t 步为止的观测序列 o_{1:t} 和之前的动作序列 u_{1:t-1}。零样本代理的 c 为空；现有 ICL 的 c 是本机本场景录制的演示；Robot RAG 的 c 是从公开语料 D 检索来的、其他人在其他机器人和场景录制的演示。"
+        },
+        {
+          "type": "formula",
+          "expression": "$s(q,e)=\\frac{w}{\\kappa+\\mathrm{rank}_{\\mathrm{T}}(e)}+\\frac{1-w}{\\kappa+\\mathrm{rank}_{\\mathrm{I}}(e)}$",
+          "plain": "白话解释：查询 q 与片段 e 的融合分数 s(q,e) 是两项倒数排名之和。rank_T(e) 是 e 按文本相似度排的名次，rank_I(e) 是按图像相似度排的名次；w∈[0,1] 是文本相对图像的权重，κ 是平滑常数。用排名而不是原始分数，是因为文本和图像相似度不在同一尺度上；排名越靠前，倒数项越大，融合分数越高。RoboDB 返回融合分数最高的 K 个片段。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：毛巾折叠任务",
+          "text": "任务指令是“Fold the white towel in half once more”。机器人是一台 SO-101 机械臂，代理是冻结的 GPT-6.3 Astra。代理用这条指令和一张俯视场景照片查询 RoboDB，检索到一段公开演示：另一台 SO-101 在另一张桌子上折毛巾（tmhoanggg/so101-fold-towel 的第 33 号片段）。转换 τ 把这段演示的关节轨迹改写成代理自己的命令语言，切成 12 个关键步骤，例如第 5 步“下降：move y −3.7 cm, move z −4.2 cm, move z −4.2 cm, pitch +17 deg”，第 6 步“抓取：close_gripper”，第 10 步“释放：open_gripper”。演示开头明确提示：物体位置、相机位置和夹爪开合尺度与你不同，复用策略和相对动作，不要复用绝对位置。代理对照自己场景的照片写笔记，把演示中“抓住右短边靠近机器人的角”翻译成自己场景中的“靠近右下角”，并说明为什么抓角而不是抓中间。然后代理带着演示和笔记行动：没有演示时它抓毛巾端部中间，折叠歪斜，成功率 40%；有这段互联网演示时它抓靠近角的位置，成功率 80%。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：所有实验在单台 SO-101 机械臂上进行，由冻结的前沿模型 GPT-6.3 Astra（高推理强度）控制。每次调用代理看到俯视相机和腕部相机各一张图，用相对命令移动夹爪尖端，可以询问俯视图中指定点的实测 3D 位置，每次运行预算 T=40 次模型调用，每次调用最多 B=4 条命令。三个任务的结果取决于一个从场景中难以预见的执行细节：毛巾任务（“Fold the white towel in half once more”）中抓毛巾端部的位置决定折叠是否整齐；杯子任务（“Move the object from the cup onto the plate, without knocking over or dropping the cup”）中物体在纸杯深处，伸进去抓还是抓住杯子倒出来；钥匙牌任务（“Move the key tag on the pad onto the plate, without letting it fall onto the table”）中薄牌平放在鼠标垫上，从上方捏还是先移到垫子边缘再捏。每个任务五种布局，每种上下文设置每个布局一次运行，所以每个任务每个设置 5 次运行，三个任务合计 15 次运行。比较四种上下文设置：无演示（c 为空）、无关演示（不相关任务的公开片段）、RoboDB 演示（从 RoboDB 检索并选择的片段）、自有演示（作者在同一机器人和场景录制的片段，作为真值演示的近似）。每种设置下行动模型都先写笔记，所以设置之间不差在是否提前规划。"
+        },
+        {
+          "type": "table",
+          "caption": "三个任务合计与分任务结果（四种上下文设置）",
+          "headers": [
+            "上下文设置",
+            "三任务合计成功率",
+            "三任务合计平均进度分",
+            "毛巾成功率",
+            "钥匙牌成功率",
+            "杯子成功率",
+            "杯子进度分"
+          ],
+          "rows": [
+            [
+              "无演示",
+              "47%",
+              "70",
+              "40%",
+              "20%",
+              "80%",
+              "85"
+            ],
+            [
+              "无关演示",
+              "33%",
+              "65",
+              "—",
+              "—",
+              "—",
+              "—"
+            ],
+            [
+              "RoboDB 演示",
+              "67%",
+              "84",
+              "80%",
+              "40%",
+              "80%",
+              "95"
+            ],
+            [
+              "自有演示",
+              "87%",
+              "90",
+              "—",
+              "—",
+              "—",
+              "—"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：互联网检索到的演示把三任务合计成功率从 47% 提到 67%，平均进度分从 70 提到 84。增益出现在毛巾（80% 对 40%）和钥匙牌（40% 对 20%）上；杯子任务成功率持平在 80%，但进度分更高（95 对 85）。无关演示从未高于无演示（33% 对 47%，进度分 65 对 70），说明起作用的是演示内容而不是“上下文里有个演示”这件事。作者在同一机器人和场景录制的自有演示仍然更好（87%，进度分 90），说明互联网演示还没有达到本机演示的水平。论文进一步分析：检索演示之所以有用，是因为它让代理选择成功率更高的执行计划——有 RoboDB 演示时，代理在 67% 的情况下把最优计划作为笔记中的第一个计划，无演示时是 7%，无关演示时是 0%。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“互联网检索演示把三任务合计成功率从 47% 提到 67%、进度分从 70 提到 84”的主结果；S2 支持“无关演示不高于无演示，起作用的是演示内容”；S3 支持“检索演示通过让代理选择更优计划起作用（67% 对 7%）”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字的条件是：单台 SO-101 机械臂、冻结的 GPT-6.3 Astra（高推理强度）、三个真实桌面任务、每个任务五种布局、每种上下文设置每个布局一次运行（每任务每设置 5 次，三任务合计 15 次）。所有检索到的演示都录自同一型号的 SO-101 机械臂，由互联网上其他人录制。杯子任务成功率持平（80% 对 80%）是因为无演示时代理在三个布局中仍然倒了（笔记中把倒作为主计划或备选），而伸进去抓在 6 次中有 50% 成功；毛巾和钥匙牌的增益更明显。自有演示（87%）仍高于 RoboDB 演示（67%），说明互联网演示尚未达到本机演示水平。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "上下文设置对比（无演示 / 无关演示 / RoboDB 演示 / 自有演示）",
+              "setup": "三个任务、五种布局、每种设置每布局一次运行；四种设置只差演示上下文 c。",
+              "result": "三任务合计成功率：无演示 47%、无关演示 33%、RoboDB 演示 67%、自有演示 87%；平均进度分：70、65、84、90。",
+              "conclusion": "互联网检索演示显著优于无演示和无关演示，但低于本机录制的自有演示；无关演示不高于无演示，说明起作用的是演示内容。",
+              "status": "reported"
+            },
+            {
+              "name": "最优计划选择率分析",
+              "setup": "统计代理行动前写的笔记中，最优计划是否为第一个计划（毛巾抓角、杯子倒出、钥匙牌抓垫子边缘）。",
+              "result": "RoboDB 演示 67%，无演示 7%，无关演示 0%；把命名的备选也算上时，RoboDB 93%、无演示 20%、无关演示 13%。",
+              "conclusion": "检索演示通过让代理选择成功率更高的执行计划起作用；即使最优计划被命名，是否作为第一个计划也受演示影响。",
+              "status": "reported"
+            },
+            {
+              "name": "数据库规模缩放分析",
+              "setup": "仅用检索测量：对每个任务随机抽取 1% 和 10% 的已索引数据集（按数据集抽，各十次），与完整数据库（6.9K 个用该机械臂录制的数据集）比较；以指令文本是否匹配最优计划来计数，未检查视频内容。",
+              "result": "top K=10 结果中至少含一个最优计划演示的比例，三任务平均从 1% 数据集的 23% 升到 10% 的 50%，完整数据库为 100%；杯子任务 K=10 时从 10% 到 30% 到 100%。K=1 时杯子从未命中倒出演示。",
+              "conclusion": "更大的数据库提高检索到最优计划演示的机会，也提高候选中的占比；只看第一个结果不够，所以代理在 K=10 个结果中选择。",
+              "status": "reported"
+            },
+            {
+              "name": "提示词对演示使用的影响",
+              "setup": "只重写笔记、不运行机器人；对三个任务每个布局，改变写笔记指令中关于如何处理演示的一段，比较 None、Free、Adapt、Strict 四个版本；毛巾和杯子每格 5 份笔记，钥匙牌每格 15 份。",
+              "result": "毛巾和杯子在所有指令下最优计划都是第一个计划；钥匙牌（演示的卡片已悬出边缘，而代理的标签平放在垫上）最优计划为第一个计划的比例：None 0%、Free 0%、Adapt 53%、Strict 100%。无关演示下 Strict 仍不跟随（第一个计划保持直接方式，除杯子 Free 40%）。",
+              "conclusion": "当演示与代理起始状态不匹配时，提示词能影响代理是否采用演示方法；严格指令不会让代理跟随无关演示，但 Adapt 本身会提示备选方案。",
+              "status": "reported"
+            },
+            {
+              "name": "反例任务：卡片移动",
+              "setup": "与钥匙牌同场景，但卡片足够大，可以滑到垫子边缘再捏；四种上下文设置，每种五布局。",
+              "result": "所有 20 份笔记（有无演示）都计划同一方式；成功率无演示 3/5、无关 4/5、RoboDB 3/5、自有 4/5，差异不显著。",
+              "conclusion": "当代理无需演示就能规划最优方式时，演示不改变计划也不提升成功率；这是 ICL 不起作用的边界案例。",
+              "status": "reported"
+            },
+            {
+              "name": "简单任务：笔放入瓶子",
+              "setup": "同一 SO-101 和 GPT-6.3 Astra，带深度测量工具，无演示，五种布局。",
+              "result": "五次全部成功，平均每次 22 次模型调用、约四分钟。",
+              "conclusion": "任务太简单，没有给上下文演示留出提升成功率的空间，因此未保留在主要结果中。",
+              "status": "reported"
+            },
+            {
+              "name": "跨机器人型号迁移",
+              "setup": "论文未做：所有检索演示都录自同一型号 SO-101 机械臂。",
+              "result": "材料未报告跨型号实验。",
+              "conclusion": "跨机器人型号的演示迁移尚未评估，是论文自述局限。",
+              "status": "not_reported"
+            },
+            {
+              "name": "多演示检索与选择",
+              "setup": "论文只选择单个检索演示；多演示检索未做。",
+              "result": "材料未报告多演示实验。",
+              "conclusion": "检索多个演示是论文自述的自然扩展，尚未评估。",
+              "status": "not_reported"
+            },
+            {
+              "name": "检索融合权重 w 与平滑常数 κ 的消融",
+              "setup": "公式 (3) 中有权重 w 和平滑常数 κ，但材料未给出取值或消融实验。",
+              "result": "材料未报告 w、κ 的取值或敏感性分析。",
+              "conclusion": "无法从材料判断融合权重对结果的影响。",
+              "status": "not_reported"
+            },
+            {
+              "name": "选择器模型 M_sel 与行动模型 M 不同的影响",
+              "setup": "论文提到选择器模型可以与行动模型不同，附录 D 说明选择器是 Claude Opus 5.6；但未做选择器替换消融。",
+              "result": "材料未报告选择器模型对比实验。",
+              "conclusion": "选择器选择质量对最终成功率的影响未单独测量。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：论文的消融与分析围绕“演示为什么有用、什么时候有用、什么时候没用”展开。上下文设置对比说明互联网演示显著优于无演示和无关演示，但低于本机演示；最优计划选择率分析给出机制解释——演示改变的是代理行动前写下的计划，而不是动作层面的模仿。数据库规模缩放分析说明检索命中率随数据库增大而提高，且只看第一个结果不够，这支持了“检索 K 个再选择”的设计。提示词分析揭示一个边界：当演示的起始状态与代理场景不匹配时（钥匙牌），代理可能把演示方法搁置，需要 Adapt 或 Strict 指令才采用；但 Strict 不会让代理跟随无关演示。反例任务（卡片）和简单任务（笔入瓶）说明 ICL 的增益有条件：当代理无需演示就能规划最优方式，或任务本身太简单时，演示不带来提升。需要区分的是：数据库规模缩放和提示词分析都是“只读计划、不运行机器人”的测量，不能直接等同于成功率变化；跨机器人型号、多演示检索、融合权重 w 与 κ、选择器模型替换等项，材料未报告实验。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "所有实验只用单台 SO-101 机械臂，且每个检索演示都录自同一型号机械臂（尽管由互联网上其他人录制）；其他机器人以及不同机器人之间的演示迁移尚未评估。",
+            "评估只覆盖少数任务，每个任务五种布局、每种上下文设置一次运行，因为真实机器人实验在时间和模型调用上成本高；需要更多样化的任务和每种设置更多次运行。",
+            "代理每个任务只选择一个检索演示；检索多个演示是自然扩展，因为不同演示可能适合任务的不同阶段。",
+            "前沿模型在机器人能力上进步很快，同样的评估应在新模型出现时重复。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "机器人使用代理可以从互联网上其他人录制的、其他机器人和场景的演示中进行上下文学习（Robot RAG），无需在本机本场景预先采集演示或先试错。",
+            "RoboDB 从 Hugging Face 上超过 11K 个公开数据集清洗并索引了约 150K 个机器人片段（来自超过 2K 上传者、覆盖 7 个机器人家族），并配套一个四步在线流程：检索、选择、经验推理、引导行动。",
+            "在真实 SO-101 机械臂和 GPT-6.3 Astra 上，互联网检索演示把三个任务合计成功率从 47% 提到 67%，平均进度分从 70 提到 84；无关演示不高于无演示（33%，进度分 65）。",
+            "检索演示通过让代理选择成功率更高的执行计划起作用：有 RoboDB 演示时最优计划作为第一个计划的比例为 67%，无演示为 7%，无关演示为 0%。",
+            "更大的数据库提高检索到最优计划演示的机会：三任务平均 top K=10 至少含一个最优计划演示的比例从 1% 数据集的 23% 升到 10% 的 50%，完整数据库为 100%。",
+            "当演示与代理起始状态不匹配时，提示词能影响代理是否采用演示方法（钥匙牌任务：None 0%、Adapt 53%、Strict 100% 把最优计划作为第一个计划）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "单台 SO-101 机械臂，冻结的 GPT-6.3 Astra（高推理强度），每次运行 40 次模型调用预算、每次调用最多 4 条命令。",
+            "三个真实桌面任务（毛巾折叠、杯子倒物、钥匙牌移动），每个任务五种布局、每种上下文设置一次运行；合计每设置 15 次运行。",
+            "所有检索演示都录自同一型号 SO-101 机械臂（由互联网上其他人录制），不是跨机器人型号迁移。",
+            "任务的结果取决于一个从场景中难以预见的执行细节，且代理零样本时倾向于选择直接但失败的方式；当代理无需演示就能规划最优方式（卡片任务）或任务太简单（笔入瓶）时，演示不带来提升。",
+            "演示的起始状态与代理场景匹配时（毛巾、杯子），提示词影响不大；不匹配时（钥匙牌），需要 Adapt 或 Strict 指令才采用演示方法。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "跨机器人型号的演示迁移：所有检索演示都来自同一型号 SO-101，其他机器人以及不同机器人之间的迁移未评估。",
+            "多演示检索与选择：论文只选一个演示，多演示是否更好未测量。",
+            "检索融合权重 w 和平滑常数 κ 的取值与敏感性未报告。",
+            "选择器模型 M_sel（Claude Opus 5.6）与行动模型不同，但选择器替换对结果的影响未单独测量。",
+            "数据库规模缩放和提示词分析都是只读计划、不运行机器人的测量，不能直接等同于成功率变化；提示词分析中重写的笔记与运行时的笔记不完全一致（毛巾 RoboDB 演示下重写笔记 5/5 把最优计划作为第一个计划，运行时是 3/5）。",
+            "检索到的演示来自未知第三方，可能错误、不安全或故意误导；论文实验在人工监督下的小型桌面机械臂上进行，安全防护未在论文中评估。",
+            "前沿模型快速进步，结论是否适用于更新模型未验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在单台 SO-101 和 GPT-6.3 Astra 上，从互联网公开机器人数据检索演示作为上下文，能把三个真实桌面任务的成功率从 47% 提到 67%，机制是让代理选择更优的执行计划；但增益依赖任务确实需要演示来改变计划，且跨机器人型号迁移尚未验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要",
+      "quote": "demonstrations retrieved from the internet significantly improve task success, from 47% to 67%, and raise the mean progress score from 70 to 84.",
+      "supports": "主结果：互联网检索演示把三任务合计成功率从 47% 提到 67%，平均进度分从 70 提到 84。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 Takeaway 1 第 2 段",
+      "quote": "The irrelevant demonstration is never above no demonstration, so what helps is the content of the demonstration and not the fact of having one in context.",
+      "supports": "无关演示不高于无演示，说明起作用的是演示内容而不是上下文中有演示这件事。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.3 Takeaway 2 第 1 段",
+      "quote": "The agent chooses the optimal plan in 67% of the cases with the RoboDB demonstration, against 7% with no demonstration and 0% with an irrelevant one (Figure 2c).",
+      "supports": "检索演示通过让代理选择更优计划起作用：最优计划作为第一个计划的比例 67% 对 7% 对 0%。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.2 Takeaway 1 第 2 段",
+      "quote": "A demonstration that we recorded ourselves on the same robot and scene remains better, at 87% with a mean progress score of 90.",
+      "supports": "本机录制的自有演示仍优于互联网检索演示（87% 对 67%，进度分 90 对 84）。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.4 Takeaway 3 第 2 段",
+      "quote": "over the three tasks, the share in Figure 4a averages 23%, 50% and 100%.",
+      "supports": "数据库规模缩放：三任务平均 top K=10 至少含一个最优计划演示的比例从 1% 数据集的 23% 升到 10% 的 50%，完整数据库为 100%。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.5 Takeaway 4 第 3 段",
+      "quote": "Here, the optimal plan is the first plan in 0% of the notes with none and with free, in 53% with adapt, and in 100% with strict.",
+      "supports": "提示词影响：钥匙牌任务中演示起始状态与代理场景不匹配时，最优计划作为第一个计划的比例随指令从 0% 升到 53% 再到 100%。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.3 Counterexample 第 1 段",
+      "quote": "All 20 sets of notes for this task, with or without a demonstration, plan this same way: slide the card until it overhangs an edge of the pad, pinch it there from below and above, and carry it to the plate.",
+      "supports": "反例任务：当代理无需演示就能规划最优方式时，演示不改变计划。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.3 Counterexample 第 2 段",
+      "quote": "The success rate is the same with it and without it, at 60%, and the differences to the other two context settings, both at 80%, are within the variation between repeated runs.",
+      "supports": "反例任务中演示不提升成功率（60% 对 60%），差异在重复运行波动范围内。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5 Discussion and Limitations 第 1 段",
+      "quote": "First, all experiments use a single robot arm, the SO-101, and every retrieved demonstration was recorded on the same arm model, although by other people on the internet; other robots, and the transfer of demonstrations between different robots, remain to be evaluated.",
+      "supports": "论文自述局限：单台 SO-101、所有检索演示来自同一型号，跨机器人迁移未评估。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5 Discussion and Limitations 第 1 段",
+      "quote": "Third, the agent selects a single retrieved demonstration per task. Retrieving several demonstrations is a natural extension, since different demonstrations may fit different phases of a task.",
+      "supports": "论文自述局限：每个任务只选一个检索演示，多演示检索是自然扩展。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.1 Setup 第 4 段",
+      "quote": "Each task has 20 runs, one for each of the four context settings on each of the five layouts, so each rate below is over 5 runs for one task and over 15 runs for the three tasks together.",
+      "supports": "实验规模：每任务每设置 5 次运行，三任务合计每设置 15 次运行。"
+    },
+    {
+      "id": "S12",
+      "locator": "§3.2 Data sources 第 1 段",
+      "quote": "The corpus we built currently holds about 150K episodes from more than 11K datasets, shared by more than 2K uploaders and covering 7 robot families.",
+      "supports": "RoboDB 规模：约 150K 片段、超过 11K 数据集、超过 2K 上传者、覆盖 7 个机器人家族。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.3 Towel 第 2 段",
+      "quote": "Over all 20 towel runs, a grip near the corner led to a good fold in 100% of the 9 runs that used it, against 27% of the 11 runs with a grip nearer the middle.",
+      "supports": "毛巾任务中抓角与抓中间的对比：抓角 9 次全部成功，抓中间 11 次中 27% 成功。"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.3 Cup 第 2 段",
+      "quote": "Over all 20 cup runs, pouring succeeded in 93% of the 14 runs that used it, and reaching into the cup in 50% of the other 6.",
+      "supports": "杯子任务中倒出与伸入抓的对比：倒出 14 次中 93% 成功，伸入抓 6 次中 50% 成功。"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.5 Takeaway 4 第 4 段",
+      "quote": "Meanwhile, a strict instruction does not make the agent follow an irrelevant demonstration.",
+      "supports": "严格指令不会让代理跟随无关演示。"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.4 Takeaway 3 第 2 段",
+      "quote": "In contrast, the first result alone ( $K=1$ ) is never a demonstration of pouring, which is why the agent selects among $K=10$ results.",
+      "supports": "只看第一个检索结果不够，所以代理在 K=10 个结果中选择。"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.1 Setup 第 1 段",
+      "quote": "All experiments run on a single SO-101 arm, controlled by a frozen frontier model, GPT-6.3 Astra at high reasoning effort, which we chose because it was the best-performing model for robot control at the time of our experiments.",
+      "supports": "实验条件：单台 SO-101 机械臂、冻结的 GPT-6.3 Astra（高推理强度）。"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.1 Setup 第 1 段",
+      "quote": "It moves the gripper tip with relative commands, can ask for the measured 3D position of points that it names in the top-camera picture, and has a budget of $T=40$ model calls per run, with up to $B=4$ commands per call.",
+      "supports": "实验条件：相对命令移动夹爪尖端、可查询 3D 位置、每次运行 40 次模型调用预算、每次调用最多 4 条命令。"
+    },
+    {
+      "id": "S19",
+      "locator": "§4.3 Towel 第 1 段",
+      "quote": "Without a demonstration, all five sets of notes plan to take the middle of the towel’s end, for example “the middle of the left short edge”, and most of them warn against the corner (“Avoid grasping a corner alone.”).",
+      "supports": "无演示时代理计划抓毛巾端部中间并警告不要抓角，说明演示改变的是计划。"
+    },
+    {
+      "id": "S20",
+      "locator": "§4.3 Key tag 第 2 段",
+      "quote": "With the demonstration, the agent succeeds in 40% of the layouts, against 20% without it.",
+      "supports": "钥匙牌任务中检索演示把成功率从 20% 提到 40%。"
+    },
+    {
+      "id": "S21",
+      "locator": "§4.3 Towel 第 2 段",
+      "quote": "With the retrieved demonstration, the grip moves toward a corner and the success rate doubles.",
+      "supports": "毛巾任务中检索演示把成功率翻倍（40% 到 80%）。"
+    },
+    {
+      "id": "S22",
+      "locator": "§4.2 Takeaway 1 第 1 段",
+      "quote": "The gain shows on the towel (80% against 40%) and on the key tag (40% against 20%); on the cup the success rates are level at 80%, and the progress score is higher (95 against 85).",
+      "supports": "分任务结果：毛巾 80% 对 40%，钥匙牌 40% 对 20%，杯子成功率持平 80% 但进度分 95 对 85。"
+    },
+    {
+      "id": "S23",
+      "locator": "§4.4 Takeaway 3 第 2 段",
+      "quote": "for $K=10$ , this happens in 10% of the subsets with 1% of the datasets, in 30% with 10%, and always with the full database.",
+      "supports": "杯子任务数据库规模缩放：top K=10 至少含一个倒出演示的比例从 1% 数据集的 10% 升到 10% 的 30%，完整数据库为 100%。"
+    },
+    {
+      "id": "S24",
+      "locator": "§4.5 Takeaway 4 第 4 段",
+      "quote": "The adapt passage, however, carries a hint of its own: with it, 67% of the key-tag notes and 80% of the cup notes name the optimal plan as a fallback.",
+      "supports": "Adapt 指令本身会提示备选方案：钥匙牌 67%、杯子 80% 的笔记把最优计划命名为备选。"
+    },
+    {
+      "id": "S25",
+      "locator": "§4.3 Cup 第 1 段",
+      "quote": "of 18 deliberate attempts to close the gripper on the object inside the cup, only 11% caught it.",
+      "supports": "杯子任务中伸入抓的困难：18 次故意闭合夹爪只有 11% 抓住物体。"
+    },
+    {
+      "id": "S26",
+      "locator": "§4.3 Key tag 第 1 段",
+      "quote": "Without a demonstration, all five sets of notes plan to “pinch the tag across its narrow dimension” from above, and the gripper closes without getting hold of the flat tag, up to seven times in a run.",
+      "supports": "钥匙牌任务无演示时从上方捏薄牌失败，最多一次运行闭合七次。"
+    },
+    {
+      "id": "S27",
+      "locator": "§4.3 Key tag 第 2 段",
+      "quote": "With it in context, all five sets of notes plan to “deliberately create the demonstration’s starting condition”, by moving the tag to the near edge of the pad “until enough of it projects beyond the supporting edge to admit the lower finger”, two of them as the first plan and three after one direct pinch from above.",
+      "supports": "钥匙牌任务中演示让代理计划先把标签移到垫子边缘，但只有两份笔记把它作为第一个计划。"
+    },
+    {
+      "id": "S28",
+      "locator": "§4.3 Key tag 第 2 段",
+      "quote": "This plan depends on a general instruction in the prompt: if a direct attempt fails, first bring the object into the state in which the demonstration starts (§4.5).",
+      "supports": "钥匙牌任务中采用演示方法依赖提示词中的通用指令（Adapt）。"
+    },
+    {
+      "id": "S29",
+      "locator": "§4.3 Counterexample 第 1 段",
+      "quote": "We also include a fourth task (card) to show when in-context learning does not help, regardless of whether the demonstration comes from the internet or is collected locally: the agent already plans the optimal way without being shown it (Figure 3d).",
+      "supports": "反例任务说明 ICL 不起作用的条件：代理无需演示就能规划最优方式。"
+    },
+    {
+      "id": "S30",
+      "locator": "§4.3 Counterexample 第 2 段",
+      "quote": "We therefore leave this task out of Figure 2; Appendix C gives its results, together with a fifth task, putting a pen into a bottle, on which the agent succeeds in every layout without a demonstration.",
+      "supports": "简单任务（笔入瓶）无演示全部成功，未保留在主要结果中。"
+    },
+    {
+      "id": "S31",
+      "locator": "§5 Discussion and Limitations 第 1 段",
+      "quote": "Second, the evaluation covers a few tasks, with five layouts each and one run per context setting, because real-robot experiments are costly in time and in model calls; more diverse tasks and more runs per setting should follow.",
+      "supports": "论文自述局限：任务少、每设置一次运行，需要更多样化任务和更多次运行。"
+    },
+    {
+      "id": "S32",
+      "locator": "§5 Discussion and Limitations 第 1 段",
+      "quote": "Finally, frontier models are improving quickly in robotics, and the same evaluation should be repeated as newer models appear.",
+      "supports": "论文自述局限：前沿模型快速进步，评估应在新模型出现时重复。"
+    },
+    {
+      "id": "S33",
+      "locator": "Impact Statement 第 1 段",
+      "quote": "First, a retrieved demonstration comes from an unknown third party, and a demonstration that is wrong, unsafe, or deliberately misleading could steer a robot toward a harmful action.",
+      "supports": "安全风险：检索演示来自未知第三方，可能错误、不安全或故意误导。"
+    },
+    {
+      "id": "S34",
+      "locator": "Impact Statement 第 1 段",
+      "quote": "our experiments were run under human supervision on a small tabletop arm.",
+      "supports": "实验条件：在人工监督下的小型桌面机械臂上进行。"
+    },
+    {
+      "id": "S35",
+      "locator": "§4.1 Setup 第 3 段",
+      "quote": "The RoboDB demonstration was found by the pipeline of §3.3 for the towel, with one more step for the cup; for the key tag, we chose it among the retrieved episodes.",
+      "supports": "检索流程的例外：毛巾用 §3.3 流程，杯子多一步，钥匙牌由作者从检索结果中选择。"
+    },
+    {
+      "id": "S36",
+      "locator": "§4.1 Setup 第 2 段",
+      "quote": "We use three tasks in which the outcome depends on a detail of execution that is hard to foresee from the scene (Figure 3a to c).",
+      "supports": "任务选择条件：结果取决于从场景中难以预见的执行细节。"
+    },
+    {
+      "id": "S37",
+      "locator": "§4.1 Setup 第 4 段",
+      "quote": "In every context setting the acting model first writes notes (Equation 5), from photos of its scene and from the demonstration when there is one, so the context settings do not differ in whether the agent plans ahead.",
+      "supports": "实验控制：每种设置下代理都先写笔记，设置之间不差在是否提前规划。"
+    },
+    {
+      "id": "S38",
+      "locator": "§4.5 Takeaway 4 第 2 段",
+      "quote": "This measurement reads plans only: the notes were written again without running the robot, so its shares differ somewhat from Figure 2c (Appendix H).",
+      "supports": "提示词分析只读计划、不运行机器人，与图 2c 的比例有差异。"
+    },
+    {
+      "id": "S39",
+      "locator": "§4.4 Takeaway 3 第 1 段",
+      "quote": "We measure this by search alone, because repeating the robot runs for every database size would add their run-to-run variation.",
+      "supports": "数据库规模缩放只测量检索，不重复机器人运行。"
+    },
+    {
+      "id": "S40",
+      "locator": "§4.4 Takeaway 3 第 2 段",
+      "quote": "For each task, we draw ten random subsets with 1% and with 10% of the indexed datasets, restrict the search to each subset, and compare with the full database of 6.9K datasets recorded with this arm (Figure 4; details in Appendix G).",
+      "supports": "数据库规模缩放设置：按数据集抽 1% 和 10% 子集各十次，与 6.9K 个该机械臂录制数据集的完整数据库比较。"
+    },
+    {
+      "id": "S41",
+      "locator": "§4.3 Cup 第 2 段",
+      "quote": "The success rates are level at 80% because, without a demonstration, the agent still poured in three layouts, where its notes had pouring as the main plan or as a backup, and reaching in worked once.",
+      "supports": "杯子任务成功率持平的原因：无演示时三个布局仍倒了，伸入抓成功一次。"
+    },
+    {
+      "id": "S42",
+      "locator": "§4.3 Towel 第 2 段",
+      "quote": "The one RoboDB run that scored below 100 is the one whose notes kept the middle of the end.",
+      "supports": "毛巾任务中唯一低于 100 分的 RoboDB 运行是笔记仍抓中间的那次。"
+    },
+    {
+      "id": "S43",
+      "locator": "§4.3 Key tag 第 2 段",
+      "quote": "In the run of Figure 3c, the grip that the demonstration shows comes up empty, and the hold comes from a steep close at the edge that tips the tag upright.",
+      "supports": "钥匙牌任务中演示展示的抓法落空，成功来自边缘的陡峭闭合。"
+    },
+    {
+      "id": "S44",
+      "locator": "§4.3 Cup 第 2 段",
+      "quote": "In the run of Figure 3b, the agent never reaches into the cup; it needs three closes to hold the cup and two tips to empty it.",
+      "supports": "杯子任务中演示让代理改为抓杯倒出：三次闭合抓住杯子、两次倾倒倒空。"
+    },
+    {
+      "id": "S45",
+      "locator": "§4.3 Towel 第 2 段",
+      "quote": "With it in context, three of the five sets of notes plan a corner, for example “near the lower-right corner”, one offers a corner and the middle as alternatives, and one keeps the middle; the first grip moves toward the corner (0.3 on average), and the agent succeeds in 80% of the layouts.",
+      "supports": "毛巾任务中演示让五份笔记中的三份计划抓角，首次抓取位置平均移到 0.3，成功率 80%。"
+    },
+    {
+      "id": "S46",
+      "locator": "§4.3 Towel 第 1 段",
+      "quote": "The first grip lands accordingly at the middle of the end (0.5 along the end, on average); the corners of that end then trail behind, and the fold lands askew.",
+      "supports": "毛巾任务无演示时首次抓取在端部中间（平均 0.5），角拖后，折叠歪斜。"
+    },
+    {
+      "id": "S47",
+      "locator": "§4.3 Cup 第 1 段",
+      "quote": "Without a demonstration, the notes plan to “pinch the brown object inside the cup without grasping the cup itself”, and pouring is the main plan in only one of the five layouts.",
+      "supports": "杯子任务无演示时笔记计划伸入杯内捏物体，五个布局中只有一个把倒作为主计划。"
+    },
+    {
+      "id": "S48",
+      "locator": "§4.3 Cup 第 2 段",
+      "quote": "With a retrieved demonstration, which shows a robot gripping a cup and pouring from it, the agent pours instead. The plan becomes to grip the cup and “tip it sufficiently for the object to fall onto the plate”, and pouring is the main plan in all five layouts.",
+      "supports": "杯子任务中演示让代理改为抓杯倾倒，五个布局都把倒作为主计划。"
+    },
+    {
+      "id": "S49",
+      "locator": "§4.3 Key tag 第 2 段",
+      "quote": "The demonstration shows a card that already projects over the edge of a box being pinched with one finger under it.",
+      "supports": "钥匙牌任务演示的起始状态与代理场景不匹配：演示的卡片已悬出边缘。"
+    },
+    {
+      "id": "S50",
+      "locator": "§4.3 Key tag 第 1 段",
+      "quote": "The tag is about 2 cm wide and lies flat on a mouse pad on a box, with the surface of the pad about 8 cm above the table; Figure 7 shows the five layouts.",
+      "supports": "钥匙牌任务场景：标签约 2 cm 宽，平放在约 8 cm 高的鼠标垫上。"
+    },
+    {
+      "id": "S51",
+      "locator": "§4.3 Counterexample 第 1 段",
+      "quote": "The task is to move a card from the pad onto the plate, in the scene of the key tag; unlike the tag, the card is large enough to be slid over the edge of the pad and pinched there.",
+      "supports": "反例任务场景：卡片足够大，可以滑到垫子边缘再捏。"
+    },
+    {
+      "id": "S52",
+      "locator": "§4.3 Counterexample 第 2 段",
+      "quote": "On four of the five layouts, it is the card episode of the key-tag task, which shows only the pinch that the agent already plans; on the fifth, it shows an ordinary pick and place.",
+      "supports": "反例任务中检索演示只展示代理已计划的捏取，不改变计划。"
+    },
+    {
+      "id": "S53",
+      "locator": "§4.3 Counterexample 第 2 段",
+      "quote": "Five of them make the slide conditional, none of them without a demonstration.",
+      "supports": "反例任务中五份笔记把滑动设为条件，且都不在无演示时。"
+    },
+    {
+      "id": "S54",
+      "locator": "§4.3 Counterexample 第 2 段",
+      "quote": "The success rate is the same with it and without it, at 60%, and the differences to the other two context settings, both at 80%, are within the variation between repeated runs.",
+      "supports": "反例任务成功率 60% 对 60%，与另两种设置（80%）的差异在重复运行波动内。"
+    },
+    {
+      "id": "S55",
+      "locator": "§4.3 Counterexample 第 2 段",
+      "quote": "We therefore leave this task out of Figure 2; Appendix C gives its results, together with a fifth task, putting a pen into a bottle, on which the agent succeeds in every layout without a demonstration.",
+      "supports": "反例任务和简单任务（笔入瓶）未放入主要结果。"
+    },
+    {
+      "id": "S56",
+      "locator": "§4.4 Takeaway 3 第 2 段",
+      "quote": "for $K=10$ , it grows from 2% to 6% to 50%, so the agent has more of them to select from.",
+      "supports": "杯子任务 top K=10 中倒出演示的占比从 1% 数据集的 2% 升到 10% 的 6% 再到完整数据库的 50%。"
+    },
+    {
+      "id": "S57",
+      "locator": "§4.4 Takeaway 3 第 2 段",
+      "quote": "In contrast, the first result alone ( $K=1$ ) is never a demonstration of pouring, which is why the agent selects among $K=10$ results.",
+      "supports": "只看第一个结果不够，所以代理在 K=10 个结果中选择。"
+    },
+    {
+      "id": "S58",
+      "locator": "§4.5 Takeaway 4 第 3 段",
+      "quote": "On the towel and the cup, the retrieved demonstration shows the task itself, and the optimal plan is the agent’s first plan under every instruction.",
+      "supports": "毛巾和杯子任务中演示展示任务本身，所有指令下最优计划都是第一个计划。"
+    },
+    {
+      "id": "S59",
+      "locator": "§4.5 Takeaway 4 第 3 段",
+      "quote": "With none and free, 53% of the notes still name it, but only as a fallback, so the instruction changes which plan comes first.",
+      "supports": "钥匙牌任务中 None 和 Free 下 53% 的笔记把最优计划命名为备选，指令改变的是哪个计划排第一。"
+    },
+    {
+      "id": "S60",
+      "locator": "§4.5 Takeaway 4 第 4 段",
+      "quote": "With an irrelevant demonstration, the first plan stays the direct way under every instruction, except on the cup under free (40%).",
+      "supports": "无关演示下严格指令仍不跟随，除杯子 Free 下 40%。"
+    },
+    {
+      "id": "S61",
+      "locator": "§4.5 Takeaway 4 第 4 段",
+      "quote": "The adapt passage, however, carries a hint of its own: with it, 67% of the key-tag notes and 80% of the cup notes name the optimal plan as a fallback.",
+      "supports": "Adapt 指令本身会提示备选方案：钥匙牌 67%、杯子 80% 的笔记把最优计划命名为备选。"
+    },
+    {
+      "id": "S62",
+      "locator": "§4.5 Takeaway 4 第 2 段",
+      "quote": "This measurement reads plans only: the notes were written again without running the robot, so its shares differ somewhat from Figure 2c (Appendix H).",
+      "supports": "提示词分析只读计划、不运行机器人，与图 2c 的比例有差异。"
+    },
+    {
+      "id": "S63",
+      "locator": "§4.4 Takeaway 3 第 1 段",
+      "quote": "We measure this by search alone, because repeating the robot runs for every database size would add their run-to-run variation.",
+      "supports": "数据库规模缩放只测量检索，不重复机器人运行。"
+    },
+    {
+      "id": "S64",
+      "locator": "§4.4 Takeaway 3 第 2 段",
+      "quote": "For each task, we draw ten random subsets with 1% and with 10% of the indexed datasets, restrict the search to each subset, and compare with the full database of 6.9K datasets recorded with this arm (Figure 4; details in Appendix G).",
+      "supports": "数据库规模缩放设置：按数据集抽 1% 和 10% 子集各十次，与 6.9K 个该机械臂录制数据集的完整数据库比较。"
+    },
+    {
+      "id": "S65",
+      "locator": "§4.1 Setup 第 3 段",
+      "quote": "The RoboDB demonstration was found by the pipeline of §3.3 for the towel, with one more step for the cup; for the key tag, we chose it among the retrieved episodes.",
+      "supports": "检索流程的例外：毛巾用 §3.3 流程，杯子多一步，钥匙牌由作者从检索结果中选择。"
+    },
+    {
+      "id": "S66",
+      "locator": "§4.1 Setup 第 2 段",
+      "quote": "We use three tasks in which the outcome depends on a detail of execution that is hard to foresee from the scene (Figure 3a to c).",
+      "supports": "任务选择条件：结果取决于从场景中难以预见的执行细节。"
+    },
+    {
+      "id": "S67",
+      "locator": "§4.1 Setup 第 4 段",
+      "quote": "In every context setting the acting model first writes notes (Equation 5), from photos of its scene and from the demonstration when there is one, so the context settings do not differ in whether the agent plans ahead.",
+      "supports": "实验控制：每种设置下代理都先写笔记，设置之间不差在是否提前规划。"
+    },
+    {
+      "id": "S68",
+      "locator": "§4.3 Cup 第 2 段",
+      "quote": "The success rates are level at 80% because, without a demonstration, the agent still poured in three layouts, where its notes had pouring as the main plan or as a backup, and reaching in worked once.",
+      "supports": "杯子任务成功率持平的原因：无演示时三个布局仍倒了，伸入抓成功一次。"
+    },
+    {
+      "id": "S69",
+      "locator": "§4.3 Towel 第 2 段",
+      "quote": "The one RoboDB run that scored below 100 is the one whose notes kept the middle of the end.",
+      "supports": "毛巾任务中唯一低于 100 分的 RoboDB 运行是笔记仍抓中间的那次。"
+    },
+    {
+      "id": "S70",
+      "locator": "§4.3 Key tag 第 2 段",
+      "quote": "In the run of Figure 3c, the grip that the demonstration shows comes up empty, and the hold comes from a steep close at the edge that tips the tag upright.",
+      "supports": "钥匙牌任务中演示展示的抓法落空，成功来自边缘的陡峭闭合。"
+    },
+    {
+      "id": "S71",
+      "locator": "§4.3 Cup 第 2 段",
+      "quote": "In the run of Figure 3b, the agent never reaches into the cup; it needs three closes to hold the cup and two tips to empty it.",
+      "supports": "杯子任务中演示让代理改为抓杯倒出：三次闭合抓住杯子、两次倾倒倒空。"
+    },
+    {
+      "id": "S72",
+      "locator": "§4.3 Towel 第 2 段",
+      "quote": "With it in context, three of the five sets of notes plan a corner, for example “near the lower-right corner”, one offers a corner and the middle as alternatives, and one keeps the middle; the first grip moves toward the corner (0.3 on average), and the agent succeeds in 80% of the layouts.",
+      "supports": "毛巾任务中演示让五份笔记中的三份计划抓角，首次抓取位置平均移到 0.3，成功率 80%。"
+    },
+    {
+      "id": "S73",
+      "locator": "§4.3 Towel 第 1 段",
+      "quote": "The first grip lands accordingly at the middle of the end (0.5 along the end, on average); the corners of that end then trail behind, and the fold lands askew.",
+      "supports": "毛巾任务无演示时首次抓取在端部中间（平均 0.5），角拖后，折叠歪斜。"
+    },
+    {
+      "id": "S74",
+      "locator": "§4.3 Cup 第 1 段",
+      "quote": "Without a demonstration, the notes plan to “pinch the brown object inside the cup without grasping the cup itself”, and pouring is the main plan in only one of the five layouts.",
+      "supports": "杯子任务无演示时笔记计划伸入杯内捏物体，五个布局中只有一个把倒作为主计划。"
+    },
+    {
+      "id": "S75",
+      "locator": "§4.3 Cup 第 2 段",
+      "quote": "With a retrieved demonstration, which shows a robot gripping a cup and pouring from it, the agent pours instead. The plan becomes to grip the cup and “tip it sufficiently for the object to fall onto the plate”, and pouring is the main plan in all five layouts.",
+      "supports": "杯子任务中演示让代理改为抓杯倾倒，五个布局都把倒作为主计划。"
+    },
+    {
+      "id": "S76",
+      "locator": "§4.3 Key tag 第 2 段",
+      "quote": "The demonstration shows a card that already projects over the edge of a box being pinched with one finger under it.",
+      "supports": "钥匙牌任务演示的起始状态与代理场景不匹配：演示的卡片已悬出边缘。"
+    },
+    {
+      "id": "S77",
+      "locator": "§4.3 Key tag 第 1 段",
+      "quote": "The tag is about 2 cm wide and lies flat on a mouse pad on a box, with the surface of the pad about 8 cm above the table; Figure 7 shows the five layouts.",
+      "supports": "钥匙牌任务场景：标签约 2 cm 宽，平放在约 8 cm 高的鼠标垫上。"
+    },
+    {
+      "id": "S78",
+      "locator": "§4.3 Counterexample 第 1 段",
+      "quote": "The task is to move a card from the pad onto the plate, in the scene of the key tag; unlike the tag, the card is large enough to be slid over the edge of the pad and pinched there.",
+      "supports": "反例任务场景：卡片足够大，可以滑到垫子边缘再捏。"
+    },
+    {
+      "id": "S79",
+      "locator": "§4.3 Counterexample 第 2 段",
+      "quote": "On four of the five layouts, it is the card episode of the key-tag task, which shows only the pinch that the agent already plans; on the fifth, it shows an ordinary pick and place.",
+      "supports": "反例任务中检索演示只展示代理已计划的捏取，不改变计划。"
+    },
+    {
+      "id": "S80",
+      "locator": "§4.3 Counterexample 第 2 段",
+      "quote": "Five of them make the slide conditional, none of them without a demonstration.",
+      "supports": "反例任务中五份笔记把滑动设为条件，且都不在无演示时。"
+    },
+    {
+      "id": "S81",
+      "locator": "§4.3 Counterexample 第 2 段",
+      "quote": "The success rate is the same with it and without it, at 60%, and the differences to the other two context settings, both at 80%, are within the variation between repeated runs.",
+      "supports": "反例任务成功率 60% 对 60%，与另两种设置（80%）的差异在重复运行波动内。"
+    },
+    {
+      "id": "S82",
+      "locator": "§4.3 Counterexample 第 2 段",
+      "quote": "We therefore leave this task out of Figure 2; Appendix C gives its results, together with a fifth task, putting a pen into a bottle, on which the agent succeeds in every layout without a demonstration.",
+      "supports": "反例任务和简单任务（笔入瓶）未放入主要结果。"
+    },
+    {
+      "id": "S83",
+      "locator": "§4.4 Takeaway 3 第 2 段",
+      "quote": "for $K=10$ , it grows from 2% to 6% to 50%, so the agent has more of them to select from.",
+      "supports": "杯子任务 top K=10 中倒出演示的占比从 1% 数据集的 2% 升到 10% 的 6% 再到完整数据库的 50%。"
+    },
+    {
+      "id": "S84",
+      "locator": "§4.4 Takeaway 3 第 2 段",
+      "quote": "In contrast, the first result alone ( $K=1$ ) is never a demonstration of pouring, which is why the agent selects among $K=10$ results.",
+      "supports": "只看第一个结果不够，所以代理在 K=10 个结果中选择。"
+    },
+    {
+      "id": "S85",
+      "locator": "§4.5 Takeaway 4 第 3 段",
+      "quote": "On the towel and the cup, the retrieved demonstration shows the task itself, and the optimal plan is the agent’s first plan under every instruction.",
+      "supports": "毛巾和杯子任务中演示展示任务本身，所有指令下最优计划都是第一个计划。"
+    },
+    {
+      "id": "S86",
+      "locator": "§4.5 Takeaway 4 第 3 段",
+      "quote": "With none and free, 53% of the notes still name it, but only as a fallback, so the instruction changes which plan comes first.",
+      "supports": "钥匙牌任务中 None 和 Free 下 53% 的笔记把最优计划命名为备选，指令改变的是哪个计划排第一。"
+    },
+    {
+      "id": "S87",
+      "locator": "§4.5 Takeaway 4 第 4 段",
+      "quote": "With an irrelevant demonstration, the first plan stays the direct way under every instruction, except on the cup under free (40%).",
+      "supports": "无关演示下严格指令仍不跟随，除杯子 Free 下 40%。"
+    },
+    {
+      "id": "S88",
+      "locator": "§4.5 Takeaway 4 第 4 段",
+      "quote": "The adapt passage, however, carries a hint of its own: with it, 67% of the key-tag notes and 80% of the cup notes name the optimal plan as a fallback.",
+      "supports": "Adapt 指令本身会提示备选方案：钥匙牌 67%、杯子 80% 的笔记把最优计划命名为备选。"
+    },
+    {
+      "id": "S89",
+      "locator": "§4.5 Takeaway 4 第 2 段",
+      "quote": "This measurement reads plans only: the notes were written again without running the robot, so its shares differ somewhat from Figure 2c (Appendix H).",
+      "supports": "提示词分析只读计划、不运行机器人，与图 2c 的比例有差异。"
+    },
+    {
+      "id": "S90",
+      "locator": "§4.4 Takeaway 3 第 1 段",
+      "quote": "We measure this by search alone, because repeating the robot runs for every database size would add their run-to-run variation.",
+      "supports": "数据库规模缩放只测量检索，不重复机器人运行。"
+    },
+    {
+      "id": "S91",
+      "locator": "§4.4 Takeaway 3 第 2 段",
+      "quote": "For each task, we draw ten random subsets with 1% and with 10% of the indexed datasets, restrict the search to each subset, and compare with the full database of 6.9K datasets recorded with this arm (Figure 4; details in Appendix G).",
+      "supports": "数据库规模缩放设置：按数据集抽 1% 和 10% 子集各十次，与 6.9K 个该机械臂录制数据集的完整数据库比较。"
+    },
+    {
+      "id": "S92",
+      "locator": "§4.1 Setup 第 3 段",
+      "quote": "The RoboDB demonstration was found by the pipeline of §3.3 for the towel, with one more step for the cup; for the key tag, we chose it among the retrieved episodes.",
+      "supports": "检索流程的例外：毛巾用 §3.3 流程，杯子多一步，钥匙牌由作者从检索结果中选择。"
+    },
+    {
+      "id": "S93",
+      "locator": "§4.1 Setup 第 2 段",
+      "quote": "We use three tasks in which the outcome depends on a detail of execution that is hard to foresee from the scene (Figure 3a to c).",
+      "supports": "任务选择条件：结果取决于从场景中难以预见的执行细节。"
+    },
+    {
+      "id": "S94",
+      "locator": "§4.1 Setup 第 4 段",
+      "quote": "In every context setting the acting model first writes notes (Equation 5), from photos of its scene and from the demonstration when there is one, so the context settings do not differ in whether the agent plans ahead.",
+      "supports": "实验控制：每种设置下代理都先写笔记，设置之间不差在是否提前规划。"
+    },
+    {
+      "id": "S95",
+      "locator": "§4.3 Cup 第 2 段",
+      "quote": "The success rates are level at 80% because, without a demonstration, the agent still poured in three layouts, where its notes had pouring as the main plan or as a backup, and reaching in worked once.",
+      "supports": "杯子任务成功率持平的原因：无演示时三个布局仍倒了，伸入抓成功一次。"
+    },
+    {
+      "id": "S96",
+      "locator": "§4.3 Towel 第 2 段",
+      "quote": "The one RoboDB run that scored below 100 is the one whose notes kept the middle of the end.",
+      "supports": "毛巾任务中唯一低于 100 分的 RoboDB 运行是笔记仍抓中间的那次。"
+    },
+    {
+      "id": "S97",
+      "locator": "§4.3 Key tag 第 2 段",
+      "quote": "In the run of Figure 3c, the grip that the demonstration shows comes up empty, and the hold comes from a steep close at the edge that tips the tag upright.",
+      "supports": "钥匙牌任务中演示展示的抓法落空，成功来自边缘的陡峭闭合。"
+    },
+    {
+      "id": "S98",
+      "locator": "§4.3 Cup 第 2 段",
+      "quote": "In the run of Figure 3b, the agent never reaches into the cup; it needs three closes to hold the cup and two tips to empty it.",
+      "supports": "杯子任务中演示让代理改为抓杯倒出：三次闭合抓住杯子、两次倾倒倒空。"
+    },
+    {
+      "id": "S99",
+      "locator": "§4.3 Towel 第 2 段",
+      "quote": "With it in context, three of the five sets of notes plan a corner, for example “near the lower-right corner”, one offers a corner and the middle as alternatives, and one keeps the middle; the first grip moves toward the corner (0.3 on average), and the agent succeeds in 80% of the layouts.",
+      "supports": "毛巾任务中演示让五份笔记中的三份计划抓角，首次抓取位置平均移到 0.3，成功率 80%。"
+    },
+    {
+      "id": "S100",
+      "locator": "§4.3 Towel 第 1 段",
+      "quote": "The first grip lands accordingly at the middle of the end (0.5 along the end, on average); the corners of that end then trail behind, and the fold lands askew.",
+      "supports": "毛巾任务无演示时首次抓取在端部中间（平均 0.5），角拖后，折叠歪斜。"
+    }
+  ],
+  "limits": [
+    "所有实验只用单台 SO-101 机械臂，且每个检索演示都录自同一型号机械臂（尽管由互联网上其他人录制）；其他机器人以及不同机器人之间的演示迁移尚未评估。",
+    "评估只覆盖少数任务，每个任务五种布局、每种上下文设置一次运行，因为真实机器人实验在时间和模型调用上成本高；需要更多样化的任务和每种设置更多次运行。",
+    "代理每个任务只选择一个检索演示；检索多个演示是自然扩展，因为不同演示可能适合任务的不同阶段。",
+    "前沿模型在机器人能力上进步很快，同样的评估应在新模型出现时重复。"
+  ],
+  "suggestedValidation": [
+    "在不同机器人型号（如不同臂长、夹爪、相机配置）上重复实验，检验跨机器人型号的演示迁移是否成立。",
+    "增加每个任务每种上下文设置的运行次数（例如每布局多次重复），并扩大任务多样性，以估计成功率差异的统计显著性。",
+    "实现并评估多演示检索与选择（例如按任务阶段检索不同演示），与单演示设置对比。",
+    "报告检索融合权重 w 和平滑常数 κ 的取值，并做敏感性分析；比较不同选择器模型 M_sel 对最终成功率的影响。",
+    "在运行机器人而非只读计划的条件下，测量提示词版本（None/Free/Adapt/Strict）对实际成功率的影响。",
+    "评估检索演示的安全风险：对错误、不安全或故意误导的演示加入数据检查与机器人安全防护，并在非人工监督条件下测试。",
+    "在新版前沿模型上重复同一评估，检验结论是否随模型进步而变化。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48582.txt",
+    "materialChars": 86118,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 25006,
+      "completion_tokens": 17827,
+      "total_tokens": 42833
+    },
+    "generatedAt": "2026-12-31T05:27:36.034Z"
+  }
+}

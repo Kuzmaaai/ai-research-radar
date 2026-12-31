@@ -1,0 +1,514 @@
+{
+  "paperId": "arxiv-2612.48606",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T05:26:15.019Z",
+  "deck": "这项工作改了什么：把机器人记忆建模为逆问题：从示范动作反推该记什么，并用策略错误迭代修正记忆标注与策略提示。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "长时程机器人操作经常要求机器人记住当前观测里已经看不到的信息，例如哪些子任务已经完成、物体在被遮挡前最后出现在哪里。论文把这类任务称为 history-critical robotic manipulation，并在 RoboMME、MIKASA-Robo 和两个真实机器人任务上评估。问题签名是：Long-horizon robotic tasks often require memory, yet identifying what information should be remembered remains a fundamental challenge。"
+        },
+        {
+          "type": "p",
+          "text": "现有做法大致分几类：把过去观测直接塞进策略上下文；学习记忆库的编码与检索；或者用文本摘要、视觉关键帧、结构化记录等显式记忆做监督。显式记忆的好处是可以直接监督“该记什么”，但论文指出一个关键困难：与示范动作不同，支撑每个动作的记忆本身不可直接观测，因此任何预先写好的记忆标注都只是关于“策略需要记住什么”的假设。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它没有继续手工设计记忆字段，而是把记忆标注当作潜变量，从完整示范动作反推记忆，并让策略的预测错误反过来修正记忆标注和策略提示。它试图回答一个更根本的问题：机器人能否在初始记忆标注之外，通过离线迭代自我改进记忆。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作通常把记忆标注固定下来：要么由人写文本摘要或选关键帧，要么由模型生成一次后不再改动，然后训练策略去维护和使用这些记忆。问题在于，记忆标注不是示范动作的一部分，无法直接验证；如果标注漏掉了动作所需的信息，或者写入了策略在线无法重建的“事后信息”，策略就会被错误的监督目标卡住。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "直接访问过去观测（FullHist 一类）：把历史帧或长历史放进多模态模型上下文，不显式定义“该记什么”，在长时程任务中容易让策略在无关历史里迷失。",
+            "学习记忆库（MemoryVLA、SAM2Act 等）：学习编码、检索或选择过去信息，但记忆内容不是显式字段，难以直接监督和诊断。",
+            "显式记忆标注（文本摘要、视觉关键帧、结构化记录）：可以监督记忆，但标注在策略训练中保持固定，论文认为这可能是次优训练目标。",
+            "从示范中推断监督（逆动力学、逆强化学习等）：从示范反推动作、奖励或约束，但论文的设定是动作已给定，要反推的是支撑动作的记忆。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有显式记忆方法把“该记什么”当作预先给定的监督，但记忆本身不可观测，固定标注可能漏掉策略真正需要的信息；论文的缺口是：如何让记忆监督随策略错误一起被修正。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是把机器人记忆建模为逆问题：给定完整示范中的观测和动作，让一个 annotator 模型事后推断每一步应该记住什么；再让 policy 模型根据当前观测和上一步记忆预测动作与记忆更新。两者都用多模态推理模型加提示实现，提示是唯一被优化的对象，模型权重不动。策略的动作错误、记忆更新不一致和“报告未使用的字段”被转成文本批评，用来同时修改 annotator 提示和 policy 提示。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的假设是：与其只优化策略去适应固定记忆目标，不如让策略错误反过来告诉 annotator“你漏了什么、写了什么没用的”，从而同时改进记忆监督和策略行为。这借鉴了 TextGrad 的文本梯度思想，也类似 EM：annotator 推断潜变量记忆，policy 从这些目标学习。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "MEMI 依赖专家示范来识别策略动作错误；整个循环离线运行在录制的示范上，不与环境交互，也不更新模型权重。它要求有完整示范和可调用的推理模型；论文没有报告在无示范、在线试错或极长任务上的表现。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "MEMI 的输入是一组机器人示范 $\\mathcal{E}$，每个 episode 包含任务指令 $q$ 和观测–动作对 $\\{(o_t,a_t)\\}_{t=1}^T$。记忆被表示成 field–value 对，例如文本字段 passage_count = 2 记录移动方块穿过目标的次数，视觉字段 keyframes = [0, 16, 32] 记录过去观测的时间步索引。输出是优化后的 annotator 提示 $\\phi^{(K)}$ 和 policy 提示 $\\theta^{(K)}$；部署时只需要 policy，它从 $m_0$ 开始，用自己的记忆 $m_{t-1}$ 代替训练时的标注记忆 $\\tilde{m}_{t-1}$。"
+        },
+        {
+          "type": "table",
+          "caption": "MEMI 的输入与输出",
+          "headers": [
+            "角色",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "initializer",
+              "五条专家示范及每步动作",
+              "初始提示 $\\phi^{(0)}$ 和 $\\theta^{(0)}$"
+            ],
+            [
+              "annotator",
+              "annotator 提示 $\\phi$ 和 minibatch $\\mathcal{B}$",
+              "所有时间步的记忆标注 $\\tilde{M}$"
+            ],
+            [
+              "policy",
+              "policy 提示 $\\theta$、指令 $q$、观测 $o_t$、上一步标注记忆 $\\tilde{m}_{t-1}$",
+              "预测动作 $\\hat{a}_t$、更新记忆 $m_t$、报告使用的字段 $U_t$"
+            ],
+            [
+              "policy.backward",
+              "策略输入输出、专家动作 $a_t$、标注记忆 $\\tilde{m}_t$",
+              "失败步骤诊断及缺失信息或指令"
+            ],
+            [
+              "annotator.backward",
+              "$\\phi$、$\\theta$、标注 minibatch、步骤诊断、被标记字段",
+              "文本批评 $d\\phi$ 和 $d\\theta$"
+            ],
+            [
+              "optimizer.step",
+              "提示历史、先前反馈、批评 $d\\phi$ 和 $d\\theta$",
+              "修订后的 $\\phi$ 和 $\\theta$"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "MEMI 的一次迭代",
+          "items": [
+            {
+              "title": "Forward：标注与评估",
+              "text": "采样一个 minibatch 的完整示范。annotator 事后为每个 episode 的每一步生成记忆标注 $\\tilde{m}_{1:T}$。policy 在 teacher forcing 下，以指令 $q$、当前观测 $o_t$ 和上一步标注记忆 $\\tilde{m}_{t-1}$ 为输入，预测动作 $\\hat{a}_t$、更新记忆 $m_t$，并报告它用于动作的字段集合 $U_t$。"
+            },
+            {
+              "title": "Backward：把错误变成文本批评",
+              "text": "对每个动作错误或记忆不一致，先单独诊断：是记忆标注缺了事实，还是 policy 提示缺了指令，还是两者都有，并写出“什么事实本可以避免这个错误”。再把跨 episode 的诊断合并成针对两个提示的批评 $d\\phi$ 和 $d\\theta$。同时标记在 minibatch 中报告使用率不超过 5% 的字段。"
+            },
+            {
+              "title": "Revise：更新两个提示",
+              "text": "optimizer 根据 $d\\phi$、$d\\theta$ 以及之前提示和反馈的历史，修订 annotator 提示和 policy 提示。新的 annotator 提示会改变下一轮的记忆标注，新的 policy 提示会改变策略维护和使用记忆的方式。"
+            },
+            {
+              "title": "重复 K 轮后部署",
+              "text": "整个循环离线运行在录制示范上，不与环境交互。经过 K 轮后返回 $\\phi^{(K)}$ 和 $\\theta^{(K)}$。部署时 annotator 不再需要，policy 从 $m_0$ 开始，用自己的记忆 $m_{t-1}$ 更新并预测动作。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\min_{\\phi,\\theta}\\;\\mathcal{L}_{\\mathrm{suf}}(\\phi,\\theta)+\\mathcal{L}_{\\mathrm{pred}}(\\phi,\\theta)+\\mathcal{L}_{\\mathrm{nec}}(\\phi,\\theta)$",
+          "plain": "白话解释：$\\phi$ 是 annotator 提示，$\\theta$ 是 policy 提示。$\\mathcal{L}_{\\mathrm{suf}}$ 衡量预测动作与示范动作的差距，要求记忆足够支撑动作；$\\mathcal{L}_{\\mathrm{pred}}$ 衡量 policy 在线重建的记忆 $m_t$ 与 annotator 事后标注 $\\tilde{m}_t$ 的差距，要求记忆能从当前观测和上一步记忆可靠重建；$\\mathcal{L}_{\\mathrm{nec}}$ 统计 annotator 提示定义的字段中从未被 policy 报告使用的字段数，要求记忆不保留无关信息。三项相加，联合优化两个提示。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：StopCube 里“该记什么”被改写",
+          "text": "在 StopCube 任务中，机器人要在移动方块第 $n$ 次穿过目标时按按钮把它停住。初始记忆只记录穿过次数和方块最后出现在目标的哪一侧。训练中 policy 正确回忆了这两项，但在专家按按钮时它选择等待；反馈把错误归因于缺少运动信息。MEMI 于是新增 motion_history 字段，记录带时间戳的方块位置，并指示 policy 据此预测下一次穿越。测试中 Init 数对了前四次穿越但按得太晚，MEMI 及时按下并把方块停在目标上；五轮迭代后 StopCube 成功率从 34% 升到 94%。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在 RoboMME 的 16 个任务（每任务 50 个测试 episode）和 MIKASA-Robo 的 5 个任务（每任务 100 个 episode）上进行，另有 2 个真实机器人任务。提示用每任务 5 条专家示范初始化，离线迭代 5 轮，每轮独立采样 5 条训练 episode。评估了 GPT-6（Astra、Luna）和 Claude（Fable 5.1、Haiku 5.5）四个多模态推理模型；Plan 设定下策略输出语言子目标，Act 设定下直接输出末端执行器路点。基线是 FullHist（把全部观测历史放进上下文、零样本）和 Init（初始化后固定两个提示）。"
+        },
+        {
+          "type": "table",
+          "caption": "主要结果（数字来自材料）",
+          "headers": [
+            "设定",
+            "FullHist",
+            "Init",
+            "MEMI",
+            "备注"
+          ],
+          "rows": [
+            [
+              "RoboMME Plan，Astra",
+              "91.3",
+              "92.4",
+              "99.4",
+              "16 任务平均成功率（%），配对 episode 数 800"
+            ],
+            [
+              "RoboMME Plan，Fable",
+              "85.9",
+              "88.6",
+              "97.1",
+              "同上"
+            ],
+            [
+              "RoboMME Plan，Haiku",
+              "58.0",
+              "73.9",
+              "90.8",
+              "同上；论文称 Haiku 达到与人类参与者相当的成功率"
+            ],
+            [
+              "RoboMME Plan，Luna",
+              "62.9",
+              "66.6",
+              "85.4",
+              "同上"
+            ],
+            [
+              "RoboMME Act，Astra",
+              "85.3",
+              "88.3",
+              "97.0",
+              "无低层控制器；Policy-only 为 89.9"
+            ],
+            [
+              "MIKASA-Robo Act，Astra",
+              "35.4",
+              "71.4",
+              "74.6",
+              "5 任务平均，配对 episode 数 500"
+            ],
+            [
+              "真实机器人 TrackCube",
+              "2/10",
+              "4/10",
+              "7/10",
+              "每任务 10 次试验的成功次数"
+            ],
+            [
+              "真实机器人 DrawPattern",
+              "0/10",
+              "7/10",
+              "10/10",
+              "同上"
+            ],
+            [
+              "真实机器人合计",
+              "2/20",
+              "11/20",
+              "17/20",
+              "论文正文称成功率从 55% 提升到 85%"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在四个模型、两种动作空间和两个仿真基准上，Init 都优于 FullHist，说明从示范初始化的显式记忆本身有帮助；MEMI 又在所有设定上优于 Init。论文报告 MEMI 对 Init 的配对 McNemar 检验在六个设定中都显著，例如 Luna-Plan 为 85.4 对 66.6（$p=1.44\\times 10^{-24}$），Astra-Act 为 97.0 对 88.3（$p=2.46\\times 10^{-13}$）。在 RoboMME Act 上，MEMI 的 97.0% 高于 Policy-only 的 89.9%（$p=2.43\\times 10^{-10}$），说明改进记忆监督本身带来额外收益。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“MEMI 在 RoboMME Act 上达到 97.0%，且高于 Policy-only 的 89.9%”；S2 支持“MEMI 在 RoboMME Plan 上达到 99.4%”；S3 支持“真实机器人合计从 11/20 提升到 17/20”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字有明确条件：RoboMME Plan 的 99.4% 依赖 RoboMME 的真值低层控制器执行语言子目标；Act 的 97.0% 是不用低层控制器的端到端结果，但每 episode 限制 50 次策略调用、1300 个环境步。每个优化配置只跑了一次，论文的 McNemar 检验只反映测试 episode 间的差异，不能评估多次运行间的方差。MIKASA-Robo 上 MEMI 只比 Init 高 3.2 个百分点，且论文指出只有 ShellGameTouch 一个任务上 MEMI 优于 Init。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "Policy-only（只优化 policy 提示，固定 annotator 提示）",
+              "setup": "与 MEMI 相同的初始提示、三个记忆原则和五轮优化，但只更新 policy 提示。",
+              "result": "Policy-only 一致优于 Init，但 MEMI 在三个设定上进一步优于 Policy-only；Astra-Act 上从 89.9% 提升到 97.0%。",
+              "conclusion": "改进记忆监督本身带来超出只优化策略的收益。",
+              "status": "reported"
+            },
+            {
+              "name": "Init-all-data（用 MEMI 运行中遇到的全部示范初始化后固定提示）",
+              "setup": "与 Init 相同流程，但用对应 MEMI 运行中遇到的 23–28 条唯一示范初始化两个提示，之后固定。",
+              "result": "Init-all-data 在 Luna-Plan 和 Haiku-Plan 上优于 Init，但都低于 MEMI。",
+              "conclusion": "收益不能仅由接触更多示范解释，迭代提示修正本身有贡献。",
+              "status": "reported"
+            },
+            {
+              "name": "w/o Sufficiency（去掉动作预测错误反馈）",
+              "setup": "联合优化两个提示，但每次去掉一个原则的反馈；此处去掉充分性反馈。",
+              "result": "两个 planner 的平均成功率下降；Luna-Plan 的 StopCube 从 94% 降到 36%。",
+              "conclusion": "充分性反馈对动作相关记忆是必要的。",
+              "status": "reported"
+            },
+            {
+              "name": "w/o Predictability（去掉记忆重建不一致反馈）",
+              "setup": "联合优化两个提示，去掉可预测性反馈。",
+              "result": "两个 planner 的平均成功率下降；Luna-Plan 的 RouteStick 从 84% 降到 18%。",
+              "conclusion": "可预测性反馈防止 annotator 写入策略在线无法重建的事后信息。",
+              "status": "reported"
+            },
+            {
+              "name": "w/o Necessity（去掉未使用字段反馈）",
+              "setup": "联合优化两个提示，去掉必要性反馈。",
+              "result": "Haiku-Plan 保留的记忆字段总数从 42 降到 36；两个 planner 的平均成功率略高，但配对 McNemar 检验不显著（Luna-Plan $p=0.136$，Haiku-Plan $p=0.125$）。",
+              "conclusion": "必要性反馈让记忆更紧凑，但没有可测量的任务成功率收益。",
+              "status": "reported"
+            },
+            {
+              "name": "真实机器人上的原则消融",
+              "setup": "材料未报告在真实机器人任务上逐项去掉三个原则的消融。",
+              "result": "材料没有提供。",
+              "conclusion": "无法判断三个原则在真实机器人上的各自贡献。",
+              "status": "not_reported"
+            },
+            {
+              "name": "MIKASA-Robo 上的原则消融",
+              "setup": "材料未报告在 MIKASA-Robo 上逐项去掉三个原则的消融。",
+              "result": "材料没有提供。",
+              "conclusion": "无法判断三个原则在 MIKASA-Robo 上的各自贡献。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融显示三个原则的作用不对称。充分性和可预测性反馈去掉后平均成功率显著下降，且下降集中在特定任务：StopCube 依赖充分性，RouteStick 依赖可预测性。必要性反馈的作用是压缩记忆字段数（Haiku-Plan 从 42 到 36），但成功率差异不显著，论文明确说“necessity feedback leads to more compact memory without a measurable gain in task success”。另外，Policy-only 和 Init-all-data 两个对照说明 MEMI 的收益不只是“多优化一个提示”或“多看示范”，而是联合修正记忆监督与策略行为。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "依赖专家示范来识别策略动作错误；若要机器人从自己的尝试中学习，需要区分失败是源于记忆还是源于动作。",
+            "策略每一步都运行推理模型，推理成本高，尽管提示优化是离线的；论文建议把记忆更新和动作预测蒸馏到更小的模型。",
+            "实验没有回答学到的记忆更新在更长任务上的泛化能力；例如 TrackCube 可以训练五步交换并测量交换次数增加时的追踪准确率。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "把机器人记忆建模为从示范动作反推记忆的逆问题，并用充分性、可预测性、必要性三个原则约束这个欠定问题。",
+            "用多模态推理模型分别担任 annotator 和 policy，通过文本批评联合优化两个提示，整个循环离线运行、不更新模型权重。",
+            "在 RoboMME 的 16 个任务、MIKASA-Robo 的 5 个任务和 2 个真实机器人任务上，MEMI 一致优于固定提示的 Init；Astra 在 RoboMME Plan 上达到 99.4%，Act 上达到 97.0%，真实机器人合计从 11/20 提升到 17/20。",
+            "消融显示充分性和可预测性反馈对成功率有显著贡献，必要性反馈主要压缩记忆字段数而没有可测量的成功率收益。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "有完整专家示范可用于初始化提示和诊断策略错误；整个方法离线运行在录制示范上。",
+            "使用多模态推理模型作为 annotator 和 policy，且提示是唯一被优化的对象。",
+            "RoboMME Plan 的 99.4% 依赖真值低层控制器；Act 的 97.0% 是不用低层控制器的端到端结果，但有 50 次策略调用和 1300 环境步的限制。",
+            "每个优化配置只跑一次，统计检验只覆盖测试 episode 间的差异。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "没有报告在无专家示范、在线试错或机器人自身失败数据上的表现。",
+            "没有报告学到的记忆更新在更长任务上的泛化能力。",
+            "没有报告真实机器人任务上逐项去掉三个原则的消融，也没有报告 MIKASA-Robo 上的原则消融。",
+            "推理成本高，蒸馏到小模型只是论文提出的方向，材料没有给出验证结果。",
+            "多次优化运行之间的方差没有被评估。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在有专家示范和可调用推理模型的离线设定下，MEMI 表明机器人记忆不该预先写死，而应让策略的预测错误反过来修正“该记什么”，但这一结论目前限于短时程、单次优化运行和依赖示范的诊断。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 第 1 段",
+      "quote": "For Astra-Act on RoboMME, joint optimization increases the mean success rate from 89.9% to 97.0% (Table 4 in Appendix C.2).",
+      "supports": "MEMI 在 RoboMME Act 上达到 97.0%，且高于 Policy-only 的 89.9%。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.1 High-level planning 第 2 段",
+      "quote": "With GPT-6 Astra, MEMI achieves a mean success rate of 99.4% across all 16 RoboMME tasks, nearly solving the benchmark in the high-level planning setting.",
+      "supports": "MEMI 在 RoboMME Plan 上达到 99.4%。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.5 Table 1",
+      "quote": "MEMI | 7/10 | 10/10 | 17/20",
+      "supports": "真实机器人合计从 Init 的 11/20 提升到 MEMI 的 17/20。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.3 Necessity 段",
+      "quote": "Thus, necessity feedback leads to more compact memory without a measurable gain in task success.",
+      "supports": "必要性反馈压缩记忆字段数，但没有可测量的成功率收益。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 Sufficiency 段",
+      "quote": "For Luna-Plan, success on StopCube falls from 94% to 36%.",
+      "supports": "去掉充分性反馈后 StopCube 成功率大幅下降。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.3 Predictability 段",
+      "quote": "For Luna-Plan, success on RouteStick drops from 84% to 18%.",
+      "supports": "去掉可预测性反馈后 RouteStick 成功率大幅下降。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5 Conclusion 第 2 段",
+      "quote": "First, it relies on expert demonstrations to identify errors in the policy’s actions.",
+      "supports": "论文自述局限：依赖专家示范识别策略动作错误。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5 Conclusion 第 2 段",
+      "quote": "Second, the policy runs a reasoning model at every step, making inference costly even though prompt optimization takes place offline.",
+      "supports": "论文自述局限：每步运行推理模型导致推理成本高。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5 Conclusion 第 2 段",
+      "quote": "Finally, our experiments leave open how well the learned memory updates generalize to longer tasks.",
+      "supports": "论文自述局限：学到的记忆更新在更长任务上的泛化能力未验证。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.2 Controlling demonstration exposure 段",
+      "quote": "These results suggest that iterative prompt refinement improves performance even when both methods have access to the same demonstrations.",
+      "supports": "Init-all-data 对照说明收益不能仅由更多示范解释。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.4 Adding a missing field 段",
+      "quote": "Over five iterations, success on StopCube rises from 34% to 94%.",
+      "supports": "StopCube 上 MEMI 通过新增 motion_history 字段把成功率从 34% 提升到 94%。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.4 Redefining an existing field 段",
+      "quote": "Over five iterations, success rises from 28% to 84%.",
+      "supports": "VideoPlaceButton 上 MEMI 通过重定义已有字段把成功率从 28% 提升到 84%。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.1 Experimental setup 第 1 段",
+      "quote": "We initialize the prompts with five expert demonstrations per task and refine them offline for five iterations, each using five independently sampled training episodes.",
+      "supports": "实验设置：每任务 5 条示范初始化，离线 5 轮，每轮 5 条训练 episode。"
+    },
+    {
+      "id": "S14",
+      "locator": "Appendix C.3 Statistical Comparisons 第 2 段",
+      "quote": "With one optimization run per configuration, these tests capture variation across episodes but cannot assess variability across runs.",
+      "supports": "统计检验只覆盖测试 episode 间差异，不能评估多次运行方差。"
+    }
+  ],
+  "limits": [
+    "依赖专家示范来识别策略动作错误；若要机器人从自己的尝试中学习，需要区分失败是源于记忆还是源于动作。",
+    "策略每一步都运行推理模型，推理成本高，尽管提示优化是离线的；论文建议把记忆更新和动作预测蒸馏到更小的模型。",
+    "实验没有回答学到的记忆更新在更长任务上的泛化能力；例如 TrackCube 可以训练五步交换并测量交换次数增加时的追踪准确率。"
+  ],
+  "suggestedValidation": [
+    "在无专家示范或仅用机器人自身失败数据的设定下验证 MEMI，检验能否区分记忆错误与动作错误。",
+    "在更长时程任务上测试学到的记忆更新，例如增加 TrackCube 的交换次数或延长 RoboMME 任务步数。",
+    "在真实机器人任务和 MIKASA-Robo 上补做逐项去掉三个原则的消融，确认充分性、可预测性、必要性反馈的贡献是否与 RoboMME 一致。",
+    "多次独立运行优化过程，报告运行间方差，检验 McNemar 检验之外的稳定性。",
+    "验证把 policy 的记忆更新和动作预测蒸馏到更小模型后的成功率与推理成本。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 2,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48606.txt",
+    "materialChars": 73727,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 46977,
+      "completion_tokens": 13081,
+      "total_tokens": 60058
+    },
+    "generatedAt": "2026-12-31T05:26:15.019Z"
+  }
+}

@@ -1,0 +1,561 @@
+{
+  "paperId": "arxiv-2612.48670",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T05:15:28.666Z",
+  "deck": "这项工作改了什么：ICLDuo用双系统把人类演示翻译成机器人参考视频，再闭环执行，降低配对数据依赖。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "机器人学习长期受困于数据瓶颈：要让机器人学会一项操作，通常需要大量带动作标签的机器人轨迹。第一人称人类视频天然记录了手-物交互、操作顺序和环境变化，被视为可规模化扩展机器人学习的重要数据源。问题签名指出，人类演示视频之所以受关注，是因为它们能大规模捕捉手-物交互。"
+        },
+        {
+          "type": "p",
+          "text": "机器人上下文学习（robotic in-context learning）是这一方向上的突出应用：在测试时给机器人一段演示视频，让它在新场景中复现演示的操作。相比纯语言指令，视频能展示操作哪个物体、物体之间如何相对运动、经过哪些中间状态。但如何把人类视频中的动态视觉线索有效传给执行策略，同时不依赖昂贵的人类-机器人配对数据，仍是开放问题。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它提出了一种显式的中间接口——场景对齐的机器人参考视频——把“跨具身演示翻译”和“闭环动作生成”拆成两个可独立扩展的模块。在七个未见过的 RoboTwin 仿真任务上，ICLDuo 平均成功率达到 $60.05\\%$，比最强基线高 $13.10$ 个百分点；在三个真实世界任务上也有提升。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有方法大致分两条路线，各有缺口。端到端策略路线（如 Zero-WAM、HOST）直接把人类演示和机器人观测映射到动作，要求同时学习“理解人类动作意图”和“用不同具身复现”两种能力，通常需要对齐的人类视频、机器人视频和动作三元组，采集成本高；而且当训练时近期机器人观测足以预测下一动作，策略可能学会忽略演示，在需要视频消歧时失败。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "Zero-WAM：预测多个未来偏移的视频块以鼓励跟随演示，但需要人类视频与带动作标签的机器人轨迹配对。",
+            "HOST：将机器人进度与演示阶段对齐，同样依赖配对监督。",
+            "GPT-Policy 等 agent 系统：用预训练多模态模型解读人类视频，再通过文本或离散动作计划指导执行策略，但接口可能丢失接触过渡、相对物体运动等动态视觉线索。",
+            "Mitty 等人类到机器人视频生成方法：在源场景中替换人手为机械臂，但在不同场景中，VAE 潜变量的纹理线索反而可能干扰识别应复现的手-物交互。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法要么依赖昂贵的人类-机器人-动作三元组配对数据，要么在把演示转成文本/动作计划时丢失动态视觉线索；缺少一个既能降低配对数据依赖、又能保留动态视觉信息的中间表示。"
+        },
+        {
+          "type": "p",
+          "text": "ICLDuo 的改动逻辑是引入“场景对齐的机器人参考视频”作为显式接口。ICLDuo-Brain 从人类演示和机器人初始观测生成参考视频，只学习人类-机器人视频对（不需要动作标签）；ICLDuo-Act 以参考视频和实时观测为条件，联合预测未来帧和动作块，只学习机器人视频-动作轨迹。两个模块的训练数据可以各自独立扩展，从而减少对三元组配对数据的依赖。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "把“跨具身翻译”从“闭环动作生成”中拆出来，让 Brain 可以借助大规模视频预训练获得的物体运动与交互先验，只用少量配对视频学习如何把演示迁移到当前场景；Act 则可以复用现有 VLA 数据集的机器人视频-动作轨迹学习跟随参考视频。相比把整段参考视频一次性转成动作序列的逆动力学模型，Act 在每个重规划步结合最新观测，能在执行中纠正误差，限制长时程误差累积。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "参考视频在回合内保持固定，Act 依赖它和实时观测做闭环修正；Brain 生成的参考视频质量直接决定 Act 的上限（消融中 GT 参考视频平均 $63\\%$，Brain 生成 $53\\%$）。参考视频仅含头部相机视角，可能难以推断高度和间隙（Stack Blocks Three 失败案例）。此外，Brain 需要人类-机器人视频对做翻译训练，Act 需要机器人视频-动作轨迹，并非完全无监督。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "ICLDuo 是一个双系统框架：ICLDuo-Brain 负责把人类演示翻译成适应当前机器人场景的参考视频，ICLDuo-Act 负责用参考视频和实时观测闭环地预测未来帧与动作块。Brain 基于预训练视频生成器 Wan2.2-TI2V-5B，Act 耦合一个视频 DiT 和一个动作 DiT。两个模块分别用各自的数据训练，可独立扩展。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "模块",
+            "输入",
+            "输出",
+            "训练数据"
+          ],
+          "rows": [
+            [
+              "ICLDuo-Brain",
+              "人类演示视频 $\\mathcal{H}$ + 机器人初始观测 $o_0$",
+              "场景对齐的机器人参考视频 $\\widehat{\\mathcal{R}}$",
+              "人类-机器人视频对（HumanGen、SceneDuo），无需动作标签"
+            ],
+            [
+              "ICLDuo-Act",
+              "参考视频 $\\widehat{\\mathcal{R}}$ + 最新机器人观测 $o_t$",
+              "未来帧 $\\widehat{\\mathcal{O}}_t$ + 动作块 $\\widehat{A}_t\\in\\mathbb{R}^{h\\times d_a}$",
+              "机器人视频-动作轨迹（146 小时双机械臂数据 + SceneDuo）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "Brain 编码与条件注入",
+              "text": "将人类演示重采样到目标长度 $T$ 帧，用冻结视频 VAE 编码为 $z^H$；机器人初始观测 $o_0$ 编码为 $z^R_0$ 并在去噪全程固定。将机器人潜变量与人类潜变量沿通道维拼接，经 $1\\times1\\times1$ 卷积 $P_\\theta$ 投影到 DiT 输入宽度。$P_\\theta$ 初始化为复制机器人通道、人类通道置零，保持预训练 DiT 的初始输入。"
+            },
+            {
+              "title": "DINOv2 跨注意力注入演示语义",
+              "text": "冻结 DINOv2 编码器 $\\Phi$ 提取每帧演示的 patch 特征，空间平均池化后经两层 MLP $Q_\\theta$ 得到 $F_H$。在每第四个 DiT 块后加一个残差跨注意力层，以机器人视频 token $u_\\ell$ 为 query、$F_H$ 为 key/value，输出投影零初始化。"
+            },
+            {
+              "title": "Brain 流匹配训练与推理",
+              "text": "对初始帧之后的机器人潜变量 $z^R_{>0}$ 做流匹配：$z^R_\\sigma=(1-\\sigma)z^R_{>0}+\\sigma\\epsilon$，目标速度 $v^\\star=\\epsilon-z^R_{>0}$，用噪声加权 MSE 训练去噪器预测速度。推理时初始帧之后的潜变量从高斯噪声出发去噪，$z^R_0$ 固定。训练时变化 $T$ 以支持可变参考长度。"
+            },
+            {
+              "title": "Act 联合预测未来帧与动作块",
+              "text": "参考视频经冻结 DINOv2 编码、池化投影得到 $F_R$，视频 DiT 以跨注意力读取 $F_R$。动作 DiT 在动作 token 间做自注意力，并通过残差跨注意力以动作 token 为 query、中间视频 token $u_\\ell$ 为 key/value。训练时用完整机器人轨迹视频作参考，取从时刻 $t$ 开始的局部视频窗口和时对齐动作块，两分支共享噪声水平 $\\sigma$，联合优化视频流匹配损失和动作流匹配损失（$\\lambda_v=10$，$\\lambda_a=1$）。"
+            },
+            {
+              "title": "闭环执行",
+              "text": "部署时 Brain 只生成一次参考视频，Act 在每个重规划步结合最新观测 $o_t$ 和固定参考视频 $\\widehat{\\mathcal{R}}$ 预测未来帧和动作块，机器人执行动作块后取新观测，重复直到回合结束。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\widetilde{z}_{\\sigma}=P_{\\theta}\\!\\left(\\left[\\left[z^{R}_{0};z^{R}_{\\sigma}\\right]_{\\mathrm{time}};z^{H}\\right]_{\\mathrm{ch}}\\right)$",
+          "plain": "白话解释：先把机器人初始帧潜变量 $z^R_0$ 和其余时间步的噪声潜变量 $z^R_\\sigma$ 沿时间维拼起来，再和人类演示潜变量 $z^H$ 沿通道维拼接，最后用 $1\\times1\\times1$ 卷积 $P_\\theta$ 投影到 DiT 输入宽度。初始化时 $P_\\theta$ 只复制机器人通道、人类通道权重为零，所以训练起点等价于原始预训练 DiT。"
+        },
+        {
+          "type": "formula",
+          "expression": "$u_{\\ell}\\leftarrow u_{\\ell}+\\operatorname{Attn}_{\\ell}(q=u_{\\ell},k=F_{H},v=F_{H})$",
+          "plain": "白话解释：在 DiT 的某些层之后，机器人视频 token $u_\\ell$ 作为 query，去查询人类演示的 DINOv2 特征 $F_H$（作为 key 和 value），把演示中的物体与运动语义以残差方式注入机器人视频生成过程。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：把“把面包放进篮子”的人类演示翻译到机器人场景",
+          "text": "假设人类演示视频 $\\mathcal{H}$ 显示一只手把面包从桌面拿起放进篮子，机器人初始观测 $o_0$ 显示当前场景中面包和篮子的位置。Brain 将 $\\mathcal{H}$ 编码为 $z^H$，将 $o_0$ 编码为 $z^R_0$ 并固定，沿通道拼接后经 $P_\\theta$ 投影；DINOv2 提取演示中面包和篮子的特征 $F_H$，通过跨注意力注入 DiT。去噪后得到参考视频 $\\widehat{\\mathcal{R}}$：机械臂在当前场景中拿起面包放进篮子。Act 以 $\\widehat{\\mathcal{R}}$ 和实时观测 $o_t$ 为条件，预测未来几帧和动作块；执行动作块后取新观测，若机械臂偏离参考轨迹，新观测会通过视频 token 传给动作 DiT 进行修正。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "仿真实验沿用 Zero-WAM 在 RoboTwin 上的任务划分：ICLDuo-Act 在 43 个训练任务上适配，在 7 个留出任务上每任务评估 100 回合，所有 7 个评估任务均从两个模块的机器人特定预训练和 RoboTwin 后训练中排除。ICLDuo-Brain 直接用预训练权重翻译留出任务的人类演示。基线分数由 Zero-WAM 报告。真实世界实验在 R1 Lite 双机械臂机器人上进行，三个任务分别有 205、202、66 条适配演示，每个方法每任务 30 次试验。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1：七个未见 RoboTwin 任务成功率（%，均值±标准差）",
+          "headers": [
+            "任务",
+            "Wan-Action",
+            "LingBot-VA",
+            "Zero-WAM",
+            "ICLDuo"
+          ],
+          "rows": [
+            [
+              "Move Stapler Pad",
+              "$10.67\\pm 1.70$",
+              "$23.33\\pm 8.22$",
+              "$69.14\\pm 2.93$",
+              "$\\mathbf{97.33\\pm 0.58}$"
+            ],
+            [
+              "Open Microwave",
+              "$2.26\\pm 1.60$",
+              "$29.33\\pm 10.66$",
+              "$\\mathbf{59.00\\pm 2.83}$",
+              "$25.33\\pm 10.79$"
+            ],
+            [
+              "Place Bread Basket",
+              "$15.26\\pm 2.55$",
+              "$17.33\\pm 6.18$",
+              "$35.00\\pm 3.74$",
+              "$\\mathbf{59.33\\pm 2.52}$"
+            ],
+            [
+              "Place Empty Cup",
+              "$38.33\\pm 2.05$",
+              "$42.33\\pm 7.85$",
+              "$\\mathbf{84.87\\pm 0.18}$",
+              "$79.33\\pm 3.51$"
+            ],
+            [
+              "Place Object Scale",
+              "$3.00\\pm 2.16$",
+              "$6.17\\pm 4.87$",
+              "$24.67\\pm 2.05$",
+              "$\\mathbf{69.00\\pm 1.00}$"
+            ],
+            [
+              "Stack Blocks Three",
+              "$0.00\\pm 0.00$",
+              "$0.00\\pm 0.00$",
+              "$\\mathbf{9.00\\pm 2.16}$",
+              "$0.00\\pm 0.00$"
+            ],
+            [
+              "Stamp Seal",
+              "$7.33\\pm 1.25$",
+              "$3.67\\pm 2.49$",
+              "$47.00\\pm 4.55$",
+              "$\\mathbf{90.00\\pm 3.46}$"
+            ],
+            [
+              "Average",
+              "$10.98\\pm 1.07$",
+              "$17.45\\pm 1.40$",
+              "$46.95\\pm 0.72$",
+              "$\\mathbf{60.05\\pm 2.94}$"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "表 2：真实世界任务成功率（%）与执行步数",
+          "headers": [
+            "任务",
+            "#Demos",
+            "$\\pi_{0.5}$ 成功率",
+            "$\\pi_{0.5}$-video 成功率",
+            "Zero-WAM 成功率",
+            "ICLDuo 成功率",
+            "ICLDuo 步数"
+          ],
+          "rows": [
+            [
+              "Selective Object Placement",
+              "205",
+              "26.7",
+              "0.0",
+              "33.3",
+              "$\\mathbf{73.3}$",
+              "$\\mathbf{121}$"
+            ],
+            [
+              "Drawing",
+              "202",
+              "16.7",
+              "6.7",
+              "36.7",
+              "$\\mathbf{46.7}$",
+              "154"
+            ],
+            [
+              "Blocks Alignment",
+              "66",
+              "0.0",
+              "0.0",
+              "33.3",
+              "$\\mathbf{66.7}$",
+              "$\\mathbf{130}$"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "仿真结果解读：ICLDuo 在七个任务中的四个取得最高成功率，平均 $60.05\\%$，比 Zero-WAM 的 $46.95\\%$ 高 $13.10$ 个百分点。最大增益出现在 Place Object Scale（$+44.33$ 个百分点）和 Stamp Seal（$+43.00$ 个百分点），论文认为这两个任务需要把演示的动作和目标在当前机器人场景中落地。但 ICLDuo 并非全面领先：Open Microwave 上 $25.33\\%$ 低于 Zero-WAM 的 $59.00\\%$，Stack Blocks Three 上两者都接近零（ICLDuo $0.00\\%$，Zero-WAM $9.00\\%$）。真实世界三个任务上 ICLDuo 成功率均最高，分别比最强基线高 $40.0$、$10.0$、$33.3$ 个百分点。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "表 1 和表 2 分别支持仿真平均成功率 $60.05\\%$ 与真实世界三个任务的成功率数字。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "仿真表 1 中，ICLDuo 和 Zero-WAM 在测试时接收人类视频作为任务输入，而 Wan-Action 和 LingBot-VA 使用语言指令，论文明确说基准比较的是“各自任务输入下的系统”。基线分数由 Zero-WAM 报告，并非本文复现。真实世界表 2 中，两个视频基线（$\\pi_{0.5}$-video、Zero-WAM）和 ICLDuo 接收人类演示，文本条件 $\\pi_{0.5}$ 接收文本；所有策略在同一机器人演示上适配，每任务 30 次试验。此外，七个评估任务均从机器人特定预训练中排除，ICLDuo-Brain 直接用预训练权重翻译留出任务演示。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "Act 的条件输入来源（表 3）",
+              "setup": "在七个未见 RoboTwin 任务上，Act 不做机器人特定预训练，分别以文本、人类演示视频、GPT-6 Astra 生成的参考视频（Agent）、ICLDuo-Brain 生成的参考视频（ICLDuo*）、真实录制的机器人演示（GT）为条件。",
+              "result": "平均成功率：Text $4\\%$，Demo $9\\%$，Agent $0\\%$，ICLDuo* $53\\%$，GT $63\\%$。",
+              "conclusion": "把演示翻译成机器人参考视频显著优于直接文本或人类视频条件；Brain 生成的参考视频接近但低于 GT 参考视频，说明参考质量仍有提升空间；被评估的 Agent 配置生成的参考视频成功率为 $0\\%$。",
+              "status": "reported"
+            },
+            {
+              "name": "Brain 与 Act 的预训练组合（表 4）",
+              "setup": "四个组合：都不预训练（None）、仅 Act 预训练、仅 Brain 预训练、两者都预训练（Both）；跳过机器人特定预训练的变体从 43 个训练任务学习。",
+              "result": "平均成功率：None $31\\%$，Act $32\\%$，Brain $53\\%$，Both $60\\%$。",
+              "conclusion": "两个模块的预训练收益互补；单模块最大增益来自 Brain 预训练（$31\\%\\to53\\%$），Act 预训练在此基础上进一步提升到 $60\\%$。",
+              "status": "reported"
+            },
+            {
+              "name": "Brain 中人类演示注入方式（表 5）",
+              "setup": "比较三种注入方式：拼接序列上的联合注意力（Joint Attention）、潜变量通道拼接（Channel Concat.）、通道拼接加 DINOv2 跨注意力（ICLDuo-Brain）。三者使用相同 Wan 初始化，在同一 RoboTwin 划分上训练且不做机器人特定预训练。",
+              "result": "PSNR：$14.40$ / $14.80$ / $14.91$；SSIM：$0.785$ / $0.791$ / $0.789$；LPIPS：$0.325$ / $0.308$ / $0.307$；FVD：$180.63$ / $166.16$ / $165.29$；Intent Score：$55.4$ / $58.1$ / $60.3$。",
+              "conclusion": "通道拼接降低 FVD 并提高 Intent Score；再加 DINOv2 跨注意力得到最低 FVD 和最高 Intent Score，论文认为这更好地保留了演示意图。SSIM 上通道拼接略高（$0.791$ vs $0.789$），并非所有指标都单调改善。",
+              "status": "reported"
+            },
+            {
+              "name": "参考视频长度变化策略的消融",
+              "setup": "论文在方法部分描述了训练时变化 $T$ 以支持可变参考长度，但材料中没有给出该策略的消融实验。",
+              "result": "材料未报告。",
+              "conclusion": "无法判断可变长度训练对性能的贡献。",
+              "status": "not_reported"
+            },
+            {
+              "name": "SceneDuo 数据集本身的消融",
+              "setup": "论文引入 SceneDuo 以鼓励跟随演示，但材料中没有给出“有/无 SceneDuo”的对比实验。",
+              "result": "材料未报告。",
+              "conclusion": "无法从材料判断 SceneDuo 对最终成功率的独立贡献。",
+              "status": "not_reported"
+            },
+            {
+              "name": "Act 中动作 DiT 与视频 DiT 耦合方式的消融",
+              "setup": "材料描述了动作 DiT 通过跨注意力读取视频 token，但没有给出去掉该耦合或替换为其他耦合方式的对比。",
+              "result": "材料未报告。",
+              "conclusion": "无法判断该耦合设计的必要性。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "消融分析：三组已报告的消融共同支持论文的核心设计选择。第一，参考视频作为中间接口优于文本和直接人类视频条件（$53\\%$ vs $4\\%$/$9\\%$），且 Brain 生成的参考视频接近 GT 参考视频（$53\\%$ vs $63\\%$），说明接口本身有效但生成质量仍有差距。第二，Brain 和 Act 的预训练收益互补，Brain 预训练贡献最大（$+22$ 个百分点），Act 预训练再贡献 $+7$ 个百分点。第三，通道拼接加 DINOv2 跨注意力在 FVD 和 Intent Score 上最优，但 SSIM 上通道拼接略高，说明不同指标之间存在轻微权衡。需要指出，表 3 和表 4 的消融均在“不做机器人特定预训练”或特定组合下进行，与主结果表 1 的完整配置（Both 预训练，平均 $60\\%$）不完全相同，读数字时需注意条件差异。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "Open Microwave 上 ICLDuo 成功率（$25.33\\%$）低于 Zero-WAM（$59.00\\%$），论文指出两者部分成功试验是通过非预期交互打开微波炉门，可能源于预训练中对相关运动暴露有限。",
+            "Stack Blocks Three 上 ICLDuo 为 $0.00\\%$，论文观察到 Brain 生成正确堆叠序列后，Act 在放置最后一块时碰倒前两块；参考视频仅含头部相机视角，可能难以推断最后放置所需的高度和间隙。",
+            "论文建议未来工作改进参考视频提供的空间信息，例如加入额外相机视角或深度信息。",
+            "表 3 显示被评估的 Agent 配置生成的参考视频成功率为 $0\\%$，论文指出需要改进其生成 Act 可跟随的参考视频的能力，并建议将 ICLDuo-Brain 作为工具来缓解这一限制。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在七个未见 RoboTwin 任务上，ICLDuo 平均成功率 $60.05\\%$，比 Zero-WAM 的 $46.95\\%$ 高 $13.10$ 个百分点；在四个任务上取得最高成功率。",
+            "在三个真实世界任务上，ICLDuo 成功率分别为 $73.3\\%$、$46.7\\%$、$66.7\\%$，均高于最强基线，分别高出 $40.0$、$10.0$、$33.3$ 个百分点。",
+            "消融表明：机器人参考视频条件优于文本和直接人类视频条件（$53\\%$ vs $4\\%$/$9\\%$）；Brain 和 Act 的预训练收益互补（$31\\%\\to32\\%\\to53\\%\\to60\\%$）；通道拼接加 DINOv2 跨注意力在 FVD 和 Intent Score 上最优。",
+            "Brain 生成的参考视频接近但低于 GT 参考视频（$53\\%$ vs $63\\%$），论文认为这提示参考视频质量仍有提升空间。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "仿真结果基于 RoboTwin 的七个留出任务，每任务 100 回合，所有评估任务从机器人特定预训练中排除，Brain 直接用预训练权重翻译。",
+            "真实世界结果基于 R1 Lite 双机械臂机器人，三个任务分别有 205、202、66 条适配演示，每方法每任务 30 次试验。",
+            "表 1 中 ICLDuo 和 Zero-WAM 接收人类视频输入，Wan-Action 和 LingBot-VA 接收语言指令，比较的是各自任务输入下的系统。",
+            "消融表 3 和表 4 在特定预训练条件下进行，与主结果完整配置不完全相同。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "Open Microwave 上 ICLDuo 低于 Zero-WAM（$25.33\\%$ vs $59.00\\%$），Stack Blocks Three 上两者都接近零，论文未给出系统性解释或改进方案。",
+            "参考视频仅含头部相机视角，论文指出这可能限制高度和间隙推断，但未报告加入额外视角或深度的实验结果。",
+            "材料未报告 SceneDuo 数据集本身的消融、可变参考长度训练策略的消融、Act 中视频-动作耦合方式的消融。",
+            "被评估的 Agent 配置生成参考视频成功率为 $0\\%$，论文未报告改进后的 Agent 配置结果。",
+            "Brain 生成的参考视频（$53\\%$）与 GT 参考视频（$63\\%$）之间仍有 $10$ 个百分点差距，论文未报告缩小该差距的具体方法。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "ICLDuo 用“场景对齐的机器人参考视频”作为人类演示与机器人执行之间的显式接口，在降低配对数据依赖的同时保留了动态视觉线索；在七个未见仿真任务和三个真实任务上取得提升，但参考视频质量、视角限制和部分任务上的失败仍是明确边界。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.2 表 1 Average 行",
+      "quote": "Average | $10.98\\pm 1.07$ | $17.45\\pm\\phantom{0}1.40$ | $46.95\\pm 0.72$ | $\\mathbf{60.05\\pm 2.94}$",
+      "supports": "仿真七个未见 RoboTwin 任务上 ICLDuo 平均成功率 $60.05\\%$，Zero-WAM $46.95\\%$。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.3 表 2 Selective Object Placement 行",
+      "quote": "Selective Object Placement | $205$ | $26.7$ | $392$ | $0.0$ | - | $33.3$ | $135$ | $\\mathbf{73.3}$ | $\\mathbf{121}$",
+      "supports": "真实世界 Selective Object Placement 任务上 ICLDuo 成功率 $73.3\\%$，Zero-WAM $33.3\\%$，$\\pi_{0.5}$ $26.7\\%$。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.4 表 3 Average 行",
+      "quote": "Average $\\phantom{0}4$ $\\phantom{0}9$ $0$ $53$ $\\mathbf{63}$",
+      "supports": "Act 条件输入消融：Text $4\\%$、Demo $9\\%$、Agent $0\\%$、ICLDuo* $53\\%$、GT $63\\%$。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.4 表 4 Average 行",
+      "quote": "Average $31$ $32$ $53$ $\\mathbf{60}$",
+      "supports": "Brain 与 Act 预训练组合消融：None $31\\%$、Act $32\\%$、Brain $53\\%$、Both $60\\%$。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.4 表 5 FVD 与 IS 行",
+      "quote": "FVD $\\downarrow$ | $180.63$ | $166.16$ | $\\mathbf{165.29}$",
+      "supports": "Brain 演示注入方式消融中，通道拼接加 DINOv2 跨注意力取得最低 FVD。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.4 表 5 IS 行",
+      "quote": "IS $\\uparrow$ | $55.4$ | $58.1$ | $\\mathbf{60.3}$",
+      "supports": "Brain 演示注入方式消融中，通道拼接加 DINOv2 跨注意力取得最高 Intent Score。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.2 Failure Cases 段落",
+      "quote": "On Open Microwave, ICLDuo achieves $25.33\\%$ success and Zero-WAM achieves $59.00\\%$ .",
+      "supports": "ICLDuo 在 Open Microwave 上低于 Zero-WAM，是论文自述的失败案例。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.2 Failure Cases 段落",
+      "quote": "The reference contains only the head-camera view, which may make it harder to infer the height and clearance needed for the last placement.",
+      "supports": "论文自述参考视频仅含头部相机视角，可能限制高度和间隙推断。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.2 Evaluation Protocol 段落",
+      "quote": "We exclude all seven evaluation tasks from robot-specific pretraining for both modules and from RoboTwin post-training.",
+      "supports": "七个评估任务从机器人特定预训练和后训练中排除，是读仿真数字的条件。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.2 Main Results 段落",
+      "quote": "For both ICLDuo and Zero-WAM, a human video specifies the task at test time. The other two reported baselines use language instructions.",
+      "supports": "表 1 中不同基线使用不同任务输入，比较的是各自输入下的系统。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.3 Main Results 段落",
+      "quote": "ICLDuo achieves the highest success rate on all three real-world tasks.",
+      "supports": "真实世界三个任务上 ICLDuo 成功率均最高。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.4 How does the reference source matter? 段落",
+      "quote": "Translating the demonstration into a robot reference with Brain raises mean success to $53\\%$ .",
+      "supports": "Brain 生成的参考视频将 Act 平均成功率提升到 $53\\%$。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.4 How does the reference source matter? 段落",
+      "quote": "Recorded robot references reach $63\\%$ on average. The aggregate gain suggests scope to improve the references produced by Brain.",
+      "supports": "GT 参考视频平均 $63\\%$，高于 Brain 生成的 $53\\%$，论文认为参考视频质量有提升空间。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.4 Does pretraining both modules yield complementary gains? 段落",
+      "quote": "Pretraining both modules yields the highest mean success at $60\\%$ .",
+      "supports": "两个模块都预训练时平均成功率最高，为 $60\\%$。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.4 Does our conditioning design better preserve demonstrated intent? 段落",
+      "quote": "Adding DINOv2 cross-attention gives the lowest FVD ( $165.29$ ) and highest Intent Score ( $60.3$ ) among the tested variants.",
+      "supports": "通道拼接加 DINOv2 跨注意力在测试变体中 FVD 最低、Intent Score 最高。"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.4 How does the reference source matter? 段落",
+      "quote": "References from the evaluated Agent configuration yield $0\\%$ success, highlighting the need to improve its ability to generate references that Act can follow.",
+      "supports": "被评估的 Agent 配置生成的参考视频成功率为 $0\\%$。"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.2 Failure Cases 段落",
+      "quote": "On Stack Blocks Three, one observed failure occurs after Brain generates the intended stacking sequence. While placing the final block, Act knocks over the first two.",
+      "supports": "Stack Blocks Three 上 Brain 生成正确序列后 Act 在执行中碰倒前两块，是论文自述的失败案例。"
+    },
+    {
+      "id": "S18",
+      "locator": "§5.3 Setup 段落",
+      "quote": "All policies are adapted on the same robot demonstrations for each task and evaluated on the same held-out configurations over $30$ trials per method and task.",
+      "supports": "真实世界实验每方法每任务 30 次试验，所有策略在同一机器人演示上适配。"
+    }
+  ],
+  "limits": [
+    "Open Microwave 上 ICLDuo 成功率（$25.33\\%$）低于 Zero-WAM（$59.00\\%$），论文指出部分成功试验通过非预期交互打开微波炉门，可能源于预训练中对相关运动暴露有限。",
+    "Stack Blocks Three 上 ICLDuo 为 $0.00\\%$，论文观察到 Brain 生成正确堆叠序列后 Act 在放置最后一块时碰倒前两块；参考视频仅含头部相机视角，可能难以推断高度和间隙。",
+    "论文建议未来工作改进参考视频的空间信息，例如加入额外相机视角或深度信息。",
+    "被评估的 Agent 配置生成的参考视频成功率为 $0\\%$，论文指出需要改进其生成 Act 可跟随的参考视频的能力。"
+  ],
+  "suggestedValidation": [
+    "在更多未见任务和不同机器人平台上复现 ICLDuo，检验 $60.05\\%$ 平均成功率和真实世界增益的泛化性。",
+    "加入额外相机视角或深度信息后重新评估参考视频质量与 Act 成功率，验证论文提出的空间信息改进方向。",
+    "报告 SceneDuo 数据集本身的消融（有/无 SceneDuo 训练），以量化其对演示跟随能力的独立贡献。",
+    "报告可变参考长度训练策略的消融，验证该设计对性能的影响。",
+    "在相同任务输入条件下（统一使用人类视频或统一使用语言指令）重新比较 ICLDuo 与各基线，排除输入类型差异的干扰。",
+    "改进 Agent 配置的参考视频生成能力后重新评估，检验其能否缩小与 ICLDuo-Brain 及 GT 参考视频的差距。",
+    "在 Open Microwave 和 Stack Blocks Three 等失败任务上分析失败模式并验证针对性改进（如增加预训练运动覆盖、多视角参考）。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48670.txt",
+    "materialChars": 60890,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 18321,
+      "completion_tokens": 8471,
+      "total_tokens": 26792
+    },
+    "generatedAt": "2026-12-31T05:15:28.666Z"
+  }
+}

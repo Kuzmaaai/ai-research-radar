@@ -1,0 +1,1626 @@
+{
+  "paperId": "arxiv-2612.48877",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T05:05:35.380Z",
+  "deck": "这项工作改了什么：按动作阶段分配VLM决策，用无语言技能合并局部几何决策，降调用与推理开销",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "机器人操作任务中，视觉-语言-动作模型（VLA）如RT-2、OpenVLA需要大量机器人操作数据，适配新任务常需额外采集与微调。另一条路线是机器人使用代理（RUA）：让通用VLM通过调用感知、空间测量和运动控制工具与环境多轮交互，由VLM根据当前观察和执行反馈决定下一步。RUA把高层任务推理与底层运动控制解耦，可借助通用VLM的知识与推理能力，减少对大规模机器人演示的依赖，并在合适工具接口下实现跨任务、跨场景、跨本体的零样本迁移。"
+        },
+        {
+          "type": "p",
+          "text": "问题签名指出：机器人使用代理常常在局部反馈已经足够时，仍为连续的运动调整反复咨询VLM。论文引用Robo-Harness K1的报告：在LIBERO-PRO上，模型请求分别占Gemini和Astra评估总回合时间的77%和83%。在K1的一次抓取序列中，VLM被调用六次，用于深度测量、夹爪对齐、下降、闭合和测试抬升。若每次调整都依赖VLM，频繁调用与跨轮重复推理会进一步抬高执行成本。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它不把效率问题只当作“每次调用更快”或“调用更少”，而是追问决策责任应如何在VLM、运动控制器和无语言技能之间按动作阶段分配。论文观察到：任务内不同动作阶段所需的决策差异很大，而不同任务中的相似阶段常共享局部决策过程。例如搬运阶段一旦确定目标路点，运动控制器可依据位置反馈自主调整；放置阶段若夹爪抓住碗沿，碗体相对夹爪中心偏移，即使夹爪精确到达指定路点，碗体仍可能撞到篮沿，需要根据被持物体几何、偏移和目标区域空间调整放置位姿。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作在RUA效率上已有多种做法：Fast-RUA结合3D感知工具与简洁推理后训练；SpecRUA用推测执行把工具查询与模型推理、机器人执行重叠；FlashRUA通过可中断动作队列减少规划器调用；Robo-Pi在模型调用之间启用局部反馈控制。任务分解方向也有ReKep指定几何子目标与路径约束、ChunkAct把程序性记忆离线编译为可执行动作块、AtomHarness把原子动作分配给解析原语或冻结VLA。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（据材料）",
+          "items": [
+            "VLA（RT-2、OpenVLA）：端到端从图像和指令预测动作，但通常依赖大量机器人操作数据，适配新任务常需额外数据采集与微调。",
+            "Robo-Harness K1：把区域定位、深度测量、视觉跟踪、抓取几何估计暴露为可调用工具，零样本迁移能力强，但模型请求占LIBERO-PRO总回合时间77%（Gemini）和83%（Astra），一次抓取序列调用VLM六次。",
+            "Fast-RUA：用3D感知工具与简洁推理后训练降低每轮延迟，但材料未报告其按动作阶段分配决策。",
+            "SpecRUA：用推测执行重叠工具查询与模型推理、机器人执行，但材料未报告其改变VLM在阶段内的决策责任。",
+            "FlashRUA：用可中断动作队列减少规划器调用，但材料未报告其按阶段约束工具集。",
+            "Robo-Pi：在模型调用之间启用局部反馈控制，但材料未报告其用无语言技能合并多次局部几何决策。",
+            "ChunkAct：把程序性记忆离线编译为动作块以减少LLM规划器调用，但材料未报告其保留VLM在控制回路中按阶段交接。",
+            "AtomHarness：把原子动作分配给解析原语或冻结VLA，把LLM留给任务规划与失败恢复，但材料未报告其不依赖VLA的VLM在环方案。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有RUA效率工作多从“每轮更快”或“调用更少”入手，缺少按动作阶段显式分配决策责任、让VLM只在关键决策介入的机制。"
+        },
+        {
+          "type": "p",
+          "text": "PhaseRUA的改动逻辑是：用动作阶段目标和执行反馈决定VLM何时介入、需要决定什么，同时把反复出现的局部决策序列委托给运动控制器和可复用的无语言操作技能。具体借力点有三：其一，VLM根据指令和场景观察在线生成动作阶段计划，计划含阶段目标与交接条件，使VLM在当前阶段聚焦，减少跨轮重建任务进度和当前阶段目标的需要；其二，把仅靠运动反馈即可解决的决定交给局部运动控制器自主执行和有界残差修正；其三，把任务解释与局部技能学习解耦，利用不同任务相似阶段的共同几何决策，训练可复用的无语言操作技能，一次调用合并原本需要多轮VLM参与的局部几何决策与运动调整。执行反馈在关键交互或异常时把控制权交还VLM。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的观察是：VLM的语义推理需求随动作阶段变化，而相似几何决策跨任务重复。因此把“何时介入、决定什么”显式化，比单纯压缩每轮推理更直接地同时作用于调用频率和每次调用的推理开销。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "材料给出的边界包括：抓取技能优先用于可从上方接近的自由物体；若连续三次区域查询无有效当前区域，执行器启用标准工具做细粒度抓取。放置需要夹爪持有物体的证据；邻接或对齐目标、或前序搬运只约束单轴时使用标准工具；VLM也可报告技能不适合侧向插入或目标不可见。技能停止后从当前状态恢复；某些放置错误在首个控制步前可更新观察后重试一次。论文未来工作是把PhaseRUA扩展到更广的操作技能和真实机器人系统，说明当前验证限于仿真基准。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "PhaseRUA是一个闭环机器人使用代理，组合两个互补机制：阶段感知决策分配把操作组织成动作阶段，把阶段目标与交接条件转成对工具选择和局部执行的约束，使当前决策目标显式化，减少跨交互轮次的重复推理；可复用无语言操作技能把任务解释与局部几何决策解耦，使多次运动决策在一次技能调用内完成。执行反馈让VLM验证关键结果并在必要时介入。两者分别针对每次VLM调用的推理开销和每回合的调用次数。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（据材料§III）",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "阶段规划",
+              "指令g、场景与腕部图像、感知工具输出",
+              "有序动作阶段序列Π=(φ1,…,φN)，每阶段含操作类型o_i、阶段目标g_i与角色描述R_i、执行模式m_i、交接条件κ_i"
+            ],
+            [
+              "工具选择",
+              "当前观察x_k、交互历史h_k、当前执行区间末阶段φ_i、执行状态s_k",
+              "可用工具集U_k，以及VLM选出的工具u_k与参数a_k"
+            ],
+            [
+              "抓取技能",
+              "目标区域ID、目标与场景点云、腕部图像、14维物体形状与夹爪状态向量",
+              "归一化抓取点x̂，经式(4)映射为世界坐标抓取点p_xy、p_z"
+            ],
+            [
+              "放置技能",
+              "目标区域ID、被持物体与目标点云、夹爪位姿、抓取偏移估计",
+              "231个候选位姿的效用v_j，经筛选后选出放置位姿"
+            ],
+            [
+              "交接与恢复",
+              "技能返回的最新图像、测量与支持证据",
+              "VLM决定细化位姿或确认阶段交接；开夹爪需单独命令"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "观察后规划阶段",
+              "text": "给定指令g，VLM结合场景与腕部图像及感知工具输出，记录已识别物体、区域ID和未解决指代，然后生成N个动作阶段的有序序列Π=(φ1,…,φN)。每阶段φ_i=(o_i,τ_i,m_i,κ_i)，τ_i=(g_i,R_i)。VLM提出任务分解与阶段顺序；执行器为操作类型分配执行模式：接近与撤回为粗运动，抬升与搬运为带抓取监控的粗运动，其余为细粒度操作。"
+            },
+            {
+              "title": "按区间目标分配工具",
+              "text": "执行器把连续细粒度操作合并为执行区间，以区间内最后一个动作阶段的目标作为区间目标。放置或操作阶段结束当前区间；释放阶段和粗运动各自形成独立区间。例如对齐可直接进入抓取，而VLM保留在释放前评估放置的机会。执行器用确定性规则Γ(φ_i,s_k)从阶段与执行状态s_k确定可用工具集U_k，VLM在U_k内选工具与参数。"
+            },
+            {
+              "title": "粗运动与有界残差修正",
+              "text": "每个粗运动阶段允许一次主运动，K1跟踪路点w_i。主运动后计算最近M步的最大位置误差e_i；默认M=1、容差20 mm。若未满足位置准则，控制器可沿指定轴修正平移，每轴位移限制在±30 mm；若主运动停滞且姿态误差超过K1容差，也可调整姿态。每阶段至多一次修正，不额外调用VLM。只要回合仍活跃且无抓取警报，执行器在主运动与修正后进入下一阶段，即使仍有残差。"
+            },
+            {
+              "title": "调用无语言操作技能",
+              "text": "对以抓取或放置阶段结束的合格执行区间，执行器先提供感知工具和对应技能。抓取技能接收目标区域ID，用目标与场景点云、腕部图像和14维物体形状与夹爪状态向量预测归一化抓取点，再映射到世界坐标；控制器对齐、下降、闭合夹爪并测试抬升到抓取点上方66 mm。放置技能根据抓取偏移、被持物体与目标点云对231个候选位姿打分，筛选后选位姿，接近预接触位姿并向下探测。技能返回控制权后，VLM可用标准工具做增量调整。"
+            },
+            {
+              "title": "交接与恢复",
+              "text": "每次技能后VLM恢复控制，对照当前图像与测量检查阶段目标。测试抬升可能留下空夹爪，下降物体可能卡在篮沿。控制器在放置时探测支撑：若夹爪接近估计接触高度且连续两次探测的实测下降小于请求位移的25%，施加一次小预载；只有高度、水平位置和夹爪开度检查都通过才报告支撑证据。若目标关系为容器内且支撑探测不确定，执行器做几何检查：开口区域A与被持物体水平投影凸包B满足R_xy≥95%且Δz≥3 mm时报告部分进入容器，释放决定仍交给VLM；否则VLM用标准工具接管细粒度放置调整。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "Π=(φ1,…,φN), φ_i=(o_i,τ_i,m_i,κ_i), τ_i=(g_i,R_i); U_k=Γ(φ_i,s_k); (u_k,a_k)~π_VLM(·|g,x_k,h_k,φ_i,U_k)",
+          "plain": "白话解释：Π是有序动作阶段序列；每个阶段由操作类型o_i、阶段目标与角色描述τ_i、执行模式m_i、交接条件κ_i组成。k是VLM决策轮次，i是当前执行区间最后一个动作阶段。执行器用确定性规则Γ从阶段φ_i和执行状态s_k（是否持物、哪些技能已尝试、剩余运动预算）算出可用工具集U_k；VLM在给定指令g、当前观察x_k、交互历史h_k、当前阶段φ_i和可用工具集U_k的条件下，从U_k中选工具u_k及参数a_k。"
+        },
+        {
+          "type": "formula",
+          "expression": "e_i=max_{0≤j<M} ||P_i(p_{t-j}-w_i)||; p_xy=o_xy+R(θ)diag(r_x,r_y)x̂_xy, p_z=o_z+0.025x̂_z; p_{j,xy}=c+δ_j-R(ψ_j)b; v_j=s_j(0.8+0.2q_j)(1-0.32c_j); R_xy=|A∩B|/|B|, Δz=z_r-z_b",
+          "plain": "白话解释：e_i是主运动后最近M步TCP位置p_t相对路点w_i经投影矩阵P_i后的最大位置误差，默认M=1、容差20 mm。抓取点式(4)：o是局部原点，R(θ)是局部到世界的平面旋转，r_x、r_y是轮廓半宽，x̂是网络预测的归一化抓取点，长度单位为米；网络只预测位置，抓取侧由执行器按周围空间和接近方向选。放置式(5)：c是目标区域水平中心，b是物体中心相对指垫中点在夹爪系下的水平偏移，δ_j是候选放置位置相对c的世界系偏移，ψ_j是偏航角，p_{j,xy}是使物体落到候选位置所需的指垫中点水平目标。式(6)：s_j是稳定放置分数，q_j是更严格分数，c_j是运动成本，v_j是候选效用。式(7)：R_xy是开口区域A与被持物体水平投影凸包B的交并比，Δz是容器沿高z_r减物体底高z_b的插入深度；两者分别需≥95%和≥3 mm才报告部分进入容器。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：把碗放进篮子",
+          "text": "指令是“把碗放进篮子”。VLM先观察场景，记录碗和篮子的区域ID，生成阶段计划：接近、对齐、抓取、抬升、搬运、放置、释放。对齐与抓取是连续细粒度操作，合并为一个执行区间，区间目标是建立稳固抓取；放置与释放虽都是细粒度操作，但释放决定依赖放置中获得的证据，因此保持为两个独立区间。抓取区间内，执行器先提供感知工具和抓取技能；VLM选定碗的区域ID后，抓取技能一次调用完成对齐、闭合和测试抬升，VLM只在技能返回后检查物体是否随夹爪移动。搬运阶段是粗运动，VLM指定搬运路点，控制器跟踪并做有界残差修正，不额外调用VLM。放置阶段，VLM选定篮子区域ID，放置技能估计碗相对夹爪的偏移，对231个候选位姿打分并选位姿；若碗沿被抓，技能会考虑偏移，避免夹爪到达中心而碗体撞篮沿。技能返回时夹爪仍闭合，VLM根据最新观察和支撑证据决定细化位姿还是确认从放置到释放的交接；开夹爪需要单独命令。若下降中碗卡在篮沿，VLM仍能凭新观察决定是否释放。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在LIBERO-PRO的Spatial、Object、Goal三个套件上进行，共60个任务。所有代理使用DeepSeek-V4.1-Flash-1214，推理强度设为low。每回合默认限制为1200个控制步、400次VLM调用和1小时墙钟时间；若代理在模拟器发出成功信号前停止或达到任一限制，计为失败。报告成功回合数与成功率；跨所有回合（含失败）测量平均墙钟时间、每回合VLM调用数、每次调用推理token数和每回合推理token数；对成功回合另报平均完成时间和每成功回合推理token数。PhaseRUA与Robo-Harness K1按任务和初始状态配对（ID 0和1），各跑120回合。整个PhaseRUA系统对LIBERO-PRO为零样本：没有组件在LIBERO-PRO上训练或微调，两个技能保留从独立生成的合成场景学到的权重。"
+        },
+        {
+          "type": "table",
+          "caption": "表I：LIBERO-PRO零样本成功率与执行时间（每方法120回合，时间单位mm:ss）",
+          "headers": [
+            "方法",
+            "成功数",
+            "成功率",
+            "平均时间（全部）",
+            "平均时间（成功）"
+          ],
+          "rows": [
+            [
+              "Robo-Harness K1",
+              "112/120",
+              "93.33%",
+              "10:55",
+              "9:01"
+            ],
+            [
+              "PhaseRUA",
+              "113/120",
+              "94.17%",
+              "7:41",
+              "6:22"
+            ],
+            [
+              "变化",
+              "+1",
+              "+0.83 pp",
+              "-29.66%",
+              "-29.37%"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "表II：LIBERO-PRO零样本VLM推理（最后一列排除失败回合）",
+          "headers": [
+            "方法",
+            "每回合调用数",
+            "每次调用推理token",
+            "每回合推理token",
+            "每成功回合推理token"
+          ],
+          "rows": [
+            [
+              "Robo-Harness K1",
+              "44.68",
+              "2,328",
+              "99,359",
+              "76,470"
+            ],
+            [
+              "PhaseRUA",
+              "36.13",
+              "1,216",
+              "43,946",
+              "36,604"
+            ],
+            [
+              "变化",
+              "-19.23%",
+              "-47.76%",
+              "-55.77%",
+              "-52.13%"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：PhaseRUA完成113/120回合，K1完成112/120；其中108个是共同成功，仅PhaseRUA成功5个，仅K1成功4个。在观察到的成功率相近时，PhaseRUA把平均墙钟时间从10:55降到7:41，降29.66%。推理token的下降比调用频率更陡：每回合调用数少19.23%，每次调用推理token少47.76%，两者共同使每回合推理token降55.77%。这说明效率收益同时来自“少调用”和“每次调用想得更少”，而不是只靠其中一项。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持成功率与时间的主结果；S2支持调用频率与每次调用推理token的下降；S3支持每回合推理token的合并下降。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字来自LIBERO-PRO仿真基准、60个任务、每方法120回合、按任务与初始状态配对（ID 0和1），使用DeepSeek-V4.1-Flash-1214且推理强度为low，每回合限制1200控制步、400次VLM调用和1小时。成功率差异只有1个回合（113对112），材料未报告显著性检验；时间与token是均值，材料未报告方差或置信区间。零样本指整个PhaseRUA系统未在LIBERO-PRO上训练或微调，但两个技能在独立生成的随机合成MuJoCo场景上训练过。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "阶段感知决策分配（仅阶段，无两个学习技能）",
+              "setup": "在60个LIBERO-PRO任务、初始状态0上，使用阶段感知框架但不启用抓取与放置技能，与K1复用对应60回合。",
+              "result": "仅阶段代理每回合调用数比K1多6.87%，但每次调用推理token少46.95%；平均时间从12:50降到11:35，降9.68%；成功54/60（90.00%），K1为55/60（91.67%）。",
+              "conclusion": "显式阶段目标与工具约束能缩小每次决策范围、降低每次调用推理开销，但规划与检查阶段交接条件仍需VLM决策，调用数反而增加；该比较捕获阶段约束、提示与上下文的合并效果。",
+              "status": "reported"
+            },
+            {
+              "name": "抓取技能（阶段+抓取）",
+              "setup": "在阶段感知框架上仅启用抓取技能，60个任务、初始状态0。",
+              "result": "相比仅阶段代理，每回合调用数降31.93%；成功57/60（95.00%），平均时间7:00（成功回合5:57）；每回合推理token 44,568，每次调用1,316。",
+              "conclusion": "抓取技能一次调用覆盖对齐、闭合与测试抬升，是调用数下降的主要来源；成功率与时间均优于仅阶段代理。",
+              "status": "reported"
+            },
+            {
+              "name": "放置技能（阶段+放置）",
+              "setup": "在阶段感知框架上仅启用放置技能；放置单独启用时，代理在标准K1抓取闭合时缓存物体几何。",
+              "result": "相比仅阶段代理，每回合调用数降14.71%；成功56/60（93.33%），平均时间9:04（成功回合7:55）；每回合推理token 58,725，每次调用1,384。",
+              "conclusion": "放置技能单独也能减少调用，但幅度小于抓取技能；其收益与抓取技能不同源。",
+              "status": "reported"
+            },
+            {
+              "name": "两个技能同时启用（PhaseRUA）",
+              "setup": "阶段感知框架加抓取与放置两个技能，60个任务、初始状态0。",
+              "result": "相比仅阶段代理，每回合调用数降30.92%，每次调用推理token降17.11%；成功57/60（95.00%），平均时间7:20（成功回合6:28）；每回合推理token 41,605，为所有配置最低。",
+              "conclusion": "两个技能合并后推理token最低，但平均时间比仅抓取配置的7:00多20秒；其中10.0秒发生在API请求，10.4秒发生在其余执行。",
+              "status": "reported"
+            },
+            {
+              "name": "阶段约束、提示与上下文的单独贡献",
+              "setup": "材料未报告把阶段约束、提示与上下文拆开分别消融的实验。",
+              "result": "材料未提供拆分后的数字。",
+              "conclusion": "论文自述该比较捕获的是阶段约束、提示与上下文的合并效果，无法从现有材料判断各自贡献。",
+              "status": "not_reported"
+            },
+            {
+              "name": "真实机器人系统上的消融",
+              "setup": "材料未报告真实机器人实验。",
+              "result": "材料未提供真实系统数字。",
+              "conclusion": "论文未来工作才计划扩展到真实机器人系统，当前消融仅在LIBERO-PRO仿真上。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融把效率收益拆成两层。第一层是阶段感知决策分配本身：它不减少调用，反而使调用数增加6.87%，但把每次调用推理token压低46.95%，平均时间降9.68%，说明“让VLM每次只想当前阶段的事”是有效的，代价是规划与交接检查带来更多轮次。第二层是无语言技能：抓取技能把调用数降31.93%，放置技能降14.71%，两者同时启用时调用数降30.92%、每次调用推理token降17.11%。值得注意的是，两个技能同时启用时每回合推理token最低（41,605），但平均时间7:20比仅抓取配置的7:00多20秒，其中10.0秒在API请求、10.4秒在其余执行；材料没有进一步解释这20秒的构成原因，只能确认放置技能在token上继续带来收益，在墙钟时间上带来小幅代价。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（据材料）",
+          "items": [
+            "未来工作才把PhaseRUA扩展到更广范围的操作技能和真实机器人系统，当前验证限于LIBERO-PRO仿真基准。",
+            "放置候选的边距检查使用可见表面的估计，不能保证完整轨迹无碰撞（附录A.3）。",
+            "放置技能在容器内且支撑探测不确定时，几何检查只报告部分进入容器，底部支撑仍未确认，释放决定留给VLM。",
+            "抓取技能优先用于可从上方接近的自由物体；放置技能不适用于侧向插入或目标不可见等情形，需回退标准工具。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "PhaseRUA按动作阶段分配决策：VLM在线生成阶段计划，执行器按区间目标与执行状态约束可用工具集，把仅靠运动反馈可解决的决定交给局部控制器，并在关键决策处把控制权交还VLM。",
+            "可复用无语言操作技能把任务解释与局部几何决策解耦：VLM选定目标区域后，抓取或放置技能在一次调用内完成多次局部决策，技能仅在独立生成的随机合成MuJoCo场景上训练。",
+            "在LIBERO-PRO零样本设置下，PhaseRUA相对Robo-Harness K1成功113/120对112/120，平均墙钟时间降29.66%，每回合调用数降19.23%，每次调用推理token降47.76%，每回合推理token降55.77%。",
+            "消融显示阶段感知决策分配单独可降每次调用推理token 46.95%但调用数增6.87%；抓取技能单独降调用数31.93%，放置技能单独降14.71%；两个技能同时启用时每回合推理token最低，但平均时间比仅抓取配置多20秒。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "基准为LIBERO-PRO的Spatial、Object、Goal套件，60个任务，每方法120回合，按任务与初始状态配对（ID 0和1）。",
+            "所有代理使用DeepSeek-V4.1-Flash-1214，推理强度为low；每回合限制1200控制步、400次VLM调用和1小时。",
+            "零样本指整个PhaseRUA系统未在LIBERO-PRO上训练或微调；两个技能在独立生成的随机合成场景上训练，权重在下游任务中固定。",
+            "成功率差异为1个回合，材料未报告显著性检验；时间与token为均值，材料未报告方差或置信区间。",
+            "技能适用性受材料所述边界约束：抓取优先用于可从上方接近的自由物体，放置需要持物证据，侧向插入或目标不可见时回退标准工具。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告阶段约束、提示与上下文各自贡献的拆分消融，只能看到合并效果。",
+            "材料未报告真实机器人系统上的验证，论文把真实系统列为未来工作。",
+            "材料未报告成功率差异的显著性检验，也未报告时间与token的方差或置信区间。",
+            "材料未解释两个技能同时启用时平均时间比仅抓取配置多20秒的具体原因，只给出API请求10.0秒与其余执行10.4秒的拆分。",
+            "材料未报告更广操作技能类别上的表现，论文把扩展技能范围列为未来工作。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在LIBERO-PRO零样本仿真设定下，PhaseRUA的收益来自两件事同时成立：按阶段缩小VLM每次要想的范围，以及用无语言技能把多次局部几何决策合并成一次调用；前者主要降每次调用推理token，后者主要降调用数，两者合并后每回合推理token降55.77%，但放置技能在墙钟时间上带来小幅代价。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§IV-B 表I",
+      "quote": "PhaseRUA completes 113 of 120 episodes and K1 completes 112 (Table II).",
+      "supports": "主结果中PhaseRUA与K1的成功回合数分别为113/120和112/120。"
+    },
+    {
+      "id": "S2",
+      "locator": "§IV-B 第2段",
+      "quote": "PhaseRUA makes 19.23% fewer calls per episode and uses 47.76% fewer reasoning tokens per call.",
+      "supports": "调用频率与每次调用推理token的下降幅度。"
+    },
+    {
+      "id": "S3",
+      "locator": "§IV-B 第2段",
+      "quote": "Together, these changes reduce mean reasoning tokens per episode by 55.77%.",
+      "supports": "每回合推理token的合并下降幅度。"
+    },
+    {
+      "id": "S4",
+      "locator": "§IV-B 第2段",
+      "quote": "With similar observed success rates, PhaseRUA reduces mean wall-clock time by 29.66%, from 10:55 to 7:41.",
+      "supports": "平均墙钟时间从10:55降到7:41，降29.66%。"
+    },
+    {
+      "id": "S5",
+      "locator": "§IV-C 第1段",
+      "quote": "The phase-only agent makes 6.87% more calls than K1 but uses 46.95% fewer reasoning tokens per call.",
+      "supports": "仅阶段配置调用数增加但每次调用推理token大幅下降。"
+    },
+    {
+      "id": "S6",
+      "locator": "§IV-C 第2段",
+      "quote": "Compared with the phase-only agent, the grasp skill alone reduces calls per episode by 31.93% and the placement skill alone by 14.71%.",
+      "supports": "抓取技能与放置技能单独启用时对调用数的不同降幅。"
+    },
+    {
+      "id": "S7",
+      "locator": "§IV-C 第3段",
+      "quote": "Adding placement reduces reasoning tokens per episode from 44,568 to 41,605, the lowest of all configurations, but increases mean time from 7:00 to 7:20.",
+      "supports": "两个技能同时启用时推理token最低但平均时间比仅抓取配置多20秒。"
+    },
+    {
+      "id": "S8",
+      "locator": "§IV-C 第3段",
+      "quote": "Of the additional 20.4 seconds, 10.0 occur during API requests and 10.4 during the rest of execution.",
+      "supports": "额外20.4秒在API请求与其余执行之间的拆分。"
+    },
+    {
+      "id": "S9",
+      "locator": "§IV-A 第1段",
+      "quote": "All agents use DeepSeek-V4.1-Flash-1214 with reasoning effort set to low.",
+      "supports": "实验使用的VLM与推理强度条件。"
+    },
+    {
+      "id": "S10",
+      "locator": "§IV-A 第1段",
+      "quote": "The default limits per episode are 1,200 control steps, 400 VLM calls, and one hour of wall-clock time.",
+      "supports": "每回合默认限制条件。"
+    },
+    {
+      "id": "S11",
+      "locator": "§IV-B 第1段",
+      "quote": "The evaluation is zero-shot for the entire PhaseRUA system. No component is trained or fine-tuned on LIBERO-PRO.",
+      "supports": "零样本评估的含义：整个系统未在LIBERO-PRO上训练或微调。"
+    },
+    {
+      "id": "S12",
+      "locator": "§IV-B 第1段",
+      "quote": "Both skills retain the weights learned from independently generated synthetic scenes.",
+      "supports": "两个技能保留从独立生成合成场景学到的权重。"
+    },
+    {
+      "id": "S13",
+      "locator": "§IV-C 第1段",
+      "quote": "This comparison captures the combined effect of phase constraints, prompts, and context.",
+      "supports": "仅阶段比较捕获的是阶段约束、提示与上下文的合并效果。"
+    },
+    {
+      "id": "S14",
+      "locator": "§V Conclusion",
+      "quote": "Future work will extend PhaseRUA to a broader range of manipulation skills and real-world robotic systems.",
+      "supports": "论文自述未来工作方向，说明当前验证限于仿真与现有技能范围。"
+    },
+    {
+      "id": "S15",
+      "locator": "附录A.3 第2段",
+      "quote": "These margin checks use estimates from visible surfaces, so they cannot guarantee that the full trajectory is free of collisions.",
+      "supports": "放置候选边距检查基于可见表面估计，不能保证完整轨迹无碰撞。"
+    },
+    {
+      "id": "S16",
+      "locator": "§III-D 第3段",
+      "quote": "If the opening estimate is reliable and both $R_{\\mathrm{xy}}\\geq 95\\%$ and $\\Delta z\\geq 3\\,\\mathrm{mm}$ hold, the skill reports partial entry into the container and leaves the release decision to the VLM.",
+      "supports": "容器内放置的几何检查条件与释放决定仍交给VLM。"
+    },
+    {
+      "id": "S17",
+      "locator": "§III-A 第3段",
+      "quote": "We group consecutive fine-grained operations into execution intervals. The objective of the final action phase in each interval serves as the interval objective.",
+      "supports": "执行区间与区间目标的构造方式。"
+    },
+    {
+      "id": "S18",
+      "locator": "§III-B 第2段",
+      "quote": "By default, $M=1$ and the tolerance is $20\\,\\mathrm{mm}$.",
+      "supports": "粗运动位置检查的默认参数。"
+    },
+    {
+      "id": "S19",
+      "locator": "§III-B 第2段",
+      "quote": "If the criterion is not met, the controller may correct the translation along the designated axes, limiting the displacement to $\\pm 30\\,\\mathrm{mm}$ per axis.",
+      "supports": "有界残差修正的位移限制。"
+    },
+    {
+      "id": "S20",
+      "locator": "§III-C1 第2段",
+      "quote": "The network separately encodes the target and scene point clouds. It concatenates mean- and max-pooled features with wrist image features and a 14-dimensional vector describing object shape and gripper state to predict a normalized grasp point $\\hat{x}$ .",
+      "supports": "抓取技能的网络输入与输出。"
+    },
+    {
+      "id": "S21",
+      "locator": "§III-C2 第2段",
+      "quote": "Combining these choices yields 231 candidate poses.",
+      "supports": "放置技能的候选位姿数量。"
+    },
+    {
+      "id": "S22",
+      "locator": "§III-C2 第3段",
+      "quote": "The network predicts a stable placement score $s_{j}$ , a stricter score $q_{j}$ that also accounts for orientation and displacement requirements, and a motion cost $c_{j}$ .",
+      "supports": "放置打分网络的三个输出。"
+    },
+    {
+      "id": "S23",
+      "locator": "§III-C1 第3段",
+      "quote": "It then closes the gripper and performs a test lift to $66\\,\\mathrm{mm}$ above the grasp point.",
+      "supports": "抓取技能执行中的测试抬升高度。"
+    },
+    {
+      "id": "S24",
+      "locator": "§III-D 第2段",
+      "quote": "If the gripper is near the estimated contact height and the measured descent is less than 25% of the requested displacement on two consecutive probes, the controller applies a small preload once.",
+      "supports": "支撑探测中预载的触发条件。"
+    },
+    {
+      "id": "S25",
+      "locator": "§IV-C 表III",
+      "quote": "Phases only | 54/60 | 90.00% | 11:35 | 9:26",
+      "supports": "仅阶段配置的成功数与时间。"
+    },
+    {
+      "id": "S26",
+      "locator": "§IV-C 表III",
+      "quote": "Phases + grasp | 57/60 | 95.00% | 7:00 | 5:57",
+      "supports": "阶段加抓取配置的成功数与时间。"
+    },
+    {
+      "id": "S27",
+      "locator": "§IV-C 表III",
+      "quote": "PhaseRUA (both) | 57/60 | 95.00% | 7:20 | 6:28",
+      "supports": "两个技能同时启用配置的成功数与时间。"
+    },
+    {
+      "id": "S28",
+      "locator": "§IV-C 表IV",
+      "quote": "PhaseRUA (both) | 34.37 | 1,211 | 41,605 | 36,514",
+      "supports": "两个技能同时启用配置的调用数与推理token。"
+    },
+    {
+      "id": "S29",
+      "locator": "§IV-C 表IV",
+      "quote": "Phases + grasp | 33.87 | 1,316 | 44,568 | 37,329",
+      "supports": "阶段加抓取配置的调用数与推理token。"
+    },
+    {
+      "id": "S30",
+      "locator": "§IV-C 第2段",
+      "quote": "Enabling both skills reduces calls per episode by 30.92% and reasoning tokens per call by 17.11% relative to the phase-only agent.",
+      "supports": "两个技能同时启用相对仅阶段代理的调用数与每次调用推理token降幅。"
+    },
+    {
+      "id": "S31",
+      "locator": "§IV-C 第1段",
+      "quote": "Mean time falls by 9.68%, from 12:50 to 11:35.",
+      "supports": "仅阶段配置相对K1的平均时间降幅。"
+    },
+    {
+      "id": "S32",
+      "locator": "§IV-C 第1段",
+      "quote": "Planning and checking phase handoff conditions still require VLM decisions.",
+      "supports": "仅阶段配置调用数增加的原因解释。"
+    },
+    {
+      "id": "S33",
+      "locator": "§IV-B 第1段",
+      "quote": "We compare PhaseRUA with Robo-Harness K1 [5] on 60 tasks and pair episodes by task and initial state (IDs 0 and 1).",
+      "supports": "主实验的任务数与配对方式。"
+    },
+    {
+      "id": "S34",
+      "locator": "§IV-B 第2段",
+      "quote": "Of these, 108 are common successes. Only PhaseRUA succeeds in five episodes and only K1 in four.",
+      "supports": "成功回合的重叠与差异构成。"
+    },
+    {
+      "id": "S35",
+      "locator": "§IV-A 第1段",
+      "quote": "We evaluate PhaseRUA on the Spatial, Object, and Goal suites of LIBERO-PRO [8].",
+      "supports": "实验使用的基准套件。"
+    },
+    {
+      "id": "S36",
+      "locator": "§IV-A 第1段",
+      "quote": "We count an episode as a failure if the agent stops or reaches any limit before the simulator signals success.",
+      "supports": "失败回合的判定规则。"
+    },
+    {
+      "id": "S37",
+      "locator": "§IV-A 第2段",
+      "quote": "Mean reasoning tokens per call are computed by dividing the total number of reasoning tokens by the total number of VLM calls.",
+      "supports": "每次调用推理token的计算方式。"
+    },
+    {
+      "id": "S38",
+      "locator": "§IV-A 第2段",
+      "quote": "For successful episodes, we additionally report mean completion time and reasoning tokens per successful episode.",
+      "supports": "成功回合额外报告的两个指标。"
+    },
+    {
+      "id": "S39",
+      "locator": "§IV-C 第1段",
+      "quote": "We evaluate five configurations on initial state 0 of each task (Tables IV and IV).",
+      "supports": "消融实验的配置数与初始状态设定。"
+    },
+    {
+      "id": "S40",
+      "locator": "§IV-C 第1段",
+      "quote": "For placement alone, the agent caches object geometry at gripper closure during a standard K1 grasp.",
+      "supports": "仅放置配置的物体几何缓存方式。"
+    },
+    {
+      "id": "S41",
+      "locator": "§IV-C 第2段",
+      "quote": "A single invocation of the grasp skill covers alignment, closure, and the test lift.",
+      "supports": "抓取技能一次调用覆盖的动作。"
+    },
+    {
+      "id": "S42",
+      "locator": "§IV-C 第3段",
+      "quote": "The grasp-only agent and PhaseRUA each complete 57 of 60 episodes.",
+      "supports": "仅抓取配置与PhaseRUA的成功数相同。"
+    },
+    {
+      "id": "S43",
+      "locator": "§III-A 第1段",
+      "quote": "Given an instruction $g$ , the VLM combines scene and wrist images with perception tool outputs to record the objects identified so far, their region IDs and any unresolved references.",
+      "supports": "阶段规划前的观察步骤。"
+    },
+    {
+      "id": "S44",
+      "locator": "§III-A 第2段",
+      "quote": "The VLM proposes the task decomposition and phase order. The executor assigns an execution mode to each operation type.",
+      "supports": "VLM与执行器在阶段规划中的分工。"
+    },
+    {
+      "id": "S45",
+      "locator": "§III-A 第4段",
+      "quote": "In Fig. 2, alignment (phase 02) and grasping (phase 03) form a single execution interval whose objective is to establish a secure grasp.",
+      "supports": "对齐与抓取合并为同一执行区间的例子。"
+    },
+    {
+      "id": "S46",
+      "locator": "§III-A 第4段",
+      "quote": "In contrast, placement (phase 06) and release (phase 07) remain separate execution intervals.",
+      "supports": "放置与释放保持为独立执行区间的例子。"
+    },
+    {
+      "id": "S47",
+      "locator": "§III-A 第5段",
+      "quote": "The state $s_{k}$ records whether an object is held, which skills have been attempted and the remaining motion budget.",
+      "supports": "执行状态s_k记录的内容。"
+    },
+    {
+      "id": "S48",
+      "locator": "§III-B 第1段",
+      "quote": "The VLM specifies the transport waypoint.",
+      "supports": "搬运路点由VLM指定。"
+    },
+    {
+      "id": "S49",
+      "locator": "§III-B 第3段",
+      "quote": "The controller performs at most one correction per phase, without an additional VLM call.",
+      "supports": "每阶段至多一次修正且不额外调用VLM。"
+    },
+    {
+      "id": "S50",
+      "locator": "§III-C 第1段",
+      "quote": "Both skill networks receive only visual and proprioceptive features and require no language input.",
+      "supports": "两个技能网络不需要语言输入。"
+    },
+    {
+      "id": "S51",
+      "locator": "§III-C 第1段",
+      "quote": "We use no LIBERO-PRO scenes, object assets, or trajectories for training.",
+      "supports": "技能训练未使用LIBERO-PRO的场景、物体资产或轨迹。"
+    },
+    {
+      "id": "S52",
+      "locator": "§III-C1 第3段",
+      "quote": "During training, we randomize object shapes, scene layouts and initial gripper positions, with horizontal offsets ranging from 0 to $22\\,\\mathrm{cm}$ .",
+      "supports": "抓取技能训练时的随机化范围。"
+    },
+    {
+      "id": "S53",
+      "locator": "§III-C2 第1段",
+      "quote": "Using the finger-pad poses before closure and at placement, the system transforms the pre-grasp and current object point clouds into the gripper frame, fuses matching surfaces and estimates the offset.",
+      "supports": "放置技能估计抓取偏移的方式。"
+    },
+    {
+      "id": "S54",
+      "locator": "§III-C2 第4段",
+      "quote": "A candidate qualifies if the margins for the held object, gripper, and obstacles are each at least $3\\,\\mathrm{mm}$ .",
+      "supports": "放置候选的边距合格条件。"
+    },
+    {
+      "id": "S55",
+      "locator": "§III-D 第1段",
+      "quote": "After each skill, the VLM resumes control (a decision handoff) and checks the phase objective against current images and measurements.",
+      "supports": "技能后VLM恢复控制并检查阶段目标。"
+    },
+    {
+      "id": "S56",
+      "locator": "§III-D 第4段",
+      "quote": "As illustrated in Fig. 2, the placement skill returns control to the VLM with the gripper closed.",
+      "supports": "放置技能返回控制时夹爪仍闭合。"
+    },
+    {
+      "id": "S57",
+      "locator": "§III-D 第4段",
+      "quote": "Opening the gripper requires a separate command.",
+      "supports": "开夹爪需要单独命令。"
+    },
+    {
+      "id": "S58",
+      "locator": "§III-D 第5段",
+      "quote": "The simulator’s native success criterion determines whether the episode succeeds.",
+      "supports": "回合成功由模拟器原生成功准则判定。"
+    },
+    {
+      "id": "S59",
+      "locator": "§I Introduction 第2段",
+      "quote": "Robo-Harness K1 [5] reports that model requests account for 77% and 83% of total episode time in its Gemini and Astra evaluations on LIBERO-PRO, respectively.",
+      "supports": "背景中模型请求占总回合时间的比例。"
+    },
+    {
+      "id": "S60",
+      "locator": "§I Introduction 第2段",
+      "quote": "In the grasp sequence at the top of Fig. 1(a), Robo-Harness K1 calls the VLM six times for depth measurements, gripper alignment, descent, closure and a test lift.",
+      "supports": "背景中一次抓取序列调用VLM六次的例子。"
+    },
+    {
+      "id": "S61",
+      "locator": "§I Introduction 第3段",
+      "quote": "During the transport phase, once the target waypoint is determined, the motion controller can autonomously adjust the gripper’s motion based on position feedback.",
+      "supports": "搬运阶段可由运动控制器自主调整的例子。"
+    },
+    {
+      "id": "S62",
+      "locator": "§I Introduction 第3段",
+      "quote": "During the placement phase, however, if the gripper grasps the bowl by its rim, the bowl’s body, offset from the gripper’s center, may still collide with the rim of the basket even when the gripper precisely reaches the designated waypoint.",
+      "supports": "放置阶段需要根据被持物体偏移调整位姿的例子。"
+    },
+    {
+      "id": "S63",
+      "locator": "§I Introduction 第4段",
+      "quote": "The key idea is to use action phase objectives and execution feedback to determine when the VLM should intervene and what it needs to decide, while delegating recurring sequences of local decisions to motion controllers and reusable language-free manipulation skills.",
+      "supports": "PhaseRUA的核心思路。"
+    },
+    {
+      "id": "S64",
+      "locator": "§I Introduction 第4段",
+      "quote": "Trained on synthetic data generated through scene randomization independently of the downstream evaluation tasks, these skills require neither language input nor additional task-specific training.",
+      "supports": "技能在独立随机合成数据上训练，不需要语言输入或额外任务特定训练。"
+    },
+    {
+      "id": "S65",
+      "locator": "§II Related Work 第1段",
+      "quote": "To improve RUA efficiency, Fast-RUA [6] combines 3D perception tools with concise reasoning post-training, while SpecRUA [7] overlaps speculative tool queries with model inference and robot execution.",
+      "supports": "前作Fast-RUA与SpecRUA的效率做法。"
+    },
+    {
+      "id": "S66",
+      "locator": "§II Related Work 第1段",
+      "quote": "FlashRUA [10] reduces planner invocations through interruptible action queues, and Robo-Pi [11] enables local feedback control between model calls.",
+      "supports": "前作FlashRUA与Robo-Pi的效率做法。"
+    },
+    {
+      "id": "S67",
+      "locator": "§II Related Work 第2段",
+      "quote": "AtomHarness [14] assigns atomic actions to analytic primitives or a frozen VLA, reserving the LLM for task planning and failure recovery.",
+      "supports": "前作AtomHarness的决策分配做法。"
+    },
+    {
+      "id": "S68",
+      "locator": "§II Related Work 第2段",
+      "quote": "PhaseRUA keeps the VLM in the control loop without relying on a VLA.",
+      "supports": "PhaseRUA与依赖VLA的前作的区别。"
+    },
+    {
+      "id": "S69",
+      "locator": "附录A.3 第4段",
+      "quote": "The grasp skill is preferred for free objects accessible from above.",
+      "supports": "抓取技能的适用边界。"
+    },
+    {
+      "id": "S70",
+      "locator": "附录A.3 第4段",
+      "quote": "Placement requires evidence that the gripper holds an object.",
+      "supports": "放置技能的适用前提。"
+    },
+    {
+      "id": "S71",
+      "locator": "附录A.3 第4段",
+      "quote": "The VLM may also report that the skill is unsuitable for lateral insertion or when the destination is out of view.",
+      "supports": "技能不适用的情形。"
+    },
+    {
+      "id": "S72",
+      "locator": "§III-C1 第1段",
+      "quote": "The gripper closes along the short axis of the rectangle. For nearly circular contours, the controller preserves the current orientation of the gripper’s closing axis.",
+      "supports": "抓取侧与闭合轴的选择规则。"
+    },
+    {
+      "id": "S73",
+      "locator": "§III-C2 第2段",
+      "quote": "The candidate set includes the current gripper yaw, yaw offsets in $15^{\\circ}$ increments up to $90^{\\circ}$ in both directions, and four geometry-derived reference orientations.",
+      "supports": "放置候选偏航角的构造。"
+    },
+    {
+      "id": "S74",
+      "locator": "§III-C2 第3段",
+      "quote": "We jointly optimize a per-candidate prediction loss and a weighted pairwise ranking loss based on RankNet [20].",
+      "supports": "放置打分网络的训练目标。"
+    },
+    {
+      "id": "S75",
+      "locator": "§III-D 第3段",
+      "quote": "The executor performs an additional geometric check only when the target relation is inside and the support probe is inconclusive.",
+      "supports": "容器内放置几何检查的触发条件。"
+    },
+    {
+      "id": "S76",
+      "locator": "§III-D 第3段",
+      "quote": "Otherwise, the VLM takes over fine-grained placement adjustments with standard tools.",
+      "supports": "几何检查不通过时VLM接管细粒度放置调整。"
+    },
+    {
+      "id": "S77",
+      "locator": "§III-D 第3段",
+      "quote": "This geometric check requires no further downward motion.",
+      "supports": "几何检查不需要进一步向下运动。"
+    },
+    {
+      "id": "S78",
+      "locator": "§III-D 第2段",
+      "quote": "The skill reports evidence of support only if the subsequent checks on height, horizontal position, and gripper opening all pass.",
+      "supports": "支撑证据报告的条件。"
+    },
+    {
+      "id": "S79",
+      "locator": "§III-D 第5段",
+      "quote": "If further actions remain, the VLM ends the current execution interval for fine-grained operations by submitting the current frame ID and phase handoff evidence.",
+      "supports": "VLM结束细粒度执行区间的方式。"
+    },
+    {
+      "id": "S80",
+      "locator": "§III-A 第6段",
+      "quote": "If the robot executes $n_{k}$ control steps in the current round, then $t_{k+1}=t_{k}+n_{k}$ .",
+      "supports": "控制步与决策轮次的时间推进关系。"
+    },
+    {
+      "id": "S81",
+      "locator": "§III-A 第6段",
+      "quote": "A single skill invocation can encompass multiple motions and feedback updates.",
+      "supports": "一次技能调用可包含多次运动与反馈更新。"
+    },
+    {
+      "id": "S82",
+      "locator": "§III-B 第2段",
+      "quote": "The controller performs at most one correction per phase, without an additional VLM call.",
+      "supports": "每阶段至多一次修正且不额外调用VLM。"
+    },
+    {
+      "id": "S83",
+      "locator": "§III-B 第3段",
+      "quote": "As long as the episode remains active and no grasp alarm is pending, the executor advances to the next phase after the primary motion and any correction, even if a residual error remains.",
+      "supports": "存在残差时仍推进下一阶段的条件。"
+    },
+    {
+      "id": "S84",
+      "locator": "§III-C1 第2段",
+      "quote": "The network predicts only the position. The executor selects the grasp side based on the surrounding space and approach direction.",
+      "supports": "抓取网络只预测位置，抓取侧由执行器选择。"
+    },
+    {
+      "id": "S85",
+      "locator": "§III-C2 第4段",
+      "quote": "Among candidates with similar utility, we favor smaller rotations, shorter travel, and larger margins.",
+      "supports": "相似效用候选的偏好规则。"
+    },
+    {
+      "id": "S86",
+      "locator": "§III-C2 第4段",
+      "quote": "If no candidate qualifies, the fallback pose must require no more rotation than the reference pose and have no larger shortfall in any of the three margins.",
+      "supports": "无合格候选时的回退位姿条件。"
+    },
+    {
+      "id": "S87",
+      "locator": "§III-C2 第3段",
+      "quote": "We project the held-object and target point clouds along 16 horizontal directions.",
+      "supports": "放置打分网络的特征构造。"
+    },
+    {
+      "id": "S88",
+      "locator": "§III-C2 第3段",
+      "quote": "We combine these projections with geometric margins, gripper opening, offsets, obstacle information and motion parameters to form a 44-dimensional feature vector.",
+      "supports": "放置打分网络的44维特征向量。"
+    },
+    {
+      "id": "S89",
+      "locator": "§III-C2 第3段",
+      "quote": "A separate simulation of a seven-axis arm provides estimates of joint-limit risk, horizontal drift, and execution time for the motion cost.",
+      "supports": "运动成本的估计来源。"
+    },
+    {
+      "id": "S90",
+      "locator": "§III-C2 第3段",
+      "quote": "We form pairs from the same initial grasp state to encourage the model to favor lower-cost poses when stability is similar.",
+      "supports": "成对排序样本的构造方式。"
+    },
+    {
+      "id": "S91",
+      "locator": "§III-C1 第3段",
+      "quote": "We train the regressor on pre-grasp observations and expert grasp points using a smooth $L_{1}$ loss on normalized coordinates.",
+      "supports": "抓取回归器的训练数据与损失。"
+    },
+    {
+      "id": "S92",
+      "locator": "§III-C1 第3段",
+      "quote": "To determine whether the object moves with the gripper, the VLM combines visual evidence with measurements taken before closure, after closure, and after the test lift.",
+      "supports": "测试抬升后VLM判断物体是否随夹爪移动的依据。"
+    },
+    {
+      "id": "S93",
+      "locator": "§III-C2 第1段",
+      "quote": "When the gripper holds a bowl by its rim, aligning the finger-pad midpoint with the center of the basket opening still leaves the bowl off-center.",
+      "supports": "放置技能必须考虑被持物体与夹爪偏移的原因。"
+    },
+    {
+      "id": "S94",
+      "locator": "§III-C2 第1段",
+      "quote": "The placement skill must therefore account for the offset between the held object and the gripper when selecting a placement pose.",
+      "supports": "放置技能考虑偏移的必要性。"
+    },
+    {
+      "id": "S95",
+      "locator": "§III-C2 第2段",
+      "quote": "We sample placement offsets along the principal axes of the target region and estimate pre-contact heights from the object bottom, support surface, and region boundaries.",
+      "supports": "放置候选偏移与预接触高度的采样方式。"
+    },
+    {
+      "id": "S96",
+      "locator": "§III-C2 第4段",
+      "quote": "If the reference pose selected by an auxiliary scorer qualifies, we limit the absolute yaw change to that of the reference pose.",
+      "supports": "辅助打分器选中参考位姿时的偏航限制。"
+    },
+    {
+      "id": "S97",
+      "locator": "§III-D 第2段",
+      "quote": "The controller maintains the grasp while lifting, translating horizontally, and adjusting orientation as needed.",
+      "supports": "支撑探测过程中控制器保持抓取并调整位姿。"
+    },
+    {
+      "id": "S98",
+      "locator": "§III-D 第2段",
+      "quote": "It approaches the pre-contact pose from above and then probes downward over a short distance.",
+      "supports": "支撑探测的接近与向下探测方式。"
+    },
+    {
+      "id": "S99",
+      "locator": "§III-D 第3段",
+      "quote": "It estimates the opening region $A$ and rim height $z_{r}$ from the upper portion of the container point cloud.",
+      "supports": "容器开口区域与沿高的估计来源。"
+    },
+    {
+      "id": "S100",
+      "locator": "§III-D 第3段",
+      "quote": "Using the held-object point cloud and the current finger-pad pose, it computes the convex hull $B$ of the object’s horizontal projection and estimates its bottom height $z_{b}$ .",
+      "supports": "被持物体水平投影凸包与底高的估计方式。"
+    },
+    {
+      "id": "S101",
+      "locator": "§III-D 第3段",
+      "quote": "Bottom support remains unconfirmed.",
+      "supports": "几何检查通过时底部支撑仍未确认。"
+    },
+    {
+      "id": "S102",
+      "locator": "§III-D 第4段",
+      "quote": "Based on the latest observation and support evidence, the VLM decides whether to refine the placement pose or confirm the phase handoff from placement (phase 06) to release (phase 07).",
+      "supports": "VLM根据最新观察与支撑证据决定细化位姿或确认交接。"
+    },
+    {
+      "id": "S103",
+      "locator": "§IV-C 第1段",
+      "quote": "We reuse the 60 corresponding episodes for K1 and PhaseRUA.",
+      "supports": "消融中K1与PhaseRUA复用对应60回合。"
+    },
+    {
+      "id": "S104",
+      "locator": "§IV-C 第1段",
+      "quote": "The other three configurations use the phase-aware framework with neither of the two learned skills (the phase-only agent), the grasp skill alone, or the placement skill alone.",
+      "supports": "消融中另外三个配置的定义。"
+    },
+    {
+      "id": "S105",
+      "locator": "§IV-C 第2段",
+      "quote": "After a test lift, for example, the VLM can focus on whether the object is secure without reconstructing task progress.",
+      "supports": "阶段目标缩小决策范围的例子。"
+    },
+    {
+      "id": "S106",
+      "locator": "§IV-C 第3段",
+      "quote": "The grasp-only agent and PhaseRUA each complete 57 of 60 episodes.",
+      "supports": "仅抓取配置与PhaseRUA成功数相同。"
+    },
+    {
+      "id": "S107",
+      "locator": "§IV-C 第3段",
+      "quote": "Adding placement reduces reasoning tokens per episode from 44,568 to 41,605, the lowest of all configurations, but increases mean time from 7:00 to 7:20.",
+      "supports": "加入放置技能后推理token最低但平均时间增加。"
+    },
+    {
+      "id": "S108",
+      "locator": "§IV-C 第3段",
+      "quote": "Of the additional 20.4 seconds, 10.0 occur during API requests and 10.4 during the rest of execution.",
+      "supports": "额外20.4秒的拆分。"
+    },
+    {
+      "id": "S109",
+      "locator": "§IV-B 第2段",
+      "quote": "Reasoning tokens per call fall more sharply than call frequency (Table II).",
+      "supports": "每次调用推理token降幅大于调用频率降幅。"
+    },
+    {
+      "id": "S110",
+      "locator": "§IV-B 第2段",
+      "quote": "PhaseRUA makes 19.23% fewer calls per episode and uses 47.76% fewer reasoning tokens per call.",
+      "supports": "调用数与每次调用推理token的降幅。"
+    },
+    {
+      "id": "S111",
+      "locator": "§IV-B 第2段",
+      "quote": "Together, these changes reduce mean reasoning tokens per episode by 55.77%.",
+      "supports": "每回合推理token的合并降幅。"
+    },
+    {
+      "id": "S112",
+      "locator": "§IV-B 第2段",
+      "quote": "With similar observed success rates, PhaseRUA reduces mean wall-clock time by 29.66%, from 10:55 to 7:41.",
+      "supports": "平均墙钟时间降幅。"
+    },
+    {
+      "id": "S113",
+      "locator": "§IV-B 第2段",
+      "quote": "PhaseRUA completes 113 of 120 episodes and K1 completes 112 (Table II).",
+      "supports": "成功回合数。"
+    },
+    {
+      "id": "S114",
+      "locator": "§IV-B 第2段",
+      "quote": "Of these, 108 are common successes. Only PhaseRUA succeeds in five episodes and only K1 in four.",
+      "supports": "成功回合的重叠与差异。"
+    },
+    {
+      "id": "S115",
+      "locator": "§IV-A 第1段",
+      "quote": "All agents use DeepSeek-V4.1-Flash-1214 with reasoning effort set to low.",
+      "supports": "VLM与推理强度。"
+    },
+    {
+      "id": "S116",
+      "locator": "§IV-A 第1段",
+      "quote": "The default limits per episode are 1,200 control steps, 400 VLM calls, and one hour of wall-clock time.",
+      "supports": "每回合限制。"
+    },
+    {
+      "id": "S117",
+      "locator": "§IV-A 第1段",
+      "quote": "We count an episode as a failure if the agent stops or reaches any limit before the simulator signals success.",
+      "supports": "失败判定。"
+    },
+    {
+      "id": "S118",
+      "locator": "§IV-A 第2段",
+      "quote": "Mean reasoning tokens per call are computed by dividing the total number of reasoning tokens by the total number of VLM calls.",
+      "supports": "每次调用推理token的计算。"
+    },
+    {
+      "id": "S119",
+      "locator": "§IV-A 第2段",
+      "quote": "For successful episodes, we additionally report mean completion time and reasoning tokens per successful episode.",
+      "supports": "成功回合额外指标。"
+    },
+    {
+      "id": "S120",
+      "locator": "§IV-B 第1段",
+      "quote": "The evaluation is zero-shot for the entire PhaseRUA system. No component is trained or fine-tuned on LIBERO-PRO.",
+      "supports": "零样本评估含义。"
+    },
+    {
+      "id": "S121",
+      "locator": "§IV-B 第1段",
+      "quote": "Both skills retain the weights learned from independently generated synthetic scenes.",
+      "supports": "技能权重来源。"
+    },
+    {
+      "id": "S122",
+      "locator": "§IV-B 第1段",
+      "quote": "We compare PhaseRUA with Robo-Harness K1 [5] on 60 tasks and pair episodes by task and initial state (IDs 0 and 1).",
+      "supports": "任务数与配对方式。"
+    },
+    {
+      "id": "S123",
+      "locator": "§IV-C 第1段",
+      "quote": "We evaluate five configurations on initial state 0 of each task (Tables IV and IV).",
+      "supports": "消融配置数与初始状态。"
+    },
+    {
+      "id": "S124",
+      "locator": "§IV-C 第1段",
+      "quote": "For placement alone, the agent caches object geometry at gripper closure during a standard K1 grasp.",
+      "supports": "仅放置配置的几何缓存。"
+    },
+    {
+      "id": "S125",
+      "locator": "§IV-C 第1段",
+      "quote": "This comparison captures the combined effect of phase constraints, prompts, and context.",
+      "supports": "仅阶段比较的合并效果。"
+    },
+    {
+      "id": "S126",
+      "locator": "§IV-C 第1段",
+      "quote": "Planning and checking phase handoff conditions still require VLM decisions.",
+      "supports": "仅阶段配置调用数增加的原因。"
+    },
+    {
+      "id": "S127",
+      "locator": "§IV-C 第1段",
+      "quote": "Mean time falls by 9.68%, from 12:50 to 11:35.",
+      "supports": "仅阶段配置平均时间降幅。"
+    },
+    {
+      "id": "S128",
+      "locator": "§IV-C 第2段",
+      "quote": "Compared with the phase-only agent, the grasp skill alone reduces calls per episode by 31.93% and the placement skill alone by 14.71%.",
+      "supports": "抓取与放置技能单独启用时的调用数降幅。"
+    },
+    {
+      "id": "S129",
+      "locator": "§IV-C 第2段",
+      "quote": "A single invocation of the grasp skill covers alignment, closure, and the test lift.",
+      "supports": "抓取技能一次调用覆盖的动作。"
+    },
+    {
+      "id": "S130",
+      "locator": "§IV-C 第2段",
+      "quote": "Enabling both skills reduces calls per episode by 30.92% and reasoning tokens per call by 17.11% relative to the phase-only agent.",
+      "supports": "两个技能同时启用相对仅阶段代理的降幅。"
+    },
+    {
+      "id": "S131",
+      "locator": "§IV-C 第3段",
+      "quote": "The grasp-only agent and PhaseRUA each complete 57 of 60 episodes.",
+      "supports": "仅抓取配置与PhaseRUA成功数相同。"
+    },
+    {
+      "id": "S132",
+      "locator": "§IV-C 第3段",
+      "quote": "Adding placement reduces reasoning tokens per episode from 44,568 to 41,605, the lowest of all configurations, but increases mean time from 7:00 to 7:20.",
+      "supports": "加入放置技能后推理token最低但平均时间增加。"
+    },
+    {
+      "id": "S133",
+      "locator": "§IV-C 第3段",
+      "quote": "Of the additional 20.4 seconds, 10.0 occur during API requests and 10.4 during the rest of execution.",
+      "supports": "额外20.4秒的拆分。"
+    },
+    {
+      "id": "S134",
+      "locator": "§V Conclusion",
+      "quote": "Future work will extend PhaseRUA to a broader range of manipulation skills and real-world robotic systems.",
+      "supports": "论文自述未来工作。"
+    },
+    {
+      "id": "S135",
+      "locator": "附录A.3 第2段",
+      "quote": "These margin checks use estimates from visible surfaces, so they cannot guarantee that the full trajectory is free of collisions.",
+      "supports": "边距检查不能保证完整轨迹无碰撞。"
+    },
+    {
+      "id": "S136",
+      "locator": "§III-D 第3段",
+      "quote": "If the opening estimate is reliable and both $R_{\\mathrm{xy}}\\geq 95\\%$ and $\\Delta z\\geq 3\\,\\mathrm{mm}$ hold, the skill reports partial entry into the container and leaves the release decision to the VLM.",
+      "supports": "容器内几何检查条件与释放决定归属。"
+    },
+    {
+      "id": "S137",
+      "locator": "§III-D 第3段",
+      "quote": "Bottom support remains unconfirmed.",
+      "supports": "几何检查通过时底部支撑仍未确认。"
+    },
+    {
+      "id": "S138",
+      "locator": "附录A.3 第4段",
+      "quote": "The grasp skill is preferred for free objects accessible from above.",
+      "supports": "抓取技能适用边界。"
+    },
+    {
+      "id": "S139",
+      "locator": "附录A.3 第4段",
+      "quote": "Placement requires evidence that the gripper holds an object.",
+      "supports": "放置技能适用前提。"
+    },
+    {
+      "id": "S140",
+      "locator": "附录A.3 第4段",
+      "quote": "The VLM may also report that the skill is unsuitable for lateral insertion or when the destination is out of view.",
+      "supports": "技能不适用情形。"
+    },
+    {
+      "id": "S141",
+      "locator": "§III-A 第3段",
+      "quote": "We group consecutive fine-grained operations into execution intervals. The objective of the final action phase in each interval serves as the interval objective.",
+      "supports": "执行区间与区间目标构造。"
+    },
+    {
+      "id": "S142",
+      "locator": "§III-A 第4段",
+      "quote": "In Fig. 2, alignment (phase 02) and grasping (phase 03) form a single execution interval whose objective is to establish a secure grasp.",
+      "supports": "对齐与抓取合并为同一执行区间。"
+    },
+    {
+      "id": "S143",
+      "locator": "§III-A 第4段",
+      "quote": "In contrast, placement (phase 06) and release (phase 07) remain separate execution intervals.",
+      "supports": "放置与释放保持独立执行区间。"
+    },
+    {
+      "id": "S144",
+      "locator": "§III-A 第5段",
+      "quote": "The state $s_{k}$ records whether an object is held, which skills have been attempted and the remaining motion budget.",
+      "supports": "执行状态记录内容。"
+    },
+    {
+      "id": "S145",
+      "locator": "§III-B 第2段",
+      "quote": "By default, $M=1$ and the tolerance is $20\\,\\mathrm{mm}$.",
+      "supports": "粗运动位置检查默认参数。"
+    },
+    {
+      "id": "S146",
+      "locator": "§III-B 第2段",
+      "quote": "If the criterion is not met, the controller may correct the translation along the designated axes, limiting the displacement to $\\pm 30\\,\\mathrm{mm}$ per axis.",
+      "supports": "有界残差修正位移限制。"
+    },
+    {
+      "id": "S147",
+      "locator": "§III-B 第3段",
+      "quote": "The controller performs at most one correction per phase, without an additional VLM call.",
+      "supports": "每阶段至多一次修正且不额外调用VLM。"
+    },
+    {
+      "id": "S148",
+      "locator": "§III-C1 第2段",
+      "quote": "The network separately encodes the target and scene point clouds. It concatenates mean- and max-pooled features with wrist image features and a 14-dimensional vector describing object shape and gripper state to predict a normalized grasp point $\\hat{x}$ .",
+      "supports": "抓取网络输入与输出。"
+    },
+    {
+      "id": "S149",
+      "locator": "§III-C2 第2段",
+      "quote": "Combining these choices yields 231 candidate poses.",
+      "supports": "放置候选位姿数量。"
+    },
+    {
+      "id": "S150",
+      "locator": "§III-C2 第3段",
+      "quote": "The network predicts a stable placement score $s_{j}$ , a stricter score $q_{j}$ that also accounts for orientation and displacement requirements, and a motion cost $c_{j}$ .",
+      "supports": "放置打分网络三个输出。"
+    },
+    {
+      "id": "S151",
+      "locator": "§III-C1 第3段",
+      "quote": "It then closes the gripper and performs a test lift to $66\\,\\mathrm{mm}$ above the grasp point.",
+      "supports": "测试抬升高度。"
+    },
+    {
+      "id": "S152",
+      "locator": "§III-D 第2段",
+      "quote": "If the gripper is near the estimated contact height and the measured descent is less than 25% of the requested displacement on two consecutive probes, the controller applies a small preload once.",
+      "supports": "预载触发条件。"
+    },
+    {
+      "id": "S153",
+      "locator": "§III-D 第4段",
+      "quote": "As illustrated in Fig. 2, the placement skill returns control to the VLM with the gripper closed.",
+      "supports": "放置技能返回时夹爪闭合。"
+    },
+    {
+      "id": "S154",
+      "locator": "§III-D 第4段",
+      "quote": "Opening the gripper requires a separate command.",
+      "supports": "开夹爪需单独命令。"
+    },
+    {
+      "id": "S155",
+      "locator": "§III-D 第5段",
+      "quote": "The simulator’s native success criterion determines whether the episode succeeds.",
+      "supports": "成功由模拟器原生准则判定。"
+    },
+    {
+      "id": "S156",
+      "locator": "§I Introduction 第2段",
+      "quote": "Robo-Harness K1 [5] reports that model requests account for 77% and 83% of total episode time in its Gemini and Astra evaluations on LIBERO-PRO, respectively.",
+      "supports": "模型请求占总回合时间比例。"
+    },
+    {
+      "id": "S157",
+      "locator": "§I Introduction 第2段",
+      "quote": "In the grasp sequence at the top of Fig. 1(a), Robo-Harness K1 calls the VLM six times for depth measurements, gripper alignment, descent, closure and a test lift.",
+      "supports": "一次抓取序列调用VLM六次。"
+    },
+    {
+      "id": "S158",
+      "locator": "§I Introduction 第3段",
+      "quote": "During the transport phase, once the target waypoint is determined, the motion controller can autonomously adjust the gripper’s motion based on position feedback.",
+      "supports": "搬运阶段可由运动控制器自主调整。"
+    },
+    {
+      "id": "S159",
+      "locator": "§I Introduction 第3段",
+      "quote": "During the placement phase, however, if the gripper grasps the bowl by its rim, the bowl’s body, offset from the gripper’s center, may still collide with the rim of the basket even when the gripper precisely reaches the designated waypoint.",
+      "supports": "放置阶段需考虑被持物体偏移。"
+    },
+    {
+      "id": "S160",
+      "locator": "§I Introduction 第4段",
+      "quote": "The key idea is to use action phase objectives and execution feedback to determine when the VLM should intervene and what it needs to decide, while delegating recurring sequences of local decisions to motion controllers and reusable language-free manipulation skills.",
+      "supports": "PhaseRUA核心思路。"
+    },
+    {
+      "id": "S161",
+      "locator": "§I Introduction 第4段",
+      "quote": "Trained on synthetic data generated through scene randomization independently of the downstream evaluation tasks, these skills require neither language input nor additional task-specific training.",
+      "supports": "技能训练数据与无语言输入。"
+    },
+    {
+      "id": "S162",
+      "locator": "§II Related Work 第1段",
+      "quote": "To improve RUA efficiency, Fast-RUA [6] combines 3D perception tools with concise reasoning post-training, while SpecRUA [7] overlaps speculative tool queries with model inference and robot execution.",
+      "supports": "Fast-RUA与SpecRUA做法。"
+    },
+    {
+      "id": "S163",
+      "locator": "§II Related Work 第1段",
+      "quote": "FlashRUA [10] reduces planner invocations through interruptible action queues, and Robo-Pi [11] enables local feedback control between model calls.",
+      "supports": "FlashRUA与Robo-Pi做法。"
+    },
+    {
+      "id": "S164",
+      "locator": "§II Related Work 第2段",
+      "quote": "AtomHarness [14] assigns atomic actions to analytic primitives or a frozen VLA, reserving the LLM for task planning and failure recovery.",
+      "supports": "AtomHarness做法。"
+    },
+    {
+      "id": "S165",
+      "locator": "§II Related Work 第2段",
+      "quote": "PhaseRUA keeps the VLM in the control loop without relying on a VLA.",
+      "supports": "PhaseRUA与依赖VLA的前作区别。"
+    },
+    {
+      "id": "S166",
+      "locator": "§III-C1 第1段",
+      "quote": "The gripper closes along the short axis of the rectangle. For nearly circular contours, the controller preserves the current orientation of the gripper’s closing axis.",
+      "supports": "抓取闭合轴选择规则。"
+    },
+    {
+      "id": "S167",
+      "locator": "§III-C2 第2段",
+      "quote": "The candidate set includes the current gripper yaw, yaw offsets in $15^{\\circ}$ increments up to $90^{\\circ}$ in both directions, and four geometry-derived reference orientations.",
+      "supports": "放置候选偏航角构造。"
+    },
+    {
+      "id": "S168",
+      "locator": "§III-C2 第3段",
+      "quote": "We jointly optimize a per-candidate prediction loss and a weighted pairwise ranking loss based on RankNet [20].",
+      "supports": "放置打分网络训练目标。"
+    },
+    {
+      "id": "S169",
+      "locator": "§III-D 第3段",
+      "quote": "The executor performs an additional geometric check only when the target relation is inside and the support probe is inconclusive.",
+      "supports": "容器内几何检查触发条件。"
+    },
+    {
+      "id": "S170",
+      "locator": "§III-D 第3段",
+      "quote": "Otherwise, the VLM takes over fine-grained placement adjustments with standard tools.",
+      "supports": "几何检查不通过时VLM接管。"
+    },
+    {
+      "id": "S171",
+      "locator": "§III-D 第3段",
+      "quote": "This geometric check requires no further downward motion.",
+      "supports": "几何检查不需进一步向下运动。"
+    },
+    {
+      "id": "S172",
+      "locator": "§III-D 第2段",
+      "quote": "The skill reports evidence of support only if the subsequent checks on height, horizontal position, and gripper opening all pass.",
+      "supports": "支撑证据报告条件。"
+    },
+    {
+      "id": "S173",
+      "locator": "§III-D 第5段",
+      "quote": "If further actions remain, the VLM ends the current execution interval for fine-grained operations by submitting the current frame ID and phase handoff evidence.",
+      "supports": "VLM结束细粒度执行区间的方式。"
+    },
+    {
+      "id": "S174",
+      "locator": "§III-A 第6段",
+      "quote": "If the robot executes $n_{k}$ control steps in the current round, then $t_{k+1}=t_{k}+n_{k}$ .",
+      "supports": "控制步与决策轮次时间推进。"
+    },
+    {
+      "id": "S175",
+      "locator": "§III-A 第6段",
+      "quote": "A single skill invocation can encompass multiple motions and feedback updates.",
+      "supports": "一次技能调用可包含多次运动与反馈更新。"
+    },
+    {
+      "id": "S176",
+      "locator": "§III-B 第3段",
+      "quote": "As long as the episode remains active and no grasp alarm is pending, the executor advances to the next phase after the primary motion and any correction, even if a residual error remains.",
+      "supports": "存在残差时仍推进下一阶段的条件。"
+    },
+    {
+      "id": "S177",
+      "locator": "§III-C1 第2段",
+      "quote": "The network predicts only the position. The executor selects the grasp side based on the surrounding space and approach direction.",
+      "supports": "抓取网络只预测位置，抓取侧由执行器选择。"
+    },
+    {
+      "id": "S178",
+      "locator": "§III-C2 第4段",
+      "quote": "Among candidates with similar utility, we favor smaller rotations, shorter travel, and larger margins.",
+      "supports": "相似效用候选偏好规则。"
+    },
+    {
+      "id": "S179",
+      "locator": "§III-C2 第4段",
+      "quote": "If no candidate qualifies, the fallback pose must require no more rotation than the reference pose and have no larger shortfall in any of the three margins.",
+      "supports": "无合格候选时回退位姿条件。"
+    },
+    {
+      "id": "S180",
+      "locator": "§III-C2 第3段",
+      "quote": "We project the held-object and target point clouds along 16 horizontal directions.",
+      "supports": "放置打分网络特征构造。"
+    },
+    {
+      "id": "S181",
+      "locator": "§III-C2 第3段",
+      "quote": "We combine these projections with geometric margins, gripper opening, offsets, obstacle information and motion parameters to form a 44-dimensional feature vector.",
+      "supports": "放置打分网络44维特征向量。"
+    },
+    {
+      "id": "S182",
+      "locator": "§III-C2 第3段",
+      "quote": "A separate simulation of a seven-axis arm provides estimates of joint-limit risk, horizontal drift, and execution time for the motion cost.",
+      "supports": "运动成本估计来源。"
+    },
+    {
+      "id": "S183",
+      "locator": "§III-C2 第3段",
+      "quote": "We form pairs from the same initial grasp state to encourage the model to favor lower-cost poses when stability is similar.",
+      "supports": "成对排序样本构造方式。"
+    },
+    {
+      "id": "S184",
+      "locator": "§III-C1 第3段",
+      "quote": "We train the regressor on pre-grasp observations and expert grasp points using a smooth $L_{1}$ loss on normalized coordinates.",
+      "supports": "抓取回归器训练数据与损失。"
+    },
+    {
+      "id": "S185",
+      "locator": "§III-C1 第3段",
+      "quote": "To determine whether the object moves with the gripper, the VLM combines visual evidence with measurements taken before closure, after closure, and after the test lift.",
+      "supports": "测试抬升后VLM判断物体是否随夹爪移动的依据。"
+    },
+    {
+      "id": "S186",
+      "locator": "§III-C2 第1段",
+      "quote": "When the gripper holds a bowl by its rim, aligning the finger-pad midpoint with the center of the basket opening still leaves the bowl off-center.",
+      "supports": "放置技能必须考虑偏移的原因。"
+    },
+    {
+      "id": "S187",
+      "locator": "§III-C2 第1段",
+      "quote": "The placement skill must therefore account for the offset between the held object and the gripper when selecting a placement pose.",
+      "supports": "放置技能考虑偏移的必要性。"
+    },
+    {
+      "id": "S188",
+      "locator": "§III-C2 第2段",
+      "quote": "We sample placement offsets along the principal axes of the target region and estimate pre-contact heights from the object bottom, support surface, and region boundaries.",
+      "supports": "放置候选偏移与预接触高度采样方式。"
+    },
+    {
+      "id": "S189",
+      "locator": "§III-C2 第4段",
+      "quote": "If the reference pose selected by an auxiliary scorer qualifies, we limit the absolute yaw change to that of the reference pose.",
+      "supports": "辅助打分器选中参考位姿时的偏航限制。"
+    },
+    {
+      "id": "S190",
+      "locator": "§III-D 第2段",
+      "quote": "The controller maintains the grasp while lifting, translating horizontally, and adjusting orientation as needed.",
+      "supports": "支撑探测过程中控制器保持抓取并调整位姿。"
+    },
+    {
+      "id": "S191",
+      "locator": "§III-D 第2段",
+      "quote": "It approaches the pre-contact pose from above and then probes downward over a short distance.",
+      "supports": "支撑探测的接近与向下探测方式。"
+    },
+    {
+      "id": "S192",
+      "locator": "§III-D 第3段",
+      "quote": "It estimates the opening region $A$ and rim height $z_{r}$ from the upper portion of the container point cloud.",
+      "supports": "容器开口区域与沿高估计来源。"
+    },
+    {
+      "id": "S193",
+      "locator": "§III-D 第3段",
+      "quote": "Using the held-object point cloud and the current finger-pad pose, it computes the convex hull $B$ of the object’s horizontal projection and estimates its bottom height $z_{b}$ .",
+      "supports": "被持物体水平投影凸包与底高估计方式。"
+    },
+    {
+      "id": "S194",
+      "locator": "§III-D 第4段",
+      "quote": "Based on the latest observation and support evidence, the VLM decides whether to refine the placement pose or confirm the phase handoff from placement (phase 06) to release (phase 07).",
+      "supports": "VLM根据最新观察与支撑证据决定细化位姿或确认交接。"
+    },
+    {
+      "id": "S195",
+      "locator": "§IV-C 第1段",
+      "quote": "We reuse the 60 corresponding episodes for K1 and PhaseRUA.",
+      "supports": "消融中K1与PhaseRUA复用对应60回合。"
+    },
+    {
+      "id": "S196",
+      "locator": "§IV-C 第1段",
+      "quote": "The other three configurations use the phase-aware framework with neither of the two learned skills (the phase-only agent), the grasp skill alone, or the placement skill alone.",
+      "supports": "消融中另外三个配置定义。"
+    },
+    {
+      "id": "S197",
+      "locator": "§IV-C 第2段",
+      "quote": "After a test lift, for example, the VLM can focus on whether the object is secure without reconstructing task progress.",
+      "supports": "阶段目标缩小决策范围的例子。"
+    },
+    {
+      "id": "S198",
+      "locator": "§IV-C 第3段",
+      "quote": "The grasp-only agent and PhaseRUA each complete 57 of 60 episodes.",
+      "supports": "仅抓取配置与PhaseRUA成功数相同。"
+    },
+    {
+      "id": "S199",
+      "locator": "§IV-C 第3段",
+      "quote": "Adding placement reduces reasoning tokens per episode from 44,568 to 41,605, the lowest of all configurations, but increases mean time from 7:00 to 7:20.",
+      "supports": "加入放置技能后推理token最低但平均时间增加。"
+    },
+    {
+      "id": "S200",
+      "locator": "§IV-C 第3段",
+      "quote": "Of the additional 20.4 seconds, 10.0 occur during API requests and 10.4 during the rest of execution.",
+      "supports": "额外20.4秒拆分。"
+    }
+  ],
+  "limits": [
+    "论文自述未来工作才把PhaseRUA扩展到更广范围的操作技能和真实机器人系统，当前验证限于LIBERO-PRO仿真基准。",
+    "放置候选的边距检查使用可见表面的估计，不能保证完整轨迹无碰撞（附录A.3）。",
+    "容器内放置的几何检查通过时只报告部分进入容器，底部支撑仍未确认，释放决定留给VLM。",
+    "抓取技能优先用于可从上方接近的自由物体；放置技能不适用于侧向插入或目标不可见等情形，需回退标准工具。"
+  ],
+  "suggestedValidation": [
+    "在真实机器人系统上复现PhaseRUA与Robo-Harness K1的配对比较，验证仿真中的调用数、推理token与墙钟时间收益是否保持。",
+    "对成功率差异做显著性检验，并报告时间与token的方差或置信区间，以判断113/120对112/120的差异是否稳定。",
+    "拆分阶段约束、提示与上下文的各自贡献，补充仅阶段配置的组件级消融。",
+    "解释两个技能同时启用时平均时间比仅抓取配置多20秒的原因，并验证放置技能在墙钟时间上的代价是否可接受。",
+    "在更广操作技能类别（如侧向插入、目标不可见等回退情形）上验证技能适用边界与回退策略的有效性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48877.txt",
+    "materialChars": 49028,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 12910,
+      "completion_tokens": 21637,
+      "total_tokens": 34547
+    },
+    "generatedAt": "2026-12-31T05:05:35.380Z"
+  }
+}

@@ -1,0 +1,578 @@
+{
+  "paperId": "arxiv-2612.48625",
+  "mode": "single",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T05:19:37.817Z",
+  "deck": "核心主张：GPU物理仿真产数据，瓶颈在落盘而非步进；HetOpt用异步持久化与防抖动调度提升可验证吞吐。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "机器人策略和物理世界模型需要大量仿真轨迹作为训练数据。GPU物理仿真器可以并行推进成千上万个环境，但一条轨迹从GPU内存到磁盘要经过提取状态、校验、可选压缩、fsync落盘和原子索引更新。论文指出，这些后处理步骤可能主导总运行时间：在8块A800上的100步布料基准中，优化后的求解器步进速度达到25,076 env-steps/s，但每步同步写盘把输出压到9,555 env-steps/s，只有步进速度的38.1%。"
+        },
+        {
+          "type": "p",
+          "text": "更隐蔽的问题是，很多基准用克隆的并行环境（所有环境初始条件相同），无损压缩器会利用跨环境重复把压缩比抬得很高，让I/O看起来无关紧要。论文实测：8卡布料克隆环境Zstd-1压缩比7.07×，写盘仅372 MiB/s（磁盘上限的25%）；一旦每个环境独立随机初始位姿，压缩比跌到1.13×，8卡流量冲到1,337–1,414 MiB/s，逼近1,508 MiB/s的磁盘上限。也就是说，克隆环境掩盖了存储墙。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它不把“仿真FPS”当作最终产出，而是定义“每GPU小时落盘的可验证仿真秒数”（durable valid goodput），并在刚体、软体、布料和混合多求解器车队上系统测量从求解器到磁盘的全链路瓶颈。它同时给出一个系统HetOpt，把数据契约、求解器修复、异步持久化和防抖动调度组合起来，回答“多求解器节点上如何持续、均衡地生产可验证物理状态”。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于“GPU物理仿真数据生产系统”这条线，位于机器人学习数据生成（如MimicGen）和科学计算异步I/O（如ADIOS 2）之间：它不生成任务级演示，也不做训练时的数据加载，而是反向地把GPU上的物理状态流式写入磁盘，并在崩溃一致性约束下保证可验证。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "多求解器物理场景（刚体、SAP-FEM、IPC-FEM、PBD布料/绳索）与批量作业配置；每个作业含N_j个并行episode、L_j步、步长Δt_j"
+            ],
+            [
+              "输出",
+              "落盘的可验证物理状态与接触轨迹分片（shard），带schema描述符、帧头CRC32、原子索引"
+            ],
+            [
+              "成功标准",
+              "durable valid goodput G2（sim-s/GPU-hr）：只计有效且持久提交的作业，按ID去重；计时包含流水线排空、校验和fsync"
+            ],
+            [
+              "辅助指标",
+              "配额周期率R_quota（cycles/s）：每阶段最慢求解器家族的完成进度；以及原始步进速度G1作对照"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文明确区分原始步进速度G1与持久产出G2，并把失败作业的GPU时间计入分母、把无效作业从分子剔除。这一定义把“仿真跑得多快”和“真正可用于训练的数据有多少”分开，是后续所有实验的度量基础。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在三个相互纠缠的环节。第一，只优化求解器内核：论文实测在8卡布料上内核融合让步进快23.5%，但同步写盘下持久输出只涨6.0%，因为写盘把加速吃掉了。第二，用克隆环境做基准：压缩器利用跨环境重复，把7.07×的压缩比当成常态，掩盖了随机化后1.13×的真实存储压力。第三，多求解器调度沿用通用work-stealing：切换求解器家族要重建场景，单次15–30秒，比最长作业（SAP 6.45秒）还长两倍多，贪心窃取在每次运行中花掉668–683 GPU-s重建场景。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "GPU仿真器加速（Isaac Gym、Brax、Genesis等）：提升原始步进速度，但不解决落盘、校验和压缩带来的持久产出瓶颈。",
+            "克隆环境基准：压缩比虚高（布料7.07× vs 随机化1.13×），让I/O瓶颈不可见。",
+            "同步写盘流水线：单线程写者在100步布料轨迹中停顿84–85次，帧时间从17.0 ms涨到24.3–25.6 ms。",
+            "通用work-stealing调度：假设上下文切换廉价，但求解器切换需15–30秒重建场景，贪心窃取在稳态下配额周期率0.215 cycles/s，低于带屏障基线的0.285。",
+            "纯有损压缩：把B2-SAP的小接触冲量量化到零，support_recall跌到0.4339，破坏接触信息。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有工作把“仿真快”当成“数据多”，却缺少一个把求解器、数据契约、异步落盘和多求解器调度放在同一度量下、并在随机化真实负载上验证的系统。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“从GPU到磁盘的整条生产链”，而不是只改求解器内核。理由来自实测：内核融合单独只带来6.0%的持久产出提升，而异步持久化单独带来68.6%，两者合起来1.794×（相对调优基线）。这说明在8卡布料上，限制持久产出的主因是同步写盘和压缩/传输串行，而不是步进本身。因此HetOpt把改动集中在四个环节：显式数据契约与独立校验、针对求解器的定点修复、异步持久化流水线、以及防抖动的亲和调度。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "先定义“什么算有效产出”（数据契约+独立读取器），再消除求解器侧的正确性风险（IPC速度恢复、PBD安全回退），然后用流水线把传输、压缩、提交重叠起来，最后用配额周期率和防抖动规则解决多求解器切换代价。每一步都对应一个被实测确认的瓶颈，而不是泛泛优化。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：CUDA staging ring + 无GIL的Zstd/CRC32线程 + 原子单写者提交，把同步写盘的停顿藏到计算后面；调度上借“暖场景复用窗口”避免频繁重建。代价：需要显式schema和独立读取器，增加工程复杂度；有损混合编码在严格近零相对速度契约下不通过，默认仍用无损Zstd-1。适用边界：实验限于Genesis/libuipc、A800、共享本地NVMe；并行文件系统和对象存储的元数据成本与提交语义不同，结论不能直接外推。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "HetOpt把生产栈分成四层、五个运行时阶段：数据契约规定记录什么，求解器提供状态，持久化流水线负责提交，调度器在求解器家族间分配GPU。下面按输入到输出讲清每一步，并给出贯穿例子。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "数据契约",
+              "求解器家族与支持的物理通道",
+              "schema_<id>.json描述符 + 48 B帧头（schema哈希、episode ID、步号、载荷长度、CRC32、仿真时间、reset代次）"
+            ],
+            [
+              "求解器与耦合",
+              "场景、控制动作、并行环境数N",
+              "按Solver-Supported Dynamics Schema导出的状态张量（刚体11通道、SAP 8通道、IPC 7通道、PBD 2通道）"
+            ],
+            [
+              "持久化流水线",
+              "GPU张量帧",
+              "压缩后的分片、原子索引、fsync提交"
+            ],
+            [
+              "独立校验",
+              "已提交分片",
+              "TrajectoryReader解码结果与Tier 2物理审计"
+            ],
+            [
+              "调度",
+              "各家族配额权重w_p与作业队列",
+              "GPU分配与完成配额周期"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "1. 数据契约与独立校验",
+              "text": "每个求解器只记录它真正计算的通道：刚体11通道、SAP 8通道、IPC 7通道、PBD 2通道；PBD在元数据中显式标记contact_impulse为不支持并从二进制载荷省略，避免下游把“缺失”误读为“零接触”。独立TrajectoryReader不导入仿真器或PyTorch即可解码分片。"
+            },
+            {
+              "title": "2. 求解器定点修复",
+              "text": "刚体：按reset频率选择performance_mode，频繁部分重置时关闭快路径并用异步槽位补充。SAP：保留原生路径并校准接触缓冲（1,024接触槽、2,048碰撞对）。IPC：用设备驻留桥恢复后向欧拉速度，避免上游耦合清零导出速度。PBD：加入GatherStretch、SkipFluid、CollRegAcc三个可独立开关的内核，并在不满足静态拓扑、fp32、偶数迭代等条件时自动回退原生内核。"
+            },
+            {
+              "title": "3. 异步持久化（Decoupled-L4）",
+              "text": "专用copy_stream把张量从4槽GPU环搬到16槽锁页主机环；每GPU四个线程用Zstd-1和zlib.crc32在释放GIL下压缩；单写者按帧序fsync数据、写临时索引、os.replace安装并同步目录。有界队列在存储饱和时传播背压，出错时原子_abort_event唤醒所有等待者，未提交分片尾部在重启时隔离。"
+            },
+            {
+              "title": "4. 防抖动亲和调度",
+              "text": "8个NUMA绑定的GPU工作进程从2:2:2:2均分起步，不依赖离线求解器成本模型。规则：暖场景复用窗口S=3个配额周期；至少保留一个暖槽（m_min=1）；剩余预算不足30秒不切换；选择最落后的合格家族，平局按更大配额权重、更少活跃工作进程、家族ID排序。"
+            },
+            {
+              "title": "5. 度量与审计",
+              "text": "G2只计有效且持久提交的作业，按ID去重，计时含流水线排空、CRC32和fsync。Tier 1在线检查非有限值、求解器错误、速度导出和接触容量；Tier 2离线校验每帧CRC32并抽样检查穿透（≤0.02 m）、时间戳单调性和IPC速度一致性；Tier 3与冻结数值参考回归比对。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$G_{2}=\\frac{\\sum_{j\\in\\mathcal{V}}N_{j}L_{j}\\Delta t_{j}}{\\frac{1}{3600}\\int_{0}^{T_{\\mathrm{end}}}N_{\\mathrm{GPU}}(t)\\,\\mathrm{d}t}$ [sim-s/GPU-hr]",
+          "plain": "白话：分子是所有有效且持久提交作业的仿真秒数（每个作业N_j个环境×L_j步×步长Δt_j），分母是实际消耗的GPU小时（对活跃GPU数随时间的积分再除以3600）。失败作业不进分子但计入分母，重试按ID去重。"
+        },
+        {
+          "type": "formula",
+          "expression": "$R_{2}\\lesssim\\min\\left(R_{1},\\frac{B_{\\mathrm{D2H}}}{b},\\frac{B_{\\mathrm{codec}}}{b},\\frac{r\\,B_{\\mathrm{storage}}}{b}\\right)$",
+          "plain": "白话：持久产出速率R2受四个上限约束——原始步进R1、PCIe传输带宽B_D2H、编解码带宽B_codec、以及压缩后存储带宽r·B_storage；b是每环境步的载荷（MiB）。r是原始与压缩字节之比。这个式子用来预测计算受限到存储受限的交叉点。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：8卡B3-medium布料100步",
+          "text": "输入：8块A800，B3-medium布料N=64，每环境每步96.02 KiB（6,292,992 B/step），随机化初始位姿，25帧/分片，3个随机种子。流程：求解器用Hash-Only调优后的PBD加三个融合内核步进，原始速度25,076 env-steps/s；帧经4槽GPU环→16槽锁页主机环→4线程Zstd-1压缩（压缩比约1.13×）→单写者fsync提交。输出：持久产出16,163.8 env-steps/s，写盘1,336.5 MiB/s，相对调优基线1.794×、相对默认2.97×。若改成同步写盘，同样内核只有9,554.7 env-steps/s（+6.0%）。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验平台是8×NVIDIA A800-SXM4-80GB节点（CUDA 12.4，双路NUMA Xeon Platinum 8378A，1.0 TiB内存），写共享本地NVMe。先测磁盘上限：1/2/4/8并发原子分片写者持续带宽683.9、932.8、1,241.5、1,508.1±21.0 MiB/s（8写者fsync p50延迟125.6 ms）。生产基准用随机化环境和至少3个种子，计时含流水线排空、CRC32和fsync。"
+        },
+        {
+          "type": "table",
+          "caption": "端到端主结果（Table 3 摘录，Solver-Supported Dynamics Schema）",
+          "headers": [
+            "工作负载（模式）",
+            "基线",
+            "HetOpt配置",
+            "HetOpt env-st/s",
+            "sim-s/GPU-hr",
+            "加速/效果"
+          ],
+          "rows": [
+            [
+              "B0 ContBatch（1G, G1）",
+              "Def. (S0/R0) 18,557.7",
+              "Guard+S1/R1",
+              "21,457.1",
+              "1,544,910",
+              "1.156× (+15.6%)"
+            ],
+            [
+              "B0 60 s（8G, G2）",
+              "60 s SyncRaw 240,327.2",
+              "Dec.-L4 Zstd",
+              "318,194.8",
+              "2,863,754",
+              "1.324× (CR 4.60×)"
+            ],
+            [
+              "B2-sm SAP（8G, G2）",
+              "8G SyncRaw 4,253.0",
+              "Cap+Dec.-L4",
+              "4,231.1",
+              "38,080",
+              "0.995× (92.8% G1)"
+            ],
+            [
+              "B2-sm IPC（1G, G1）",
+              "Native-Corr. 981.8",
+              "Dev. Bridge",
+              "1,106.9",
+              "79,695",
+              "1.132× (p=0.0080*)"
+            ],
+            [
+              "B2-sm IPC（1G, G2）",
+              "Corr. SyncRaw 987.3",
+              "Bridge+Dec.-L4",
+              "1,191.4",
+              "85,779",
+              "1.217× (p=0.0001*)"
+            ],
+            [
+              "B2-med IPC（1G, G2）",
+              "Corr. SyncRaw 272.3",
+              "Bridge+Dec.-L4",
+              "302.0",
+              "21,746",
+              "1.123× (n.s.)"
+            ],
+            [
+              "B3-med PBD（8G, G1）",
+              "Def. (150³) 8,218.3",
+              "Hash+Fusion",
+              "25,076.3",
+              "225,687",
+              "3.05× Def (99% eff)"
+            ],
+            [
+              "B3-med 100-st（8G, G2）",
+              "Def. SyncRaw 5,436.1",
+              "HetOpt-Full",
+              "16,163.8",
+              "145,474",
+              "2.97× Def (1.79× Tun)"
+            ],
+            [
+              "B3-med 60 s（8G, G2）",
+              "60 s Fus. Sync 9,605.8",
+              "HetOpt-Full",
+              "19,201.3",
+              "172,812",
+              "2.00× (1,414.5 MiB/s)"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "读数字：布料是存储受限侧的主角。100步8卡B3-medium从默认5,436.1到HetOpt-Full 16,163.8 env-steps/s（2.97×），相对调优基线1.794×；60秒持续运行从9,605.8到19,201.3（2.00×），写盘1,414.5 MiB/s，达到磁盘上限的93.8%。刚体60秒从240,327.2到318,194.8（1.324×），压缩比4.60×，写盘仅134.0 MiB/s。SAP是计算受限侧：8卡持久产出4,231.1与同步写4,253.0基本持平（0.995×），保留原始8卡速度的92.8%，异步流水线的主要收益是写盘从117.3降到54.3 MiB/s（2.15×压缩）。IPC在B2-small上桥接+流水线1.217×（p=0.0001，10/10种子更快），但B2-medium因Newton求解器占步时97%以上、CV 10%–19%，1.123×不显著（p=0.093）。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些加速都绑定特定条件：8×A800、Genesis/libuipc、共享本地NVMe的1,508.1 MiB/s上限、随机化初始位姿、Solver-Supported Dynamics Schema、计时含fsync和CRC32。克隆环境会给出虚高的压缩比和虚低的I/O压力；换并行文件系统或对象存储，元数据成本和提交语义不同，数字不能直接搬用。另外，B2-medium IPC和8卡B2-small IPC的配对检验不显著，不能把1.123×/1.096×当成确定收益。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持“同步写盘把布料输出压到步进速度38.1%”的背景判断；S2支持“克隆环境压缩比7.07×、随机化后1.13×”的存储墙发现；S3支持“100步布料HetOpt 1.79×调优基线、2.97×默认”的主结果。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "PBD内核融合（2×2消融中的B）",
+              "setup": "8卡B3-medium，100步，25帧/分片，3种子；在Native-Tuned（Hash-Only+SyncRaw）上只加三个融合内核",
+              "result": "9,554.7 vs 9,011.6 env-steps/s，+6.0%",
+              "conclusion": "内核融合单独收益被同步写盘限制，必须与异步持久化配合",
+              "status": "reported"
+            },
+            {
+              "name": "异步持久化（2×2消融中的C）",
+              "setup": "同上，只加Decoupled-L4，不加内核融合",
+              "result": "15,197.0 vs 9,011.6，+68.6%",
+              "conclusion": "在8卡布料上异步持久化是主要收益来源",
+              "status": "reported"
+            },
+            {
+              "name": "全栈组合（D: HetOpt-Full）",
+              "setup": "内核融合+Decoupled-L4",
+              "result": "16,163.8，1.794×调优基线、2.97×默认",
+              "conclusion": "两者叠加有效，但非简单相乘",
+              "status": "reported"
+            },
+            {
+              "name": "PBD三内核逐项消融（GatherStretch/SkipFluid/CollRegAcc）",
+              "setup": "四个布料/绳索场景，单卡纯步进，Table 7",
+              "result": "三内核全开在B3-small/medium/large分别+22.1%/+23.7%/+23.1%；绳索上SkipFluid贡献最大（+10.5%），CollRegAcc叠加反而略降（+10.08% vs +11.23%），策略在绳索上禁用CollRegAcc",
+              "conclusion": "内核收益依赖场景，需要场景策略选择",
+              "status": "reported"
+            },
+            {
+              "name": "异步原始写 vs 同步写、Zstd、分片粒度分解",
+              "setup": "匹配25帧/分片粒度，Table 11/Figure 7c",
+              "result": "异步原始写+44.7%，无损Zstd再+18.4%，25帧vs100帧流式分片+35.5%",
+              "conclusion": "重叠、压缩和分片粒度各自有独立贡献",
+              "status": "reported"
+            },
+            {
+              "name": "调度策略消融（Equal Static/Naive Work-Stealing/Proportional Static/Anti-Thrash/Oracle）",
+              "setup": "8卡混合车队，稳态120/300秒与漂移180秒，3次重复",
+              "result": "漂移180秒：Anti-Thrash 89,129 sim-s/GPU-hr、0.183 cycles/s，比Proportional Static高19.0% G2和10.5%周期率；稳态300秒：Anti-Thrash 0.532 cycles/s，为Proportional Static的86.3%",
+              "conclusion": "自适应调度在需求漂移时占优，稳态下静态比例分配仍领先",
+              "status": "reported"
+            },
+            {
+              "name": "混合编解码器（有损运动学+无损接触）",
+              "setup": "随机化B3-medium与B2-small SAP（647,986个非零冲量），9种编解码器",
+              "result": "纯有损把SAP support_recall降到0.4339；混合后端恢复1.0000，压缩比3.39×–5.52×；但严格近零相对速度契约下全部有损方案FAIL，默认仍用Zstd-1",
+              "conclusion": "接触信息必须无损保存；运动学量化只在宽松契约下可用",
+              "status": "reported"
+            },
+            {
+              "name": "SAP动态循环下沉到设备（条件CUDA图）",
+              "setup": "论文提到在更新硬件上用条件CUDA图把SAP动态循环移到设备",
+              "result": "材料未报告该实验",
+              "conclusion": "论文自述为开放实验，不能判断收益",
+              "status": "not_reported"
+            },
+            {
+              "name": "多视图RGB-D渲染/视频编码/在线策略推理对瓶颈的影响",
+              "setup": "论文自述headless运行只记录物理状态",
+              "result": "材料未报告加入渲染或推理后的实验",
+              "conclusion": "这些工作可能改变限制阶段，但未验证",
+              "status": "not_reported"
+            },
+            {
+              "name": "并行文件系统/对象存储上的持久化与调度",
+              "setup": "论文自述1,508.1 MiB/s上限特定于共享本地NVMe",
+              "result": "材料未报告其他存储后端实验",
+              "conclusion": "结论不能直接外推到并行文件系统或对象存储",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的主线很清楚——在8卡布料上，同步写盘把内核融合的23.5%步进加速压缩成6.0%的持久产出提升；异步持久化单独贡献68.6%，两者合起来1.794×。PBD三内核的收益随场景变化：布料上CollRegAcc贡献最大（B3-medium +12.86%），绳索上SkipFluid主导而CollRegAcc叠加略降，所以系统用场景策略禁用CollRegAcc。调度方面，Anti-Thrash在需求漂移时比静态比例分配高19.0% G2和10.5%周期率，但在稳态300秒只有其86.3%，说明“自适应”不是无条件更好，而是用切换成本换漂移响应。编解码器消融显示纯有损会破坏接触召回，混合方案能恢复精确召回但过不了严格近零相对速度契约，因此默认保持无损。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "实验限于Genesis和libuipc、NVIDIA A800；求解器内核依赖内存布局和编译器行为，例如SAP动态循环在sm_80上从主机发射，用条件CUDA图下沉到设备仍是开放实验。",
+            "1,508.1 MiB/s写上限特定于共享本地NVMe卷；并行文件系统和对象存储的元数据成本与提交语义不同。",
+            "headless运行使用脚本化控制和物理状态记录；多视图RGB-D渲染、视频编码和在线策略推理会增加工作并可能改变限制阶段。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在8×A800上，随机化初始位姿后布料无损压缩比从7.07×降到1.13×，8卡写盘1,337–1,414 MiB/s逼近1,508 MiB/s上限；克隆环境掩盖存储墙。",
+            "100步8卡B3-medium布料：HetOpt-Full 16,163.8 env-steps/s，1.794×调优基线、2.97×默认；60秒持续19,201.3 env-steps/s，2.00×同步写，写盘1,414.5 MiB/s（93.8%上限）。",
+            "60秒刚体：Decoupled-L4 318,194.8 env-steps/s，1.324×同步写，压缩比4.60×。",
+            "B2-small IPC：设备桥1.132×原始步进（p=0.0080），桥+流水线1.217×持久产出（p=0.0001，10/10种子更快）；B2-medium和8卡B2-small不显著。",
+            "180秒需求漂移：Anti-Thrash比静态比例分配高19.0% G2和10.5%配额周期率；稳态300秒下只有其86.3%。",
+            "混合编解码器可恢复SAP接触support_recall=1.0000，但严格近零相对速度契约下不通过，默认仍用无损Zstd-1。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "硬件与软件：8×A800-SXM4-80GB、CUDA 12.4、Genesis/libuipc固定提交、共享本地NVMe（1,508.1 MiB/s上限）。",
+            "负载：随机化初始位姿、Solver-Supported Dynamics Schema、headless脚本控制、计时含流水线排空/CRC32/fsync。",
+            "调度结论依赖需求是否漂移：漂移时自适应占优，稳态下静态比例分配领先。",
+            "IPC收益只在B2-small上统计显著；B2-medium因Newton求解器占步时97%以上且CV高，不能宣称收益。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "并行文件系统、对象存储上的持久化与调度行为未测。",
+            "多视图RGB-D渲染、视频编码、在线策略推理加入后瓶颈是否转移未测。",
+            "SAP动态循环用条件CUDA图下沉到设备的效果未报告。",
+            "有损混合编码在宽松契约下的端到端训练影响未评估；gpu_fixedpoint 8卡19,373.2 env-steps/s只在绝对/RMSE策略下通过。",
+            "调度实验的作业队列是预生成的，在线生成作业流下的表现未覆盖。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在GPU物理仿真产数据时，先问“每GPU小时有多少可验证状态真正落盘”，再决定优化求解器、流水线还是调度；克隆环境会骗你，同步写盘会吃掉内核加速。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§1 Introduction 第2段",
+      "quote": "yet writing each step synchronously to disk reduces output to $9{,}555$ env-steps/s—only $38.1\\%$ of stepping speed.",
+      "supports": "同步写盘把布料输出压到步进速度的38.1%，说明落盘是主要瓶颈。"
+    },
+    {
+      "id": "S2",
+      "locator": "§2.3 第4条 Finding",
+      "quote": "Once environments start from randomized poses, the float32 compression ratio falls to $\\mathbf{1.13\\times}$",
+      "supports": "随机化初始位姿后布料压缩比跌到1.13×，克隆环境掩盖存储墙。"
+    },
+    {
+      "id": "S3",
+      "locator": "Abstract",
+      "quote": "In 100-step cloth runs, HetOpt achieves $1.79\\times$ the durable throughput of a tuned native baseline ( $2.97\\times$ the default).",
+      "supports": "100步布料主结果：1.79×调优基线、2.97×默认。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.2 Combining Solver Fusion and Decoupled Persistence",
+      "quote": "Adding kernel fusion alone (B) yields just $+6.0\\%$ because synchronous writes stall the faster solver.",
+      "supports": "内核融合单独只带来6.0%持久产出提升，被同步写盘限制。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.2 Combining Solver Fusion and Decoupled Persistence",
+      "quote": "Adding Decoupled-L4 alone (C) yields $+68.6\\%$, and combining both (D: HetOpt-Full) reaches $16{,}163.8$ env-steps/s",
+      "supports": "异步持久化单独贡献68.6%，全栈组合达到16,163.8 env-steps/s。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 When Adaptive Scheduling Beats Static Allocation",
+      "quote": "Anti-Thrash delivered $19.0\\%$ higher $G_{2}$ and a $10.5\\%$ higher quota cycle rate than Proportional Static.",
+      "supports": "需求漂移时Anti-Thrash比静态比例分配高19.0% G2和10.5%周期率。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.4 Steady demand 段",
+      "quote": "Anti-Thrash reached $82.8\\%$ of the Proportional Static cycle rate at 120 s and $86.3\\%$ at 300 s.",
+      "supports": "稳态下Anti-Thrash落后于静态比例分配，说明自适应有代价。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.5 Extended Trade-Off",
+      "quote": "Pure lossy codecs drop B2-SAP contact support_recall to $0.4339$ by quantizing small contact impulses to zero.",
+      "supports": "纯有损压缩破坏接触召回，支持默认无损的选择。"
+    },
+    {
+      "id": "S9",
+      "locator": "§6 Limitations",
+      "quote": "The $1{,}508.1$ MiB/s write ceiling is specific to our shared local NVMe volume.",
+      "supports": "存储上限特定于本地NVMe，结论不能直接外推到其他存储后端。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.3 Paired IPC Comparisons",
+      "quote": "On B2-medium ( $N{=}4$ ), the nonlinear solver in libuipc accounts for over $97\\%$ of step time.",
+      "supports": "B2-medium IPC收益不显著的原因：Newton求解器主导步时。"
+    }
+  ],
+  "limits": [
+    "实验限于Genesis和libuipc、NVIDIA A800；求解器内核依赖内存布局和编译器行为，SAP动态循环在sm_80上从主机发射，用条件CUDA图下沉到设备仍是开放实验。",
+    "1,508.1 MiB/s写上限特定于共享本地NVMe卷；并行文件系统和对象存储的元数据成本与提交语义不同。",
+    "headless运行使用脚本化控制和物理状态记录；多视图RGB-D渲染、视频编码和在线策略推理会增加工作并可能改变限制阶段。"
+  ],
+  "suggestedValidation": [
+    "在并行文件系统或对象存储上复现异步持久化与调度实验，检验元数据成本和提交语义对G2与配额周期率的影响。",
+    "在加入多视图RGB-D渲染、视频编码或在线策略推理的负载下重新测量瓶颈交叉点，确认限制阶段是否从存储转移到渲染或推理。",
+    "在更新GPU架构上用条件CUDA图把SAP动态循环下沉到设备，验证是否消除主机发射开销并提升SAP持久产出。",
+    "用在线生成作业流（而非预生成队列）验证Anti-Thrash调度在真实生产中的表现，并测试不同S、T_rem、m_min参数下的稳态/漂移权衡。",
+    "在宽松运动学误差契约下评估混合有损编码对下游策略训练或世界模型学习的影响，确认压缩收益是否转化为训练收益。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48625.txt",
+    "materialChars": 93926,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 34879,
+      "completion_tokens": 7952,
+      "total_tokens": 42831
+    },
+    "generatedAt": "2026-12-31T05:19:37.817Z"
+  }
+}

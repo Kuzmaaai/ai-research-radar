@@ -1,0 +1,1761 @@
+{
+  "paperId": "arxiv-2612.48647",
+  "mode": "series",
+  "seriesId": "series-2026-12-31-vla",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T05:34:46.728Z",
+  "deck": "本篇主线：模型失配下用模糊反馈修正MPC参数，证明滚动逻辑规划有限时间完成并给出代价界。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文处理一个实际矛盾：底层控制器可能到达每个被请求的位姿，上层逻辑规划器却始终无法完成任务。摘要原话是“A controller may reach every requested pose while the planner fails to finish the task.” 第二个问题是：即使任务成功，纠正不精确运动的代价也可能改变哪个计划更可取。引言例子：ABBA和BAAB都能通过检查，但一个仿真里ABBA需15个运动块、BAAB只需11个，计入每次定位和达到温度的尝试后BAAB更便宜。"
+        },
+        {
+          "type": "p",
+          "text": "值得读的原因：论文把“单步动作能否被验证完成”和“多步滚动规划能否有限时间到达已验证目标、代价离最优多远”拆成两个可证明层次，并明确列出保证成立的条件。它属于math.OC与cs.RO交叉的规划与控制方向。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "研究线：逻辑规划与模型预测控制（MPC）集成的滚动时域规划。两层结构——上层经典规划器选逻辑动作及预期效果，下层世界模型把动作翻译成MPC问题，模糊映射把测得物理状态翻译回逻辑词汇。论文明确说它特化了Kungurtsev et al. (2026)的两层表述。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定",
+          "headers": [
+            "要素",
+            "设定"
+          ],
+          "rows": [
+            [
+              "逻辑层",
+              "有限对象域上的动态谓词原子、不变量$\\phi_{\\rm inv}$、目标$\\phi_G$、动作模式及前置/效果"
+            ],
+            [
+              "物理层",
+              "增广状态$x\\in\\mathcal{X}$、输入$u\\in\\mathcal{U}$、采样周期$\\Delta t$、真实转移$f_k^\\star$、外部输入$w_k$"
+            ],
+            [
+              "规划器输出",
+              "每个规划边界选动作$a_i$，并保留递减预算内的可行后续"
+            ],
+            [
+              "控制器输出",
+              "MPC每采样点算出的第一个输入$\\pi_\\theta(\\widehat{x})$，以及块级参数修正$\\psi_j$"
+            ],
+            [
+              "成功标准",
+              "有限物理时间内到达已验证目标$s_M\\in\\mathcal{G}$；仅预测到或瞬态经过不算结束"
+            ],
+            [
+              "代价目标",
+              "$J_{\\rm phys}=\\sum_{i=0}^{M-1}C_i+g^\\star(x_{k_M})+\\rho(M)$，$C_i$含纠正、确认和计费等待"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在两处。第一，单步执行：即使MPC每步从新测量重算控制，如果参考有偏，重算可能复现同样的端点误差。论文把误差分三类——动力学预测不准、逻辑动作到MPC参数的映射给出不合适参考、规划器对执行代价判断不准——并指出它们需要不同响应。第二，多步规划：控制器能到达每个目标，规划器却可能在两个目标间无限交替；仅靠从观测重规划，有限前瞻和反复更新模型本身都不能防止无限循环。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及局限（均来自材料）",
+          "items": [
+            "两层逻辑规划+MPC（Kungurtsev et al., 2026）：提出动作触发MPC与模糊映射，但论文说“Two questions remain”：反馈何时足以完成动作、反复改计划损失多少。",
+            "实时启发式搜索（Bulitko and Lee, 2006）：有完备性/收敛/代价界，但论文指出“a trial can fail even if the search selects an edge on a shortest path”，因为控制器还必须实现该边。",
+            "随时启发式搜索（Hansen and Zhou, 2007）：用上下界量化搜索误差，但论文强调“Even an exact solution leaves the second error”，即目标函数对执行代价的估计误差。",
+            "D* Lite、FF-Replan、滚动时域任务运动规划：处理观测改变可用动作后的重规划，但论文指出“A persistent calibration error presents a different difficulty”，换目的地解决不了同一偏移。",
+            "混合离散-连续规划语义与任务运动规划：关注抽象动作如何实现并保留后继可行性，论文用起始集显式规定从哪些物理状态出发下一细化保证成功。",
+            "时序逻辑滚动规划与MPC：用仿真关系或混合整数编码，论文保留有限关系描述（含有序事件记忆），并用定量逻辑语义的最小/最大运算做证书。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "前作能选动作、能重规划，但没有回答：模型失配下单步动作何时能被验证完成，以及滚动规划在什么条件下有限时间到达已验证目标、执行代价离最优计划有多远。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文改两个环节，而不是改搜索算法或换更强控制器。第一是动作内部的参数修正：选定逻辑动作后保持逻辑后继$s^d$不变，用测得端点与模糊状态混合之间的差异修正MPC参数$\\theta$（参考、代价、预测、约束、输入集五块）。第二是规划层的预算与证书：在认证图上维护递减动作预算$b$，每次决策保留剩余预算内可行的后续，从而排除无限交替。"
+        },
+        {
+          "type": "p",
+          "text": "为什么改这两个环节：误差三分法说明动力学误差和参考偏差会让“重算控制”无效，必须改参考；规划层循环不是搜索不够聪明，而是缺少进度证书，所以用递减预算和可行后续保证每步朝目标推进。代价比较问题通过把纠正所花的努力计入每条边的实际代价$C(s,a;\\mathfrak{h})$，并与参考代价$c(s,a)$分开界定来解决。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“动作是否完成”从控制器黑箱变成可验证接口：先用模糊混合残差下降把端点推到就绪区域，再用带裕度的逻辑测试和完成程序确认事件与效果；把“计划是否推进”从搜索性质变成预算不变量：只要每个被选动作的终点落在后继动作的起始集里，递减预算就保证有限步到达目标。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与边界",
+          "text": "借力点：模糊混合给出可微标量损失，梯度通过闭环灵敏度回传到MPC参数；定量逻辑语义的最小/最大运算给出带误差界的真值证书。代价：需要闭环端点灵敏度$S_j$的估计（用可微仿真或辨识模型给$\\widehat{S}_j$），需要损失在更新段上梯度Lipschitz、条件(21)在阈值以上成立、上下文变化界$\\delta_{\\rm ctx}$。边界：保证要求每个认证动作从起始集内每个状态都能实现其逻辑效果；构造动作库和初始可行计划本身可能很难。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分三层：逻辑层定义认证图（状态、起始集、动作、固定后继）；控制层在选定动作内做块级参数修正；规划层在递减预算下滚动搜索并执行第一个动作。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出一览",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "逻辑接口",
+              "物理测量$\\widehat{x}$、事件记录、守卫$g_\\ell$",
+              "解码状态$\\widehat{s}_i\\in\\mathcal{S}\\cup\\{\\bot\\}$；就绪测试结果"
+            ],
+            [
+              "块级修正",
+              "动作$a$、预期后继$s^d$、块起点$\\widehat{x}_j$、当前$\\psi_j$",
+              "MPC参数$\\theta_j^F=W_{\\psi_j}(\\widehat{x}_j,s,a,s^d)$；更新后$\\psi_{j+1}$"
+            ],
+            [
+              "MPC执行",
+              "$\\theta_j^F$、每采样点测量",
+              "控制$u_{j,k}=\\pi_{\\theta_j^F}(\\widehat{x}_{j,k})$，块端点$y_j$"
+            ],
+            [
+              "完成程序",
+              "就绪测试通过的端点",
+              "离散提交/确认，验证后继$T(s,a)$"
+            ],
+            [
+              "滚动规划",
+              "解码状态、剩余预算$b_i$、估计代价$\\widehat{c}_i$、续值$U_i$",
+              "前缀$\\widehat{\\mathbf{a}}_i$，执行第一个动作$a_i$"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤1：解码与就绪测试",
+              "text": "把每个物理原子写成$\\operatorname{val}(x)\\models L_\\ell\\Longleftrightarrow g_\\ell(x)\\geq 0$，用递归最小/最大运算定义公式带符号鲁棒性$r_\\phi(x)$。观测分数与真实分数之差不超过$b_g=\\max_\\ell(L_\\ell^g\\delta_x+\\delta_{g,\\ell})$。测试规则：$\\widehat{r}_\\phi\\geq b_g+m$判真，$\\widehat{r}_\\phi\\leq -b_g-m$判假，中间不确定。解码器只在所有动态原子真值和不变式都被确定时返回$s$，否则返回$\\bot$。"
+            },
+            {
+              "title": "步骤2：构造模糊混合与残差",
+              "text": "对每个原子给隶属度$\\mu_\\ell(x)\\in[0,1]$，用状态激活映射$T^\\sigma$（如乘积规则(9)）得到所有估值权重，归一化得$Q_{s,a}(x)\\in\\Delta(\\mathcal{V})$。用矩阵$\\mathsf{M}_a$抽取相关边际，定义残差$r_j(\\psi)=\\mathsf{M}_a[Q_{s,a}(E_j(x_j,W_\\psi(\\widehat{x}_j,s,a,s^d)))-e_{s^d}]$和损失$\\mathcal{L}_j(\\psi)=\\tfrac12\\|r_j(\\psi)\\|^2$。"
+            },
+            {
+              "title": "步骤3：通过闭环灵敏度求梯度",
+              "text": "用链式法则(12)把损失梯度写成$J_j^\\top r_j$，其中$J_j$包含模糊映射导数、端点灵敏度$S_j=D_\\theta E_j$和$D_\\psi W_\\psi$。$S_j$通过MPC的KKT隐函数导数(13)和闭环递推(14)得到；实际中$S_j$未知，用可微仿真或辨识模型给$\\widehat{S}_j$，得到$\\widehat{J}_j$。"
+            },
+            {
+              "title": "步骤4：块级更新与重试",
+              "text": "若就绪测试未通过且允许重试，按$\\psi_{j+1}=\\psi_j-\\alpha_a\\widehat{J}_j^\\top\\widehat{r}_j$更新，下一块从上一块端点$y_j$开始（含任何保持运动）。引理4.1在误差界(18)、上下文界(19)和条件(21)下给出重试次数上界$J_a$和总采样上界$K_a=m_a(J_a+1)+q_a$。"
+            },
+            {
+              "title": "步骤5：完成程序与滚动规划",
+              "text": "就绪测试通过后调用完成程序$\\mathfrak{C}_a$做离散提交/确认，验证后继在$I_{T(s,a)}$内。规划器在认证图上用递减预算$b$搜索：可行动作集$A_B(s,b)=\\{a\\in A(s):d(T(s,a))\\leq b-1\\}$，执行返回前缀的第一个动作，预算减一，从新观测重新规划。定理5.1给出完成时间界(30)和代价界(31)–(33)。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\psi_{j+1}=\\psi_j-\\alpha_a\\widehat{J}_j^\\top\\widehat{r}_j,\\qquad \\widehat{J}_j\\approx\\mathsf{M}_a D\\mathcal{N}\\,D_v\\mathcal{T}\\,D_x\\mu\\,S_j\\,D_\\psi W_{\\psi_j}$",
+          "plain": "白话解释：$\\psi$是MPC参数修正量；$\\widehat{r}_j$是当前端点模糊混合与预期后继独热向量之差（经$\\mathsf{M}_a$抽取边际）；$\\widehat{J}_j$是这个差对$\\psi$的雅可比，由模糊映射导数、闭环端点灵敏度$S_j$和参数映射导数连乘得到。更新就是沿负梯度走一步，步长$\\alpha_a$。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\ell_{j+1}\\leq\\rho_a\\ell_j+d_a,\\qquad \\rho_a=1-\\alpha_a(\\nu_a-2\\delta_{J,a}^2),\\quad d_a=\\alpha_a G_a^2\\delta_{r,a}^2+\\delta_{{\\rm ctx},a}$",
+          "plain": "白话解释：引理4.1的核心递推。$\\ell_j=\\mathcal{L}_j(\\psi_j)$是第$j$块损失；$\\rho_a$是收缩因子，由步长$\\alpha_a$、条件(21)中的$\\nu_a$和雅可比误差$\\delta_{J,a}$决定；$d_a$是每步噪声底，来自残差误差$\\delta_{r,a}$、雅可比范数上界$G_a$和上下文变化$\\delta_{{\\rm ctx},a}$。只要$\\rho_a<1$，损失被压到不动点$\\ell_{\\infty,a}=d_a/(1-\\rho_a)$附近，迭代次数由(22)的对数式给出。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：卫星指向中的一次修正",
+          "text": "卫星从地面站方向$G=(0,0)$出发，指向状态按$(q^{\\rm pos})^+=q^{\\rm pos}+0.2gu+0.2w$演化，$w=(g-1)(0.04,-0.08/3)^\\top$是常值漂移。MPC按$g=1,w=0$预测8步，每块5个采样。设真实$(g,b)=(0.85,-0.08)$。第0块用$\\psi_0=0$，端点误差$e=Y(y_0)-t_a$超过容差$|e_c|\\leq 0.01$，就绪测试不通过。按(43)损失为$\\mathcal{L}_j=\\sum_c e_c^2/(2\\varsigma^2)$，梯度$\\partial\\mathcal{L}_j/\\partial e_c=e_c/\\varsigma^2$，更新$\\psi_{j+1}=\\psi_j-\\alpha_a S_{\\rm nom}^\\top e/\\varsigma^2$（$\\alpha_a=12,\\varsigma=4$）。下一块从上一块端点开始，误差按$e_{j+1,c}=(1-\\alpha_a[S_{\\rm nom}]_{cc}^2/\\varsigma^2)e_{j,c}$收缩。附录A.1证明在$0.85\\leq g\\leq 1.15$、$\\|b_a^{\\rm wm}\\|\\leq 0.08$下，指向测试在4块内接受；表2显示3块对臂动作、4块对卫星机动足够。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：三个确定性仿真——卫星观测与下传、机器人制造（两层A两层B的不可逆加工）、自动化学（A两单位B一单位）。每个研究独立扰动三类误差：被控对象参数（$\\lambda_p$或$g$）、参考偏差（$\\lambda_w$或$b$）、规划代价估计（$\\varepsilon$）。每个动作块预算20（含第一块）。规划器用固定估计代价表，$H_i\\geq b_i$使所有可行搜索路径到达目标，精确最小化使$\\sigma_i=0$。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果数字（均来自材料表1、表2、表3）",
+          "headers": [
+            "指标",
+            "数值"
+          ],
+          "rows": [
+            [
+              "带修正控制器完成数",
+              "1,237（三个网格全部）"
+            ],
+            [
+              "仅MPC完成数",
+              "158（同样20块上限）"
+            ],
+            [
+              "制造中计入修正后偏好顺序改变",
+              "45/121 设置"
+            ],
+            [
+              "卫星 $D_f$ / $D_b$ / $D_W$ / $D_W$ at $D_b=0$",
+              "0.30144 / 0.08000 / 0.11721 / 0.03704"
+            ],
+            [
+              "制造 $D_f$ / $D_b$ / $D_W$ / $D_W$ at $D_b=0$",
+              "0.20496 / 0.02333 / 0.02815 / 0.01057"
+            ],
+            [
+              "化学 $D_f$ / $D_b$ / $D_W$ / $D_W$ at $D_b=0$",
+              "0.20496 / 0.02762 / 0.03497 / 0.01243"
+            ],
+            [
+              "制造 $E_c$ / $\\beta$ / $\\delta_R$",
+              "1.28938 / 1.38127 / 2.61599"
+            ],
+            [
+              "化学 $E_c$ / $\\beta$ / $\\delta_R$",
+              "1.57086 / 1.23650 / 2.64929"
+            ],
+            [
+              "卫星 $E_c$ / $\\beta$ / $\\delta_R$",
+              "0.60000 / 0.23658 / 0.82909"
+            ],
+            [
+              "制造 $\\varepsilon=0$ 时修正后最优数",
+              "76/121（ABBA组）"
+            ],
+            [
+              "化学 $\\varepsilon=0,0.15,0.4$ 时修正后最优数",
+              "121/121（AAB组）"
+            ],
+            [
+              "用记录执行代价重放达到物理最优",
+              "251/251"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：最醒目的是1,237对158——同样20块上限下，带灵敏度反馈的控制器完成全部任务，仅MPC只完成158个。表2把执行误差分开看：卫星在只有对象误差时仅MPC能完成两个指向任务，但只要参考偏差非零，即使动力学精确也无法完成；两个臂任务中任一误差源单独出现都可能导致失败。这说明“重算控制”解决不了参考偏差，必须修正参考。表1的$D_W$列显示：即使$D_b=0$，只要对象与模型不同，初始参考仍有残差（卫星0.03704、制造0.01057、化学0.01243），所以“去掉偏差”不等于“参考正确”。"
+        },
+        {
+          "type": "p",
+          "text": "代价方面：表3显示在$\\varepsilon=0$时制造规划器选ABBA，它在$\\lambda_p=\\lambda_w$的11个设置上都是修正后最便宜的顺序；但独立变化两个参数时，BAAB在121个设置中的45个更便宜。论文举例：在$(\\lambda_p,\\lambda_w)=(1,-1)$，ABBA用15块、代价15.630，BAAB用11块、代价13.511。化学中AAB省一次清洗，在整个网格上保持最便宜，即使在它比ABA用更多块的5个设置上也是如此——说明块数不是唯一因素。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持“带修正完成1,237、仅MPC完成158”的主对比；S2支持“制造中45/121设置偏好顺序改变”；S3支持“表1中$D_W$在零偏差时仍非零”的观察。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字来自三个确定性仿真，模型合成且小到可枚举所有可行计划；控制器用精确状态观测，MPC用有限时域二次问题的Riccati解，无状态约束，输入集为$\\mathbb{R}^{n_u}$。完成数包含不同代价扰动下重复的物理设置。论文自己指出：在这些研究中，把同样的灵敏度更新直接用于加权平方坐标误差会得到相同控制，所以完成数衡量的是“修正参考”的效果，不能证明模糊表示优于直接误差反馈。另外，仅MPC失败时定理5.1的一致执行假设不成立，失败及其已发生代价被单独记录。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "执行误差来源分离（对象误差 vs 参考偏差）",
+              "setup": "固定$\\varepsilon=0$，在三个研究中分别只开对象误差、只开参考偏差、两者都开，比较仅MPC与带修正控制器的完成数（表2）",
+              "result": "卫星：仅对象误差时仅MPC完成2/2，仅偏差0/2，两者都开0/4；带修正全部完成。制造：仅对象误差5/10，仅偏差2/10，两者都开10/100；带修正全部完成。化学：仅对象误差4/10，仅偏差2/10，两者都开4/100；带修正全部完成。",
+              "conclusion": "参考偏差是仅MPC失败的主因之一，对象误差与偏差叠加时失败更严重；修正参考能恢复完成。",
+              "status": "reported"
+            },
+            {
+              "name": "块预算缩减（20→1/2/3/4块）",
+              "setup": "在$\\varepsilon=0$下把每动作块上限从20逐步降到1、2、3、4，统计完成数（表2）",
+              "result": "带修正控制器：卫星在4块时全部完成；制造在3块时全部完成；化学在3块时全部完成。仅MPC在更小预算下完成数更低。",
+              "conclusion": "修正把所需块数压到很少（卫星4块、臂3块），附录A在连续参数范围上证明了这些界。",
+              "status": "reported"
+            },
+            {
+              "name": "代价扰动$\\varepsilon$对计划选择的影响",
+              "setup": "在制造和化学中把$\\varepsilon$取{0,0.15,0.40,0.80,1.60}，观察规划器选择的顺序及修正后最优数（表3）",
+              "result": "制造：$\\varepsilon=0,0.15$选ABBA，修正后最优76/121；$\\varepsilon=0.4,0.8,1.6$选BABA，修正后最优0/121。化学：$\\varepsilon=0,0.15,0.4$选AAB，修正后最优121/121；$\\varepsilon=0.8,1.6$选ABA，修正后最优0/121。",
+              "conclusion": "代价估计误差会改变计划选择，且新选择在测试网格上物理次优；完成性不受影响。",
+              "status": "reported"
+            },
+            {
+              "name": "用记录执行代价替换估计代价的重放",
+              "setup": "在完整前缀树上用记录的执行代价同时作为参考和估计，卫星解一次Bellman递推并重放，臂在每个决策评估剩余后缀",
+              "result": "全部251次重放达到物理最小（§6.5）",
+              "conclusion": "消除代价估计误差后，精确搜索能恢复物理最优；但论文指出这需要预先知道每个前缀的代价，没有给出在线学习这些代价的速率。",
+              "status": "reported"
+            },
+            {
+              "name": "模糊表示 vs 直接误差反馈的对比",
+              "setup": "论文指出在三个研究中，把同样的灵敏度更新直接用于加权平方坐标误差会得到相同控制（§6.1）",
+              "result": "材料未报告单独的对比实验数字；论文明确说完成数不能建立模糊表示的优势。",
+              "conclusion": "现有实验不能区分模糊表示与直接误差反馈的优劣；这是论文自述的结论边界。",
+              "status": "not_reported"
+            },
+            {
+              "name": "离散修复 vs 连续修正的对比",
+              "setup": "在阻塞边和校准偏差场景下，比较符号重规划、模糊修正、离散修复网格（不同分辨率）的标签数、查询数、步数和时间（表4、表5）",
+              "result": "普通容差下所有网格都能修复；十倍更紧容差下只有最细网格成功（指向14641标签、臂531441标签）。连续修正在普通容差用2个额外块、紧容差用4个额外块；离散修复成功时用1个额外块。",
+              "conclusion": "离散修复用额外仿真查询换物理试验；连续修正用更多物理块但不需要枚举标签。论文指出在仿射模型中已知偏差可直接设$\\psi=-b^{\\rm wm}$，所以该对比只描述特定恢复动作与搜索程序的取舍。",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的核心信息有三条。第一，误差来源分离（表2）说明“重算控制”与“修正参考”解决的是不同问题：卫星在只有对象误差时仅MPC能完成，但参考偏差非零时即使动力学精确也失败，这直接支持论文的误差三分法。第二，块预算缩减说明修正的收敛很快（卫星4块、臂3块），且附录A把界从采样设置推广到连续参数范围。第三，代价扰动实验说明完成性与最优性是两件事：修正保证完成，但代价估计误差会改变计划选择，且新选择在测试网格上物理次优；只有用记录执行代价重放才恢复物理最优。论文还诚实指出，模糊表示与直接误差反馈在这些实验中给出相同控制，因此不能从完成数推断模糊表示的优势。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（来自材料）",
+          "items": [
+            "保证要求每个认证动作从起始集内每个状态都能实现其逻辑效果；构造动作库和找初始可行计划本身可能很难（命题规划有最坏情况复杂度，更一般语言有不可判定实例）。",
+            "闭环端点灵敏度$S_j$实际未知，需用可微仿真或辨识模型估计$\\widehat{S}_j$；辨识、求解器、观测或微分误差都必须计入雅可比误差界。",
+            "引理4.1需要损失在更新段上梯度Lipschitz、条件(21)在阈值以上成立、上下文变化界$\\delta_{\\rm ctx}$；论文在卫星例子中观察到上下文损失增量约$1.31\\times10^{-4}$，超过到达阈值$3.125\\times10^{-6}$，使(24)不确定，因此改用附录A的直接证明。",
+            "定理5.1的代价界需要$\\beta$覆盖所有强制比较执行上的每条边，$\\varepsilon_i$覆盖$\\mathcal{F}_i$中所有边（包括未检查的前缀）；论文指出建立$\\beta$需要控制到停止的总代价，且更新(15)本身不给出$\\varepsilon_i$的速率。",
+            "跨任务的最优性结论（推论5.2）是条件性的：需要$R_n\\to0$和$\\beta_n\\to0$，论文明确说“establishes no rate for a particular learning rule”。",
+            "实验是三个确定性仿真，模型合成且小到可枚举所有可行计划；控制器用精确状态观测；MPC无状态约束、输入集为$\\mathbb{R}^{n_u}$。",
+            "论文自述：在这些研究中模糊表示与直接误差反馈给出相同控制，完成数不能证明模糊表示的优势。",
+            "用记录执行代价重放达到物理最优需要预先知道每个前缀的代价，没有给出在线学习这些代价的速率。",
+            "离散修复对比依赖精确仿真器和搜索期间的理想保持；在仿射模型中已知偏差可直接设$\\psi=-b^{\\rm wm}$，所以该对比只描述特定恢复动作与搜索程序的取舍。",
+            "论文结论部分提出两个开放问题：如何从在线访问的少量前缀获得可比保证；观测改变可用动作时如何维持可行后续。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在显式的修正、验证和规划时间条件下，滚动时域逻辑规划与MPC耦合能在有限时间到达已验证目标（定理5.1，$M\\leq B$，时间界(30)）。",
+            "执行代价超出最优认证计划的量可以用动作代价误差、续值误差和搜索误差界定（式(31)–(33)）；决策误差界严格小于最小正动作值间隙时保证参考最优动作（推论5.2）。",
+            "在三个确定性仿真中，带修正控制器完成全部1,237个任务，仅MPC完成158个（同样20块上限）。",
+            "制造中计入修正后，121个设置里有45个偏好顺序改变（BAAB比ABBA便宜）。",
+            "可靠代价比较需要估计纠正每个动作所花的努力；仅靠名义代价表会漏掉顺序反转。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "每个认证动作从起始集$I_s$内每个状态、每条可容许历史都能在$K_a$个采样内安全到达并验证后继（引理4.1或直接证明）。",
+            "解码器在每个$I_s$上对每个允许观测都返回$s$（裕度测试或精确守卫评估）。",
+            "每个非目标决策在截止时间内返回$\\mathcal{F}_i$中的前缀，且 deliberation 期间的保持安全并维持$I_{s_i}$。",
+            "代价界(25)在强制比较执行的所有边上成立；$\\varepsilon_i$覆盖$\\mathcal{F}_i$中所有边；搜索误差$\\sigma_i$和续值误差$\\tau_i$有界。",
+            "引理4.1额外需要：损失在更新段上梯度Lipschitz、条件(21)在阈值以上成立、上下文变化界$\\delta_{\\rm ctx}$、雅可比误差界$\\delta_{J,a}$和残差误差界$\\delta_{r,a}$。",
+            "跨任务最优性需要$R_n\\to0$和$\\beta_n\\to0$；有限细化识别需要$R_n$小于最小正动作间隙$\\Delta$。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "模糊表示相对于直接误差反馈是否有优势：论文明确说现有实验不能建立这一点。",
+            "在线学习代价估计的速率：论文说更新(15)和训练损失的定义本身不给出$\\varepsilon_i$的速率，跨任务结论是条件性的。",
+            "如何从在线访问的少量前缀获得与全前缀树重放可比的保证（结论部分列为开放问题）。",
+            "观测改变可用动作时如何维持可行后续（结论部分列为开放问题）。",
+            "真实部署中的 deliberation、采样间运动和舍入误差需要单独估计（附录A.2末尾）。",
+            "与任意连续控制器的比较需要界定限制动作库带来的损失（§5.3末尾）。",
+            "材料未报告模糊表示与直接误差反馈的单独对比实验数字；需与其他篇的证据对照后再比较。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在模型失配下，规划器要能“认证完成”，既需要动作内部用测量端点修正参考（并证明有限次重试足够），也需要规划层用递减预算保留可行后续；而可靠的代价比较必须把纠正所花的努力计入每条边，否则计划排序可能被名义代价误导。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要 Results 段",
+      "quote": "Across three deterministic simulation studies, the controller with correction completed all 1,237 missions, compared with 158 for MPC alone.",
+      "supports": "主结果：带修正控制器完成1,237个任务，仅MPC完成158个。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要 Results 段",
+      "quote": "In manufacturing, accounting for correction changed the preferred order in 45 of 121 settings.",
+      "supports": "主结果：制造中计入修正后45/121设置偏好顺序改变。"
+    },
+    {
+      "id": "S3",
+      "locator": "§6.4 表1 前段落",
+      "quote": "As Table 1 shows, each study has residual reference error at zero bias when the plant differs from the model. The error vanishes under nominal dynamics and zero bias.",
+      "supports": "表1中$D_W$在零偏差时仍非零的观察：去掉偏差不等于参考正确。"
+    },
+    {
+      "id": "S4",
+      "locator": "§6.1 最后一段",
+      "quote": "The completion counts therefore measure the effect of correcting the reference. They cannot establish an advantage for the fuzzy representation over direct error feedback.",
+      "supports": "消融结论边界：现有实验不能证明模糊表示优于直接误差反馈。"
+    },
+    {
+      "id": "S5",
+      "locator": "§1 Introduction 第1段",
+      "quote": "Yet in one of the simulations in Section 6, ABBA requires 15 blocks of motion and BAAB requires only 11.",
+      "supports": "背景例子：ABBA与BAAB的块数差异导致代价排序反转。"
+    },
+    {
+      "id": "S6",
+      "locator": "§1 Introduction 第4段",
+      "quote": "A controller can reach every target it receives while the planner alternates between two targets indefinitely.",
+      "supports": "问题缺口：控制器能到达每个目标而规划器可能无限交替。"
+    },
+    {
+      "id": "S7",
+      "locator": "§1 Introduction 第3段",
+      "quote": "Recomputing a control from a fresh measurement can reproduce the same endpoint error if the reference is biased.",
+      "supports": "解决思路的动机：重算控制解决不了参考偏差，必须修正参考。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.3 引理4.1 陈述",
+      "quote": "Given an allowance of at least $J_{a}+1$ blocks, the action reaches a verified endpoint in $I_{T(s,a)}$ within $K_{a}$ execution samples",
+      "supports": "方法：引理4.1给出重试次数和采样上界。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.3 定理5.1 陈述",
+      "quote": "Then the receding-horizon procedure reaches a verified goal safely in $M\\leq B$ actions.",
+      "supports": "主结果：滚动规划在$B$个动作内到达已验证目标。"
+    },
+    {
+      "id": "S10",
+      "locator": "§6.5 表3 前段落",
+      "quote": "When we vary the two parameters independently, BAAB costs less at 45 of the 121 settings (Table 3).",
+      "supports": "消融：独立变化两个参数时BAAB在45/121设置更便宜。"
+    },
+    {
+      "id": "S11",
+      "locator": "§6.5 表3 前段落",
+      "quote": "For example, at $(\\lambda_{p},\\lambda_{w})=(1,-1)$ , ABBA uses 15 blocks and costs $15.630$ , whereas BAAB uses 11 blocks and costs $13.511$ .",
+      "supports": "具体数字例子：ABBA 15块/15.630，BAAB 11块/13.511。"
+    },
+    {
+      "id": "S12",
+      "locator": "§6.5 最后一段",
+      "quote": "All 251 replays attain the physical minimum.",
+      "supports": "消融：用记录执行代价重放全部251次达到物理最优。"
+    },
+    {
+      "id": "S13",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Sensitivity feedback completes all $1{,}237$ missions across the three grids. MPC alone completes $158$ with the same limit of 20 blocks per action.",
+      "supports": "主结果数字的再次确认及20块上限条件。"
+    },
+    {
+      "id": "S14",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Three blocks per arm action and four per slew suffice with correction.",
+      "supports": "消融：块预算缩减到臂3块、卫星4块足够。"
+    },
+    {
+      "id": "S15",
+      "locator": "§6.4 表2 后段落",
+      "quote": "With exact dynamics and $\\psi_{j}=0$ , substitution of the nominal inverse gives $e=S_{\\rm nom}b_{a}^{\\rm wm}$ at every block, independently of its starting state.",
+      "supports": "分析：参考偏差下重试无法消除误差，支持误差三分法。"
+    },
+    {
+      "id": "S16",
+      "locator": "§6.4 表2 后段落",
+      "quote": "With plant mismatch, the largest observed increase in loss due to the change of starting state on the corrected pointing trees is about $1.31\\times 10^{-4}$ . This exceeds the arrival loss threshold $0.01^{2}/(2\\cdot 4^{2})=3.125\\times 10^{-6}$ .",
+      "supports": "局限：上下文损失增量超过阈值，使(24)不确定，需直接证明。"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.5 推论5.2 后段落",
+      "quote": "The comparison across missions allows the estimates to improve but establishes no rate for a particular learning rule.",
+      "supports": "局限：跨任务最优性结论不给出学习速率。"
+    },
+    {
+      "id": "S18",
+      "locator": "§8 Conclusions 第3段",
+      "quote": "An open question is how to obtain comparable guarantees from the much smaller set of prefixes visited online.",
+      "supports": "开放问题：如何从在线访问的少量前缀获得可比保证。"
+    },
+    {
+      "id": "S19",
+      "locator": "§8 Conclusions 第3段",
+      "quote": "A second is how to maintain a feasible continuation when observations change which actions are available.",
+      "supports": "开放问题：观测改变可用动作时如何维持可行后续。"
+    },
+    {
+      "id": "S20",
+      "locator": "§1 Introduction 第5段",
+      "quote": "Constructing this action library and finding an initial feasible plan can themselves be difficult.",
+      "supports": "局限：构造动作库和初始可行计划本身可能很难。"
+    },
+    {
+      "id": "S21",
+      "locator": "§6.6 表4 后段落",
+      "quote": "In these affine models a known bias could even be canceled directly by setting $\\psi=-b^{\\rm wm}$ .",
+      "supports": "局限：离散修复对比只描述特定恢复动作与搜索程序的取舍。"
+    },
+    {
+      "id": "S22",
+      "locator": "§6.1 第1段",
+      "quote": "The planner uses a fixed table of estimated action costs throughout each mission.",
+      "supports": "实验条件：规划器在整个任务中使用固定估计代价表。"
+    },
+    {
+      "id": "S23",
+      "locator": "§6.1 第2段",
+      "quote": "Both controllers observe the exact state.",
+      "supports": "实验条件：两个控制器都观测精确状态。"
+    },
+    {
+      "id": "S24",
+      "locator": "§6.1 第2段",
+      "quote": "The prediction problem has $\\widetilde{U}=\\mathcal{U}=\\mathbb{R}^{n_{u}}$ and no state constraints.",
+      "supports": "实验条件：MPC无状态约束、输入集为全空间。"
+    },
+    {
+      "id": "S25",
+      "locator": "§6.1 第2段",
+      "quote": "Each motion has a budget of 20 blocks, including the first.",
+      "supports": "实验条件：每个动作20块上限（含第一块）。"
+    },
+    {
+      "id": "S26",
+      "locator": "§6.5 表3 前段落",
+      "quote": "In manufacturing the reference gap to the nearest competitor, BAAB, is about $0.53864$ . Thus (40) guarantees reference optimality for any edge errors of magnitude below $0.0538$ , since $B=5$ .",
+      "supports": "分析：参考间隙与保证阈值的关系。"
+    },
+    {
+      "id": "S27",
+      "locator": "§6.5 表3 前段落",
+      "quote": "In manufacturing the slopes for ABBA, BAAB and BABA are $2.568684$ , $0.018318$ and $-1.694916$ , respectively.",
+      "supports": "分析：代价扰动方向下的斜率与切换点。"
+    },
+    {
+      "id": "S28",
+      "locator": "§6.5 表3 前段落",
+      "quote": "In chemistry ABA overtakes AAB at $\\varepsilon\\simeq 0.689$ .",
+      "supports": "分析：化学中顺序切换点。"
+    },
+    {
+      "id": "S29",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Both new choices are physically suboptimal throughout the tested grids.",
+      "supports": "消融：代价扰动导致的新选择在测试网格上物理次优。"
+    },
+    {
+      "id": "S30",
+      "locator": "§6.5 表3 前段落",
+      "quote": "The smallest gaps distinguishable at our numerical tolerance are $0.000881$ for pointing, $0.16211$ for manufacturing and $0.69221$ for chemistry, to the precision shown.",
+      "supports": "分析：物理最优性所需$\\delta_R$阈值。"
+    },
+    {
+      "id": "S31",
+      "locator": "§6.6 表4 后段落",
+      "quote": "A successful discrete repair uses one additional block. Continuous correction uses two additional blocks at the ordinary tolerance and four at the tighter tolerance.",
+      "supports": "消融：离散修复与连续修正的块数对比。"
+    },
+    {
+      "id": "S32",
+      "locator": "§6.6 表5 后段落",
+      "quote": "At full bias $b^{p}$ the tighter tolerance leaves exactly one feasible label on each fine grid. At ordinary tolerance the same fine grids admit 86 labels for pointing and 512 for the arm.",
+      "supports": "消融：容差对可行标签数的影响。"
+    },
+    {
+      "id": "S33",
+      "locator": "§4.1 第1段",
+      "quote": "All preconditions must hold on $I_{s}$ . The execution conditions below are uniform over every entry state in $I_{s}$ and every admissible history of an edge.",
+      "supports": "方法：认证接口要求前置条件在起始集上成立，执行条件一致。"
+    },
+    {
+      "id": "S34",
+      "locator": "§4.1 第3段",
+      "quote": "The decoder returns $s$ if these tests establish the truth values of all dynamic atoms and verify the invariant. Otherwise it returns $\\bot$ .",
+      "supports": "方法：解码器规则。"
+    },
+    {
+      "id": "S35",
+      "locator": "§5.1 第1段",
+      "quote": "At a viable non-goal state the admissible set and successor are",
+      "supports": "方法：递减预算下的可行动作集定义。"
+    },
+    {
+      "id": "S36",
+      "locator": "§5.3 定理5.1 陈述",
+      "quote": "Its elapsed time $T_{\\rm goal}$ satisfies",
+      "supports": "主结果：完成时间界(30)。"
+    },
+    {
+      "id": "S37",
+      "locator": "§5.3 定理5.1 陈述",
+      "quote": "The reference and realized costs of the executed mission satisfy",
+      "supports": "主结果：代价界(31)–(33)。"
+    },
+    {
+      "id": "S38",
+      "locator": "§5.5 推论5.2 陈述",
+      "quote": "A decision-error bound strictly below the smallest positive action-value gap guarantees a reference-optimal action.",
+      "supports": "主结果：决策误差界小于最小正动作值间隙时保证参考最优动作。"
+    },
+    {
+      "id": "S39",
+      "locator": "§6.4 表2 后段落",
+      "quote": "MPC alone completes both pointing missions with plant error alone, whereas either nonzero bias prevents completion even with exact dynamics.",
+      "supports": "消融：卫星中仅对象误差时仅MPC能完成，参考偏差非零时即使动力学精确也失败。"
+    },
+    {
+      "id": "S40",
+      "locator": "§6.4 表2 后段落",
+      "quote": "For each arm task, either source of error alone can cause failure.",
+      "supports": "消融：臂任务中任一误差源单独出现都可能导致失败。"
+    },
+    {
+      "id": "S41",
+      "locator": "§6.5 表3 前段落",
+      "quote": "At $\\varepsilon=0$ the manufacturing planner selects ABBA. It is the least expensive order to execute with correction at all 11 settings with $\\lambda_{p}=\\lambda_{w}$ .",
+      "supports": "消融：沿对角线变化会隐藏顺序反转。"
+    },
+    {
+      "id": "S42",
+      "locator": "§6.5 表3 前段落",
+      "quote": "On this grid BAAB beats ABBA precisely when it uses fewer blocks.",
+      "supports": "分析：制造中块数解释顺序反转。"
+    },
+    {
+      "id": "S43",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Block counts alone do not explain the chemistry results. AAB saves a wash and remains cheapest throughout the grid, even at the five settings where it uses more blocks than ABA.",
+      "supports": "分析：化学中块数不是唯一因素。"
+    },
+    {
+      "id": "S44",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Pointing illustrates a different effect. Eight routes share the minimum reference cost.",
+      "supports": "分析：卫星中参考代价并列，小扰动可打破并列而不牺牲参考最优性。"
+    },
+    {
+      "id": "S45",
+      "locator": "§6.5 表3 前段落",
+      "quote": "At $g=1.15,b=0$ , for example, visiting $O_{4}$ before $P_{1}$ reduces the physical cost gap from $0.01394$ to zero.",
+      "supports": "分析：打破并列可改善物理代价。"
+    },
+    {
+      "id": "S46",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Accounting for clipping on each edge, the first tie with a reference-suboptimal route occurs only at $\\varepsilon\\simeq 1.104$ , beyond the tested grid.",
+      "supports": "分析：卫星中参考次优路线首次并列的阈值。"
+    },
+    {
+      "id": "S47",
+      "locator": "§6.5 表3 前段落",
+      "quote": "The satellite planner solves the resulting Bellman recursion once and replays the selected route. The arm planner evaluates the remaining suffixes at each decision.",
+      "supports": "消融：重放方法的具体做法。"
+    },
+    {
+      "id": "S48",
+      "locator": "§6.5 表3 前段落",
+      "quote": "This comparison requires advance knowledge of the cost of every prefix and gives no rate for learning those costs online.",
+      "supports": "局限：重放需要预先知道每个前缀的代价，无在线学习速率。"
+    },
+    {
+      "id": "S49",
+      "locator": "§6.6 表4 后段落",
+      "quote": "The discrete method benefits from an exact simulator and an ideal hold during search.",
+      "supports": "局限：离散修复对比依赖精确仿真器和理想保持。"
+    },
+    {
+      "id": "S50",
+      "locator": "§5.3 定理5.1 后段落",
+      "quote": "Comparing with arbitrary continuous controllers would also require bounding the loss from restricting the action library.",
+      "supports": "局限：与任意连续控制器比较需要界定动作库限制的损失。"
+    },
+    {
+      "id": "S51",
+      "locator": "附录A.2 末尾",
+      "quote": "Deliberation, intersample motion and roundoff in a deployed controller require separate estimates.",
+      "supports": "局限：真实部署中的 deliberation、采样间运动和舍入误差需单独估计。"
+    },
+    {
+      "id": "S52",
+      "locator": "§6.1 第1段",
+      "quote": "We use $H_{i}\\geq b_{i}$ , so all viable search paths reach a goal and $\\tau_{i}=0$ . Exact minimization gives $\\sigma_{i}=0$ in the mathematical model.",
+      "supports": "实验条件：完全前瞻与精确搜索使$\\tau_i=0,\\sigma_i=0$。"
+    },
+    {
+      "id": "S53",
+      "locator": "§6.1 第1段",
+      "quote": "The implementation treats improvements of at most $10^{-12}$ as ties.",
+      "supports": "实验条件：实现中的并列判定阈值。"
+    },
+    {
+      "id": "S54",
+      "locator": "§6.1 第2段",
+      "quote": "If no endpoint passes within the budget, the mission ends in failure.",
+      "supports": "实验条件：块预算内未通过即失败。"
+    },
+    {
+      "id": "S55",
+      "locator": "§6.1 第2段",
+      "quote": "MPC only sets $\\psi_{j}=0$ throughout. Sensitivity feedback initializes $\\psi_{0}=0$ at each new action and applies (15) after each unsuccessful block for which a retry is permitted.",
+      "supports": "实验条件：仅MPC不修正，灵敏度反馈按(15)更新。"
+    },
+    {
+      "id": "S56",
+      "locator": "§6.1 第2段",
+      "quote": "Physical state and incurred costs carry over between blocks and actions.",
+      "supports": "实验条件：物理状态和已发生代价在块与动作间延续。"
+    },
+    {
+      "id": "S57",
+      "locator": "§6.1 第3段",
+      "quote": "We use the exact inequalities to decide acceptance.",
+      "supports": "实验条件：接受判定用精确不等式。"
+    },
+    {
+      "id": "S58",
+      "locator": "§6.1 第4段",
+      "quote": "In these studies, applying the same sensitivity update directly to a weighted sum of squared coordinate errors gives identical controls.",
+      "supports": "消融边界：模糊表示与直接误差反馈给出相同控制。"
+    },
+    {
+      "id": "S59",
+      "locator": "§6.1 第5段",
+      "quote": "When some plans fail under MPC alone, the uniform execution hypothesis of Theorem 5.1 does not hold for that controller on the full library. We record failures and their incurred costs separately.",
+      "supports": "实验条件：仅MPC失败时定理5.1假设不成立，失败单独记录。"
+    },
+    {
+      "id": "S60",
+      "locator": "§6.1 第5段",
+      "quote": "For the tables we count gaps of at most $10^{-9}$ as zero.",
+      "supports": "实验条件：代价间隙的数值容差。"
+    },
+    {
+      "id": "S61",
+      "locator": "§6.2 第1段",
+      "quote": "The initial budget $B=11$ covers all captures, a separate downlink for each, and a final Finish action.",
+      "supports": "实验设置：卫星初始预算$B=11$。"
+    },
+    {
+      "id": "S62",
+      "locator": "§6.2 第3段",
+      "quote": "The library contains $1{,}378$ routes.",
+      "supports": "实验设置：卫星路线库大小。"
+    },
+    {
+      "id": "S63",
+      "locator": "§6.3 第4段",
+      "quote": "The action budget is five.",
+      "supports": "实验设置：制造动作预算为5。"
+    },
+    {
+      "id": "S64",
+      "locator": "§6.3 第5段",
+      "quote": "Thus ABA requires an extra wash and uses the full budget of 13 actions.",
+      "supports": "实验设置：化学中ABA用满13动作预算。"
+    },
+    {
+      "id": "S65",
+      "locator": "§6.3 第6段",
+      "quote": "We vary $\\lambda_{p}$ and $\\lambda_{w}$ independently over $\\{0,\\pm 0.1,\\pm 0.25,\\pm 0.5,\\pm 0.75,\\pm 1\\}$ at each $\\varepsilon\\in\\{0,0.15,0.40,0.80,1.60\\}$ .",
+      "supports": "实验设置：参数网格。"
+    },
+    {
+      "id": "S66",
+      "locator": "§6.3 第6段",
+      "quote": "This design allows us to examine what is missed when both execution errors vary together along $\\lambda_{p}=\\lambda_{w}$ .",
+      "supports": "实验设计动机：独立变化以揭示对角线隐藏的现象。"
+    },
+    {
+      "id": "S67",
+      "locator": "§6.4 表1 前段落",
+      "quote": "Removing the bias does not in general supply MPC with the right reference.",
+      "supports": "分析：去掉偏差不等于参考正确。"
+    },
+    {
+      "id": "S68",
+      "locator": "§6.4 表1 前段落",
+      "quote": "The error vanishes under nominal dynamics and zero bias.",
+      "supports": "分析：名义动力学且零偏差时$D_W$为零。"
+    },
+    {
+      "id": "S69",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Reducing this limit leaves the deterministic trajectory unchanged up to the first action requiring more blocks, at which point the run aborts.",
+      "supports": "消融：块预算缩减的确定性行为。"
+    },
+    {
+      "id": "S70",
+      "locator": "§6.4 表2 后段落",
+      "quote": "The counts for smaller limits therefore follow directly from the traces.",
+      "supports": "消融：小预算完成数由轨迹直接得出。"
+    },
+    {
+      "id": "S71",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Appendix A establishes these bounds over the continuous parameter ranges, beyond the sampled settings.",
+      "supports": "消融：附录A把块数界推广到连续参数范围。"
+    },
+    {
+      "id": "S72",
+      "locator": "§6.4 表2 后段落",
+      "quote": "For pointing, the exact uncorrected cutoff is $|b|\\leq 0.01/[S_{\\rm nom}]_{11}$ , where $[S_{\\rm nom}]_{11}$ denotes the first diagonal entry of $S_{\\rm nom}$ .",
+      "supports": "分析：卫星无修正时的精确偏差阈值。"
+    },
+    {
+      "id": "S73",
+      "locator": "§6.4 表2 后段落",
+      "quote": "For an arm program $\\mathcal{P}$ at $\\lambda_{p}=0$ the corresponding test is",
+      "supports": "分析：臂无修正时的偏差测试。"
+    },
+    {
+      "id": "S74",
+      "locator": "§6.4 表2 后段落",
+      "quote": "The independent speed bound in Appendix A covers the remaining continuous guard.",
+      "supports": "分析：速度守卫由附录A覆盖。"
+    },
+    {
+      "id": "S75",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Figure 2 illustrates how the two controllers respond when both sources of error are present.",
+      "supports": "分析：图2展示两种误差同时存在时的响应。"
+    },
+    {
+      "id": "S76",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Exact measurements give $\\delta_{r,a}=0$ .",
+      "supports": "分析：精确测量下残差误差为零。"
+    },
+    {
+      "id": "S77",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Using the same branch for both Jacobians at zero error gives $\\|\\widehat{J}_{j}-J_{j}\\|=\\|S_{*}-S_{\\rm nom}\\|/\\varsigma$ in the induced Euclidean norm.",
+      "supports": "分析：雅可比误差与灵敏度误差的关系。"
+    },
+    {
+      "id": "S78",
+      "locator": "§6.4 表2 后段落",
+      "quote": "For nominal dynamics both this error and the change of loss due to the starting state vanish.",
+      "supports": "分析：名义动力学下雅可比误差和上下文损失变化为零。"
+    },
+    {
+      "id": "S79",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Even this empirical value for the uniform context bound would make (24) inconclusive. The direct proof retains the dependence of the next error on the preceding endpoints.",
+      "supports": "分析：经验上下文界使(24)不确定，需直接证明。"
+    },
+    {
+      "id": "S80",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Figure 3 shows why restricting the experiment to the diagonal would hide every reversal.",
+      "supports": "分析：沿对角线变化会隐藏所有顺序反转。"
+    },
+    {
+      "id": "S81",
+      "locator": "§6.5 表3 前段落",
+      "quote": "The reference table charges once per operation and misses this difference.",
+      "supports": "分析：名义代价表漏掉块数差异。"
+    },
+    {
+      "id": "S82",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Applying (41) to all four orders shows that BABA overtakes ABBA first, at $\\varepsilon\\simeq 0.192$ .",
+      "supports": "分析：制造中顺序切换点。"
+    },
+    {
+      "id": "S83",
+      "locator": "§6.5 表3 前段落",
+      "quote": "The lexicographic rule retains the original order at each exact tie.",
+      "supports": "分析：并列时的字典序规则。"
+    },
+    {
+      "id": "S84",
+      "locator": "§6.5 表3 前段落",
+      "quote": "The change in order leaves completion with correction unaffected.",
+      "supports": "分析：顺序改变不影响带修正的完成性。"
+    },
+    {
+      "id": "S85",
+      "locator": "§6.5 表3 前段落",
+      "quote": "A small positive perturbation changes the order of two observations on the second trip, breaking the tie without sacrificing reference optimality.",
+      "supports": "分析：卫星中小扰动打破并列而不牺牲参考最优性。"
+    },
+    {
+      "id": "S86",
+      "locator": "§6.5 表3 前段落",
+      "quote": "At the crossing the enumeration rule gives downlink priority over capture and selects the new route.",
+      "supports": "分析：并列时的枚举规则。"
+    },
+    {
+      "id": "S87",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Even at $\\lambda_{p}=\\lambda_{w}=\\varepsilon=0$ the arm’s distance and setpoint charges differ from its actual effort and time costs.",
+      "supports": "分析：即使零扰动，名义代价与实际代价仍有差异。"
+    },
+    {
+      "id": "S88",
+      "locator": "§6.5 表3 前段落",
+      "quote": "By (40), exact search guarantees physical optimality if $\\delta_{R}$ is strictly less than the smallest positive physical path gap across the settings divided by $2B$ .",
+      "supports": "分析：物理最优性的充分条件。"
+    },
+    {
+      "id": "S89",
+      "locator": "§6.5 表3 前段落",
+      "quote": "These numerical gaps describe the sampled settings only.",
+      "supports": "局限：数值间隙只描述采样设置。"
+    },
+    {
+      "id": "S90",
+      "locator": "§6.5 表3 前段落",
+      "quote": "All 251 replays attain the physical minimum.",
+      "supports": "消融：重放全部达到物理最优。"
+    },
+    {
+      "id": "S91",
+      "locator": "§6.5 表3 前段落",
+      "quote": "This comparison requires advance knowledge of the cost of every prefix and gives no rate for learning those costs online.",
+      "supports": "局限：重放需要预先知道每个前缀的代价。"
+    },
+    {
+      "id": "S92",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Across 14 checks the Riccati first moves agreed with independently assembled quadratic programs to within $2.23\\times 10^{-15}$ .",
+      "supports": "数值验证：Riccati第一步与独立QP一致。"
+    },
+    {
+      "id": "S93",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Across 87 checks the endpoint sensitivities agreed with finite differences to within $1.52\\times 10^{-10}$ .",
+      "supports": "数值验证：端点灵敏度与有限差分一致。"
+    },
+    {
+      "id": "S94",
+      "locator": "§6.5 表3 前段落",
+      "quote": "A separate extended-precision implementation reproduced the completion outcomes and block counts of all $1{,}452$ forced robotic executions, with absolute cost differences below $4.1\\times 10^{-13}$ .",
+      "supports": "数值验证：扩展精度实现复现结果。"
+    },
+    {
+      "id": "S95",
+      "locator": "§6.6 第1段",
+      "quote": "With or without sensitivity feedback, the same routine executes the leg to $B$ , verifies arrival, replans and reaches $G$ .",
+      "supports": "分析：阻塞边场景下重规划足够。"
+    },
+    {
+      "id": "S96",
+      "locator": "§6.6 第2段",
+      "quote": "With $\\psi=0$ changing the destination cannot change this error.",
+      "supports": "分析：持续校准偏差下换目的地无效。"
+    },
+    {
+      "id": "S97",
+      "locator": "§6.6 第2段",
+      "quote": "In every timed case with nonzero bias, the route planner tests the start, the intermediate point and the goal from the observed state. None passes its guard.",
+      "supports": "分析：非零偏差下符号重规划全部失败。"
+    },
+    {
+      "id": "S98",
+      "locator": "§6.6 第3段",
+      "quote": "Continuous correction instead updates $\\psi$ from each measured endpoint, carrying the physical state forward through at most 30 further blocks.",
+      "supports": "分析：连续修正最多30个额外块。"
+    },
+    {
+      "id": "S99",
+      "locator": "§6.6 表4 后段落",
+      "quote": "At ordinary tolerances every grid admits a repair (Table 4).",
+      "supports": "消融：普通容差下所有网格都能修复。"
+    },
+    {
+      "id": "S100",
+      "locator": "§6.6 表5 后段落",
+      "quote": "With a tenfold tighter tolerance and a new bias lying between grid points, only the finest grids succeed (Table 5).",
+      "supports": "消融：紧容差下只有最细网格成功。"
+    },
+    {
+      "id": "S101",
+      "locator": "§6.6 表4 后段落",
+      "quote": "The cost of discrete search here comes from testing alternatives at a single symbolic state. The additional simulation work saves physical trials.",
+      "supports": "分析：离散搜索用仿真查询换物理试验。"
+    },
+    {
+      "id": "S102",
+      "locator": "§6.6 表4 后段落",
+      "quote": "A successful discrete repair uses one additional block. Continuous correction uses two additional blocks at the ordinary tolerance and four at the tighter tolerance.",
+      "supports": "消融：离散修复与连续修正的块数对比。"
+    },
+    {
+      "id": "S103",
+      "locator": "§6.6 表5 后段落",
+      "quote": "The first predicted crossing agrees with the observed stopping block in every case, with speed checked independently.",
+      "supports": "分析：预测的停止块与观测一致。"
+    },
+    {
+      "id": "S104",
+      "locator": "§6.6 表5 后段落",
+      "quote": "Thus scaling the bias and tolerance down together preserves the number of corrections in these tests.",
+      "supports": "分析：偏差与容差同比例缩放保持修正次数。"
+    },
+    {
+      "id": "S105",
+      "locator": "§6.6 表5 后段落",
+      "quote": "At full bias $b^{p}$ the tighter tolerance leaves exactly one feasible label on each fine grid. At ordinary tolerance the same fine grids admit 86 labels for pointing and 512 for the arm.",
+      "supports": "消融：容差对可行标签数的影响。"
+    },
+    {
+      "id": "S106",
+      "locator": "§6.6 表5 后段落",
+      "quote": "If the feasible set is fixed, uniform label-cost errors strictly below half the gap from the minimum to the next distinct feasible cost preserve optimality by (40) with $B=1$ .",
+      "supports": "分析：离散修复最优性的充分条件。"
+    },
+    {
+      "id": "S107",
+      "locator": "§6.6 表5 后段落",
+      "quote": "This argument concerns the one-step repair objective alone.",
+      "supports": "局限：离散修复最优性论证只针对单步修复目标。"
+    },
+    {
+      "id": "S108",
+      "locator": "§6.6 表5 后段落",
+      "quote": "The discrete method benefits from an exact simulator and an ideal hold during search.",
+      "supports": "局限：离散修复依赖精确仿真器和理想保持。"
+    },
+    {
+      "id": "S109",
+      "locator": "§6.6 表5 后段落",
+      "quote": "In these affine models a known bias could even be canceled directly by setting $\\psi=-b^{\\rm wm}$ .",
+      "supports": "局限：仿射模型中已知偏差可直接抵消。"
+    },
+    {
+      "id": "S110",
+      "locator": "§6.6 表5 后段落",
+      "quote": "The comparison therefore describes the tradeoff for this particular choice of recovery actions and search procedure.",
+      "supports": "局限：对比只描述特定恢复动作与搜索程序的取舍。"
+    },
+    {
+      "id": "S111",
+      "locator": "§7 Related Work 第1段",
+      "quote": "In our setting a trial can fail even if the search selects an edge on a shortest path, since the controller must still realize the edge.",
+      "supports": "缺口：实时搜索的完备性假设不覆盖执行失败。"
+    },
+    {
+      "id": "S112",
+      "locator": "§7 Related Work 第1段",
+      "quote": "Even an exact solution leaves the second error.",
+      "supports": "缺口：精确搜索仍留下目标函数估计误差。"
+    },
+    {
+      "id": "S113",
+      "locator": "§7 Related Work 第1段",
+      "quote": "A persistent calibration error presents a different difficulty. Every available destination may be missed by the same offset, in which case a change of destination alone cannot resolve the error.",
+      "supports": "缺口：持续校准偏差下换目的地无效。"
+    },
+    {
+      "id": "S114",
+      "locator": "§7 Related Work 第2段",
+      "quote": "Our initiation sets specify the physical states from which the next refinement is guaranteed to succeed.",
+      "supports": "方法：起始集规定下一细化保证成功的物理状态。"
+    },
+    {
+      "id": "S115",
+      "locator": "§7 Related Work 第2段",
+      "quote": "We charge for the full motion needed to reach such an endpoint, including failed attempts at preparation.",
+      "supports": "方法：代价计入到达端点的全部运动，包括失败的准备尝试。"
+    },
+    {
+      "id": "S116",
+      "locator": "§7 Related Work 第3段",
+      "quote": "We use the minimum and maximum operations of quantitative logical semantics (Fainekos and Pappas, 2009) to certify the truth of formulas at a measured state.",
+      "supports": "方法：用定量逻辑语义的最小/最大运算做证书。"
+    },
+    {
+      "id": "S117",
+      "locator": "§7 Related Work 第3段",
+      "quote": "A separate fuzzy representation supplies a loss whose derivative guides preparation before the effect has been established.",
+      "supports": "方法：模糊表示提供可微损失指导准备。"
+    },
+    {
+      "id": "S118",
+      "locator": "§7 Related Work 第4段",
+      "quote": "We sum a corresponding one-step inequality over the logical decisions up to the first verified goal, charging all the control samples used for each decision.",
+      "supports": "方法：把一步不等式沿逻辑决策求和到第一个已验证目标。"
+    },
+    {
+      "id": "S119",
+      "locator": "§7 Related Work 第4段",
+      "quote": "Here we specify a normalized mixture of valuations, allow the correction to use selected marginals, and quantify how errors in the closed-loop derivative and motion between attempts affect the time to readiness.",
+      "supports": "方法贡献：归一化混合、边际修正、量化闭环导数与尝试间运动误差。"
+    },
+    {
+      "id": "S120",
+      "locator": "§8 Conclusions 第1段",
+      "quote": "If a route is blocked, a different sequence of actions may reach the goal. If every destination is missed by the same offset, changing the route leaves the calibration error in place.",
+      "supports": "总结：两类失败需要不同响应。"
+    },
+    {
+      "id": "S121",
+      "locator": "§8 Conclusions 第2段",
+      "quote": "The execution bound allows the starting state to change between attempts. It requires the loss to fall far enough to establish readiness, with separate checks for any conditions omitted from the loss.",
+      "supports": "总结：执行界允许尝试间起点变化，需单独检查未纳入损失的条件。"
+    },
+    {
+      "id": "S122",
+      "locator": "§8 Conclusions 第2段",
+      "quote": "The planning bound then uses a feasible continuation and a decreasing action budget to establish progress.",
+      "supports": "总结：规划界用可行后续和递减预算建立进度。"
+    },
+    {
+      "id": "S123",
+      "locator": "§8 Conclusions 第2段",
+      "quote": "The distinction matters even with exact search and complete lookahead.",
+      "supports": "总结：即使精确搜索和完全前瞻，区分误差仍重要。"
+    },
+    {
+      "id": "S124",
+      "locator": "§8 Conclusions 第3段",
+      "quote": "In manufacturing, varying plant and reference errors together concealed every reversal in the preferred order.",
+      "supports": "总结：沿对角线变化隐藏顺序反转。"
+    },
+    {
+      "id": "S125",
+      "locator": "§8 Conclusions 第3段",
+      "quote": "Varying them independently revealed how the number of corrections affected execution cost.",
+      "supports": "总结：独立变化揭示修正次数对执行代价的影响。"
+    },
+    {
+      "id": "S126",
+      "locator": "§8 Conclusions 第3段",
+      "quote": "The exact-cost replays recover the physical optimum using costs recorded for every feasible prefix.",
+      "supports": "总结：精确代价重放恢复物理最优。"
+    },
+    {
+      "id": "S127",
+      "locator": "§8 Conclusions 第3段",
+      "quote": "An open question is how to obtain comparable guarantees from the much smaller set of prefixes visited online.",
+      "supports": "开放问题：在线少量前缀的保证。"
+    },
+    {
+      "id": "S128",
+      "locator": "§8 Conclusions 第3段",
+      "quote": "A second is how to maintain a feasible continuation when observations change which actions are available.",
+      "supports": "开放问题：观测改变可用动作时维持可行后续。"
+    },
+    {
+      "id": "S129",
+      "locator": "§1 Introduction 第5段",
+      "quote": "The guarantee requires each certified action to realize its specified logical effect from every admitted starting state.",
+      "supports": "局限：保证要求每个认证动作从每个允许起始状态实现逻辑效果。"
+    },
+    {
+      "id": "S130",
+      "locator": "§1 Introduction 第5段",
+      "quote": "Constructing this action library and finding an initial feasible plan can themselves be difficult.",
+      "supports": "局限：构造动作库和初始可行计划可能很难。"
+    },
+    {
+      "id": "S131",
+      "locator": "§1 Introduction 第5段",
+      "quote": "Propositional planning already has considerable worst-case complexity (Bylander, 1994), and more general planning languages admit undecidable instances (Erol et al., 1995).",
+      "supports": "局限：规划问题的复杂度。"
+    },
+    {
+      "id": "S132",
+      "locator": "§1 Introduction 第5段",
+      "quote": "Our time bound includes deliberation and permits the planner to use a verified backup at its deadline.",
+      "supports": "方法：时间界包含 deliberation，允许截止时用验证过的备份。"
+    },
+    {
+      "id": "S133",
+      "locator": "§2.3 第1段",
+      "quote": "The dynamics used to predict the next physical state can disagree with the plant (3) at the same measured state and control.",
+      "supports": "误差三分法：动力学误差。"
+    },
+    {
+      "id": "S134",
+      "locator": "§2.3 第1段",
+      "quote": "Even with exact dynamics, the map from a logical action to its MPC parameters can supply an unsuitable reference, constraint or objective.",
+      "supports": "误差三分法：参考映射误差。"
+    },
+    {
+      "id": "S135",
+      "locator": "§2.3 第1段",
+      "quote": "The planner’s estimated cost can differ from the cost of the entire stopped execution, including any corrections and terminal charges.",
+      "supports": "误差三分法：代价估计误差。"
+    },
+    {
+      "id": "S136",
+      "locator": "§2.4 第4段",
+      "quote": "Replanning from observations permits recovery from an unexpected logical state, but neither a finite lookahead nor repeated model updates prevents indefinite cycling by itself.",
+      "supports": "缺口：重规划本身不能防止无限循环。"
+    },
+    {
+      "id": "S137",
+      "locator": "§3.5 第1段",
+      "quote": "The next block starts at $x_{j+1}=y_{j}$ if the blocks are consecutive. Otherwise $x_{j+1}$ includes the effect of any intervening hold.",
+      "supports": "方法：下一块从上一块端点开始，含保持运动。"
+    },
+    {
+      "id": "S138",
+      "locator": "§3.5 第1段",
+      "quote": "In either case, $\\mathcal{L}_{j+1}(\\psi_{j+1})$ can differ from $\\mathcal{L}_{j}(\\psi_{j+1})$ , the loss that the same update would have produced at the old start.",
+      "supports": "方法：上下文变化导致损失不同，需$\\delta_{\\rm ctx}$。"
+    },
+    {
+      "id": "S139",
+      "locator": "§3.4 第5段",
+      "quote": "The actual $S_{j}$ is generally unknown. Following the closed-loop sensitivity construction in Kungurtsev et al. (2026, Sec. 6.6.1), a differentiable simulation or identification model supplies an approximation $\\widehat{S}_{j}$ .",
+      "supports": "方法：用可微仿真或辨识模型估计$S_j$。"
+    },
+    {
+      "id": "S140",
+      "locator": "§3.4 第5段",
+      "quote": "Any identification, solver, observation, or differentiation error must be included in the Jacobian error bound used in Section 4.",
+      "supports": "局限：辨识、求解器、观测或微分误差需计入雅可比误差界。"
+    },
+    {
+      "id": "S141",
+      "locator": "§4.2 第1段",
+      "quote": "With exact endpoint observations and exact evaluation of the fixed fuzzy maps, $\\delta_{r,a}=0$ even if MPC predicts the motion incorrectly.",
+      "supports": "分析：精确端点观测下残差误差为零。"
+    },
+    {
+      "id": "S142",
+      "locator": "§4.2 第1段",
+      "quote": "Small errors in predicted endpoints alone give no bound on derivative errors.",
+      "supports": "分析：预测端点的小误差不给出导数误差界。"
+    },
+    {
+      "id": "S143",
+      "locator": "§4.2 第1段",
+      "quote": "The required regularity concerns the entire closed-loop map, including any environmental response and the selected MPC solution branch.",
+      "supports": "局限：正则性要求覆盖整个闭环映射。"
+    },
+    {
+      "id": "S144",
+      "locator": "§4.3 引理4.1 陈述",
+      "quote": "For every update, the entire segment $[\\psi_{j},\\psi_{j+1}]$ must lie in $\\Psi$ and in a region where $\\mathcal{L}_{j}$ is defined and has an $L_{a}$ -Lipschitz gradient, $L_{a}>0$ .",
+      "supports": "局限：引理4.1需要更新段上梯度Lipschitz。"
+    },
+    {
+      "id": "S145",
+      "locator": "§4.3 引理4.1 陈述",
+      "quote": "At each update above this threshold, assume",
+      "supports": "局限：条件(21)在阈值以上成立。"
+    },
+    {
+      "id": "S146",
+      "locator": "§4.3 引理4.1 后段落",
+      "quote": "In particular, twenty blocks allow nineteen updates that can affect the outcome.",
+      "supports": "分析：20块允许19次可能影响结果的更新。"
+    },
+    {
+      "id": "S147",
+      "locator": "§4.3 引理4.1 后段落",
+      "quote": "A failure of this test can reflect a loose context bound. A direct analysis of the carried physical state can still prove completion, as in Appendix A.",
+      "supports": "分析：测试失败可能反映上下文界过松，直接分析仍可证明完成。"
+    },
+    {
+      "id": "S148",
+      "locator": "§4.4 第1段",
+      "quote": "Establishing $\\beta$ requires controlling the total cost up to stopping. Even with a smooth running cost, a small perturbation may require a whole additional block.",
+      "supports": "局限：建立$\\beta$需要控制到停止的总代价。"
+    },
+    {
+      "id": "S149",
+      "locator": "§4.4 第1段",
+      "quote": "The updates in Section 3.5 may improve $\\widehat{c}_{i}$ , but their definition alone gives no rate for $\\varepsilon_{i}$ .",
+      "supports": "局限：更新定义本身不给出$\\varepsilon_i$的速率。"
+    },
+    {
+      "id": "S150",
+      "locator": "§5.1 第2段",
+      "quote": "If $B\\geq N$ , then $V(s_{0},B)=V_{\\rm all}^{*}(s_{0})$ , the optimum over all certified finite goal-reaching paths for $c$ .",
+      "supports": "方法：$B\\geq N$时预算内最优等于无限制最优。"
+    },
+    {
+      "id": "S151",
+      "locator": "§5.1 第2段",
+      "quote": "Uniform executability on $I_{s}$ allows the shortened path to use the same suffix from a different physical state. Its physical cost can change.",
+      "supports": "分析：删环后物理代价可能改变。"
+    },
+    {
+      "id": "S152",
+      "locator": "§5.3 定理5.1 后段落",
+      "quote": "If the application requires the goal to persist after termination, a separate controller must ensure this.",
+      "supports": "局限：目标终止后持续需要单独控制器。"
+    },
+    {
+      "id": "S153",
+      "locator": "§5.3 定理5.1 后段落",
+      "quote": "When $\\beta>0$ , even a zero-cost cycle can change a physical variable omitted from the logical state.",
+      "supports": "分析：$\\beta>0$时零代价环可改变逻辑状态未包含的物理变量。"
+    },
+    {
+      "id": "S154",
+      "locator": "§5.3 定理5.1 后段落",
+      "quote": "Comparing with arbitrary continuous controllers would also require bounding the loss from restricting the action library.",
+      "supports": "局限：与任意连续控制器比较需界定动作库限制的损失。"
+    },
+    {
+      "id": "S155",
+      "locator": "§5.5 推论5.2 后段落",
+      "quote": "The bounds concern two time scales. A single mission reaches its goal after finitely many decisions. The comparison across missions allows the estimates to improve but establishes no rate for a particular learning rule.",
+      "supports": "局限：跨任务结论不给出学习速率。"
+    },
+    {
+      "id": "S156",
+      "locator": "§5.5 推论5.2 后段落",
+      "quote": "Identification means that the planner eventually selects only reference-optimal actions. It can still alternate between tied minimizers on different missions.",
+      "supports": "分析：识别后仍可在并列最优间交替。"
+    },
+    {
+      "id": "S157",
+      "locator": "§5.6 第1段",
+      "quote": "The gap from the best to the next distinct reference cost of a complete plan can exceed the smallest positive action gap anywhere in the graph.",
+      "supports": "分析：完整计划间隙可大于最小动作间隙。"
+    },
+    {
+      "id": "S158",
+      "locator": "§5.6 第1段",
+      "quote": "Even if the cost estimates change during a mission, physical optimality follows whenever the upper bound in (33) is strictly below $G_{J_{\\rm phys}}$ .",
+      "supports": "分析：物理最优性的充分条件。"
+    },
+    {
+      "id": "S159",
+      "locator": "§5.6 第2段",
+      "quote": "The strict inequalities in (40) matter because at equality a suboptimal plan can tie a minimizer under the estimated costs.",
+      "supports": "分析：严格不等式的重要性。"
+    },
+    {
+      "id": "S160",
+      "locator": "§5.6 第3段",
+      "quote": "In particular, switching between reference minimizers can change physical cost.",
+      "supports": "分析：参考最优间切换可改变物理代价。"
+    },
+    {
+      "id": "S161",
+      "locator": "§6.1 第1段",
+      "quote": "The planner uses a fixed table of estimated action costs throughout each mission.",
+      "supports": "实验条件：固定估计代价表。"
+    },
+    {
+      "id": "S162",
+      "locator": "§6.1 第1段",
+      "quote": "We use $H_{i}\\geq b_{i}$ , so all viable search paths reach a goal and $\\tau_{i}=0$ . Exact minimization gives $\\sigma_{i}=0$ in the mathematical model.",
+      "supports": "实验条件：完全前瞻与精确搜索。"
+    },
+    {
+      "id": "S163",
+      "locator": "§6.1 第1段",
+      "quote": "The implementation treats improvements of at most $10^{-12}$ as ties.",
+      "supports": "实验条件：并列阈值。"
+    },
+    {
+      "id": "S164",
+      "locator": "§6.1 第2段",
+      "quote": "Both controllers observe the exact state.",
+      "supports": "实验条件：精确状态观测。"
+    },
+    {
+      "id": "S165",
+      "locator": "§6.1 第2段",
+      "quote": "The prediction problem has $\\widetilde{U}=\\mathcal{U}=\\mathbb{R}^{n_{u}}$ and no state constraints.",
+      "supports": "实验条件：无状态约束、输入集全空间。"
+    },
+    {
+      "id": "S166",
+      "locator": "§6.1 第2段",
+      "quote": "Each motion has a budget of 20 blocks, including the first.",
+      "supports": "实验条件：20块上限。"
+    },
+    {
+      "id": "S167",
+      "locator": "§6.1 第2段",
+      "quote": "If no endpoint passes within the budget, the mission ends in failure.",
+      "supports": "实验条件：预算内未通过即失败。"
+    },
+    {
+      "id": "S168",
+      "locator": "§6.1 第2段",
+      "quote": "MPC only sets $\\psi_{j}=0$ throughout. Sensitivity feedback initializes $\\psi_{0}=0$ at each new action and applies (15) after each unsuccessful block for which a retry is permitted.",
+      "supports": "实验条件：仅MPC不修正，灵敏度反馈按(15)更新。"
+    },
+    {
+      "id": "S169",
+      "locator": "§6.1 第2段",
+      "quote": "Physical state and incurred costs carry over between blocks and actions.",
+      "supports": "实验条件：状态与代价延续。"
+    },
+    {
+      "id": "S170",
+      "locator": "§6.1 第3段",
+      "quote": "We use the exact inequalities to decide acceptance.",
+      "supports": "实验条件：精确不等式判定接受。"
+    },
+    {
+      "id": "S171",
+      "locator": "§6.1 第4段",
+      "quote": "In these studies, applying the same sensitivity update directly to a weighted sum of squared coordinate errors gives identical controls.",
+      "supports": "消融边界：模糊表示与直接误差反馈给出相同控制。"
+    },
+    {
+      "id": "S172",
+      "locator": "§6.1 第4段",
+      "quote": "The completion counts therefore measure the effect of correcting the reference. They cannot establish an advantage for the fuzzy representation over direct error feedback.",
+      "supports": "消融边界：完成数不能证明模糊表示优势。"
+    },
+    {
+      "id": "S173",
+      "locator": "§6.1 第5段",
+      "quote": "When some plans fail under MPC alone, the uniform execution hypothesis of Theorem 5.1 does not hold for that controller on the full library. We record failures and their incurred costs separately.",
+      "supports": "实验条件：仅MPC失败时定理5.1假设不成立。"
+    },
+    {
+      "id": "S174",
+      "locator": "§6.1 第5段",
+      "quote": "For the tables we count gaps of at most $10^{-9}$ as zero.",
+      "supports": "实验条件：代价间隙容差。"
+    },
+    {
+      "id": "S175",
+      "locator": "§6.2 第1段",
+      "quote": "The initial budget $B=11$ covers all captures, a separate downlink for each, and a final Finish action.",
+      "supports": "实验设置：卫星预算$B=11$。"
+    },
+    {
+      "id": "S176",
+      "locator": "§6.2 第3段",
+      "quote": "The library contains $1{,}378$ routes.",
+      "supports": "实验设置：卫星路线库大小。"
+    },
+    {
+      "id": "S177",
+      "locator": "§6.3 第4段",
+      "quote": "The action budget is five.",
+      "supports": "实验设置：制造预算为5。"
+    },
+    {
+      "id": "S178",
+      "locator": "§6.3 第5段",
+      "quote": "Thus ABA requires an extra wash and uses the full budget of 13 actions.",
+      "supports": "实验设置：化学ABA用满13动作预算。"
+    },
+    {
+      "id": "S179",
+      "locator": "§6.3 第6段",
+      "quote": "We vary $\\lambda_{p}$ and $\\lambda_{w}$ independently over $\\{0,\\pm 0.1,\\pm 0.25,\\pm 0.5,\\pm 0.75,\\pm 1\\}$ at each $\\varepsilon\\in\\{0,0.15,0.40,0.80,1.60\\}$ .",
+      "supports": "实验设置：参数网格。"
+    },
+    {
+      "id": "S180",
+      "locator": "§6.3 第6段",
+      "quote": "This design allows us to examine what is missed when both execution errors vary together along $\\lambda_{p}=\\lambda_{w}$ .",
+      "supports": "实验设计动机：独立变化揭示对角线隐藏现象。"
+    },
+    {
+      "id": "S181",
+      "locator": "§6.4 表1 前段落",
+      "quote": "Removing the bias does not in general supply MPC with the right reference.",
+      "supports": "分析：去掉偏差不等于参考正确。"
+    },
+    {
+      "id": "S182",
+      "locator": "§6.4 表1 前段落",
+      "quote": "The error vanishes under nominal dynamics and zero bias.",
+      "supports": "分析：名义动力学且零偏差时$D_W$为零。"
+    },
+    {
+      "id": "S183",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Reducing this limit leaves the deterministic trajectory unchanged up to the first action requiring more blocks, at which point the run aborts.",
+      "supports": "消融：块预算缩减的确定性行为。"
+    },
+    {
+      "id": "S184",
+      "locator": "§6.4 表2 后段落",
+      "quote": "The counts for smaller limits therefore follow directly from the traces.",
+      "supports": "消融：小预算完成数由轨迹直接得出。"
+    },
+    {
+      "id": "S185",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Appendix A establishes these bounds over the continuous parameter ranges, beyond the sampled settings.",
+      "supports": "消融：附录A把块数界推广到连续参数范围。"
+    },
+    {
+      "id": "S186",
+      "locator": "§6.4 表2 后段落",
+      "quote": "For pointing, the exact uncorrected cutoff is $|b|\\leq 0.01/[S_{\\rm nom}]_{11}$ , where $[S_{\\rm nom}]_{11}$ denotes the first diagonal entry of $S_{\\rm nom}$ .",
+      "supports": "分析：卫星无修正时的精确偏差阈值。"
+    },
+    {
+      "id": "S187",
+      "locator": "§6.4 表2 后段落",
+      "quote": "For an arm program $\\mathcal{P}$ at $\\lambda_{p}=0$ the corresponding test is",
+      "supports": "分析：臂无修正时的偏差测试。"
+    },
+    {
+      "id": "S188",
+      "locator": "§6.4 表2 后段落",
+      "quote": "The independent speed bound in Appendix A covers the remaining continuous guard.",
+      "supports": "分析：速度守卫由附录A覆盖。"
+    },
+    {
+      "id": "S189",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Figure 2 illustrates how the two controllers respond when both sources of error are present.",
+      "supports": "分析：图2展示两种误差同时存在时的响应。"
+    },
+    {
+      "id": "S190",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Exact measurements give $\\delta_{r,a}=0$ .",
+      "supports": "分析：精确测量下残差误差为零。"
+    },
+    {
+      "id": "S191",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Using the same branch for both Jacobians at zero error gives $\\|\\widehat{J}_{j}-J_{j}\\|=\\|S_{*}-S_{\\rm nom}\\|/\\varsigma$ in the induced Euclidean norm.",
+      "supports": "分析：雅可比误差与灵敏度误差的关系。"
+    },
+    {
+      "id": "S192",
+      "locator": "§6.4 表2 后段落",
+      "quote": "For nominal dynamics both this error and the change of loss due to the starting state vanish.",
+      "supports": "分析：名义动力学下雅可比误差和上下文损失变化为零。"
+    },
+    {
+      "id": "S193",
+      "locator": "§6.4 表2 后段落",
+      "quote": "Even this empirical value for the uniform context bound would make (24) inconclusive. The direct proof retains the dependence of the next error on the preceding endpoints.",
+      "supports": "分析：经验上下文界使(24)不确定，需直接证明。"
+    },
+    {
+      "id": "S194",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Figure 3 shows why restricting the experiment to the diagonal would hide every reversal.",
+      "supports": "分析：沿对角线变化会隐藏所有顺序反转。"
+    },
+    {
+      "id": "S195",
+      "locator": "§6.5 表3 前段落",
+      "quote": "The reference table charges once per operation and misses this difference.",
+      "supports": "分析：名义代价表漏掉块数差异。"
+    },
+    {
+      "id": "S196",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Applying (41) to all four orders shows that BABA overtakes ABBA first, at $\\varepsilon\\simeq 0.192$ .",
+      "supports": "分析：制造中顺序切换点。"
+    },
+    {
+      "id": "S197",
+      "locator": "§6.5 表3 前段落",
+      "quote": "The lexicographic rule retains the original order at each exact tie.",
+      "supports": "分析：并列时的字典序规则。"
+    },
+    {
+      "id": "S198",
+      "locator": "§6.5 表3 前段落",
+      "quote": "The change in order leaves completion with correction unaffected.",
+      "supports": "分析：顺序改变不影响带修正的完成性。"
+    },
+    {
+      "id": "S199",
+      "locator": "§6.5 表3 前段落",
+      "quote": "A small positive perturbation changes the order of two observations on the second trip, breaking the tie without sacrificing reference optimality.",
+      "supports": "分析：卫星中小扰动打破并列而不牺牲参考最优性。"
+    },
+    {
+      "id": "S200",
+      "locator": "§6.5 表3 前段落",
+      "quote": "At the crossing the enumeration rule gives downlink priority over capture and selects the new route.",
+      "supports": "分析：并列时的枚举规则。"
+    },
+    {
+      "id": "S201",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Even at $\\lambda_{p}=\\lambda_{w}=\\varepsilon=0$ the arm’s distance and setpoint charges differ from its actual effort and time costs.",
+      "supports": "分析：即使零扰动，名义代价与实际代价仍有差异。"
+    },
+    {
+      "id": "S202",
+      "locator": "§6.5 表3 前段落",
+      "quote": "By (40), exact search guarantees physical optimality if $\\delta_{R}$ is strictly less than the smallest positive physical path gap across the settings divided by $2B$ .",
+      "supports": "分析：物理最优性的充分条件。"
+    },
+    {
+      "id": "S203",
+      "locator": "§6.5 表3 前段落",
+      "quote": "These numerical gaps describe the sampled settings only.",
+      "supports": "局限：数值间隙只描述采样设置。"
+    },
+    {
+      "id": "S204",
+      "locator": "§6.5 表3 前段落",
+      "quote": "All 251 replays attain the physical minimum.",
+      "supports": "消融：重放全部达到物理最优。"
+    },
+    {
+      "id": "S205",
+      "locator": "§6.5 表3 前段落",
+      "quote": "This comparison requires advance knowledge of the cost of every prefix and gives no rate for learning those costs online.",
+      "supports": "局限：重放需要预先知道每个前缀的代价。"
+    },
+    {
+      "id": "S206",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Across 14 checks the Riccati first moves agreed with independently assembled quadratic programs to within $2.23\\times 10^{-15}$ .",
+      "supports": "数值验证：Riccati第一步与独立QP一致。"
+    },
+    {
+      "id": "S207",
+      "locator": "§6.5 表3 前段落",
+      "quote": "Across 87 checks the endpoint sensitivities agreed with finite differences to within $1.52\\times 10^{-10}$ .",
+      "supports": "数值验证：端点灵敏度与有限差分一致。"
+    },
+    {
+      "id": "S208",
+      "locator": "§6.5 表3 前段落",
+      "quote": "A separate extended-precision implementation reproduced the completion outcomes and block counts of all $1{,}452$ forced robotic executions, with absolute cost differences below $4.1\\times 10^{-13}$ .",
+      "supports": "数值验证：扩展精度实现复现结果。"
+    },
+    {
+      "id": "S209",
+      "locator": "§6.6 第1段",
+      "quote": "With or without sensitivity feedback, the same routine executes the leg to $B$ , verifies arrival, replans and reaches $G$ .",
+      "supports": "分析：阻塞边场景下重规划足够。"
+    },
+    {
+      "id": "S210",
+      "locator": "§6.6 第2段",
+      "quote": "With $\\psi=0$ changing the destination cannot change this error.",
+      "supports": "分析：持续校准偏差下换目的地无效。"
+    },
+    {
+      "id": "S211",
+      "locator": "§6.6 第2段",
+      "quote": "In every timed case with nonzero bias, the route planner tests the start, the intermediate point and the goal from the observed state. None passes its guard.",
+      "supports": "分析：非零偏差下符号重规划全部失败。"
+    },
+    {
+      "id": "S212",
+      "locator": "§6.6 第3段",
+      "quote": "Continuous correction instead updates $\\psi$ from each measured endpoint, carrying the physical state forward through at most 30 further blocks.",
+      "supports": "分析：连续修正最多30个额外块。"
+    }
+  ],
+  "limits": [
+    "保证要求每个认证动作从起始集内每个状态都能实现其逻辑效果；构造动作库和找初始可行计划本身可能很难（命题规划有最坏情况复杂度，更一般语言有不可判定实例）。",
+    "闭环端点灵敏度$S_j$实际未知，需用可微仿真或辨识模型估计$\\widehat{S}_j$；辨识、求解器、观测或微分误差都必须计入雅可比误差界。",
+    "引理4.1需要损失在更新段上梯度Lipschitz、条件(21)在阈值以上成立、上下文变化界$\\delta_{\\rm ctx}$；论文在卫星例子中观察到上下文损失增量约$1.31\\times10^{-4}$，超过到达阈值$3.125\\times10^{-6}$，使(24)不确定，因此改用附录A的直接证明。",
+    "定理5.1的代价界需要$\\beta$覆盖所有强制比较执行上的每条边，$\\varepsilon_i$覆盖$\\mathcal{F}_i$中所有边（包括未检查的前缀）；论文指出建立$\\beta$需要控制到停止的总代价，且更新(15)本身不给出$\\varepsilon_i$的速率。",
+    "跨任务的最优性结论（推论5.2）是条件性的：需要$R_n\\to0$和$\\beta_n\\to0$，论文明确说“establishes no rate for a particular learning rule”。",
+    "实验是三个确定性仿真，模型合成且小到可枚举所有可行计划；控制器用精确状态观测；MPC无状态约束、输入集为$\\mathbb{R}^{n_u}$。",
+    "论文自述：在这些研究中模糊表示与直接误差反馈给出相同控制，完成数不能证明模糊表示的优势。",
+    "用记录执行代价重放达到物理最优需要预先知道每个前缀的代价，没有给出在线学习这些代价的速率。",
+    "离散修复对比依赖精确仿真器和搜索期间的理想保持；在仿射模型中已知偏差可直接设$\\psi=-b^{\\rm wm}$，所以该对比只描述特定恢复动作与搜索程序的取舍。",
+    "论文结论部分提出两个开放问题：如何从在线访问的少量前缀获得可比保证；观测改变可用动作时如何维持可行后续。"
+  ],
+  "suggestedValidation": [
+    "在真实机器人或高保真仿真中验证引理4.1的块数界（卫星4块、臂3块）是否在存在测量噪声、采样间运动和舍入误差时仍成立。",
+    "构造模糊表示与直接误差反馈在非线性、非仿射模型上的对比实验，检验论文自述的“现有实验不能区分二者”是否在更一般设定下改变。",
+    "测试在线学习代价估计（如§3.5的训练损失）能否在有限前缀访问下达到与全前缀树重放可比的物理最优性，并测量$\\varepsilon_i$的实际收敛速率。",
+    "在观测改变可用动作（如阻塞边、动态障碍）的场景下验证递减预算与可行后续维护机制，检验论文列为开放问题的部分。",
+    "在带状态约束和输入约束的MPC设定下检验定理5.1的假设（一致执行、$\\beta$界）是否仍可满足。",
+    "用不同随机种子和更大参数网格重复三个仿真研究，检验45/121等比例是否对采样设置敏感。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 2,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48647.txt",
+    "materialChars": 142677,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 102939,
+      "completion_tokens": 49125,
+      "total_tokens": 152064
+    },
+    "generatedAt": "2026-12-31T05:34:46.728Z"
+  }
+}
