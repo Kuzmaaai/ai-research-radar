@@ -1,0 +1,1675 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beyond Raw Simulation FPS: Durable Multi-Solver Physics-State Production on Multi-GPU Nodes｜单篇精读 · 研究方向雷达</title>
+<meta name="description" content="WAM · arXiv cs.DC：核心主张：GPU物理仿真产数据，瓶颈在落盘而非步进；HetOpt用异步持久化与防抖动调度提升可验证吞吐。">
+<link rel="canonical" href="https://kuzmaaai.github.io/ai-research-radar/single/arxiv-2612.48625/">
+<meta property="og:site_name" content="研究方向雷达">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Beyond Raw Simulation FPS: Durable Multi-Solver Physics-State Production on Multi-GPU Nodes｜单篇精读 · 研究方向雷达">
+<meta property="og:description" content="WAM · arXiv cs.DC：核心主张：GPU物理仿真产数据，瓶颈在落盘而非步进；HetOpt用异步持久化与防抖动调度提升可验证吞吐。">
+<meta property="og:url" content="https://kuzmaaai.github.io/ai-research-radar/single/arxiv-2612.48625/">
+<meta property="og:image" content="https://kuzmaaai.github.io/ai-research-radar/assets/og-card.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Beyond Raw Simulation FPS: Durable Multi-Solver Physics-State Production on Multi-GPU Nodes｜单篇精读 · 研究方向雷达">
+<meta name="twitter:description" content="WAM · arXiv cs.DC：核心主张：GPU物理仿真产数据，瓶颈在落盘而非步进；HetOpt用异步持久化与防抖动调度提升可验证吞吐。">
+<link rel="icon" type="image/svg+xml" href="https://kuzmaaai.github.io/ai-research-radar/favicon.svg">
+<link rel="alternate" type="application/rss+xml" title="研究方向雷达" href="https://kuzmaaai.github.io/ai-research-radar/feed.xml">
+<meta name="color-scheme" content="light dark">
+<script>(function(){try{var k='radar-theme';var p=localStorage.getItem(k)||'system';if(['light','dark','system'].indexOf(p)<0)p='system';var d=p==='system'?(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):p;var e=document.documentElement;e.dataset.themePreference=p;e.dataset.theme=d;}catch(e){}})();</script>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #edf3f9;
+  --paper: #ffffff;
+  --paper-2: #f4f8fc;
+  --surface-soft: #e3ecf6;
+  --ink: #0e1d30;
+  --muted: #52657b;
+  --faint: #7c8da1;
+  --line: #d5e0ec;
+  --line-strong: #b6c6d8;
+  --accent: #125e9e;
+  --accent-strong: #0b3f6e;
+  --accent-soft: #e2effc;
+  --on-accent: #ffffff;
+  --gold: #a55a08;
+  --gold-soft: #fdf1de;
+  --red: #b1291d;
+  --red-soft: #fdeae7;
+  --blue: #0b6a83;
+  --blue-soft: #e0f3f8;
+  --grid-line: rgba(18, 94, 158, 0.075);
+  --header-bg: rgba(255, 255, 255, 0.86);
+  --shadow: 0 16px 40px rgba(14, 40, 72, 0.09);
+  --shadow-sm: 0 4px 14px rgba(14, 40, 72, 0.06);
+  --radius: 16px;
+  --sans: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --display: var(--sans);
+  --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #07111e;
+  --paper: #0f1f33;
+  --paper-2: #0c1929;
+  --surface-soft: #162b43;
+  --ink: #e8f0fa;
+  --muted: #a7b9ce;
+  --faint: #7d92aa;
+  --line: #1e3650;
+  --line-strong: #304d6e;
+  --accent: #6db4ff;
+  --accent-strong: #a3d0ff;
+  --accent-soft: #132d49;
+  --on-accent: #071a2e;
+  --gold: #efb25c;
+  --gold-soft: #2e2410;
+  --red: #ff9388;
+  --red-soft: #3a1714;
+  --blue: #63c7da;
+  --blue-soft: #0d2c36;
+  --grid-line: rgba(109, 180, 255, 0.09);
+  --header-bg: rgba(15, 31, 51, 0.86);
+  --shadow: 0 16px 40px rgba(0, 0, 0, 0.42);
+  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 88px; }
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--bg);
+  font-family: var(--sans);
+  font-size: 15.5px;
+  line-height: 1.75;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+[hidden] { display: none !important; }
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+a:hover { color: var(--accent-strong); }
+img { max-width: 100%; height: auto; }
+button { font: inherit; }
+code { font-family: var(--mono); font-size: 0.88em; background: var(--surface-soft); color: var(--accent-strong); padding: 0.12em 0.4em; border-radius: 5px; }
+strong { font-weight: 700; }
+:focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 2px; }
+::selection { background: var(--accent-soft); color: var(--ink); }
+
+#reading-progress { position: fixed; top: 0; left: 0; height: 3px; width: 0; background: linear-gradient(90deg, var(--accent), var(--blue)); z-index: 100; transition: width 80ms linear; }
+
+/* ---------- Header & footer ---------- */
+.site-header { position: sticky; top: 0; z-index: 60; background: var(--header-bg); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
+.header-inner { max-width: 1720px; margin: 0 auto; padding: 12px clamp(20px, 2.4vw, 44px); display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; font-weight: 800; letter-spacing: -0.01em; font-size: 17px; line-height: 1.2; }
+.brand:hover { color: var(--ink); }
+.brand-mark { width: 32px; height: 32px; display: inline-grid; place-items: center; border-radius: 10px; background: linear-gradient(135deg, var(--accent), var(--blue)); color: var(--on-accent); font-size: 16px; font-weight: 800; flex: none; }
+.brand small { display: block; color: var(--faint); font-weight: 500; font-size: 10px; letter-spacing: 0.12em; line-height: 1.3; margin-top: 2px; }
+.nav { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-left: 10px; }
+.nav-link { color: var(--muted); text-decoration: none; padding: 7px 12px; border-radius: 9px; font-size: 14px; font-weight: 600; transition: background 120ms ease, color 120ms ease; }
+.nav-link:hover { background: var(--surface-soft); color: var(--ink); }
+.nav-link.active { background: var(--accent-soft); color: var(--accent-strong); }
+.header-tools { display: flex; align-items: center; gap: 12px; margin-left: auto; flex-wrap: wrap; }
+.header-link { color: var(--muted); text-decoration: none; font-size: 12.5px; font-weight: 600; }
+.header-link:hover { color: var(--accent); }
+.theme-switch { display: inline-flex; gap: 2px; padding: 3px; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 10px; }
+.theme-switch button { border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; padding: 5px 9px; border-radius: 7px; cursor: pointer; line-height: 1.3; }
+.theme-switch button:hover { color: var(--ink); }
+.theme-switch button[aria-pressed="true"] { background: var(--paper); color: var(--ink); box-shadow: var(--shadow-sm); }
+
+.site-footer { border-top: 1px solid var(--line); margin-top: 44px; padding: 24px clamp(20px, 2.4vw, 44px) 34px; color: var(--faint); font-size: 12.5px; }
+.footer-inner { max-width: 1720px; margin: 0 auto; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.site-footer a { color: var(--muted); text-decoration: none; }
+.site-footer a:hover { color: var(--accent); text-decoration: underline; }
+
+/* ---------- Generic layout & typography ---------- */
+.container { max-width: 1600px; margin: 0 auto; padding: 0 clamp(20px, 2.4vw, 44px); }
+.narrow { max-width: 880px; }
+.page-main { padding: 30px 0 64px; }
+.kicker { display: inline-flex; align-items: center; gap: 8px; color: var(--accent); font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; font-weight: 700; margin: 0 0 12px; }
+.kicker::before { content: ""; width: 18px; height: 1.5px; background: var(--accent); display: inline-block; }
+.page-title { font-family: var(--display); font-size: clamp(30px, 4.2vw, 46px); line-height: 1.2; margin: 0 0 12px; letter-spacing: -0.025em; font-weight: 800; }
+.page-lead { color: var(--muted); font-size: 16px; max-width: 760px; margin: 0 0 18px; line-height: 1.75; }
+.section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; margin: 0 0 14px; flex-wrap: wrap; }
+.section-heading h2 { font-family: var(--display); font-size: clamp(19px, 2.2vw, 23px); margin: 0; line-height: 1.35; font-weight: 800; letter-spacing: -0.01em; }
+.section-heading p { margin: 0; color: var(--muted); font-size: 13px; }
+.fixture-banner { margin: 0 0 22px; padding: 11px 15px; border: 1px dashed var(--gold); background: var(--gold-soft); color: var(--gold); border-radius: 12px; font-size: 13.5px; line-height: 1.65; }
+.fixture-banner strong { color: inherit; }
+.note-line { color: var(--faint); font-size: 12.5px; margin: 8px 0 0; }
+.empty-state { padding: 26px; text-align: center; color: var(--muted); border: 1px dashed var(--line-strong); border-radius: 12px; background: var(--paper); }
+
+/* ---------- Home page: sidebar + main ---------- */
+.home-layout { max-width: 1720px; margin: 0 auto; padding: 28px clamp(20px, 2.4vw, 44px) 0; display: grid; grid-template-columns: 284px minmax(0, 1fr); gap: 44px; align-items: start; }
+.sidebar { position: sticky; top: 84px; display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 104px); overflow-y: auto; padding-right: 2px; scrollbar-width: thin; }
+.directory-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); padding: 0 8px 9px; flex: none; }
+.directory-heading h2 { margin: 0; font-size: 13.5px; font-weight: 800; letter-spacing: 0.02em; }
+.directory-heading span { font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.16em; color: var(--faint); }
+.directory-links { display: flex; flex-direction: column; gap: 1px; }
+.directory-links p { margin: 0; }
+.dir-item { display: flex; align-items: flex-start; gap: 10px; padding: 7px 9px; border-radius: 11px; color: var(--ink); text-decoration: none; border: 1px solid transparent; transition: background 120ms ease, border-color 120ms ease; }
+.dir-item:hover { background: var(--paper); border-color: var(--line); color: var(--ink); }
+.dir-icon { width: 27px; height: 27px; display: inline-grid; place-items: center; border-radius: 9px; background: var(--surface-soft); font-size: 14px; line-height: 1; flex: none; margin-top: 1px; }
+.dir-body { flex: 1 1 auto; min-width: 0; }
+.dir-title { display: block; font-size: 13.5px; font-weight: 700; line-height: 1.35; letter-spacing: -0.005em; }
+.dir-title small { display: inline-block; margin-left: 6px; font-family: var(--mono); font-weight: 500; font-size: 9.5px; letter-spacing: 0.05em; color: var(--faint); text-transform: uppercase; vertical-align: 1px; }
+.dir-desc { display: block; margin-top: 1px; font-size: 11.5px; line-height: 1.45; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dir-item:hover .dir-desc { color: var(--muted); }
+.dir-count { flex: none; margin-top: 2px; min-width: 22px; text-align: center; font-family: var(--mono); font-size: 10.5px; font-weight: 600; color: var(--muted); background: var(--paper-2); border: 1px solid var(--line); border-radius: 999px; padding: 1px 6px; line-height: 1.6; }
+.directory-divider { margin: 11px 0 3px; padding: 0 9px; font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.14em; color: var(--faint); text-transform: uppercase; }
+.sidebar-note { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 13px 14px; font-size: 12.5px; color: var(--muted); line-height: 1.75; }
+.sidebar-note b { color: var(--ink); }
+.sidebar-note p { margin: 6px 0 0; font-size: 11.5px; color: var(--faint); }
+.home-main { min-width: 0; }
+
+/* ---------- Hero & search ---------- */
+.hero { position: relative; overflow: hidden; background: var(--paper); border: 1px solid var(--line); border-radius: 20px; padding: 38px 44px 30px; box-shadow: var(--shadow); margin-bottom: 22px; }
+.hero::before { content: ""; position: absolute; inset: 0; background-image: linear-gradient(var(--grid-line) 1px, transparent 1px), linear-gradient(90deg, var(--grid-line) 1px, transparent 1px); background-size: 26px 26px; -webkit-mask-image: linear-gradient(115deg, transparent 18%, #000 100%); mask-image: linear-gradient(115deg, transparent 18%, #000 100%); pointer-events: none; }
+.hero > * { position: relative; }
+.hero .page-title { font-size: clamp(32px, 5vw, 52px); margin-bottom: 12px; }
+.hero .page-lead { font-size: 16.5px; margin-bottom: 18px; }
+.hero-stats { display: flex; flex-wrap: wrap; gap: 20px 34px; margin: 24px 0 0; padding: 18px 0 0; border-top: 1px solid var(--line); list-style: none; }
+.hero-stats li { display: flex; flex-direction: column-reverse; gap: 2px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+.hero-stats strong { font-family: var(--display); font-size: 25px; font-weight: 800; color: var(--ink); letter-spacing: -0.02em; line-height: 1.15; }
+.hero-note { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 22px; box-shadow: var(--shadow-sm); }
+.hero-note h2 { font-family: var(--display); margin: 0 0 8px; font-size: 18px; }
+.hero-note p { margin: 0 0 10px; color: var(--muted); font-size: 13.5px; }
+.hero-note p:last-child { margin-bottom: 0; }
+.rule-list { margin: 10px 0 0; padding-left: 18px; color: var(--ink); font-size: 13.5px; }
+.rule-list li { margin: 4px 0; }
+
+.search-panel { margin: 0 0 20px; }
+.search-box { display: flex; align-items: center; gap: 10px; background: var(--paper); border: 1px solid var(--line-strong); border-radius: 14px; padding: 11px 15px; box-shadow: var(--shadow-sm); }
+.search-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.search-box svg { width: 18px; height: 18px; color: var(--faint); flex: none; }
+.search-box input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 14.5px; }
+.search-box input::placeholder { color: var(--faint); }
+.clear-search { border: 1px solid var(--line); background: var(--paper-2); color: var(--muted); border-radius: 8px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.clear-search:hover { color: var(--ink); border-color: var(--line-strong); }
+.search-meta { margin: 8px 2px 0; font-size: 12.5px; color: var(--faint); }
+.search-empty { margin-top: 4px; }
+
+/* ---------- Content sections & fold panels ---------- */
+.home-content { display: grid; gap: 30px; }
+.content-section { scroll-margin-top: 88px; }
+.fold-section { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); overflow: clip; scroll-margin-top: 88px; box-shadow: var(--shadow-sm); }
+.fold-section > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; padding: 15px 20px; border-bottom: 1px solid var(--line); }
+.fold-section:not([open]) > summary { border-bottom: 0; }
+.fold-section > summary::-webkit-details-marker { display: none; }
+.fold-heading { display: inline-flex; align-items: center; gap: 9px; margin: 0; font-family: var(--display); font-size: 19px; font-weight: 800; letter-spacing: -0.01em; }
+.fold-heading::before { content: ""; width: 8px; height: 8px; border-radius: 2px; transform: rotate(45deg); background: var(--accent); flex: none; }
+.fold-sub { color: var(--muted); font-size: 12.5px; flex: 1 1 200px; }
+.fold-chevron { width: 9px; height: 9px; border-right: 1.8px solid var(--faint); border-bottom: 1.8px solid var(--faint); transform: rotate(45deg); margin-left: auto; transition: transform 140ms ease; flex: none; }
+.fold-section[open] > summary .fold-chevron { transform: rotate(-135deg); }
+.fold-body { padding: 18px 20px 20px; }
+.protocol-card .fold-body p { margin: 0 0 8px; color: var(--muted); font-size: 13.5px; }
+.protocol-card .fold-body p:last-child { margin-bottom: 0; }
+
+/* ---------- Buttons & badges ---------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 6px 14px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--paper); color: var(--ink); font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; transition: border-color 120ms ease, color 120ms ease, background 120ms ease; }
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn-primary:hover { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--on-accent); }
+.btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; }
+.badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 600; line-height: 1.7; border: 1px solid var(--line); background: var(--paper-2); color: var(--muted); white-space: nowrap; }
+.badge-ok, .badge-teal { background: var(--accent-soft); color: var(--accent-strong); border-color: transparent; }
+.badge-warn, .badge-missing { background: var(--gold-soft); color: var(--gold); border-color: transparent; }
+.badge-danger, .badge-red { background: var(--red-soft); color: var(--red); border-color: transparent; }
+.badge-blue { background: var(--blue-soft); color: var(--blue); border-color: transparent; }
+.badge-neutral { background: var(--surface-soft); color: var(--muted); border-color: transparent; }
+.badge-fixture { background: transparent; color: var(--faint); border-color: var(--line-strong); border-style: dashed; font-weight: 500; }
+
+/* ---------- Cards & grids ---------- */
+.card { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
+.card-pad { padding: 20px 22px; }
+.card-topline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.meta-row { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--faint); font-size: 12px; align-items: center; }
+.card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+
+.mode-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.mode-card { display: flex; flex-direction: column; gap: 7px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 19px; text-decoration: none; color: var(--ink); box-shadow: var(--shadow-sm); transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease; }
+.mode-card:hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: var(--accent); color: var(--ink); }
+.mode-eyebrow { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em; color: var(--accent); font-weight: 700; }
+.mode-card h3 { font-family: var(--display); font-size: 18px; margin: 0; line-height: 1.35; letter-spacing: -0.01em; }
+.mode-card p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.7; flex: 1; }
+.mode-card .mode-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--accent); font-size: 12.5px; font-weight: 600; margin-top: 4px; }
+
+.paper-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 18px; }
+.paper-card { padding: 20px 24px; display: flex; flex-direction: column; gap: 8px; box-shadow: none; transition: border-color 130ms ease, box-shadow 130ms ease, transform 130ms ease; }
+.paper-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-sm); transform: translateY(-1px); }
+.paper-card h3 { margin: 0; font-family: var(--display); font-size: 17px; line-height: 1.45; letter-spacing: -0.005em; }
+.paper-card h3 a { color: var(--ink); text-decoration: none; }
+.paper-card h3 a:hover { color: var(--accent); }
+.paper-card p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.7; }
+
+.top-picks { display: flex; flex-wrap: wrap; gap: 9px; margin: 12px 0 0; padding: 0; list-style: none; }
+.top-picks li { display: flex; align-items: center; gap: 8px; background: var(--paper); border: 1px solid var(--line); border-radius: 11px; padding: 6px 12px; font-size: 13px; }
+.top-picks .rank { display: inline-grid; place-items: center; width: 21px; height: 21px; border-radius: 6px; background: var(--accent); color: var(--on-accent); font-family: var(--mono); font-size: 10.5px; font-weight: 700; }
+.top-picks a { color: var(--ink); text-decoration: none; font-weight: 600; }
+.top-picks a:hover { color: var(--accent); }
+
+.download-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 18px; }
+.download-card { padding: 18px 20px; }
+.download-card h3 { margin: 0 0 5px; font-family: var(--display); font-size: 17px; }
+.download-card p { margin: 0 0 10px; color: var(--muted); font-size: 13.5px; }
+
+/* ---------- Filters & pills ---------- */
+.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 18px; padding: 12px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-sm); }
+.search-input { flex: 1 1 240px; min-width: 180px; padding: 8px 12px; border-radius: 9px; border: 1px solid var(--line-strong); background: var(--paper-2); color: var(--ink); font: inherit; font-size: 13.5px; }
+.search-input:focus { border-color: var(--accent); outline: 3px solid var(--accent-soft); }
+.filter-chip { border: 1px solid var(--line); background: transparent; color: var(--muted); padding: 5px 11px; border-radius: 999px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.filter-chip:hover { color: var(--ink); border-color: var(--line-strong); }
+.filter-chip.is-active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.filter-count { color: var(--faint); font-size: 12.5px; margin-left: auto; font-family: var(--mono); }
+.subnav { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+.pill-link { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--paper-2); padding: 4px 11px; border-radius: 999px; color: var(--muted); font-size: 12px; text-decoration: none; font-weight: 500; }
+.pill-link:hover { border-color: var(--accent); color: var(--accent); }
+
+/* ---------- Source chips & status ---------- */
+.source-strip { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+.source-chip { display: inline-flex; align-items: center; gap: 7px; background: var(--paper-2); border: 1px solid var(--line); border-radius: 9px; padding: 5px 10px; font-size: 12px; color: var(--muted); }
+.source-chip strong { color: var(--ink); font-weight: 600; }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
+.status-dot.ok { background: #1f9d75; }
+.status-dot.danger { background: var(--red); }
+.status-dot.neutral { background: var(--faint); }
+.status-dot.warn { background: var(--gold); }
+
+/* ---------- Archive pages ---------- */
+.archive-hero { position: relative; overflow: hidden; background: var(--paper); border: 1px solid var(--line); border-radius: 18px; padding: 26px 30px; margin-bottom: 20px; box-shadow: var(--shadow-sm); }
+.archive-hero::before { content: ""; position: absolute; inset: 0; background-image: linear-gradient(var(--grid-line) 1px, transparent 1px), linear-gradient(90deg, var(--grid-line) 1px, transparent 1px); background-size: 26px 26px; -webkit-mask-image: linear-gradient(110deg, transparent 25%, #000 100%); mask-image: linear-gradient(110deg, transparent 25%, #000 100%); pointer-events: none; }
+.archive-hero > * { position: relative; }
+.archive-hero .page-title { font-size: clamp(26px, 3.4vw, 36px); }
+.archive-hero .page-lead { margin-bottom: 0; font-size: 14.5px; }
+
+/* ---------- Sources / status page ---------- */
+.kv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.kv { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px; }
+.kv .kv-num { display: block; font-family: var(--display); font-size: 26px; line-height: 1.25; font-weight: 800; letter-spacing: -0.02em; }
+.kv .kv-label { color: var(--muted); font-size: 12.5px; }
+.run-meta { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
+.run-meta code { word-break: break-all; }
+.run-table code { font-size: 12px; background: transparent; padding: 0; }
+
+/* ---------- Reading pages ---------- */
+.article-shell { max-width: 1360px; margin: 0 auto; padding: 26px clamp(20px, 2.4vw, 44px) 70px; }
+.article-hero { background: var(--paper); border: 1px solid var(--line); border-radius: 18px; padding: 28px 36px; margin: 0 auto 22px; box-shadow: var(--shadow-sm); }
+.article-hero h1 { font-family: var(--display); font-size: clamp(28px, 4.2vw, 42px); line-height: 1.24; margin: 0 0 12px; letter-spacing: -0.02em; font-weight: 800; }
+.article-hero .deck { font-size: 16px; color: var(--muted); margin: 0 0 14px; max-width: 820px; line-height: 1.75; }
+.article-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; color: var(--muted); font-size: 12.5px; margin: 0 0 6px; }
+.article-hero .btn-row { margin-top: 14px; }
+.reading-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 40px; align-items: start; max-width: 1300px; margin: 0 auto; }
+.toc { position: sticky; top: 84px; align-self: start; max-height: calc(100vh - 104px); overflow-y: auto; border-left: 2px solid var(--line); padding: 2px 4px 2px 14px; }
+.toc-title { font-family: var(--mono); font-size: 10px; letter-spacing: 0.14em; color: var(--faint); font-weight: 700; margin: 0 0 8px; text-transform: uppercase; }
+.toc a { display: block; color: var(--muted); text-decoration: none; font-size: 12.5px; line-height: 1.55; padding: 4px 0; }
+.toc a:hover { color: var(--accent); }
+.toc a .toc-num { display: inline-block; width: 22px; color: var(--faint); font-family: var(--mono); font-size: 10.5px; }
+.toc-extra { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.reading-body { min-width: 0; }
+.reading-section { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 26px 32px 24px; margin: 0 0 16px; box-shadow: var(--shadow-sm); scroll-margin-top: 88px; }
+.reading-section > h2 { font-family: var(--display); font-size: clamp(20px, 2.5vw, 25px); line-height: 1.35; margin: 0 0 14px; display: flex; gap: 10px; align-items: baseline; font-weight: 800; letter-spacing: -0.012em; }
+.sec-num { font-family: var(--mono); font-size: 11.5px; color: var(--accent); flex: none; font-weight: 700; letter-spacing: 0.04em; }
+.sec-floor { display: flex; flex-wrap: wrap; gap: 5px; margin: -4px 0 14px; }
+.reading-section p { margin: 0 0 12px; }
+.reading-section p:last-child { margin-bottom: 0; }
+.callout { border-radius: 12px; padding: 12px 15px; margin: 14px 0; border: 1px solid var(--line); background: var(--paper-2); }
+.callout-title { font-weight: 700; font-size: 12.5px; letter-spacing: 0.01em; margin: 0 0 4px; }
+.callout-text { margin: 0; font-size: 14px; }
+.callout.insight { background: var(--accent-soft); border-color: transparent; }
+.callout.insight .callout-title { color: var(--accent-strong); }
+.callout.note { background: var(--blue-soft); border-color: transparent; }
+.callout.note .callout-title { color: var(--blue); }
+.callout.warn { background: var(--gold-soft); border-color: transparent; }
+.callout.warn .callout-title { color: var(--gold); }
+.callout.example { background: var(--paper-2); border-color: var(--line); }
+.callout.example .callout-title { color: var(--muted); }
+.block-title { font-weight: 700; font-size: 14px; margin: 16px 0 6px; }
+.steps { margin: 14px 0; padding: 0; list-style: none; counter-reset: step; }
+.steps li { position: relative; padding: 0 0 14px 38px; counter-increment: step; }
+.steps li::before { content: counter(step); position: absolute; left: 0; top: 1px; width: 25px; height: 25px; display: grid; place-items: center; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-family: var(--mono); font-size: 11.5px; font-weight: 700; }
+.steps li:last-child { padding-bottom: 0; }
+.steps .step-title { display: block; font-weight: 700; margin-bottom: 2px; }
+.steps .step-text { color: var(--muted); }
+.formula { margin: 14px 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper-2); }
+.formula-expr { padding: 12px 15px; font-family: var(--mono); font-size: 13.5px; overflow-x: auto; background: #0b1829; color: #dce9f8; white-space: pre-wrap; word-break: break-word; }
+.formula-plain { padding: 11px 15px; font-size: 14px; color: var(--muted); }
+.formula-plain strong { color: var(--ink); }
+.table-wrap { margin: 14px 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.data-table { width: 100%; border-collapse: collapse; font-size: 13.5px; line-height: 1.65; min-width: 460px; }
+.data-table caption { caption-side: top; text-align: left; padding: 10px 14px 8px; color: var(--faint); font-size: 12px; }
+.data-table th { text-align: left; background: var(--paper-2); color: var(--ink); font-weight: 700; padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; font-size: 12.5px; }
+.data-table td { padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.data-table tr:last-child td { border-bottom: 0; }
+.data-table tr:last-child td:first-child { font-weight: 600; }
+.evidence-ref { display: flex; align-items: flex-start; gap: 9px; margin: 12px 0; padding: 9px 12px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 10px 10px 0; font-size: 13px; color: var(--muted); }
+.evidence-ref a { display: inline-block; font-family: var(--mono); font-size: 11.5px; font-weight: 700; background: var(--accent); color: var(--on-accent); border-radius: 5px; padding: 1px 7px; text-decoration: none; margin-right: 4px; white-space: nowrap; }
+.ablation-list { display: grid; gap: 10px; margin: 14px 0; }
+.ablation-item { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--paper-2); }
+.ablation-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 5px; }
+.ablation-name { font-weight: 700; }
+.ablation-row { font-size: 13.5px; color: var(--muted); margin: 3px 0; }
+.ablation-row b { color: var(--ink); }
+.evidence-panel { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 26px 32px; margin-top: 22px; scroll-margin-top: 88px; box-shadow: var(--shadow-sm); }
+.evidence-panel h2 { font-family: var(--display); font-size: 23px; margin: 0 0 6px; font-weight: 800; }
+.evidence-panel > p { color: var(--muted); font-size: 13.5px; }
+.evidence-item { border-top: 1px solid var(--line); padding: 14px 0 4px; scroll-margin-top: 92px; }
+.evidence-item:first-of-type { border-top: 0; }
+.evidence-id { display: inline-block; font-family: var(--mono); font-size: 11.5px; font-weight: 700; background: var(--accent); color: var(--on-accent); border-radius: 5px; padding: 1px 7px; margin-right: 7px; }
+.evidence-locator { font-weight: 600; font-size: 13.5px; }
+.evidence-quote { margin: 7px 0; padding: 9px 12px; border-left: 3px solid var(--line-strong); color: var(--muted); font-size: 13.5px; background: var(--paper-2); border-radius: 0 8px 8px 0; }
+.evidence-supports { margin: 5px 0 0; color: var(--muted); font-size: 13.5px; }
+.limit-list { margin: 8px 0 0; padding-left: 20px; color: var(--muted); }
+.limit-list li { margin: 5px 0; }
+.paper-block { margin: 30px 0 0; scroll-margin-top: 88px; }
+.paper-block-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
+.paper-block-head h2 { font-family: var(--display); font-size: clamp(21px, 2.7vw, 27px); margin: 0; line-height: 1.32; flex: 1 1 320px; font-weight: 800; letter-spacing: -0.012em; }
+.paper-block-head .paper-index { font-family: var(--mono); color: var(--accent); font-weight: 700; font-size: 11.5px; letter-spacing: 0.06em; }
+.paper-block-lead { color: var(--muted); margin: -4px 0 14px; }
+.intel-list { display: grid; gap: 14px; }
+.intel-card { padding: 20px 24px; border-left: 3px solid var(--blue); }
+.intel-card h3 { font-family: var(--display); font-size: 18px; margin: 6px 0 8px; line-height: 1.42; font-weight: 800; }
+.intel-card p { margin: 0 0 8px; font-size: 13.5px; }
+.intel-card .intel-label { font-weight: 700; color: var(--ink); }
+.intel-sources { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: 12.5px; }
+.intel-sources li { display: flex; flex-wrap: wrap; gap: 5px 10px; }
+.intel-sources .source-kind { color: var(--faint); font-family: var(--mono); font-size: 11px; }
+.intel-card h3 a { color: inherit; text-decoration: none; }
+.intel-card h3 a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.intel-actions { margin-top: 12px; }
+.intel-detail-link { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 700; color: var(--accent); text-decoration: none; }
+.intel-detail-link:hover { color: var(--accent-strong); text-decoration: underline; text-underline-offset: 3px; }
+.intel-detail .article-hero h1 { font-size: clamp(24px, 3.2vw, 34px); }
+.intel-detail-body p { font-size: 15px; line-height: 1.85; margin: 0 0 12px; }
+.intel-keypoints { margin: 14px 0 4px; }
+.intel-keypoints-title { font-weight: 700; color: var(--ink); font-size: 14.5px !important; margin: 0 0 8px !important; }
+.intel-points { margin: 0; padding-left: 22px; display: grid; gap: 7px; font-size: 14.5px; line-height: 1.75; color: var(--ink); }
+.intel-points li { padding-left: 2px; }
+.intel-points li::marker { color: var(--accent); }
+.intel-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 24px; margin: 16px 0 0; padding: 0; }
+.intel-meta-grid > div { border-top: 1px solid var(--line); padding-top: 9px; min-width: 0; }
+.intel-meta-grid dt { font-size: 11.5px; letter-spacing: 0.04em; color: var(--faint); margin: 0 0 4px; }
+.intel-meta-grid dd { margin: 0; font-size: 13px; color: var(--ink); word-break: break-word; line-height: 1.6; }
+.intel-meta-grid dd code { font-family: var(--mono); font-size: 11.5px; }
+.intel-related-list { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; }
+.intel-related-list li { border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; background: var(--paper); display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.intel-related-list a { font-weight: 700; color: var(--ink); text-decoration: none; }
+.intel-related-list a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.intel-related-list .intel-related-meta { color: var(--faint); font-size: 12px; }
+.unresolved-card { border: 1px dashed var(--gold); background: var(--gold-soft); border-radius: 12px; padding: 13px 15px; margin: 10px 0; }
+.unresolved-card h3 { margin: 0 0 4px; font-size: 15.5px; }
+.unresolved-card p { margin: 0 0 4px; font-size: 13.5px; color: var(--muted); }
+.comparison-block { overflow-x: auto; margin: 16px 0; }
+.comparison-table { min-width: 700px; }
+.comparison-table td:first-child, .comparison-table th:first-child { min-width: 130px; }
+.evidence-boundary { border-left: 4px solid var(--gold); background: var(--gold-soft); padding: 12px 15px; border-radius: 0 12px 12px 0; margin: 14px 0; }
+.evidence-boundary strong { display: block; margin-bottom: 3px; }
+.paper-figure { margin: 18px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); }
+.paper-figure img { display: block; max-width: 100%; height: auto; margin: 0 auto 8px; border-radius: 6px; }
+.paper-figure figcaption { font-size: 13px; color: var(--muted); line-height: 1.65; }
+.paper-figure figcaption strong { color: var(--ink); }
+.figure-source { display: block; margin-top: 4px; font-size: 12px; color: var(--faint); word-break: break-all; }
+.figures-note { font-size: 12.5px; color: var(--muted); margin: 0 0 8px; }
+
+/* ---------- Home: in-page topic filter ---------- */
+.topic-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 18px; padding: 11px 15px; border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 13px; font-size: 13px; color: var(--accent-strong); }
+.topic-filter-label { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); font-weight: 700; }
+.topic-filter-bar strong { font-family: var(--display); font-size: 16.5px; font-weight: 800; letter-spacing: -0.01em; }
+.topic-filter-count { color: var(--muted); font-size: 12.5px; }
+.topic-filter-bar .btn { min-height: 30px; padding: 3px 10px; font-size: 12px; background: var(--paper); }
+.topic-filter-bar .clear-search { margin-left: auto; }
+.dir-item.is-active { background: var(--paper); border-color: var(--line-strong); color: var(--ink); }
+.dir-item.is-active .dir-icon { background: var(--accent); color: var(--on-accent); }
+.dir-item.is-active .dir-count { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+
+/* ---------- Radar archive: grouped by direction ---------- */
+.direction-folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 18px; margin-top: 14px; }
+.direction-folder { padding: 18px 20px; scroll-margin-top: 92px; }
+.folder-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 11px; margin-bottom: 12px; }
+.folder-head .dir-icon { width: 32px; height: 32px; font-size: 16px; border-radius: 10px; }
+.folder-head > div { flex: 1 1 200px; min-width: 0; }
+.folder-head h3 { margin: 0; font-family: var(--display); font-size: 17px; font-weight: 800; line-height: 1.35; letter-spacing: -0.01em; }
+.folder-head h3 small { margin-left: 7px; font-family: var(--mono); font-size: 10.5px; font-weight: 500; color: var(--faint); letter-spacing: 0.02em; }
+.folder-head p { margin: 3px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+.folder-head .btn { flex: none; font-size: 12px; min-height: 32px; padding: 4px 11px; }
+.issue-links { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
+.issue-links li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding-top: 9px; border-top: 1px dashed var(--line); }
+.issue-links li:first-child { border-top: 0; padding-top: 0; }
+.issue-date { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--ink); text-decoration: none; white-space: nowrap; }
+.issue-date:hover { color: var(--accent); }
+.issue-paper-links { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.issue-paper-links a { font-family: var(--mono); font-size: 11px; color: var(--accent); text-decoration: none; padding: 1px 7px; border-radius: 6px; background: var(--paper-2); border: 1px solid var(--line); }
+.issue-paper-links a:hover { border-color: var(--accent); }
+
+/* ---------- Reading navigation (issue / paper) ---------- */
+.mini-nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; padding: 0; list-style: none; }
+.mini-nav a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--paper-2); color: var(--muted); font-size: 12.5px; font-weight: 600; text-decoration: none; }
+.mini-nav a:hover { border-color: var(--accent); color: var(--accent); }
+.direction-index { display: grid; gap: 8px; margin: 14px 0 6px; }
+.direction-index > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); font-size: 13px; }
+.direction-index strong { font-size: 12.5px; color: var(--ink); margin-right: 4px; }
+.direction-index a { font-family: var(--mono); font-size: 11.5px; color: var(--accent); text-decoration: none; padding: 1px 7px; border-radius: 6px; background: var(--paper); border: 1px solid var(--line); }
+.direction-index a:hover { border-color: var(--accent); }
+.paper-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 10px 0 2px; font-size: 12px; color: var(--faint); }
+.paper-nav a { color: var(--muted); text-decoration: none; padding: 2px 8px; border-radius: 7px; background: var(--paper-2); border: 1px solid var(--line); font-size: 12px; }
+.paper-nav a:hover { color: var(--accent); border-color: var(--accent); }
+.section-back { margin-left: auto; flex: none; font-family: var(--sans); font-size: 11px; font-weight: 600; letter-spacing: 0; color: var(--faint); text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; line-height: 1.7; }
+.section-back:hover { color: var(--accent); border-color: var(--accent); }
+
+/* ---------- Series: same-direction library & related series ---------- */
+.series-lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); grid-auto-rows: 1fr; gap: 12px; margin: 14px 0 0; }
+.series-lib-card { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; color: inherit; text-decoration: none; }
+a.series-lib-card { transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease; }
+a.series-lib-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-sm); transform: translateY(-1px); }
+.series-lib-card h3 { margin: 0; font-family: var(--display); font-size: 15px; line-height: 1.45; color: var(--ink); letter-spacing: -0.005em; }
+a.series-lib-card h3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.series-lib-card h3 a { color: inherit; text-decoration: none; }
+.series-lib-card p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+a.series-lib-card p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.series-lib-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+.series-lib-more { display: inline-block; margin-top: 12px; font-size: 13px; font-weight: 600; }
+.comparison-table a.badge { text-decoration: none; }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 1020px) {
+  .home-layout { grid-template-columns: 1fr; gap: 18px; padding-top: 20px; }
+  .sidebar { position: static; gap: 10px; max-height: none; overflow: visible; padding-right: 0; }
+  .directory-links { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+  .dir-item { align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 999px; padding: 5px 10px; background: var(--paper); }
+  .dir-item:hover { border-color: var(--accent); }
+  .dir-icon, .dir-desc, .dir-title small { display: none; }
+  .dir-count { margin-top: 0; background: transparent; border: 0; padding: 0 0 0 2px; }
+  .directory-divider, .sidebar-note { display: none; }
+  .reading-layout { grid-template-columns: 1fr; gap: 16px; }
+  .toc { position: static; max-height: none; overflow: visible; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; border-left: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); padding: 12px 14px; }
+  .toc-title { flex-basis: 100%; margin: 0 0 2px; }
+  .toc a { display: inline-block; }
+  .toc-extra { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0; padding: 0; border-top: 0; }
+}
+@media (max-width: 860px) {
+  .mode-grid { grid-template-columns: 1fr; }
+  .paper-grid { grid-template-columns: 1fr; }
+  .download-grid { grid-template-columns: 1fr; }
+  .kv-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 600px) {
+  .container, .article-shell, .home-layout { padding-left: 16px; padding-right: 16px; }
+  .direction-folders { grid-template-columns: 1fr; }
+  .folder-head { flex-wrap: wrap; }
+  .folder-head .folder-actions, .folder-head > .btn { margin-left: 43px; }
+  .header-inner { padding: 10px 16px; gap: 8px; }
+  .nav { margin-left: 0; order: 3; width: 100%; }
+  .header-tools { margin-left: 0; }
+  .header-link { display: none; }
+  .brand small { display: none; }
+  .nav-link { padding: 6px 10px; font-size: 13px; }
+  .hero, .archive-hero, .article-hero { padding: 20px 18px; border-radius: 16px; }
+  .hero-stats { gap: 14px 22px; }
+  .hero-stats strong { font-size: 21px; }
+  .reading-section, .evidence-panel { padding: 18px 16px; }
+  .reading-section > h2 { font-size: 20px; }
+  .fold-section > summary { padding: 13px 15px; }
+  .fold-body { padding: 14px 15px 16px; }
+  .page-main { padding-top: 20px; }
+}
+@media print {
+  body { background: #fff; font-size: 11.5pt; }
+  .site-header, .site-footer, .toc, .btn-row, #reading-progress, .section-back, .paper-nav, .mini-nav, .fixture-banner .no-print { display: none !important; }
+  .article-shell { max-width: none; padding: 0; }
+  .reading-layout { display: block; }
+  .article-hero { border: 0; box-shadow: none; padding: 0 0 14px; }
+  .reading-section, .evidence-panel { border: 0; box-shadow: none; padding: 0 0 18px; break-inside: avoid; border-radius: 0; background: transparent; }
+  .reading-section { border-top: 1px solid #ccc; padding-top: 16px; margin-bottom: 14px; }
+  a { color: inherit; text-decoration: none; }
+}
+</style>
+</head>
+<body>
+<div id="reading-progress" aria-hidden="true"></div>
+<header class="site-header"><div class="header-inner"><a class="brand" href="../../index.html"><span class="brand-mark" aria-hidden="true">研</span><span>研究方向雷达<small>把论文讲清楚，把动态标上来源</small></span></a><nav class="nav" aria-label="内容入口"><a class="nav-link" href="../../radar/">雷达发现</a><a class="nav-link" href="../../series/">同方向串讲</a><a class="nav-link active" href="../../single/">单篇精读</a><a class="nav-link" href="../../library/">学习资料库</a></nav><div class="header-tools"><a class="header-link" href="../../sources/">运行状态</a><div class="theme-switch" role="group" aria-label="外观主题"><button type="button" data-theme-choice="light" aria-pressed="false">浅色</button><button type="button" data-theme-choice="dark" aria-pressed="false">深色</button><button type="button" data-theme-choice="system" aria-pressed="false">系统</button></div></div></div></header>
+<main class="article-shell">
+
+<header class="article-hero" id="top">
+<p class="kicker">单篇精读 · SINGLE</p>
+<h1>Beyond Raw Simulation FPS: Durable Multi-Solver Physics-State Production on Multi-GPU Nodes</h1>
+<p class="deck">核心主张：GPU物理仿真产数据，瓶颈在落盘而非步进；HetOpt用异步持久化与防抖动调度提升可验证吞吐。</p>
+<div class="article-meta"><span class="badge badge-ok">单篇精读 · SINGLE</span><span class="badge badge-ok">完整精读</span><span class="badge badge-neutral">WAM</span></div>
+<p class="article-meta">作者：Sida He · 发布：2026-12-30 · 来源：arXiv preprint · cs.DC</p>
+<div class="btn-row">
+<a class="btn btn-primary" href="../../downloads/html/single-arxiv-2612.48625.html" download="single-arxiv-2612.48625.html">下载 HTML</a>
+<a class="btn" href="../../downloads/md/single-arxiv-2612.48625.md" download="single-arxiv-2612.48625.md">下载公众号 Markdown</a>
+<a class="btn" href="../../radar/2026-12-31/">返回本期雷达</a>
+<a class="btn" href="https://arxiv.org/abs/2612.48625v1" target="_blank" rel="noopener noreferrer">原文链接</a>
+
+<a class="btn" href="../../series/series-2026-12-31-wam/">同方向串讲：WAM 方向四篇并行工作：物理先验、轨迹因果、数据生产与部署鲁棒性</a>
+</div>
+</header>
+<div class="reading-layout">
+<nav class="toc" aria-label="本篇目录"><p class="toc-title">本篇目录</p><a href="#sec-arxiv-2612.48625-background"><span class="toc-num">01</span>背景</a><a href="#sec-arxiv-2612.48625-direction-task"><span class="toc-num">02</span>方向与任务</a><a href="#sec-arxiv-2612.48625-gap"><span class="toc-num">03</span>问题与前作缺口</a><a href="#sec-arxiv-2612.48625-solution"><span class="toc-num">04</span>解决思路</a><a href="#sec-arxiv-2612.48625-method"><span class="toc-num">05</span>具体方法</a><a href="#sec-arxiv-2612.48625-main-result"><span class="toc-num">06</span>主结果</a><a href="#sec-arxiv-2612.48625-ablation"><span class="toc-num">07</span>消融与分析结论</a><a href="#sec-arxiv-2612.48625-summary"><span class="toc-num">08</span>带条件的总结</a><div class="toc-extra"><a href="#evidence-panel-arxiv-2612.48625"><span class="toc-num">§</span>证据与限制</a><a href="#figures-arxiv-2612.48625"><span class="toc-num">·</span>论文图表</a></div></nav>
+<div class="reading-body">
+<section class="reading-section" id="sec-arxiv-2612.48625-background">
+<h2><span class="sec-num">01</span><span>背景：这篇论文在回答什么现实问题</span><a class="section-back" href="#top">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">背景</span></div>
+<p>机器人策略和物理世界模型需要大量仿真轨迹作为训练数据。GPU物理仿真器可以并行推进成千上万个环境，但一条轨迹从GPU内存到磁盘要经过提取状态、校验、可选压缩、fsync落盘和原子索引更新。论文指出，这些后处理步骤可能主导总运行时间：在8块A800上的100步布料基准中，优化后的求解器步进速度达到25,076 env-steps/s，但每步同步写盘把输出压到9,555 env-steps/s，只有步进速度的38.1%。</p>
+<p>更隐蔽的问题是，很多基准用克隆的并行环境（所有环境初始条件相同），无损压缩器会利用跨环境重复把压缩比抬得很高，让I/O看起来无关紧要。论文实测：8卡布料克隆环境Zstd-1压缩比7.07×，写盘仅372 MiB/s（磁盘上限的25%）；一旦每个环境独立随机初始位姿，压缩比跌到1.13×，8卡流量冲到1,337–1,414 MiB/s，逼近1,508 MiB/s的磁盘上限。也就是说，克隆环境掩盖了存储墙。</p>
+<p>这篇论文值得读的地方在于：它不把“仿真FPS”当作最终产出，而是定义“每GPU小时落盘的可验证仿真秒数”（durable valid goodput），并在刚体、软体、布料和混合多求解器车队上系统测量从求解器到磁盘的全链路瓶颈。它同时给出一个系统HetOpt，把数据契约、求解器修复、异步持久化和防抖动调度组合起来，回答“多求解器节点上如何持续、均衡地生产可验证物理状态”。</p>
+</section>
+<section class="reading-section" id="sec-arxiv-2612.48625-direction-task">
+<h2><span class="sec-num">02</span><span>方向与任务：它属于哪条线，具体要完成什么</span><a class="section-back" href="#top">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">方向/任务</span></div>
+<p>这篇论文属于“GPU物理仿真数据生产系统”这条线，位于机器人学习数据生成（如MimicGen）和科学计算异步I/O（如ADIOS 2）之间：它不生成任务级演示，也不做训练时的数据加载，而是反向地把GPU上的物理状态流式写入磁盘，并在崩溃一致性约束下保证可验证。</p>
+<div class="table-wrap"><table class="data-table"><caption>任务设定：输入、输出与成功标准</caption><thead><tr><th scope="col">要素</th><th scope="col">内容</th></tr></thead><tbody><tr><td>输入</td><td>多求解器物理场景（刚体、SAP-FEM、IPC-FEM、PBD布料/绳索）与批量作业配置；每个作业含N_j个并行episode、L_j步、步长Δt_j</td></tr><tr><td>输出</td><td>落盘的可验证物理状态与接触轨迹分片（shard），带schema描述符、帧头CRC32、原子索引</td></tr><tr><td>成功标准</td><td>durable valid goodput G2（sim-s/GPU-hr）：只计有效且持久提交的作业，按ID去重；计时包含流水线排空、校验和fsync</td></tr><tr><td>辅助指标</td><td>配额周期率R_quota（cycles/s）：每阶段最慢求解器家族的完成进度；以及原始步进速度G1作对照</td></tr></tbody></table></div>
+<p>论文明确区分原始步进速度G1与持久产出G2，并把失败作业的GPU时间计入分母、把无效作业从分子剔除。这一定义把“仿真跑得多快”和“真正可用于训练的数据有多少”分开，是后续所有实验的度量基础。</p>
+</section>
+<section class="reading-section" id="sec-arxiv-2612.48625-gap">
+<h2><span class="sec-num">03</span><span>问题与前作缺口：现有做法卡在哪</span><a class="section-back" href="#top">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">问题与前作缺口</span></div>
+<p>现有做法卡在三个相互纠缠的环节。第一，只优化求解器内核：论文实测在8卡布料上内核融合让步进快23.5%，但同步写盘下持久输出只涨6.0%，因为写盘把加速吃掉了。第二，用克隆环境做基准：压缩器利用跨环境重复，把7.07×的压缩比当成常态，掩盖了随机化后1.13×的真实存储压力。第三，多求解器调度沿用通用work-stealing：切换求解器家族要重建场景，单次15–30秒，比最长作业（SAP 6.45秒）还长两倍多，贪心窃取在每次运行中花掉668–683 GPU-s重建场景。</p>
+<p class="block-title">既有路线及其局限</p><ul><li>GPU仿真器加速（Isaac Gym、Brax、Genesis等）：提升原始步进速度，但不解决落盘、校验和压缩带来的持久产出瓶颈。</li><li>克隆环境基准：压缩比虚高（布料7.07× vs 随机化1.13×），让I/O瓶颈不可见。</li><li>同步写盘流水线：单线程写者在100步布料轨迹中停顿84–85次，帧时间从17.0 ms涨到24.3–25.6 ms。</li><li>通用work-stealing调度：假设上下文切换廉价，但求解器切换需15–30秒重建场景，贪心窃取在稳态下配额周期率0.215 cycles/s，低于带屏障基线的0.285。</li><li>纯有损压缩：把B2-SAP的小接触冲量量化到零，support_recall跌到0.4339，破坏接触信息。</li></ul>
+<div class="callout warn"><p class="callout-title">缺口一句话</p><p class="callout-text">现有工作把“仿真快”当成“数据多”，却缺少一个把求解器、数据契约、异步落盘和多求解器调度放在同一度量下、并在随机化真实负载上验证的系统。</p></div>
+</section>
+<section class="reading-section" id="sec-arxiv-2612.48625-solution">
+<h2><span class="sec-num">04</span><span>解决思路：为什么改这个环节，而不是别的</span><a class="section-back" href="#top">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">解决思路</span></div>
+<p>论文选择改“从GPU到磁盘的整条生产链”，而不是只改求解器内核。理由来自实测：内核融合单独只带来6.0%的持久产出提升，而异步持久化单独带来68.6%，两者合起来1.794×（相对调优基线）。这说明在8卡布料上，限制持久产出的主因是同步写盘和压缩/传输串行，而不是步进本身。因此HetOpt把改动集中在四个环节：显式数据契约与独立校验、针对求解器的定点修复、异步持久化流水线、以及防抖动的亲和调度。</p>
+<div class="callout insight"><p class="callout-title">改动逻辑</p><p class="callout-text">先定义“什么算有效产出”（数据契约+独立读取器），再消除求解器侧的正确性风险（IPC速度恢复、PBD安全回退），然后用流水线把传输、压缩、提交重叠起来，最后用配额周期率和防抖动规则解决多求解器切换代价。每一步都对应一个被实测确认的瓶颈，而不是泛泛优化。</p></div>
+<div class="callout note"><p class="callout-title">借力点、代价与适用边界</p><p class="callout-text">借力点：CUDA staging ring + 无GIL的Zstd/CRC32线程 + 原子单写者提交，把同步写盘的停顿藏到计算后面；调度上借“暖场景复用窗口”避免频繁重建。代价：需要显式schema和独立读取器，增加工程复杂度；有损混合编码在严格近零相对速度契约下不通过，默认仍用无损Zstd-1。适用边界：实验限于Genesis/libuipc、A800、共享本地NVMe；并行文件系统和对象存储的元数据成本与提交语义不同，结论不能直接外推。</p></div>
+</section>
+<section class="reading-section" id="sec-arxiv-2612.48625-method">
+<h2><span class="sec-num">05</span><span>具体方法：从输入到输出怎么做</span><a class="section-back" href="#top">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">具体方法</span></div>
+<p>HetOpt把生产栈分成四层、五个运行时阶段：数据契约规定记录什么，求解器提供状态，持久化流水线负责提交，调度器在求解器家族间分配GPU。下面按输入到输出讲清每一步，并给出贯穿例子。</p>
+<div class="table-wrap"><table class="data-table"><caption>输入与输出</caption><thead><tr><th scope="col">阶段</th><th scope="col">输入</th><th scope="col">输出</th></tr></thead><tbody><tr><td>数据契约</td><td>求解器家族与支持的物理通道</td><td>schema_&lt;id&gt;.json描述符 + 48 B帧头（schema哈希、episode ID、步号、载荷长度、CRC32、仿真时间、reset代次）</td></tr><tr><td>求解器与耦合</td><td>场景、控制动作、并行环境数N</td><td>按Solver-Supported Dynamics Schema导出的状态张量（刚体11通道、SAP 8通道、IPC 7通道、PBD 2通道）</td></tr><tr><td>持久化流水线</td><td>GPU张量帧</td><td>压缩后的分片、原子索引、fsync提交</td></tr><tr><td>独立校验</td><td>已提交分片</td><td>TrajectoryReader解码结果与Tier 2物理审计</td></tr><tr><td>调度</td><td>各家族配额权重w_p与作业队列</td><td>GPU分配与完成配额周期</td></tr></tbody></table></div>
+<p class="block-title">操作步骤</p><ol class="steps"><li><span class="step-title">1. 数据契约与独立校验</span><span class="step-text">每个求解器只记录它真正计算的通道：刚体11通道、SAP 8通道、IPC 7通道、PBD 2通道；PBD在元数据中显式标记contact_impulse为不支持并从二进制载荷省略，避免下游把“缺失”误读为“零接触”。独立TrajectoryReader不导入仿真器或PyTorch即可解码分片。</span></li><li><span class="step-title">2. 求解器定点修复</span><span class="step-text">刚体：按reset频率选择performance_mode，频繁部分重置时关闭快路径并用异步槽位补充。SAP：保留原生路径并校准接触缓冲（1,024接触槽、2,048碰撞对）。IPC：用设备驻留桥恢复后向欧拉速度，避免上游耦合清零导出速度。PBD：加入GatherStretch、SkipFluid、CollRegAcc三个可独立开关的内核，并在不满足静态拓扑、fp32、偶数迭代等条件时自动回退原生内核。</span></li><li><span class="step-title">3. 异步持久化（Decoupled-L4）</span><span class="step-text">专用copy_stream把张量从4槽GPU环搬到16槽锁页主机环；每GPU四个线程用Zstd-1和zlib.crc32在释放GIL下压缩；单写者按帧序fsync数据、写临时索引、os.replace安装并同步目录。有界队列在存储饱和时传播背压，出错时原子_abort_event唤醒所有等待者，未提交分片尾部在重启时隔离。</span></li><li><span class="step-title">4. 防抖动亲和调度</span><span class="step-text">8个NUMA绑定的GPU工作进程从2:2:2:2均分起步，不依赖离线求解器成本模型。规则：暖场景复用窗口S=3个配额周期；至少保留一个暖槽（m_min=1）；剩余预算不足30秒不切换；选择最落后的合格家族，平局按更大配额权重、更少活跃工作进程、家族ID排序。</span></li><li><span class="step-title">5. 度量与审计</span><span class="step-text">G2只计有效且持久提交的作业，按ID去重，计时含流水线排空、CRC32和fsync。Tier 1在线检查非有限值、求解器错误、速度导出和接触容量；Tier 2离线校验每帧CRC32并抽样检查穿透（≤0.02 m）、时间戳单调性和IPC速度一致性；Tier 3与冻结数值参考回归比对。</span></li></ol>
+<div class="formula"><div class="formula-expr">$G_{2}=\frac{\sum_{j\in\mathcal{V}}N_{j}L_{j}\Delta t_{j}}{\frac{1}{3600}\int_{0}^{T_{\mathrm{end}}}N_{\mathrm{GPU}}(t)\,\mathrm{d}t}$ [sim-s/GPU-hr]</div><div class="formula-plain"><strong>白话：</strong>分子是所有有效且持久提交作业的仿真秒数（每个作业N_j个环境×L_j步×步长Δt_j），分母是实际消耗的GPU小时（对活跃GPU数随时间的积分再除以3600）。失败作业不进分子但计入分母，重试按ID去重。</div></div>
+<div class="formula"><div class="formula-expr">$R_{2}\lesssim\min\left(R_{1},\frac{B_{\mathrm{D2H}}}{b},\frac{B_{\mathrm{codec}}}{b},\frac{r\,B_{\mathrm{storage}}}{b}\right)$</div><div class="formula-plain"><strong>白话：</strong>持久产出速率R2受四个上限约束——原始步进R1、PCIe传输带宽B_D2H、编解码带宽B_codec、以及压缩后存储带宽r·B_storage；b是每环境步的载荷（MiB）。r是原始与压缩字节之比。这个式子用来预测计算受限到存储受限的交叉点。</div></div>
+<div class="callout example"><p class="callout-title">贯穿例子：8卡B3-medium布料100步</p><p class="callout-text">输入：8块A800，B3-medium布料N=64，每环境每步96.02 KiB（6,292,992 B/step），随机化初始位姿，25帧/分片，3个随机种子。流程：求解器用Hash-Only调优后的PBD加三个融合内核步进，原始速度25,076 env-steps/s；帧经4槽GPU环→16槽锁页主机环→4线程Zstd-1压缩（压缩比约1.13×）→单写者fsync提交。输出：持久产出16,163.8 env-steps/s，写盘1,336.5 MiB/s，相对调优基线1.794×、相对默认2.97×。若改成同步写盘，同样内核只有9,554.7 env-steps/s（+6.0%）。</p></div>
+</section>
+<section class="reading-section" id="sec-arxiv-2612.48625-main-result">
+<h2><span class="sec-num">06</span><span>主结果：整体取得了什么，在什么条件下</span><a class="section-back" href="#top">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">主结果</span></div>
+<p>实验平台是8×NVIDIA A800-SXM4-80GB节点（CUDA 12.4，双路NUMA Xeon Platinum 8378A，1.0 TiB内存），写共享本地NVMe。先测磁盘上限：1/2/4/8并发原子分片写者持续带宽683.9、932.8、1,241.5、1,508.1±21.0 MiB/s（8写者fsync p50延迟125.6 ms）。生产基准用随机化环境和至少3个种子，计时含流水线排空、CRC32和fsync。</p>
+<div class="table-wrap"><table class="data-table"><caption>端到端主结果（Table 3 摘录，Solver-Supported Dynamics Schema）</caption><thead><tr><th scope="col">工作负载（模式）</th><th scope="col">基线</th><th scope="col">HetOpt配置</th><th scope="col">HetOpt env-st/s</th><th scope="col">sim-s/GPU-hr</th><th scope="col">加速/效果</th></tr></thead><tbody><tr><td>B0 ContBatch（1G, G1）</td><td>Def. (S0/R0) 18,557.7</td><td>Guard+S1/R1</td><td>21,457.1</td><td>1,544,910</td><td>1.156× (+15.6%)</td></tr><tr><td>B0 60 s（8G, G2）</td><td>60 s SyncRaw 240,327.2</td><td>Dec.-L4 Zstd</td><td>318,194.8</td><td>2,863,754</td><td>1.324× (CR 4.60×)</td></tr><tr><td>B2-sm SAP（8G, G2）</td><td>8G SyncRaw 4,253.0</td><td>Cap+Dec.-L4</td><td>4,231.1</td><td>38,080</td><td>0.995× (92.8% G1)</td></tr><tr><td>B2-sm IPC（1G, G1）</td><td>Native-Corr. 981.8</td><td>Dev. Bridge</td><td>1,106.9</td><td>79,695</td><td>1.132× (p=0.0080*)</td></tr><tr><td>B2-sm IPC（1G, G2）</td><td>Corr. SyncRaw 987.3</td><td>Bridge+Dec.-L4</td><td>1,191.4</td><td>85,779</td><td>1.217× (p=0.0001*)</td></tr><tr><td>B2-med IPC（1G, G2）</td><td>Corr. SyncRaw 272.3</td><td>Bridge+Dec.-L4</td><td>302.0</td><td>21,746</td><td>1.123× (n.s.)</td></tr><tr><td>B3-med PBD（8G, G1）</td><td>Def. (150³) 8,218.3</td><td>Hash+Fusion</td><td>25,076.3</td><td>225,687</td><td>3.05× Def (99% eff)</td></tr><tr><td>B3-med 100-st（8G, G2）</td><td>Def. SyncRaw 5,436.1</td><td>HetOpt-Full</td><td>16,163.8</td><td>145,474</td><td>2.97× Def (1.79× Tun)</td></tr><tr><td>B3-med 60 s（8G, G2）</td><td>60 s Fus. Sync 9,605.8</td><td>HetOpt-Full</td><td>19,201.3</td><td>172,812</td><td>2.00× (1,414.5 MiB/s)</td></tr></tbody></table></div>
+<p>读数字：布料是存储受限侧的主角。100步8卡B3-medium从默认5,436.1到HetOpt-Full 16,163.8 env-steps/s（2.97×），相对调优基线1.794×；60秒持续运行从9,605.8到19,201.3（2.00×），写盘1,414.5 MiB/s，达到磁盘上限的93.8%。刚体60秒从240,327.2到318,194.8（1.324×），压缩比4.60×，写盘仅134.0 MiB/s。SAP是计算受限侧：8卡持久产出4,231.1与同步写4,253.0基本持平（0.995×），保留原始8卡速度的92.8%，异步流水线的主要收益是写盘从117.3降到54.3 MiB/s（2.15×压缩）。IPC在B2-small上桥接+流水线1.217×（p=0.0001，10/10种子更快），但B2-medium因Newton求解器占步时97%以上、CV 10%–19%，1.123×不显著（p=0.093）。</p>
+<div class="callout warn"><p class="callout-title">读数字前先看条件</p><p class="callout-text">这些加速都绑定特定条件：8×A800、Genesis/libuipc、共享本地NVMe的1,508.1 MiB/s上限、随机化初始位姿、Solver-Supported Dynamics Schema、计时含fsync和CRC32。克隆环境会给出虚高的压缩比和虚低的I/O压力；换并行文件系统或对象存储，元数据成本和提交语义不同，数字不能直接搬用。另外，B2-medium IPC和8卡B2-small IPC的配对检验不显著，不能把1.123×/1.096×当成确定收益。</p></div>
+<div class="evidence-ref"><span><a href="#evidence-arxiv-2612.48625-S1" aria-label="查看证据 S1">S1</a><a href="#evidence-arxiv-2612.48625-S2" aria-label="查看证据 S2">S2</a><a href="#evidence-arxiv-2612.48625-S3" aria-label="查看证据 S3">S3</a></span><span>S1支持“同步写盘把布料输出压到步进速度38.1%”的背景判断；S2支持“克隆环境压缩比7.07×、随机化后1.13×”的存储墙发现；S3支持“100步布料HetOpt 1.79×调优基线、2.97×默认”的主结果。</span></div>
+</section>
+<section class="reading-section" id="sec-arxiv-2612.48625-ablation">
+<h2><span class="sec-num">07</span><span>消融与分析结论：哪些设计有效、无效、饱和或有代价</span><a class="section-back" href="#top">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">消融/分析结论</span></div>
+<div class="ablation-list"><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">PBD内核融合（2×2消融中的B）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>8卡B3-medium，100步，25帧/分片，3种子；在Native-Tuned（Hash-Only+SyncRaw）上只加三个融合内核</div><div class="ablation-row"><b>结果：</b>9,554.7 vs 9,011.6 env-steps/s，+6.0%</div><div class="ablation-row"><b>判断：</b>内核融合单独收益被同步写盘限制，必须与异步持久化配合</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">异步持久化（2×2消融中的C）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>同上，只加Decoupled-L4，不加内核融合</div><div class="ablation-row"><b>结果：</b>15,197.0 vs 9,011.6，+68.6%</div><div class="ablation-row"><b>判断：</b>在8卡布料上异步持久化是主要收益来源</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">全栈组合（D: HetOpt-Full）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>内核融合+Decoupled-L4</div><div class="ablation-row"><b>结果：</b>16,163.8，1.794×调优基线、2.97×默认</div><div class="ablation-row"><b>判断：</b>两者叠加有效，但非简单相乘</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">PBD三内核逐项消融（GatherStretch/SkipFluid/CollRegAcc）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>四个布料/绳索场景，单卡纯步进，Table 7</div><div class="ablation-row"><b>结果：</b>三内核全开在B3-small/medium/large分别+22.1%/+23.7%/+23.1%；绳索上SkipFluid贡献最大（+10.5%），CollRegAcc叠加反而略降（+10.08% vs +11.23%），策略在绳索上禁用CollRegAcc</div><div class="ablation-row"><b>判断：</b>内核收益依赖场景，需要场景策略选择</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">异步原始写 vs 同步写、Zstd、分片粒度分解</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>匹配25帧/分片粒度，Table 11/Figure 7c</div><div class="ablation-row"><b>结果：</b>异步原始写+44.7%，无损Zstd再+18.4%，25帧vs100帧流式分片+35.5%</div><div class="ablation-row"><b>判断：</b>重叠、压缩和分片粒度各自有独立贡献</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">调度策略消融（Equal Static/Naive Work-Stealing/Proportional Static/Anti-Thrash/Oracle）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>8卡混合车队，稳态120/300秒与漂移180秒，3次重复</div><div class="ablation-row"><b>结果：</b>漂移180秒：Anti-Thrash 89,129 sim-s/GPU-hr、0.183 cycles/s，比Proportional Static高19.0% G2和10.5%周期率；稳态300秒：Anti-Thrash 0.532 cycles/s，为Proportional Static的86.3%</div><div class="ablation-row"><b>判断：</b>自适应调度在需求漂移时占优，稳态下静态比例分配仍领先</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">混合编解码器（有损运动学+无损接触）</span><span class="badge badge-ok" title="论文正文/附录给出了该实验或分析">已报告</span></div><div class="ablation-row"><b>设置：</b>随机化B3-medium与B2-small SAP（647,986个非零冲量），9种编解码器</div><div class="ablation-row"><b>结果：</b>纯有损把SAP support_recall降到0.4339；混合后端恢复1.0000，压缩比3.39×–5.52×；但严格近零相对速度契约下全部有损方案FAIL，默认仍用Zstd-1</div><div class="ablation-row"><b>判断：</b>接触信息必须无损保存；运动学量化只在宽松契约下可用</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">SAP动态循环下沉到设备（条件CUDA图）</span><span class="badge badge-neutral" title="材料完整，但论文没有做/没有报告这个实验">未报告</span></div><div class="ablation-row"><b>设置：</b>论文提到在更新硬件上用条件CUDA图把SAP动态循环移到设备</div><div class="ablation-row"><b>结果：</b>材料未报告该实验</div><div class="ablation-row"><b>判断：</b>论文自述为开放实验，不能判断收益</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">多视图RGB-D渲染/视频编码/在线策略推理对瓶颈的影响</span><span class="badge badge-neutral" title="材料完整，但论文没有做/没有报告这个实验">未报告</span></div><div class="ablation-row"><b>设置：</b>论文自述headless运行只记录物理状态</div><div class="ablation-row"><b>结果：</b>材料未报告加入渲染或推理后的实验</div><div class="ablation-row"><b>判断：</b>这些工作可能改变限制阶段，但未验证</div></div><div class="ablation-item"><div class="ablation-head"><span class="ablation-name">并行文件系统/对象存储上的持久化与调度</span><span class="badge badge-neutral" title="材料完整，但论文没有做/没有报告这个实验">未报告</span></div><div class="ablation-row"><b>设置：</b>论文自述1,508.1 MiB/s上限特定于共享本地NVMe</div><div class="ablation-row"><b>结果：</b>材料未报告其他存储后端实验</div><div class="ablation-row"><b>判断：</b>结论不能直接外推到并行文件系统或对象存储</div></div></div>
+<p>分析：消融的主线很清楚——在8卡布料上，同步写盘把内核融合的23.5%步进加速压缩成6.0%的持久产出提升；异步持久化单独贡献68.6%，两者合起来1.794×。PBD三内核的收益随场景变化：布料上CollRegAcc贡献最大（B3-medium +12.86%），绳索上SkipFluid主导而CollRegAcc叠加略降，所以系统用场景策略禁用CollRegAcc。调度方面，Anti-Thrash在需求漂移时比静态比例分配高19.0% G2和10.5%周期率，但在稳态300秒只有其86.3%，说明“自适应”不是无条件更好，而是用切换成本换漂移响应。编解码器消融显示纯有损会破坏接触召回，混合方案能恢复精确召回但过不了严格近零相对速度契约，因此默认保持无损。</p>
+<p class="block-title">论文自述局限</p><ul><li>实验限于Genesis和libuipc、NVIDIA A800；求解器内核依赖内存布局和编译器行为，例如SAP动态循环在sm_80上从主机发射，用条件CUDA图下沉到设备仍是开放实验。</li><li>1,508.1 MiB/s写上限特定于共享本地NVMe卷；并行文件系统和对象存储的元数据成本与提交语义不同。</li><li>headless运行使用脚本化控制和物理状态记录；多视图RGB-D渲染、视频编码和在线策略推理会增加工作并可能改变限制阶段。</li></ul>
+</section>
+<section class="reading-section" id="sec-arxiv-2612.48625-summary">
+<h2><span class="sec-num">08</span><span>带条件的总结：能带走什么，不能带走什么</span><a class="section-back" href="#top">篇首</a></h2>
+<div class="sec-floor" aria-label="覆盖的信息底线"><span class="badge badge-neutral">带条件总结</span></div>
+<p class="block-title">论文主张（限定在材料证据内）</p><ul><li>在8×A800上，随机化初始位姿后布料无损压缩比从7.07×降到1.13×，8卡写盘1,337–1,414 MiB/s逼近1,508 MiB/s上限；克隆环境掩盖存储墙。</li><li>100步8卡B3-medium布料：HetOpt-Full 16,163.8 env-steps/s，1.794×调优基线、2.97×默认；60秒持续19,201.3 env-steps/s，2.00×同步写，写盘1,414.5 MiB/s（93.8%上限）。</li><li>60秒刚体：Decoupled-L4 318,194.8 env-steps/s，1.324×同步写，压缩比4.60×。</li><li>B2-small IPC：设备桥1.132×原始步进（p=0.0080），桥+流水线1.217×持久产出（p=0.0001，10/10种子更快）；B2-medium和8卡B2-small不显著。</li><li>180秒需求漂移：Anti-Thrash比静态比例分配高19.0% G2和10.5%配额周期率；稳态300秒下只有其86.3%。</li><li>混合编解码器可恢复SAP接触support_recall=1.0000，但严格近零相对速度契约下不通过，默认仍用无损Zstd-1。</li></ul>
+<p class="block-title">结论成立的条件</p><ul><li>硬件与软件：8×A800-SXM4-80GB、CUDA 12.4、Genesis/libuipc固定提交、共享本地NVMe（1,508.1 MiB/s上限）。</li><li>负载：随机化初始位姿、Solver-Supported Dynamics Schema、headless脚本控制、计时含流水线排空/CRC32/fsync。</li><li>调度结论依赖需求是否漂移：漂移时自适应占优，稳态下静态比例分配领先。</li><li>IPC收益只在B2-small上统计显著；B2-medium因Newton求解器占步时97%以上且CV高，不能宣称收益。</li></ul>
+<p class="block-title">仍不确定或未覆盖的部分</p><ul><li>并行文件系统、对象存储上的持久化与调度行为未测。</li><li>多视图RGB-D渲染、视频编码、在线策略推理加入后瓶颈是否转移未测。</li><li>SAP动态循环用条件CUDA图下沉到设备的效果未报告。</li><li>有损混合编码在宽松契约下的端到端训练影响未评估；gpu_fixedpoint 8卡19,373.2 env-steps/s只在绝对/RMSE策略下通过。</li><li>调度实验的作业队列是预生成的，在线生成作业流下的表现未覆盖。</li></ul>
+<div class="callout insight"><p class="callout-title">带走一句话</p><p class="callout-text">在GPU物理仿真产数据时，先问“每GPU小时有多少可验证状态真正落盘”，再决定优化求解器、流水线还是调度；克隆环境会骗你，同步写盘会吃掉内核加速。</p></div>
+</section>
+<section class="reading-section figures-section" id="figures-arxiv-2612.48625">
+<h2><span class="sec-num">图</span><span>论文图表：原文图表本地化</span></h2>
+<p class="figures-note">以下图表托管在外部图床 / 对象存储，以独立图片 URL 外链引用（不再内嵌 base64，显著减小页面体积）；每张图保留原始图注与出处链接，未做重绘或修改。</p>
+<figure class="paper-figure" id="figure-arxiv-2612.48625-fig-01">
+<img src="https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48625/fig-01.png" alt="Refer to caption" loading="lazy" width="429" height="155">
+<figcaption><strong>图 1</strong>：Figure 4: PBD kernel fusion ablation and microbenchmarks. (a) Three-flag raw stepping gains over Hash-Only Safe ( $3$ randomized seeds, all physical tolerances met; policy disables CollRegAcc on B3-rope ). (b) Exact state-reset single-kernel speedups ( $\leq 3\times 10^{-8}$ m parity against native kernels).<span class="figure-source">出处：<a href="https://arxiv.org/html/2612.48625v1/figures/fig1_pbd_kernel_ablation.png" target="_blank" rel="noopener noreferrer">原图地址</a> · <a href="https://arxiv.org/html/2612.48625v1" target="_blank" rel="noopener noreferrer">论文 HTML</a> · 图片以独立文件外链</span></figcaption>
+</figure>
+<figure class="paper-figure" id="figure-arxiv-2612.48625-fig-02">
+<img src="https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48625/fig-02.png" alt="Refer to caption" loading="lazy" width="438" height="149">
+<figcaption><strong>图 2</strong>：Figure 5: Sustained 60 s stability, 1 $\to$ 8 GPU bottleneck crossover, and $2\times 2$ ablation. (a) Representative per-second rates (seed 601, rank 0 $\times 8$ , k env-steps/s ); Table 9 reports full 8-GPU totals. (b) B3-medium transitions from compute-bound ( $1$ – $4$ GPUs, retaining $87$ – $95\%$ of raw speed) to the $1{,}508$ MiB/s disk ceiling at $8$ GPUs ( $64.5\%$ ; star: opt-in gpu_fixedpoint , Section 4.5 ). (c) 100-step $2\times 2$ ablation ( $1.794\times$ vs. Native-Tuned , $2.97\times$ vs. Native-Default ).<span class="figure-source">出处：<a href="https://arxiv.org/html/2612.48625v1/figures/fig5_sustained_60s_and_scaling.png" target="_blank" rel="noopener noreferrer">原图地址</a> · <a href="https://arxiv.org/html/2612.48625v1" target="_blank" rel="noopener noreferrer">论文 HTML</a> · 图片以独立文件外链</span></figcaption>
+</figure>
+<figure class="paper-figure" id="figure-arxiv-2612.48625-fig-03">
+<img src="https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48625/fig-03.png" alt="Refer to caption" loading="lazy" width="438" height="152">
+<figcaption><strong>图 3</strong>：Figure 6: IPC paired CIs and 8-GPU fleet scheduling against strong baselines. (a) Paired speedups and $95\%$ CIs for the bridge ( $G_{1}$ ) and the bridge with Decoupled-L4 ( $G_{2}$ ) ( $n{=}10$ at 1 GPU, $n{=}5$ at 8 GPUs; log-ratio $t$ -tests). (b) 180 s workload drift ( 1:3:1:1 $\to$ 1:1:6:6 ) comparing Offline-Calibrated Best Fixed , Proportional Static , Anti-Thrash (equal-start), and Phase-Aware Oracle Ref. ( $35.7$ GPU-s real rebuilds). (c) 300 s steady amortization ( $82.8\%\to 86.3\%$ of Proportional Static ).<span class="figure-source">出处：<a href="https://arxiv.org/html/2612.48625v1/figures/fig6_ipc_paired_and_strong_sched.png" target="_blank" rel="noopener noreferrer">原图地址</a> · <a href="https://arxiv.org/html/2612.48625v1" target="_blank" rel="noopener noreferrer">论文 HTML</a> · 图片以独立文件外链</span></figcaption>
+</figure>
+<figure class="paper-figure" id="figure-arxiv-2612.48625-fig-04">
+<img src="https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48625/fig-04.png" alt="Refer to caption" loading="lazy" width="476" height="163">
+<figcaption><strong>图 4</strong>：Figure 7: Compression forensics and matched shard-granularity attribution. (a) Cloned B2-small IPC collapses $16$ identical copies ( $14.75\times$ ), while 1-ULP GPU reduction divergence on denser B2-medium drops it to $1.48\times$ ; randomized trajectories converge to $1.07\times$ . (b) B0 8-GPU throughput across 60 s sustained, State-Only , and pure $G_{1}$ . (c) Matched $25$ vs. $100$ frames/shard granularity separating async overlap ( $+44.7\%$ ), streaming shard flush ( $+35.5\%$ ), and lossless Zstd-1.<span class="figure-source">出处：<a href="https://arxiv.org/html/2612.48625v1/figures/fig2_forensics_and_granularity.png" target="_blank" rel="noopener noreferrer">原图地址</a> · <a href="https://arxiv.org/html/2612.48625v1" target="_blank" rel="noopener noreferrer">论文 HTML</a> · 图片以独立文件外链</span></figcaption>
+</figure>
+<figure class="paper-figure" id="figure-arxiv-2612.48625-fig-05">
+<img src="https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48625/fig-05.png" alt="Refer to caption" loading="lazy" width="362" height="171">
+<figcaption><strong>图 5</strong>：Figure 8: 8-GPU durable goodput overview across all four solver families. Log-scale durable goodput ( k sim-s/GPU-hr ) and aggregate committed bandwidth ( MiB/s ) under the Solver-Supported Dynamics Schema ; full correctness, reader, guardrail, and fault-recovery checks appear in Table 12 .<span class="figure-source">出处：<a href="https://arxiv.org/html/2612.48625v1/figures/fig4_8gpu_goodput_overview.png" target="_blank" rel="noopener noreferrer">原图地址</a> · <a href="https://arxiv.org/html/2612.48625v1" target="_blank" rel="noopener noreferrer">论文 HTML</a> · 图片以独立文件外链</span></figcaption>
+</figure>
+<figure class="paper-figure" id="figure-arxiv-2612.48625-fig-06">
+<img src="https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48625/fig-06.png" alt="Refer to caption" loading="lazy" width="476" height="165">
+<figcaption><strong>图 6</strong>：Figure 9: Full 5-strategy 8-GPU scheduling comparison ( $3$ repeats, pre-generated queues). (a) Fixed-48 batch-job makespan wall time. (b) Steady 120 s quota cycle rate and Worker Productive-Time Fraction. (c) Drifting 180 s weighted quota cycle rate and aggregate $G_{2}$ ( k sim-s/GPU-hr ).<span class="figure-source">出处：<a href="https://arxiv.org/html/2612.48625v1/figures/fig3_b4_5strategy_scheduling.png" target="_blank" rel="noopener noreferrer">原图地址</a> · <a href="https://arxiv.org/html/2612.48625v1" target="_blank" rel="noopener noreferrer">论文 HTML</a> · 图片以独立文件外链</span></figcaption>
+</figure>
+</section>
+<section class="evidence-panel" id="evidence-panel-arxiv-2612.48625" aria-label="证据与限制">
+<h2>证据与限制</h2>
+<p>关键结论应能回到原文位置核对。下列短引与位置来自本页使用的阅读材料；演示 fixture 中的数字和引文均为虚构示例。</p>
+<h3>证据定位</h3>
+<div class="evidence-item" id="evidence-arxiv-2612.48625-S1">
+<div><span class="evidence-id">S1</span><span class="evidence-locator">§1 Introduction 第2段</span></div>
+<blockquote class="evidence-quote">yet writing each step synchronously to disk reduces output to $9{,}555$ env-steps/s—only $38.1\%$ of stepping speed.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>同步写盘把布料输出压到步进速度的38.1%，说明落盘是主要瓶颈。</p>
+</div>
+<div class="evidence-item" id="evidence-arxiv-2612.48625-S2">
+<div><span class="evidence-id">S2</span><span class="evidence-locator">§2.3 第4条 Finding</span></div>
+<blockquote class="evidence-quote">Once environments start from randomized poses, the float32 compression ratio falls to $\mathbf{1.13\times}$</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>随机化初始位姿后布料压缩比跌到1.13×，克隆环境掩盖存储墙。</p>
+</div>
+<div class="evidence-item" id="evidence-arxiv-2612.48625-S3">
+<div><span class="evidence-id">S3</span><span class="evidence-locator">Abstract</span></div>
+<blockquote class="evidence-quote">In 100-step cloth runs, HetOpt achieves $1.79\times$ the durable throughput of a tuned native baseline ( $2.97\times$ the default).</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>100步布料主结果：1.79×调优基线、2.97×默认。</p>
+</div>
+<div class="evidence-item" id="evidence-arxiv-2612.48625-S4">
+<div><span class="evidence-id">S4</span><span class="evidence-locator">§4.2 Combining Solver Fusion and Decoupled Persistence</span></div>
+<blockquote class="evidence-quote">Adding kernel fusion alone (B) yields just $+6.0\%$ because synchronous writes stall the faster solver.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>内核融合单独只带来6.0%持久产出提升，被同步写盘限制。</p>
+</div>
+<div class="evidence-item" id="evidence-arxiv-2612.48625-S5">
+<div><span class="evidence-id">S5</span><span class="evidence-locator">§4.2 Combining Solver Fusion and Decoupled Persistence</span></div>
+<blockquote class="evidence-quote">Adding Decoupled-L4 alone (C) yields $+68.6\%$, and combining both (D: HetOpt-Full) reaches $16{,}163.8$ env-steps/s</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>异步持久化单独贡献68.6%，全栈组合达到16,163.8 env-steps/s。</p>
+</div>
+<div class="evidence-item" id="evidence-arxiv-2612.48625-S6">
+<div><span class="evidence-id">S6</span><span class="evidence-locator">§4.4 When Adaptive Scheduling Beats Static Allocation</span></div>
+<blockquote class="evidence-quote">Anti-Thrash delivered $19.0\%$ higher $G_{2}$ and a $10.5\%$ higher quota cycle rate than Proportional Static.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>需求漂移时Anti-Thrash比静态比例分配高19.0% G2和10.5%周期率。</p>
+</div>
+<div class="evidence-item" id="evidence-arxiv-2612.48625-S7">
+<div><span class="evidence-id">S7</span><span class="evidence-locator">§4.4 Steady demand 段</span></div>
+<blockquote class="evidence-quote">Anti-Thrash reached $82.8\%$ of the Proportional Static cycle rate at 120 s and $86.3\%$ at 300 s.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>稳态下Anti-Thrash落后于静态比例分配，说明自适应有代价。</p>
+</div>
+<div class="evidence-item" id="evidence-arxiv-2612.48625-S8">
+<div><span class="evidence-id">S8</span><span class="evidence-locator">§4.5 Extended Trade-Off</span></div>
+<blockquote class="evidence-quote">Pure lossy codecs drop B2-SAP contact support_recall to $0.4339$ by quantizing small contact impulses to zero.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>纯有损压缩破坏接触召回，支持默认无损的选择。</p>
+</div>
+<div class="evidence-item" id="evidence-arxiv-2612.48625-S9">
+<div><span class="evidence-id">S9</span><span class="evidence-locator">§6 Limitations</span></div>
+<blockquote class="evidence-quote">The $1{,}508.1$ MiB/s write ceiling is specific to our shared local NVMe volume.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>存储上限特定于本地NVMe，结论不能直接外推到其他存储后端。</p>
+</div>
+<div class="evidence-item" id="evidence-arxiv-2612.48625-S10">
+<div><span class="evidence-id">S10</span><span class="evidence-locator">§4.3 Paired IPC Comparisons</span></div>
+<blockquote class="evidence-quote">On B2-medium ( $N{=}4$ ), the nonlinear solver in libuipc accounts for over $97\%$ of step time.</blockquote>
+<p class="evidence-supports"><strong>支持：</strong>B2-medium IPC收益不显著的原因：Newton求解器主导步时。</p>
+</div>
+<h3>论文自述局限</h3>
+<ul class="limit-list"><li>实验限于Genesis和libuipc、NVIDIA A800；求解器内核依赖内存布局和编译器行为，SAP动态循环在sm_80上从主机发射，用条件CUDA图下沉到设备仍是开放实验。</li><li>1,508.1 MiB/s写上限特定于共享本地NVMe卷；并行文件系统和对象存储的元数据成本与提交语义不同。</li><li>headless运行使用脚本化控制和物理状态记录；多视图RGB-D渲染、视频编码和在线策略推理会增加工作并可能改变限制阶段。</li></ul>
+<h3>建议后续验证</h3>
+<ul class="limit-list"><li>在并行文件系统或对象存储上复现异步持久化与调度实验，检验元数据成本和提交语义对G2与配额周期率的影响。</li><li>在加入多视图RGB-D渲染、视频编码或在线策略推理的负载下重新测量瓶颈交叉点，确认限制阶段是否从存储转移到渲染或推理。</li><li>在更新GPU架构上用条件CUDA图把SAP动态循环下沉到设备，验证是否消除主机发射开销并提升SAP持久产出。</li><li>用在线生成作业流（而非预生成队列）验证Anti-Thrash调度在真实生产中的表现，并测试不同S、T_rem、m_min参数下的稳态/漂移权衡。</li><li>在宽松运动学误差契约下评估混合有损编码对下游策略训练或世界模型学习的影响，确认压缩收益是否转化为训练收益。</li></ul>
+</section>
+</div>
+</div>
+</main>
+<footer class="site-footer"><div class="footer-inner"><span>研究方向雷达 · 把论文讲清楚，把动态标上来源</span><span><a href="../../sources/">来源与运行状态</a> · <a href="https://github.com/Kuzmaaai/ai-research-radar" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> · 三内容入口：雷达发现 / 同方向串讲 / 单篇精读 · 另有独立学习资料库</span></div></footer>
+<script>
+(function () {
+  var KEY = 'radar-theme';
+  var root = document.documentElement;
+  var choices = Array.prototype.slice.call(document.querySelectorAll('[data-theme-choice]'));
+  var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  var readPref = function () {
+    try {
+      var v = localStorage.getItem(KEY);
+      return ['light', 'dark', 'system'].indexOf(v) >= 0 ? v : 'system';
+    } catch (e) { return 'system'; }
+  };
+  var resolve = function (p) { return p === 'system' ? (mq && mq.matches ? 'dark' : 'light') : p; };
+  var applyTheme = function (p, persist) {
+    if (['light', 'dark', 'system'].indexOf(p) < 0) p = 'system';
+    root.dataset.themePreference = p;
+    root.dataset.theme = resolve(p);
+    if (persist) { try { localStorage.setItem(KEY, p); } catch (e) {} }
+    choices.forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-theme-choice') === p));
+    });
+  };
+  choices.forEach(function (b) {
+    b.addEventListener('click', function () { applyTheme(b.getAttribute('data-theme-choice'), true); });
+  });
+  if (mq) {
+    var onSystemChange = function () { if (readPref() === 'system') applyTheme('system', false); };
+    if (mq.addEventListener) mq.addEventListener('change', onSystemChange);
+    else if (mq.addListener) mq.addListener(onSystemChange);
+  }
+  applyTheme(readPref(), false);
+
+  var bar = document.getElementById('reading-progress');
+  if (bar) {
+    var update = function () {
+      var max = root.scrollHeight - root.clientHeight;
+      var pct = max > 0 ? Math.min(100, Math.max(0, (root.scrollTop / max) * 100)) : 0;
+      bar.style.width = pct + '%';
+    };
+    window.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    update();
+  }
+
+  var scopes = document.querySelectorAll('[data-filter-scope]');
+  scopes.forEach(function (scope) {
+    var input = scope.querySelector('[data-filter-input]');
+    var cards = Array.prototype.slice.call(scope.querySelectorAll('[data-filter-card]'));
+    var chips = Array.prototype.slice.call(scope.querySelectorAll('[data-filter-chip]'));
+    var countEl = scope.querySelector('[data-filter-count]');
+    var emptyEl = scope.querySelector('[data-empty]');
+    var clearEl = scope.querySelector('[data-filter-clear]');
+    var embedBlocks = Array.prototype.slice.call(scope.querySelectorAll('[data-embed-block]'));
+    var embedSection = scope.querySelector('[data-embed-section]');
+    var active = 'all';
+    var syncUrl = function () {
+      try {
+        if (!window.history || !history.replaceState) return;
+        var url = new URL(location.href);
+        if (active === 'all') url.searchParams.delete('dir');
+        else url.searchParams.set('dir', active);
+        history.replaceState(null, '', url.toString());
+      } catch (e) {}
+    };
+    var setChips = function (value) {
+      chips.forEach(function (other) {
+        var on = (other.getAttribute('data-filter-chip') || 'all') === value;
+        other.classList.toggle('is-active', on);
+        other.setAttribute('aria-pressed', String(on));
+      });
+    };
+
+    var apply = function () {
+      var q = input ? input.value.trim().toLowerCase() : '';
+      var shown = 0;
+      cards.forEach(function (card) {
+        var dirs = (card.getAttribute('data-directions') || '').split(/\s+/).filter(Boolean);
+        var text = (card.getAttribute('data-search') || card.textContent || '').toLowerCase();
+        var okQuery = !q || text.indexOf(q) !== -1;
+        var okDir = active === 'all' || dirs.indexOf(active) !== -1;
+        var visible = okQuery && okDir;
+        card.hidden = !visible;
+        if (visible) shown += 1;
+      });
+      embedBlocks.forEach(function (block) {
+        var own = block.querySelectorAll('[data-filter-card]');
+        var any = false;
+        for (var i = 0; i < own.length; i++) {
+          if (!own[i].hidden) { any = true; break; }
+        }
+        block.hidden = !any;
+      });
+      if (embedSection && embedBlocks.length) embedSection.hidden = !embedBlocks.some(function (block) { return !block.hidden; });
+      if (countEl) countEl.textContent = String(shown);
+      if (emptyEl) emptyEl.hidden = shown > 0;
+      if (clearEl) clearEl.hidden = !q;
+    };
+
+    if (input) input.addEventListener('input', apply);
+    if (clearEl) clearEl.addEventListener('click', function () {
+      if (input) { input.value = ''; input.focus(); }
+      active = 'all';
+      setChips('all');
+      syncUrl();
+      apply();
+    });
+    chips.forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        active = chip.getAttribute('data-filter-chip') || 'all';
+        setChips(active);
+        syncUrl();
+        apply();
+      });
+    });
+    try {
+      var initialDir = new URLSearchParams(location.search).get('dir');
+      if (initialDir && chips.some(function (c) { return (c.getAttribute('data-filter-chip') || '') === initialDir; })) {
+        active = initialDir;
+        setChips(initialDir);
+      }
+    } catch (e) {}
+    apply();
+  });
+
+  var topicLinks = Array.prototype.slice.call(document.querySelectorAll('[data-topic-filter]'));
+  var topicBar = document.querySelector('[data-topic-bar]');
+  var topicNameEl = topicBar ? topicBar.querySelector('[data-topic-name]') : null;
+  var topicCountEl = topicBar ? topicBar.querySelector('[data-topic-count]') : null;
+  var topicSingle = topicBar ? topicBar.querySelector('[data-topic-single]') : null;
+  var topicRadar = topicBar ? topicBar.querySelector('[data-topic-radar]') : null;
+  var topicLibrary = topicBar ? topicBar.querySelector('[data-topic-library]') : null;
+  var topicClear = topicBar ? topicBar.querySelector('[data-topic-clear]') : null;
+
+  var siteScopes = document.querySelectorAll('[data-site-search]');
+  siteScopes.forEach(function (scope) {
+    var input = scope.querySelector('[data-site-input]');
+    var clear = scope.querySelector('[data-site-clear]');
+    var items = Array.prototype.slice.call(scope.querySelectorAll('[data-search-item]'));
+    var sections = Array.prototype.slice.call(scope.querySelectorAll('[data-search-section]'));
+    var topicSections = Array.prototype.slice.call(scope.querySelectorAll('[data-topic-hide]'));
+    var status = scope.querySelector('[data-site-status]');
+    var empty = scope.querySelector('[data-site-empty]');
+    var baseStatus = status ? (status.getAttribute('data-default-text') || status.textContent) : '';
+    var activeTopic = '';
+
+    var apply = function () {
+      var raw = input ? input.value.trim() : '';
+      var q = raw.toLowerCase();
+      var shown = 0;
+      var topicMatched = 0;
+      items.forEach(function (item) {
+        var text = (item.getAttribute('data-search') || item.textContent || '').toLowerCase();
+        var dirs = (item.getAttribute('data-directions') || '').split(/\s+/).filter(Boolean);
+        var okQuery = !q || text.indexOf(q) !== -1;
+        var okTopic = !activeTopic || dirs.length === 0 || dirs.indexOf(activeTopic) !== -1;
+        var ok = okQuery && okTopic;
+        item.hidden = !ok;
+        if (ok) {
+          shown += 1;
+          if (dirs.length > 0) topicMatched += 1;
+        }
+      });
+      sections.forEach(function (section) {
+        var own = Array.prototype.slice.call(section.querySelectorAll('[data-search-item]'));
+        var any = own.length === 0;
+        for (var i = 0; i < own.length; i++) {
+          if (!own[i].hidden) { any = true; break; }
+        }
+        section.hidden = !any;
+        if (any && (q || activeTopic) && section.tagName === 'DETAILS') section.open = true;
+      });
+      topicSections.forEach(function (section) {
+        if (activeTopic) section.hidden = true;
+      });
+      if (clear) clear.hidden = !q;
+      var noTopicMatch = Boolean(activeTopic) && topicMatched === 0;
+      if (empty) {
+        empty.hidden = !(noTopicMatch || (!activeTopic && q && shown === 0));
+        if (!empty.hidden) {
+          if (activeTopic && !q) empty.textContent = '本期首页还没有归入该方向的内容；可以点击上方「该方向各期雷达」或「该方向单篇精读」查看往期整理。';
+          else if (activeTopic) empty.textContent = '当前方向内没有找到与“' + raw + '”相关的内容，试试更短的关键词，或点击“查看全部”恢复全部方向。';
+          else empty.textContent = '没有找到相关内容，试试更短的关键词，或点击搜索框右侧的“清除”恢复全部内容。';
+        }
+      }
+      if (topicCountEl) {
+        topicCountEl.textContent = activeTopic
+          ? (q ? '命中 ' + topicMatched + ' 条' : '共 ' + topicMatched + ' 条内容')
+          : '';
+      }
+      if (status) {
+        if (activeTopic) {
+          status.textContent = q
+            ? (topicMatched > 0 ? '在当前方向内找到 ' + topicMatched + ' 条与“' + raw + '”相关的内容' : '当前方向内没有找到相关内容。')
+            : baseStatus;
+        } else {
+          status.textContent = q
+            ? (shown > 0 ? '找到 ' + shown + ' 条与“' + raw + '”相关的内容' : '没有找到相关内容，试试更短的关键词。')
+            : baseStatus;
+        }
+      }
+    };
+
+    var setTopic = function (id, opts) {
+      var valid = false;
+      topicLinks.forEach(function (link) {
+        var on = Boolean(id) && link.getAttribute('data-topic-filter') === id;
+        link.classList.toggle('is-active', on);
+        if (on) {
+          valid = true;
+          if (topicNameEl) topicNameEl.textContent = link.getAttribute('data-topic-name') || '';
+        }
+      });
+      activeTopic = valid ? id : '';
+      if (topicNameEl && !activeTopic) topicNameEl.textContent = '';
+      if (topicBar) topicBar.hidden = !activeTopic;
+      if (activeTopic) {
+        if (topicSingle) topicSingle.href = './single/?dir=' + encodeURIComponent(activeTopic);
+        if (topicRadar) topicRadar.href = './radar/#dir-' + encodeURIComponent(activeTopic);
+      }
+      if (topicLibrary) {
+        var libTopics = (topicLibrary.getAttribute('data-library-topics') || '').split(/\s+/).filter(Boolean);
+        var hasLib = Boolean(activeTopic) && libTopics.indexOf(activeTopic) !== -1;
+        topicLibrary.hidden = !hasLib;
+        if (hasLib) topicLibrary.href = './library/' + encodeURIComponent(activeTopic) + '/';
+      }
+      try {
+        var url = new URL(location.href);
+        if (activeTopic) url.searchParams.set('topic', activeTopic);
+        else url.searchParams.delete('topic');
+        if (history.replaceState) history.replaceState(null, '', url.toString());
+      } catch (e) {}
+      apply();
+      if (activeTopic && opts && opts.scroll && topicBar) {
+        var y = topicBar.getBoundingClientRect().top + (window.pageYOffset || 0) - 84;
+        window.scrollTo({ top: y > 0 ? y : 0, behavior: 'smooth' });
+      }
+    };
+
+    topicLinks.forEach(function (link) {
+      link.addEventListener('click', function (event) {
+        event.preventDefault();
+        var id = link.getAttribute('data-topic-filter');
+        setTopic(activeTopic === id ? '' : id, { scroll: activeTopic !== id });
+      });
+    });
+    if (topicClear) {
+      topicClear.addEventListener('click', function () { setTopic('', { scroll: false }); });
+    }
+    if (input) input.addEventListener('input', apply);
+    if (clear) clear.addEventListener('click', function () {
+      if (input) { input.value = ''; input.focus(); }
+      apply();
+    });
+    try {
+      var initialTopic = new URLSearchParams(location.search).get('topic');
+      if (initialTopic) setTopic(initialTopic, { scroll: false });
+    } catch (e) {}
+    apply();
+  });
+
+  /* ---------- 学习资料库：可信度透镜 / 专注阅读 / 已读 / 灯箱 / 回到顶部 ---------- */
+  var toArray = function (list) { return Array.prototype.slice.call(list || []); };
+
+  // 可信度透镜：只切换展示，不改原文
+  toArray(document.querySelectorAll('[data-cred-scope]')).forEach(function (scope) {
+    var buttons = toArray(scope.querySelectorAll('button[data-cred-lens]'));
+    var applyLens = function (lens) {
+      if (['all', 'dim', 'verified'].indexOf(lens) < 0) lens = 'all';
+      scope.setAttribute('data-cred-lens', lens);
+      buttons.forEach(function (btn) {
+        btn.setAttribute('aria-pressed', btn.getAttribute('data-cred-lens') === lens ? 'true' : 'false');
+      });
+    };
+    buttons.forEach(function (btn) {
+      btn.addEventListener('click', function () { applyLens(btn.getAttribute('data-cred-lens')); });
+    });
+    applyLens(scope.getAttribute('data-cred-lens') || 'all');
+  });
+
+  // 专注阅读：隐藏侧栏与目录列
+  var focusBtns = toArray(document.querySelectorAll('[data-focus-toggle]'));
+  var setFocus = function (on) {
+    document.body.classList.toggle('focus-mode', !!on);
+    focusBtns.forEach(function (btn) { btn.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+  };
+  focusBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () { setFocus(!document.body.classList.contains('focus-mode')); });
+  });
+
+  // 已读记录：localStorage 持久化，作用于卡片、侧栏导航项与「标记已读」按钮
+  var READ_KEY = 'radar-library-read';
+  var readMap = {};
+  try { readMap = JSON.parse(localStorage.getItem(READ_KEY) || '{}') || {}; } catch (e) { readMap = {}; }
+  var saveRead = function () { try { localStorage.setItem(READ_KEY, JSON.stringify(readMap)); } catch (e) {} };
+  var paintRead = function () {
+    toArray(document.querySelectorAll('[data-read-key]')).forEach(function (node) {
+      var key = node.getAttribute('data-read-key');
+      var isRead = !!readMap[key];
+      node.classList.toggle('is-read', isRead);
+      if (node.hasAttribute('data-read-toggle')) {
+        node.setAttribute('aria-pressed', isRead ? 'true' : 'false');
+        node.textContent = isRead ? '已读 ✓（点击取消）' : '标记已读';
+      }
+    });
+  };
+  toArray(document.querySelectorAll('[data-read-toggle][data-read-key]')).forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var key = btn.getAttribute('data-read-key');
+      if (readMap[key]) delete readMap[key];
+      else readMap[key] = Date.now();
+      saveRead();
+      paintRead();
+    });
+  });
+  paintRead();
+
+  // 图片灯箱
+  var lightbox = document.querySelector('[data-lightbox]');
+  if (lightbox) {
+    var lbImg = lightbox.querySelector('img');
+    var lbCap = lightbox.querySelector('.md-lightbox-caption');
+    var closeLightbox = function () {
+      lightbox.hidden = true;
+      if (lbImg) lbImg.removeAttribute('src');
+    };
+    document.addEventListener('click', function (event) {
+      var target = event.target;
+      if (!target || !target.closest) return;
+      var img = target.closest('.md-img');
+      if (img) {
+        if (lbImg) {
+          lbImg.src = img.currentSrc || img.src;
+          lbImg.alt = img.alt || '';
+        }
+        if (lbCap) lbCap.textContent = img.alt || '';
+        lightbox.hidden = false;
+        return;
+      }
+      if (target.closest('[data-lightbox-close]') || target === lightbox) closeLightbox();
+    });
+    document.addEventListener('keydown', function (event) {
+      if ((event.key === 'Escape' || event.key === 'Esc') && !lightbox.hidden) closeLightbox();
+    });
+  }
+
+  // 回到页首
+  var backTops = toArray(document.querySelectorAll('[data-back-top]'));
+  if (backTops.length) {
+    var topBtn = document.querySelector('.to-top[data-back-top]');
+    var onScrollTop = function () {
+      if (!topBtn) return;
+      var y = window.pageYOffset || document.documentElement.scrollTop || 0;
+      topBtn.hidden = y < 600;
+    };
+    window.addEventListener('scroll', onScrollTop, { passive: true });
+    onScrollTop();
+    backTops.forEach(function (btn) {
+      btn.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: 'smooth' }); });
+    });
+  }
+})();
+/* 资料库 Mermaid 图示运行期：分层布局 + DOM 测量 + SVG 连线 + 缩放适配。
+ * 由构建期拼进 assets/site.js（theme.mjs 的 SITE_JS 末尾）；源码保持 ES5 兼容。
+ * 无 document 环境（Node 测试）下只暴露分层布局函数 __MMD_RUNTIME__.layoutLayers。 */
+(function (global) {
+  'use strict';
+
+  function clamp(value, min, max) {
+    return value < min ? min : value > max ? max : value;
+  }
+
+  /**
+   * 简化分层布局（Sugiyama-lite）：
+   *  - 最长路径分层（松弛 n 轮，容忍环）；
+   *  - 重心法（barycenter）排序减少交叉；
+   *  - 主轴按层排布，交叉轴按邻居重心对齐并去重叠。
+   * entities: [{ id, w, h }]；edges: [{ from, to }]；dir: 'LR' | 'TD'
+   * 返回 { pos: { id: { x, y, w, h } }, width, height, layers }
+   */
+  function layoutLayers(entities, edges, dir, gapMain, gapCross) {
+    var horizontal = dir === 'LR';
+    var n = entities.length;
+    var gapM = gapMain > 0 ? gapMain : 44;
+    var gapC = gapCross > 0 ? gapCross : 18;
+    if (!n) return { pos: {}, width: 0, height: 0, layers: [] };
+
+    var index = {};
+    var i;
+    for (i = 0; i < n; i++) index[entities[i].id] = i;
+
+    var succ = [];
+    var pred = [];
+    for (i = 0; i < n; i++) {
+      succ.push([]);
+      pred.push([]);
+    }
+    var seen = {};
+    var list = edges || [];
+    for (var e = 0; e < list.length; e++) {
+      var a = index[list[e].from];
+      var b = index[list[e].to];
+      if (a === undefined || b === undefined || a === b) continue;
+      var key = a + '>' + b;
+      if (seen[key]) continue;
+      seen[key] = 1;
+      succ[a].push(b);
+      pred[b].push(a);
+    }
+
+    // 1) 分层：最长路径（有环时松弛上限 n 轮）
+    var rank = [];
+    for (i = 0; i < n; i++) rank.push(0);
+    for (var iter = 0; iter < n; iter++) {
+      var changed = false;
+      for (i = 0; i < n; i++) {
+        for (var s = 0; s < succ[i].length; s++) {
+          var to = succ[i][s];
+          if (rank[to] < rank[i] + 1) {
+            rank[to] = rank[i] + 1;
+            changed = true;
+          }
+        }
+      }
+      if (!changed) break;
+    }
+    var maxRank = 0;
+    for (i = 0; i < n; i++) if (rank[i] > maxRank) maxRank = rank[i];
+    var layers = [];
+    for (i = 0; i <= maxRank; i++) layers.push([]);
+    for (i = 0; i < n; i++) layers[rank[i]].push(i);
+
+    // 2) 层内排序：重心法往返扫描
+    function orderMap(layer) {
+      var map = {};
+      for (var j = 0; j < layers[layer].length; j++) map[layers[layer][j]] = j;
+      return map;
+    }
+    function sortLayer(layerIdx, neighbors, refLayer) {
+      var arr = layers[layerIdx];
+      if (arr.length < 2) return;
+      var ref = orderMap(refLayer);
+      var meta = {};
+      for (var j = 0; j < arr.length; j++) {
+        var id = arr[j];
+        var ns = neighbors[id] || [];
+        var sum = 0;
+        var cnt = 0;
+        for (var k = 0; k < ns.length; k++) {
+          if (ref[ns[k]] !== undefined) {
+            sum += ref[ns[k]];
+            cnt += 1;
+          }
+        }
+        meta[id] = cnt ? sum / cnt : j;
+      }
+      arr.sort(function (x, y) {
+        return meta[x] - meta[y] || x - y;
+      });
+    }
+    for (var sweep = 0; sweep < 3; sweep++) {
+      var k;
+      for (k = 1; k <= maxRank; k++) sortLayer(k, pred, k - 1);
+      for (k = maxRank - 1; k >= 0; k--) sortLayer(k, succ, k + 1);
+    }
+
+    function mainSize(idx) {
+      return horizontal ? entities[idx].w : entities[idx].h;
+    }
+    function crossSize(idx) {
+      return horizontal ? entities[idx].h : entities[idx].w;
+    }
+
+    // 3) 主轴：每层一个槽位，层内居中
+    var layerMain = [];
+    for (k = 0; k <= maxRank; k++) {
+      var mMax = 0;
+      for (var j = 0; j < layers[k].length; j++) mMax = Math.max(mMax, mainSize(layers[k][j]));
+      layerMain.push(mMax);
+    }
+    var layerStart = [];
+    var cur = 0;
+    for (k = 0; k <= maxRank; k++) {
+      layerStart.push(cur);
+      cur += layerMain[k] + gapM;
+    }
+    var mainPos = [];
+    for (i = 0; i < n; i++) mainPos.push(0);
+    for (k = 0; k <= maxRank; k++) {
+      for (j = 0; j < layers[k].length; j++) {
+        var idx = layers[k][j];
+        mainPos[idx] = layerStart[k] + (layerMain[k] - mainSize(idx)) / 2;
+      }
+    }
+
+    // 4) 交叉轴：每层内部按顺序排布，再向邻居重心对齐
+    var maxCross = 0;
+    for (k = 0; k <= maxRank; k++) {
+      var total = 0;
+      for (j = 0; j < layers[k].length; j++) total += crossSize(layers[k][j]);
+      total += gapC * Math.max(0, layers[k].length - 1);
+      if (total > maxCross) maxCross = total;
+    }
+    var crossPos = [];
+    for (i = 0; i < n; i++) crossPos.push(0);
+
+    function placeLayer(layerIdx, desired, center) {
+      var arr = layers[layerIdx];
+      if (!arr.length) return;
+      var cursor = 0;
+      var positions = [];
+      var j;
+      for (j = 0; j < arr.length; j++) {
+        var id = arr[j];
+        var sz = crossSize(id);
+        var want = desired && desired[id] !== undefined ? desired[id] - sz / 2 : 0;
+        var p = Math.max(cursor, want);
+        positions.push(p);
+        cursor = p + sz + gapC;
+      }
+      var minP = Infinity;
+      var maxP = -Infinity;
+      for (j = 0; j < arr.length; j++) {
+        var end = positions[j] + crossSize(arr[j]);
+        if (positions[j] < minP) minP = positions[j];
+        if (end > maxP) maxP = end;
+      }
+      var shift = 0;
+      if (center) {
+        shift = (maxCross - (maxP - minP)) / 2 - minP;
+      } else {
+        if (maxP > maxCross) shift = maxCross - maxP;
+        if (minP + shift < 0) shift = -minP;
+      }
+      for (j = 0; j < arr.length; j++) crossPos[arr[j]] = positions[j] + shift;
+    }
+
+    for (k = 0; k <= maxRank; k++) placeLayer(k, null, true);
+    for (var pass = 0; pass < 3; pass++) {
+      var forward = pass % 2 === 0;
+      for (var step = 0; step <= maxRank; step++) {
+        k = forward ? step : maxRank - step;
+        var arr = layers[k];
+        if (!arr.length) continue;
+        var desired = {};
+        var any = false;
+        for (j = 0; j < arr.length; j++) {
+          var id = arr[j];
+          var ns = [];
+          if (k > 0) ns = ns.concat(pred[id]);
+          if (k < maxRank) ns = ns.concat(succ[id]);
+          var sum = 0;
+          var cnt = 0;
+          for (var q = 0; q < ns.length; q++) {
+            sum += crossPos[ns[q]] + crossSize(ns[q]) / 2;
+            cnt += 1;
+          }
+          if (cnt) {
+            desired[id] = sum / cnt;
+            any = true;
+          }
+        }
+        if (any) placeLayer(k, desired, false);
+      }
+    }
+
+    // 5) 输出坐标
+    var pos = {};
+    var width = 0;
+    var height = 0;
+    for (i = 0; i < n; i++) {
+      var x = horizontal ? mainPos[i] : crossPos[i];
+      var y = horizontal ? crossPos[i] : mainPos[i];
+      pos[entities[i].id] = { x: x, y: y, w: entities[i].w, h: entities[i].h };
+      if (x + entities[i].w > width) width = x + entities[i].w;
+      if (y + entities[i].h > height) height = y + entities[i].h;
+    }
+    return { pos: pos, width: width, height: height, layers: layers.map(function (arr) { return arr.map(function (idx) { return entities[idx].id; }); }) };
+  }
+
+  /* --------------------------------- 运行期 DOM 布局 --------------------------------- */
+
+  var NS = 'http://www.w3.org/2000/svg';
+  var PAD = 16;
+  var uidSeq = 0;
+  var figures = [];
+
+  function round(v) {
+    return Math.round(v * 10) / 10;
+  }
+
+  function measure(el) {
+    var rect = el.getBoundingClientRect();
+    return { w: Math.max(48, Math.ceil(rect.width)), h: Math.max(22, Math.ceil(rect.height)) };
+  }
+
+  function svgEl(name, attrs) {
+    var node = document.createElementNS(NS, name);
+    if (attrs) {
+      for (var key in attrs) {
+        if (Object.prototype.hasOwnProperty.call(attrs, key)) node.setAttribute(key, attrs[key]);
+      }
+    }
+    return node;
+  }
+
+  function edgePath(from, to, selfLoop) {
+    if (selfLoop) {
+      var sx = from.x + from.w;
+      var sy = from.y + from.h / 2;
+      var r = 26;
+      var d = 'M' + round(sx) + ',' + round(sy - 6) + ' C' + round(sx + r) + ',' + round(sy - 26) + ' ' + round(sx + r) + ',' + round(sy + 26) + ' ' + round(sx) + ',' + round(sy + 8);
+      return { d: d, labelX: sx + r - 2, labelY: sy - 14, x1: sx, y1: sy, x2: sx, y2: sy + 8 };
+    }
+    var c1x = from.x + from.w / 2;
+    var c1y = from.y + from.h / 2;
+    var c2x = to.x + to.w / 2;
+    var c2y = to.y + to.h / 2;
+    var dx = c2x - c1x;
+    var dy = c2y - c1y;
+    if (!dx && !dy) {
+      dx = 0.01;
+      dy = 0.01;
+    }
+    function borderPoint(rect, cx, cy, ddx, ddy, gap) {
+      var ax = Math.abs(ddx);
+      var ay = Math.abs(ddy);
+      var sxRatio = ax > 0 ? (rect.w / 2 + gap) / ax : Infinity;
+      var syRatio = ay > 0 ? (rect.h / 2 + gap) / ay : Infinity;
+      var t = Math.min(sxRatio, syRatio);
+      return { x: cx + ddx * t, y: cy + ddy * t };
+    }
+    var p1 = borderPoint(from, c1x, c1y, dx, dy, 3);
+    var p2 = borderPoint(to, c2x, c2y, -dx, -dy, 5);
+    var horizontal = Math.abs(p2.x - p1.x) >= Math.abs(p2.y - p1.y);
+    var span = horizontal ? Math.abs(p2.x - p1.x) : Math.abs(p2.y - p1.y);
+    var bend = Math.max(18, span * 0.42);
+    var b1x = p1.x;
+    var b1y = p1.y;
+    var b2x = p2.x;
+    var b2y = p2.y;
+    if (horizontal) {
+      b1x = p1.x + (p2.x >= p1.x ? bend : -bend);
+      b2x = p2.x - (p2.x >= p1.x ? bend : -bend);
+    } else {
+      b1y = p1.y + (p2.y >= p1.y ? bend : -bend);
+      b2y = p2.y - (p2.y >= p1.y ? bend : -bend);
+    }
+    var d = 'M' + round(p1.x) + ',' + round(p1.y) + ' C' + round(b1x) + ',' + round(b1y) + ' ' + round(b2x) + ',' + round(b2y) + ' ' + round(p2.x) + ',' + round(p2.y);
+    var labelX = 0.125 * p1.x + 0.375 * b1x + 0.375 * b2x + 0.125 * p2.x;
+    var labelY = 0.125 * p1.y + 0.375 * b1y + 0.375 * b2y + 0.125 * p2.y;
+    return { d: d, labelX: labelX, labelY: labelY, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+  }
+
+  function initFigure(fig) {
+    if (fig.getAttribute('data-mmd-ready') === '1') return;
+    var stage = fig.querySelector('[data-mmd-canvas]');
+    var viewport = fig.querySelector('.mmd-viewport');
+    var sizer = fig.querySelector('.mmd-sizer');
+    if (!stage || !viewport || !sizer) return;
+
+    // 构建期已烘焙好坐标与 SVG 连线（data-mmd-static="1"）：只需接管缩放 / 按钮 / 横向滚动提示
+    if (fig.getAttribute('data-mmd-static') === '1') {
+      var staticW = parseFloat(fig.getAttribute('data-mmd-w')) || 0;
+      var staticH = parseFloat(fig.getAttribute('data-mmd-h')) || 0;
+      if (!staticW || !staticH) return;
+      setupScaling(fig, viewport, sizer, stage, staticW, staticH);
+      return;
+    }
+
+    var dataEl = fig.querySelector('script.mmd-data');
+    if (!dataEl) return;
+    var model;
+    try {
+      model = JSON.parse(dataEl.textContent || '{}');
+    } catch (err) {
+      return;
+    }
+    if (!model || !model.edges) return;
+
+    var dir = model.dir === 'LR' ? 'LR' : 'TD';
+    var children = Array.prototype.slice.call(stage.children);
+    var groupEls = {};
+    var nodeEls = {};
+    children.forEach(function (el) {
+      if (el.hasAttribute('data-group')) groupEls[el.getAttribute('data-group')] = el;
+      else if (el.hasAttribute('data-node')) nodeEls[el.getAttribute('data-node')] = el;
+    });
+    Array.prototype.forEach.call(stage.querySelectorAll('[data-node]'), function (el) {
+      var id = el.getAttribute('data-node');
+      if (!nodeEls[id]) nodeEls[id] = el;
+    });
+
+    // 1) 测量原始节点尺寸（仍在流式降级布局中）
+    var nodeSize = {};
+    Object.keys(nodeEls).forEach(function (id) {
+      nodeSize[id] = measure(nodeEls[id]);
+    });
+
+    // 2) 分组内部布局
+    var innerInfo = {};
+    var groupSize = {};
+    var nodeGroup = {};
+    (model.groups || []).forEach(function (group) {
+      var groupEl = groupEls[group.id];
+      if (!groupEl) return;
+      var members = (group.nodes || []).filter(function (id) {
+        return nodeEls[id];
+      });
+      members.forEach(function (id) {
+        nodeGroup[id] = group.id;
+      });
+      var memberSet = {};
+      members.forEach(function (id) { memberSet[id] = 1; });
+      var entities = members.map(function (id) {
+        return { id: id, w: nodeSize[id].w, h: nodeSize[id].h };
+      });
+      var innerEdges = [];
+      model.edges.forEach(function (edge) {
+        if (memberSet[edge[0]] && memberSet[edge[1]] && edge[0] !== edge[1]) innerEdges.push({ from: edge[0], to: edge[1] });
+      });
+      var innerDir = groupEl.getAttribute('data-dir') === 'LR' ? 'LR' : groupEl.getAttribute('data-dir') === 'TD' ? 'TD' : dir;
+      var res = layoutLayers(entities, innerEdges, innerDir, 30, 14);
+      var titleEl = groupEl.querySelector('.mmd-group-title');
+      var titleSpan = titleEl ? titleEl.querySelector('span') : null;
+      var titleW = titleSpan ? Math.ceil(titleSpan.getBoundingClientRect().width) : 0;
+      var padL = 14;
+      var padR = 14;
+      var padB = 16;
+      var padT = 34;
+      var contentW = res.width + padL + padR;
+      var gw = Math.max(contentW, titleW + 26, 140);
+      var gh = padT + res.height + padB;
+      var offsetX = padL + Math.max(0, (gw - contentW) / 2);
+      innerInfo[group.id] = { pos: res.pos, offsetX: offsetX, offsetY: padT };
+      groupSize[group.id] = { w: Math.ceil(gw), h: Math.ceil(gh) };
+    });
+
+    // 3) 顶层实体布局（节点 + 分组框）
+    var outerEntities = [];
+    var outerEdges = [];
+    var entityOf = {};
+    var groupIds = Object.keys(groupEls);
+    groupIds.forEach(function (id) {
+      if (!groupSize[id]) return;
+      outerEntities.push({ id: id, w: groupSize[id].w, h: groupSize[id].h });
+      entityOf[id] = id;
+    });
+    Object.keys(nodeEls).forEach(function (id) {
+      entityOf[id] = nodeGroup[id] || id;
+      if (!nodeGroup[id] && !groupEls[id]) {
+        outerEntities.push({ id: id, w: nodeSize[id].w, h: nodeSize[id].h });
+      }
+    });
+    model.edges.forEach(function (edge) {
+      var a = entityOf[edge[0]];
+      var b = entityOf[edge[1]];
+      if (a && b && a !== b) outerEdges.push({ from: a, to: b });
+    });
+    var outer = layoutLayers(outerEntities, outerEdges, dir, dir === 'LR' ? 48 : 34, dir === 'LR' ? 24 : 26);
+    var canvasW = Math.ceil(outer.width + PAD * 2);
+    var canvasH = Math.ceil(outer.height + PAD * 2);
+
+    // 4) 绝对定位
+    stage.style.position = 'relative';
+    stage.style.display = 'block';
+    stage.style.width = canvasW + 'px';
+    stage.style.height = canvasH + 'px';
+    stage.style.padding = '0';
+    stage.style.gap = '0';
+    var rects = {};
+    children.forEach(function (el) {
+      if (el.hasAttribute('data-group')) {
+        var gid = el.getAttribute('data-group');
+        var rect = outer.pos[gid];
+        if (!rect || !groupSize[gid]) return;
+        var gx = round(rect.x + PAD);
+        var gy = round(rect.y + PAD);
+        el.style.position = 'absolute';
+        el.style.left = gx + 'px';
+        el.style.top = gy + 'px';
+        el.style.width = groupSize[gid].w + 'px';
+        el.style.height = groupSize[gid].h + 'px';
+        el.style.margin = '0';
+        rects[gid] = { x: gx, y: gy, w: groupSize[gid].w, h: groupSize[gid].h };
+        var info = innerInfo[gid];
+        var group = (model.groups || []).filter(function (g) { return g.id === gid; })[0];
+        if (!info || !group) return;
+        (group.nodes || []).forEach(function (mid) {
+          var p = info.pos[mid];
+          var nel = nodeEls[mid];
+          if (!p || !nel) return;
+          var nx = round(gx + info.offsetX + p.x);
+          var ny = round(gy + info.offsetY + p.y);
+          nel.style.position = 'absolute';
+          nel.style.left = round(info.offsetX + p.x) + 'px';
+          nel.style.top = round(info.offsetY + p.y) + 'px';
+          nel.style.width = nodeSize[mid].w + 'px';
+          nel.style.height = nodeSize[mid].h + 'px';
+          nel.style.margin = '0';
+          rects[mid] = { x: nx, y: ny, w: nodeSize[mid].w, h: nodeSize[mid].h };
+        });
+      } else if (el.hasAttribute('data-node')) {
+        var nid = el.getAttribute('data-node');
+        var nRect = outer.pos[nid];
+        if (!nRect) return;
+        var x = round(nRect.x + PAD);
+        var y = round(nRect.y + PAD);
+        el.style.position = 'absolute';
+        el.style.left = x + 'px';
+        el.style.top = y + 'px';
+        el.style.width = nodeSize[nid].w + 'px';
+        el.style.height = nodeSize[nid].h + 'px';
+        el.style.margin = '0';
+        rects[nid] = { x: x, y: y, w: nodeSize[nid].w, h: nodeSize[nid].h };
+      }
+    });
+
+    // 5) SVG 连线
+    uidSeq += 1;
+    var uid = 'mmd' + uidSeq;
+    var svg = svgEl('svg', {
+      class: 'mmd-edges',
+      width: canvasW,
+      height: canvasH,
+      viewBox: '0 0 ' + canvasW + ' ' + canvasH,
+      'aria-hidden': 'true',
+    });
+    var defs = svgEl('defs');
+    function marker(id, inner, extra) {
+      var mk = svgEl('marker', {
+        id: id,
+        viewBox: '0 0 10 10',
+        refX: extra && extra.refX !== undefined ? extra.refX : 9,
+        refY: 5,
+        markerWidth: 8,
+        markerHeight: 8,
+        orient: 'auto-start-reverse',
+        markerUnits: 'userSpaceOnUse',
+      });
+      mk.innerHTML = inner;
+      return mk;
+    }
+    defs.appendChild(marker(uid + '-arrow', '<path d="M0.5,1 L9,5 L0.5,9 z" class="mmd-mk-fill"></path>'));
+    defs.appendChild(marker(uid + '-cross', '<path d="M1,1 L9,9 M9,1 L1,9" fill="none" stroke-width="1.8" class="mmd-mk-stroke"></path>', { refX: 5 }));
+    defs.appendChild(marker(uid + '-circle', '<circle cx="5" cy="5" r="3.4" fill="none" stroke-width="1.8" class="mmd-mk-stroke"></circle>', { refX: 5 }));
+    svg.appendChild(defs);
+
+    var placedLabels = [];
+    model.edges.forEach(function (edge) {
+      if (edge[6] === 1) return;
+      var from = rects[edge[0]];
+      var to = rects[edge[1]];
+      if (!from || !to) return;
+      var path = svgEl('path', { class: 'mmd-edge' });
+      var selfLoop = edge[0] === edge[1];
+      var geo = edgePath(from, to, selfLoop);
+      var kind = edge[3];
+      if (kind === 1) path.setAttribute('class', 'mmd-edge is-dotted');
+      else if (kind === 2) path.setAttribute('class', 'mmd-edge is-thick');
+      if (edge[4] === 1) path.setAttribute('marker-start', 'url(#' + uid + '-arrow)');
+      else if (edge[4] === 2) path.setAttribute('marker-start', 'url(#' + uid + '-cross)');
+      else if (edge[4] === 3) path.setAttribute('marker-start', 'url(#' + uid + '-circle)');
+      if (edge[5] === 1) path.setAttribute('marker-end', 'url(#' + uid + '-arrow)');
+      else if (edge[5] === 2) path.setAttribute('marker-end', 'url(#' + uid + '-cross)');
+      else if (edge[5] === 3) path.setAttribute('marker-end', 'url(#' + uid + '-circle)');
+      path.setAttribute('d', geo.d);
+      var tip = document.createElementNS(NS, 'title');
+      tip.textContent = edge[0] + ' → ' + edge[1] + (edge[2] ? '：' + edge[2] : '');
+      path.appendChild(tip);
+      svg.appendChild(path);
+
+      var labelText = edge[2];
+      if (!labelText) return;
+      var lx = geo.labelX;
+      var ly = geo.labelY;
+      for (var attempt = 0; attempt < 6; attempt++) {
+        var hit = false;
+        for (var pi = 0; pi < placedLabels.length; pi++) {
+          var pl = placedLabels[pi];
+          if (Math.abs(pl.x - lx) < 54 && Math.abs(pl.y - ly) < 20) {
+            ly += attempt % 2 === 0 ? 22 : -44;
+            hit = true;
+            break;
+          }
+        }
+        if (!hit) break;
+      }
+      placedLabels.push({ x: lx, y: ly });
+      var label = document.createElement('span');
+      label.className = 'mmd-edge-label';
+      label.style.left = round(lx) + 'px';
+      label.style.top = round(ly) + 'px';
+      label.textContent = labelText;
+      stage.appendChild(label);
+    });
+    stage.insertBefore(svg, stage.firstChild);
+
+    // 6) 缩放 / 适应宽度
+    setupScaling(fig, viewport, sizer, stage, canvasW, canvasH);
+  }
+
+  /* 缩放 / 适应宽度 / 缩放按钮：静态图示与运行期布局共用 */
+  function setupScaling(fig, viewport, sizer, stage, canvasW, canvasH) {
+    var zoom = 1;
+    var hintEl = fig.querySelector('[data-mmd-hint]');
+    function applyScale() {
+      var avail = viewport.clientWidth - 32;
+      var base = avail > 0 ? Math.min(1, avail / canvasW) : 1;
+      // 宽图不再无限缩小以保证可读性：最低 0.78，超出部分横向滚动，可手动再缩小
+      if (base < 0.78) base = 0.78;
+      var scale = base * zoom;
+      sizer.style.width = Math.round(canvasW * scale) + 'px';
+      sizer.style.height = Math.round(canvasH * scale) + 'px';
+      stage.style.position = 'absolute';
+      stage.style.left = '0';
+      stage.style.top = '0';
+      stage.style.transformOrigin = '0 0';
+      stage.style.transform = 'scale(' + round(scale * 1000) / 1000 + ')';
+      fig.setAttribute('data-mmd-scale', (Math.round(scale * 100) / 100).toString());
+      if (hintEl) hintEl.hidden = canvasW * scale <= viewport.clientWidth + 1;
+    }
+    Array.prototype.forEach.call(fig.querySelectorAll('[data-mmd-zoom]'), function (btn) {
+      btn.addEventListener('click', function () {
+        var action = btn.getAttribute('data-mmd-zoom');
+        if (action === 'in') zoom = clamp(zoom * 1.14, 0.5, 2.4);
+        else if (action === 'out') zoom = clamp(zoom / 1.14, 0.5, 2.4);
+        else zoom = 1;
+        applyScale();
+      });
+    });
+    fig.setAttribute('data-mmd-ready', '1');
+    sizer.style.position = 'relative';
+    applyScale();
+    figures.push({ fig: fig, applyScale: applyScale });
+  }
+
+  function initAll() {
+    Array.prototype.forEach.call(document.querySelectorAll('figure.mmd[data-mmd-kind="flow"]'), function (fig) {
+      try {
+        initFigure(fig);
+      } catch (err) {
+        /* 单张图失败不影响其他图 */
+      }
+    });
+    if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
+      document.fonts.ready.then(function () {
+        for (var i = 0; i < figures.length; i++) figures[i].applyScale();
+      });
+    }
+    var resizeTimer = null;
+    window.addEventListener('resize', function () {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () {
+        for (var i = 0; i < figures.length; i++) figures[i].applyScale();
+      }, 160);
+    });
+  }
+
+  if (typeof document === 'undefined') {
+    global.__MMD_RUNTIME__ = { layoutLayers: layoutLayers, edgePath: edgePath };
+    return;
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initAll);
+  else initAll();
+  global.__MMD_RUNTIME__ = { layoutLayers: layoutLayers, edgePath: edgePath };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+</body>
+</html>
