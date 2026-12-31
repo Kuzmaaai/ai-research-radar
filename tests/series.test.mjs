@@ -11,6 +11,9 @@ import {
   DEFAULT_EVIDENCE_BOUNDARY_NOTE,
   SERIES_SYNTHESIS_PROMPT_VERSION,
   buildSeriesSynthesisMessages,
+  normalizeNumberText,
+  numberAppears,
+  numbersIn,
   readingDigest,
   validateSeriesSynthesis,
 } from '../src/pipeline/readers/series-synthesis.mjs';
@@ -338,4 +341,14 @@ test('串讲综合数字校验：LaTeX 千分位与区间/集合标点不误判�
   const errors = validateSeriesSynthesis(fabricated, context).errors;
   assert.ok(errors.some((error) => error.includes('999999') && error.includes('不得编造数字')), errors.join('；'));
   assert.ok(errors.some((error) => error.includes('9.9') && error.includes('不得编造数字')), errors.join('；'));
+});
+
+test('数字溯源：省略整数位的小数 .007 与 0.007 等价，且不误改已有数字与网址', () => {
+  const normalized = normalizeNumberText('AbsRel 变化最多 .007，另一处 - .5');
+  assert.ok(normalized.includes('0.007'));
+  assert.ok(normalized.includes('- 0.5'));
+  assert.equal(numberAppears('0.007', normalizeNumberText('AbsRel 变化最多 .007')), true);
+  assert.ok(numbersIn('0.007').includes('0.007'));
+  assert.equal(normalizeNumberText('2612.47022 / github.com / v0.36.0'), '2612.47022 / github.com /  0.36.0');
+  assert.equal(numberAppears('0.008', normalizeNumberText('AbsRel 变化最多 .007')), false);
 });
