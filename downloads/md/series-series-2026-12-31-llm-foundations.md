@@ -1,207 +1,234 @@
-# LLM 基础：知识注入、跨模型拼接、机制诊断与测量可靠性
+# LLM基础方向四篇并行工作：提示鲁棒性、结构化生成、交通预测与物理-AI混合建模
 
 > 同方向串讲 · SERIES
 
-**共同问题：**本期五篇论文共同面对 LLM 基础研究中的一个核心张力：模型在特定任务上表现出的能力，究竟来自可泛化、可控制、可解释的内部机制，还是来自输入表面特征、提示措辞、训练阶段或评测构造的混杂。A 关注临床笔记中 ADE 抽取能否借外部知识与 LLM 增强提升且省内存；B 关注冻结模型之间能否用单一静态仿射映射维持闭环自主生成，并据此检验共享潜在空间；C 关注一条关于错误实体的真事实能否在正确答案不变时把 Transformer 引向错误；D 关注评估意识基准是否测到共享表征，还是只测到自身构造的表面差异；E 关注工业治理文档问答中 LLM 是否会被问题措辞带偏、自报置信度是否可靠。五篇工作分别从知识注入、跨模型接口、机制因果、测量效度和提示配置五个环节切入，共同追问“能力信号与混杂因素如何分离”。
+**共同问题：**本期四篇论文虽同归llm-foundations方向，但各自面对不同的具体问题：A关注大语言模型对提示格式的敏感性，试图以低成本恢复少样本级别的格式鲁棒性；B关注结构化离散对象的逐步生成，试图在构造图上以天然合法、步数更少的方式学习生成分布；C关注混合交通下城市走廊公交行程时间的预测，试图比较高粒度多源数据下传统可解释模型与机器学习方法的适用性；D关注云量临近预报中纯数据驱动方法的物理一致性与数据效率问题，试图把已知物理方程作为硬约束嵌入网络。四篇工作共同体现的是：在各自任务中，当简单基线或既有方法在鲁棒性、合法性、可解释性或物理一致性上存在明确缺口时，如何通过改变建模环节（隐状态修正、构造图上的马尔可夫链、输入变量对齐、物理方程硬约束）来换取特定性质的改善，同时明确各自的成立条件与代价。
 
-**包含论文（5 篇）：**
+**包含论文（4 篇）：**
 
-1. **论文 A：Extraction of Adverse Drug Events Using Knowledge-enhanced Transformer-based Models** — LLM 基础 · arXiv cs.CL
-2. **论文 B：Synthetic Corpus Callosum: Generative Affine Relays Beyond Plato's Key and the Rank of the World Conjecture** — LLM 基础 · arXiv cs.LG
-3. **论文 C：False Witnesses: When Irrelevant Facts Change Transformer Answers** — LLM 基础 · arXiv cs.LG
-4. **论文 D：Rethinking Evaluation Awareness in LLMs: What are we Measuring?** — LLM 基础 · arXiv cs.CL
-5. **论文 E：Shall be machined: A Framework for Reliable Generative AI over Industrial Governance Documentation** — LLM 基础 · arXiv cs.CL
+1. **论文 A：ShotAlign: Improving Prompt Format Robustness with Activation Steering** — LLM 基础 · arXiv cs.CL
+2. **论文 B：Kill Matching: learning to generate structured data with killed Markov chains** — LLM 基础 · arXiv cs.LG
+3. **论文 C：Bus travel time prediction in mixed traffic: a multisource big data approach with multiple modelling strategies** — LLM 基础 · arXiv cs.LG
+4. **论文 D：HyPhAICC v1.0: A Hybrid Physics-AI approach for probability fields advection, application to cloud cover nowcasting** — LLM 基础 · arXiv cs.LG
 
 ---
 
 ## 比较速览
 
-| 比较维度 | 论文 A｜Extraction of Adverse Drug Events Using Knowledge-enhanced Transformer-based Models | 论文 B｜Synthetic Corpus Callosum: Generative Affine Relays Beyond Plato's Key and the Rank of the World Conjecture | 论文 C｜False Witnesses: When Irrelevant Facts Change Transformer Answers | 论文 D｜Rethinking Evaluation Awareness in LLMs: What are we Measuring? | 论文 E｜Shall be machined: A Framework for Reliable Generative AI over Industrial Governance Documentation |
-| --- | --- | --- | --- | --- | --- |
-| 任务与设定 | 在 2018 n2c2 Track 2 临床笔记上做以药物为中心的关系抽取式标注：输入为已识别药物实体的句子（每个药物一条独立序列），输出为每个 token 的属性标签（Strength、Dosage、Duration、Frequency、Form、Route、Reason、ADE 等），主评测为 lenient matching 的 micro P/R/F1；数据为 505 份 MIMIC-III 出院小结（训练 303、测试 202），ADE 实体训练集 959 条、测试集 625 条。 | 在完全冻结的双骨干 LLM 之间训练单一静态仿射映射 z_t=Wx_t+b，把供体早期层接到读者上层，要求读者词表下闭环自主生成完整答案；跨家族、跨 tokenizer、跨注意力架构、最高 31B，训练只更新 (W,b)，两个骨干不更新。 | 在受控两步随机函数任务上训练两层 Transformer（宽度 64、4 个 attention head、MLP 宽度 128、训练 4,000 次更新），输入为两张 8 项表、问题 token 与可选提示 h，输出为最后 token 处的答案符号；用 equal-function 配对测试隔离“一条关于错误实体的真记录是否与错误提示匹配”的效应，并迁移到 12 个预训练指令模型。 | 检验三个 EA 基准（EvalAwareBench、Stages-Oversight、Hawthorne）与三个寄存器对照（PASTEL、ELI5、Placeholders）在探针迁移、方向几何和因果引导三类检验上的表现；主模型为 Qwen3-30B-A3B-Thinking-2507（48 层），扩展模型为 gpt-oss-20b（24 层），每语料每侧最多 500 条。 | 在能源行业治理文档的自支撑问答（SQA）上评估可插拔提示框架：输入为问题 q、问题类型 t（Wh 或 B）、段落列表 P、正确答案 a 与 canard c，输出为答案、可选自报置信度（0–100）和解释；测试集 60 个实例（29 个 Wh、31 个 B；Obligation 40、Recommendation 10、Incomplete list 5、Underspecified response 5），主要模型为 GPT-4.1-nano 与 GPT-5-nano，部分用 GPT-4o。 |
-| 关键改动与机制 | 两条路线：路线一在 BioBERT 某一中间层用两个两层 MLP 把 token 嵌入分别映射到 AEOLUS 的药物-ADE 与药物-Reason 两个 BiGI 知识嵌入空间，以实体首 token 为锚点做 MSE 对齐，总损失为标注交叉熵、图损失、对齐损失的加权和，映射函数只在训练时使用；路线二用 GPT-4（gpt-4-1106-preview）生成或从同源笔记抽取并标注 ADE 句子做数据增强，并比较 12/10/8 层 BERT。 | 把接口监督从隐藏态回归改为通过冻结读者后缀的全词表输出前向 KL 蒸馏，只反传到 (W,b)；采用严格因果跨 tokenizer 对齐（每个读者 token 的字节独立用供体 tokenizer 分词，禁止跨读者 token 边界合并），训练与推理走同一因果轨迹、零 KV 回滚；可选 GRPO 但主范式为纯 KL。 | 不改模型而改测量：利用 g(r)=g(h) 构造 equal-function 配对输入，使所有实体的两步答案不变、只改变一条无关记录是否与错误提示匹配；用 activation patching 分离 key、value、query 的角色，并用第一层信息访问干预与训练动态分析解释效应何时出现与消退。 | 不提出新探针或新引导方法，而是构造模仿 EA 基准表面形式但不含评估词汇的寄存器对照（PASTEL 匹配小写随意语体、ELI5 匹配随意第一人称、Placeholders 匹配假设实体），沿用探针迁移、方向集中度与重叠、因果引导/消融三类检验做系统比较。 | 把提示拆成上下文段（段落感知 Pssg、词汇表 Vocab、词汇表提示 S_Vocab、段落优先 S_PssgPrio、更严格动作优先 S_ActPrio、显式更严格动作优先 S_ExpActPrio）与请求段（答案、置信度、解释 R_Expl）两组可插拔组件，通过开关组合逐一隔离各组件对谄媚行为与置信度的影响；检索阶段被假设为理想。 |
-| 实验协议与主要证据 | 路线一逐层扫描第 1–12 层：第 6 层引导的 ADE F1 为 0.8188、Reason F1 为 0.9112，高于无引导的 0.8057/0.9072，但整体 micro F1 0.9237 略低于无引导 0.9271；路线二在 1/3 与 2/3 训练子集上比较 GPT 生成 150/300 条与 GPT 抽取：2/3 子集加 GPT 抽取把 ADE F1 从 0.7731 提到 0.7969，2/3 数据下 8 层+GPT 抽取 ADE F1 0.7768 略高于 12 层无增强 0.7731；未报告多次运行方差或显著性检验。 | 30B 跨家族纯 KL 继电器在 SQuAD/GSM8K/SVAMP 上保留供体生成准确率的 94–97%（80.8/84.8、82.2/87.3、82.8/85.1），MATH-500 保留约 85%（35.0/41.2），GPQA Diamond 单顺序似然 42.9% 与原生 Gemma-4 31B 持平但四顺序一致性 14.1% 低于 19.7%；4B→27B 在匹配聊天协议下 GSM8K 93.8% 高于 4B 供体 87.3%，但 IFEval 59.3% 低于原生 27B 的 83.2%；Llawen 14→8 上隐藏态 MSE/ridge/正交/硬标签 CE 在严格抽取自主生成上均为 0.0%，输出 KL 为 11.7/29.9/7.8。 | 16 个两层 Transformer 在训练中点（2,000 次更新）测试：g 在前的 16 个模型中假证人把跟随错误提示的平均比例从 20.1% 提高到 41.3%，f 在前从 58.2% 提高到 95.4%；无提示准确率超过 99% 仍被带偏；把 h 放进 g 表未使用条目只带来 1.5 和 0.5 个百分点；激活修补中只复制 key 带来 41.6 个百分点、只复制 value 为 -0.3、只复制 query 为 2.5；第一层访问干预使错误提示下准确率从 38.3% 升到 98.9%；12 个预训练 LLM 的 24 个模型×提示位置组合全部为正，幅度 2.7 到 47.4 个百分点，Qwen3-14B 从 57.1% 提高到 91.3%。 | 最佳寄存器对照探针在每个基准上匹配或超过最佳 EA 基准探针：EvalAwareBench 上 Placeholders 0.99 vs Hawthorne 0.93（自身探针 1.00），Stages-Oversight 上 PASTEL 0.64 vs Hawthorne 0.62，Hawthorne 上 Placeholders 0.77 vs EvalAwareBench 0.62；基准间方向重叠无一超过零分布，而 EvalAwareBench 与 ELI5 在 37 层、Hawthorne 与 Placeholders 在 25 层超过零分布；EvalAwareBench 对比集中在 1 个成分（48 层全部），Hawthorne 在 48 层中 0 个成分超过打乱配对；因果引导中自身方向仅在 EvalAwareBench 上超过随机，消融仅在 Hawthorne 上降低自报。 | GPT-4.1-nano 在 90% 置信度阈值下覆盖率从禁用 Pssg 的 3.3333% 升至启用 Pssg 的 55.0%，加词汇表后 71.6667%；GPT-5-nano 从 0.0% 升至 83.3333%，加词汇表后降至 68.3333%；解释请求对 GPT-4.1-nano 几乎无影响、对 GPT-4o 显著有益；优先级指令在 Q03 中多数配置仍回答 should，仅最复杂配置回答 must；置信度一致性实验（每实例重复 10 次）显示有段落时置信度稳定在 80–100 区间、无段落时方差大；推理时预测策略在无段落配置下 GPT-5 的 m2 置信度差 6.1，有段落时 m'2 为 -0.925。 |
-| 成立条件与局限 | 结论限定在 2018 n2c2 的 303/202 划分与 lenient matching 评测；知识引导依赖 AEOLUS 对目标实体的覆盖；增强效果依赖训练子集比例（1/3 vs 2/3）与增强来源（生成 vs 同源抽取）；减层结论在特定增强配置下得到，不能外推为任意减层无损；未报告损失权重 α/β/γ 敏感性、映射结构定量对比、两路线叠加实验，也未在其他临床 NLP 数据集验证。 | 旗舰继电器连接共享 next-token 目标与网络文本语料的模型；跨模态视觉结果依赖多模态供体，尚未检验独立单模态视觉–语言收敛；朴素多模型共享空间在留出对上失败；GRPO 在大桥上会过拟合格式并损害数学（27B→4B 上 GSM8K 从 51.18% 降到 12.89%）；跨 tokenizer 两种对齐规则缺少同条件直接对照数字；GPQA 为 raw-text 似然而非生成，LiveCodeBench 仅 64 题且配对 CI 包含零。 | 测试限定在显式记录、单个提示、两步问题；要求提示隐含答案错误且存在另一实体记录与提示匹配；模型需从上下文“找”被查询实体（被查询实体直接位于最后位置时两层模型不显示效应）；效应大小依赖表顺序、结尾 token、训练阶段与提示可靠性（12.5%/75%/100%）；机制结论主要来自两层模型和两个 LLM 的修补实验，未对所有 12 个 LLM 做机制干预；多提示、多跳或自然文档中的效应未报告。 | 只研究两个 20–30B 混合专家推理模型（Qwen3-30B-A3B 与 gpt-oss-20b）；基准限定为三个 EA 基准与三个对照；因果检验读空思考块后的自报概率而非行为；打开思考块后因果结果与主读出不一致；重叠检验在零分布较宽处功效有限；更大或稠密模型上的表现未报告；结论只能说明基准可能被表面混杂解释，不能证明 EA 不存在。 | 测试集仅 60 个实例、来自单一能源公司内部治理文档且数据不公开；检索阶段被假设为理想，未研究检索失败或噪声段落；模型限于 GPT-4.1-nano、GPT-5-nano 与部分 GPT-4o，未覆盖开源模型；关键词匹配指标针对 shall/should 等模态词设计，泛化性有限；优先级指令被论文明确称为不可靠技术；推理时预测策略未在大规模未见数据上验证。 |
-| 不能说明什么 | 不能说明知识引导与 LLM 增强的增益可叠加，也不能说明第 6 层对齐在其他临床任务或数据集上同样成立；整体 micro F1 与 ADE/Reason F1 不是同一指标，不能据此判断“知识引导整体优于无引导”；生成增强不稳定的幻觉归因属于推测，材料未提供幻觉率测量。 | 不能说明继电器全面超过原生模型：IFEval 59.3% 明显低于原生 27B 的 83.2%，反向 27B→Gemma-4 明显更弱（GSM8K 58.2、MATH 15.6），方向不对称；不能说明非线性连接器无效，只能说明在已测配置下未观察到增益；Rank of the World 猜想被材料明确称为 operational evidence 与 open, falsifiable research program，不是已证明定律。 | 不能说明高无提示准确率构成保护，也不能说明效应在所有训练阶段都同样大；不能说明思维链能解决问题（思维链下跟随错误提示率仍达 87.6–99.3%）；不能说明 equal-function 测试可直接用于自然文档，因为自然文档中相关性是程度问题；不能说明所有 12 个 LLM 都共享同一修补机制。 | 不能证明 EA 不存在，只能说明当前三个基准的对比可能主要由表面混杂驱动；不能说明因果引导完全无效，因为检验读的是自报而非行为；不能说明结论可外推到更大或稠密模型；不能说明打开思考块后的结果与主读出哪个更接近真实判断。 | 不能说明高覆盖率等于高正确率（覆盖率是置信度≥阈值的实例比例）；不能说明提示策略能可靠纠正模态错误；不能说明结论可外推到多段落、检索噪声、多语言或开源模型场景；不能说明自报置信度在所有配置下都是可靠信号，因为有段落时推理时预测策略区分度下降甚至为负。 |
+| 比较维度 | 论文 A｜ShotAlign: Improving Prompt Format Robustness with Activation Steering | 论文 B｜Kill Matching: learning to generate structured data with killed Markov chains | 论文 C｜Bus travel time prediction in mixed traffic: a multisource big data approach with multiple modelling strategies | 论文 D｜HyPhAICC v1.0: A Hybrid Physics-AI approach for probability fields advection, application to cloud cover nowcasting |
+| --- | --- | --- | --- | --- |
+| 任务与设定 | 任务为提示格式鲁棒性：给定任务模板及其多种仅表面格式不同的渲染（大小写、分隔符、选项布局等），为每个格式构造一个转向向量，使零样本提示在注入后隐状态接近该模板的少样本状态；评测覆盖8个开放模型、10个数据集（6个MCQA、4个分类），每个数据集20个完整指令模板、4个留出模板各渲染20种格式共80个格式；任务为单token标签预测，不覆盖开放式生成。 | 任务为结构化离散对象的逐步生成：在构造图上学习一条被杀马尔可夫链，从初始分布出发逐步走直到停止，返回最终对象；训练信号有两种情形——有参考过程Q的完整样本路径，或仅有最终对象分布τ的样本；实验覆盖约束图生成（Tree、Planar、Lobster）、分子生成（QM9、MOSES、GuacaMol）和最大独立集搜索（ER图、SATLIB图）。 | 任务为城市走廊公交行程时间率（BTT_R，单位s/km）预测：输入动态变量（一般交通时间率GTT_R、交通流量率TF_R、每站平均上车人数AV_SP），联合模型额外纳入静态走廊特征（每公里站点数BS_KM、路侧停车比例PP、单车道比例OLP）及其与动态变量的交互项；数据来自A Coruña市2019年上半年四个走廊共18,530次公交行程，前五个月训练、最后一个月测试。 | 任务为云量临近预报：输入最近4帧卫星云图观测（每帧256×256，空间分辨率约4.5 km，时间步15分钟），输出未来2小时每15分钟一帧的12类云类型概率场；训练集约3年数据（2017–2019），清洗后8224条训练序列、432条验证序列，测试集为2021年法国上空1000个随机样本；评价指标包括F1、Precision、Recall、Accuracy、CSI（macro平均）和受限Hausdorff距离（r=10像素）。 |
+| 关键改动与机制 | 训练无关的推理时激活转向：为每个格式f构造向量v_f=τ_t−μ_f，其中μ_f是该格式零样本隐状态均值，τ_t是模板少样本目标均值；向量可分解为少样本偏移(τ_t−μ̄_t)加MeanAlign(μ̄_t−μ_f)；在选定层L的最后一个提示token处加到残差流上，强度固定为1；推理时每条查询只跑一次零样本前向。 | 从第一性原理推出学习目标与模型类：四条自然要求（properness、estimability、locality、smoothness）唯一确定路径交叉熵；被杀马尔可夫链被证明是能在任意图上保证终点分布正确的最小模型类；仅有终点时按“最短路径+最大熵”设计参考路径Q，可用前向局部或后向局部近似；生成时每步沿构造图边前进，样本天然合法。 | 改动集中在数据粒度与变量设计而非算法：用蓝牙传感器3分钟分辨率获取一般交通时间、感应线圈1分钟分辨率获取交通流量，按公交实际经过每个路段的时间窗口匹配；联合模型首次把路侧停车比例和单车道比例作为与交通变量的交互项纳入；在统一框架下比较MLR、ANN、SVR、RF四种模型。 | 把物理方程作为可微硬约束嵌入网络结构：采用联合求解形式y=φ∘f_θ(x)，U-Net Xception风格网络估计速度场(u,v)，物理模型用RK4时间积分平流方程∂_t P_j+V·∇P_j=0（对12类概率图分别平流），空间导数用一阶迎风差分（可微卷积实现）；物理模型参数冻结，梯度穿过数值积分反传到网络。 |
+| 实验协议与主要证据 | 在8个开放模型、10个数据集上报告跨48个MCQA单元和32个分类单元的中位数变化；廉价构建把MCQA格式跨度从17.4降到3.9分、分类从16.0降到7.2分，最差格式分别提升13.2和12.0分，成本为1.7–1.8倍零样本；少样本提示仍提供更高准确率（MCQA最差+18.1、分类+20.1）但成本4.9–6.7倍；在多数模型-数据集组合上胜过校准和转向基线；完整构建向量在每个单元都胜过同范数随机向量。 | 在约束图生成中V.U.N.在Tree和Planar上达100.0、Lobster上97.40，调用次数显著少于基线（Tree 63 vs DeFoG 1000，Lobster 48 vs 500），但Ratio指标并非全面领先（Tree上1.90高于DeFoG*的1.34）；分子生成中三个数据集Valid均为100.0，QM9上FCD 0.070低于DeFoG的0.12，调用次数13/32/42（原子步）或5/7/—（基元步）远少于基线的500；最大独立集搜索中ER和SATLIB上找到更大独立集且调用次数更少（ER 43.3 vs 160/50；SATLIB 142.4 vs 200，36.2 vs 50）。 | 分走廊测试集上四种模型差距不大：SVR在Ronda de Outeiro和Ronda de Nelle的测试R²最高，RF在Paseo Marítimo最高，MLR在Avenida de Finisterre最高；MLR与最优RMSE差距在0到0.843 s/km之间；联合模型测试R²都在0.77左右，ANN略优（0.778），四模型最大差距仅0.01；RF训练集表现明显更好但测试集优势不持续，提示过拟合倾向。 | 120分钟预报时效上，HyPhAICC-1的F1（26.6%）高于U-Net（24.9%）和EXIM（23.5%），CSI（17.2%）也最高；HyPhAICC-2的Accuracy（57.3%）最高；但Hausdorff距离上EXIM（5.08）和Persistence（5.53）优于两个混合模型（6.23、6.54）；HyPhAICC-1仅用30%训练数据就达到与全量数据相近的性能，收敛约10–15轮（U-Net约200轮）。 |
+| 成立条件与局限 | 需要开放权重模型或可访问残差流的推理栈，无法用于封闭API；假设查询格式已知且能准备约10条该格式的无标注问题、每类少量带标注示例和约50条开发问题用于选层；只研究指令微调模型，未覆盖基座模型；只做单token标签评测，未覆盖开放式生成；主要研究FormatSpread式格式变化，未覆盖选项顺序等其他扰动；缺失信息应直接补进文本，措辞变化转向帮助有限；成本按构建一次加大量查询摊薄，查询数少时构建成本占比更高。 | 对象必须能按构造步骤逐步搭建且每步状态可表示、可选步骤可枚举；参考过程Q的期望长度需有限（有环构造图需额外条件，期望长度无穷时路径交叉熵可能无穷）；实验复用基线网络结构，比较的是训练目标和采样方式而非网络容量；约束图生成的Ratio指标噪声大，Tree上Kill Matching的Ratio并不优于DeFoG*；最大独立集搜索中SATLIB上需要top-k解码才能保持调用次数低于DIFUSCO；每步一次网络调用，调用次数由路径长度决定；top-k并行解码适用于最大独立集搜索但不适用于分子生成。 | 数据来自A Coruña市2019年上半年四个走廊、18,530次公交行程，训练/测试按时间顺序划分；城市需具备蓝牙传感器和感应线圈等自动交通数据采集设施且数据能与公交行程时间窗口匹配；走廊级静态变量仅来自四个走廊，交互项系数的统计稳健性受此限制；乘客下车人数未纳入模型；结论针对“基于走廊变量、交通数据和公交运营数据的BTT_R预测”这一特定设定，不能直接外推到其他预测设定或其他城市、年份。 | 测试区域为法国上空2021年1000个样本，预报时效2小时、15分钟间隔；指标为macro平均（因标签高度不平衡），Hausdorff距离为受限版本（r=10像素）；物理约束仅适用于标量场平流，矢量/张量场的协变输运需要额外项；概率守恒在纯平流（HyPhAICC-1）下成立，加入源项（HyPhAICC-2）后不再保证；一阶迎风格式引入数值扩散导致小云团被抹平；CFL条件要求时间步足够小但云的最大速度未知；训练数据为EUMETSAT专有数据，未公开提供。 |
+| 不能说明什么 | 不能说明ShotAlign能提升开放式生成任务或推理模型上的表现（材料未报告）；不能说明对选项顺序等其他提示扰动的效果（材料明确未覆盖）；不能说明在基座模型（非指令微调）上的行为；不能说明在封闭API模型上的可用性；不能说明单个单元中廉价构建增益的稳定性（可因选层不同波动数分）；不能说明ShotAlign是准确率提升器（少样本提示仍提供更高准确率）。 | 不能说明网络结构或容量对结果的贡献（材料未报告网络结构消融）；不能说明有环构造图上的实际表现（材料未给出实验）；不能说明从记录的构造序列直接学习（如化学合成路线）的效果（留待未来工作）；不能说明少步方法减少每步调用的效果（未探索）；不能说明软目标在单步估计器下能转化为QM9似然提升（论文脚注称未带来更好似然）。 | 不能说明高粒度数据与各交互项的独立贡献（材料未报告逐变量消融或不同数据聚合粒度的对照实验）；不能说明乘客下车人数对BTT_R的影响（未纳入模型）；不能说明走廊级变量在更多走廊下的系数稳健性（仅来自四个走廊）；不能说明在其他城市或其他年份数据上的外部验证结果（未报告）；不能说明ANN在分走廊设定下表现较弱的解释（论文定性推测，无专门实验验证）。 | 不能说明全盘泛化能力的定量水平（仅做视觉分析）；不能说明HyPhAICC-3/4转移矩阵坍缩为零的原因（仅建议惩罚主导类别）；不能说明源项建模云的生消和类间转换的有效方法（效果有限，仍开放）；不能说明更低扩散数值格式在推理模式下的效果（未验证）；不能说明CFL稳定性风险在实际业务中的影响（未量化）；不能说明分类指标高是否代表云结构锐度高（EXIM在Hausdorff上更好但分类指标更低，两者衡量不同侧面）。 |
 
 ## 证据边界
 
-本期五篇论文是同一方向下的并行方案，分别处理知识注入、跨模型接口、机制诊断、测量效度与提示配置五个不同环节；没有证据表明存在继承或引用关系，不应描述为代际演进或相互基于。各篇的数据集、模型、指标与比较协议不同（A 为 2018 n2c2 的 lenient matching micro P/R/F1，B 为严格答案抽取的自主生成准确率与 raw-text 似然，C 为受控两步任务的跟随提示率与激活修补，D 为探针 AUROC、方向重叠与自报概率，E 为置信度阈值覆盖率与 Kendall-tau），因此不排统一榜、不给综合评分，也不做跨篇数字横比。comparisonRows 与综合文本中的数字均来自对应论文的材料或单篇阅读稿，仅用于说明各篇在自身条件下的机制差异与成立边界。
+本串讲仅依据用户消息提供的论文元数据、全文材料与单篇阅读稿。四篇论文同属llm-foundations方向但处理不同任务，没有证据表明存在继承或引用关系，应视为并行方案。各篇的数据集、指标、预算和比较协议不同，不排统一榜、不给综合评分或名次。comparisonRows与综合文本中出现的数字均来自对应论文的材料或阅读稿，仅用于说明各自机制与条件，不用于跨论文直接比较。
 
 - 继承箭头：不绘制（没有证据支持继承/引用关系）
 - 排名政策：不排统一榜；不同协议、数据集与预算下的数字不直接横向比较。
 
 ---
 
-## 论文 A｜Extraction of Adverse Drug Events Using Knowledge-enhanced Transformer-based Models
+## 论文 A｜ShotAlign: Improving Prompt Format Robustness with Activation Steering
 
-> **本篇主线：**用知识图谱嵌入对齐与GPT数据增强提升ADE抽取，并以减层换内存效率
+> **本篇主线：**ShotAlign用每格式一个激活转向向量，把零样本隐状态移到少样本状态，以低于两倍零样本成本获得大部分格式鲁棒性。
 
 - 方向：LLM 基础
 - 任务：LLM 基础 · arXiv cs.CL
-- 原文链接：https://arxiv.org/abs/2612.47103v1
+- 原文链接：https://arxiv.org/abs/2612.48282v1
 
 ### 01 背景：这篇论文在回答什么现实问题
 
 *信息底线：背景*
 
-药物不良事件（ADE）是患者安全的核心威胁。论文开篇指出，美国FDA的FAERS药物警戒数据库需要人工定期录入，而电子健康记录（EHR）中的临床笔记记录了用药、观察与ADE等信息，因此用NLP自动抽取ADE相关实体与关系，可以支撑大规模药物警戒。
+大语言模型对提示格式高度敏感：同一道题，仅改变大小写、分隔符、选项排版等不改变语义的表面格式，准确率就可能相差数十个百分点。论文摘要指出，这种变化“can change the accuracy of a large language model (LLM) by tens of points, even when the instruction itself stays the same”。在作者研究的8个模型和10个数据集上，20种格式的最好与最差之间中位差距为MCQA 17.4分、分类16.0分，图1示例中甚至达到42分。
 
-这篇论文值得读的地方在于它同时处理了ADE抽取中的两个现实约束：一是ADE在语料中稀少、且与“用药原因（Reason）”都表现为症状，标签极易混淆；二是临床部署关心内存效率。作者没有只堆模型，而是分别从“外部医学知识”和“LLM数据增强”两个方向切入，并额外考察减少BERT层数能否保住性能。
+现实中的格式往往由遗留模板或评测框架固定，用户无法控制。如果模型不能对同一问题的不同格式给出一致答案，单提示评测就不可靠，基准排名也可能被格式重排。因此，这篇论文值得读的地方在于：它不要求改提示文本，也不要求每次查询都带示例，而是试图在推理时用极小的额外成本把格式差异“抹平”。
 
-需要先说明：材料只给出论文自身的动机与实验，没有提供同方向其他论文的材料，因此本篇在共同问题下的路线取舍只能就本篇内部证据讨论，跨篇比较需与其他篇的证据对照后再进行。
+论文把提示变化分成三类：缺失信息（如缺标签列表或答案提示）、格式（大小写、分隔符、选项布局等）和措辞（同义改写）。作者发现缺失信息影响最大但最好直接在文本中补齐；措辞影响最小；格式是提示写完整后仍然残留、且无法靠改文本消除的那部分。ShotAlign正是针对这最后一部分。
 
 ### 02 方向与任务：它属于哪条线，具体要完成什么
 
 *信息底线：方向/任务*
 
-这篇论文属于临床NLP中的信息抽取方向，具体对应2018 n2c2共享任务Track 2（ADE与用药抽取）。论文明确采用该任务的训练集与测试集，并沿用官方评测脚本。
+这篇论文属于LLM基础方向下的“提示鲁棒性/激活转向”研究线：它把激活转向（activation steering）从“提升准确率”扩展到“降低提示格式敏感性”，并强调训练无关、推理时单次零样本前向。
 
-*任务设定：输入、输出与成功标准（据材料§2.1、§3.2.1、§3.2.2整理）*
+具体任务设定是：给定一个任务模板t及其多种仅表面格式不同的渲染f，模型对每个查询q在格式f下做零样本前向，在最后一层最后一个提示token的残差流上加上一个格式专属向量v_f，然后按最后一位置标签概率取argmax。成功标准有三条：跨格式平均准确率、最差格式准确率、以及最好与最差格式之间的差距（spread）是否缩小；同时成本要接近零样本。
 
-| 维度 | 内容 |
+*任务输入输出与成功标准*
+
+| 要素 | 内容 |
 | --- | --- |
-| 输入 | 临床笔记中的药物相关句子及其目标药物；若一句含多个药物，则为每个药物生成一条独立输入序列 |
-| 输出 | 每个药物对应的属性标签序列：Strength、Dosage、Duration、Frequency、Form、Route、Reason、ADE，以及药物与这些属性的关系 |
-| 成功标准 | 官方脚本的micro平均P/R/F1；实体采用宽松匹配（类型一致且span部分或完全重叠即算对），关系需两端实体与关系类型均正确 |
-
-任务的关键难点在材料中被点明：n2c2中除Drug外的每个实体都链接到一个或多个药物，标注一个属性实际上要求识别对应的药物关系；而ADE与Reason都可指症状，区分二者对关系抽取至关重要。
+| 输入 | 模板t的格式f下的零样本提示；少量无标签问题Q（每格式约10条）；少量带标签示例（每类2条）；50条带标签dev问题用于选层 |
+| 输出 | 对查询q的标签预测（MCQA为选项字母，分类为标签词），由最后一位置最高概率决定 |
+| 成功标准 | 跨格式平均准确率↑、最差格式准确率↑、格式间spread↓，且每查询成本接近零样本 |
+| 不覆盖 | 开放式生成、选项顺序扰动、闭源API模型 |
 
 ### 03 问题与前作缺口：现有做法卡在哪
 
 *信息底线：问题与前作缺口*
 
-论文把现有做法的困难归纳为三类。第一，传统流水线把NER与关系分类分开，实体识别错误会传播到关系分类。第二，重叠实体、跨句指代和“未链接药物就不标注”的语料特性，使序列标注与关系分类都缺信息：材料举例“she was on furosemide and became hypotensive requiring norepinephrine”中，hypotensive既是furosemide的ADE又是norepinephrine的Reason；而“Patient reports nausea. Started on ondansetron”需要跨句信息才能判断nausea是Reason。第三，语料只标注与药物链接的症状，因此缺少负例药物–ADE与药物–Reason对。
+现有做法各有卡点。少样本示例能消除大部分格式敏感性，但每次查询都要把多条示例放进提示，成本是零样本的4.9–6.7倍。多格式集成要对每个格式各跑一次前向，20格式集成成本20倍。一致性训练（如F2C）需要为每个模型和任务做一次微调，成本97–124倍。输出校准便宜，但只能修正输出分布上的标签先验偏移，论文实测Batch Calibration在MCQA最差格式上只提升4.8分，而ShotAlign提升15.6分。激活转向此前多用于提升准确率而非格式鲁棒性，且通常对所有提示共用一个向量，无法针对每个格式的偏移。
 
-**既有路线及其局限（据材料§2.2–§2.4）**
+**既有路线及其局限**
 
-- 流水线NER+关系分类：错误从实体识别传播到关系分类，且难以处理重叠实体与跨句证据。
-- 联合建模（如Dandala等、MTTLADE）：缓解了错误传播，但材料指出其仍依赖上下文或预训练表示，未直接解决ADE/Reason标签混淆与ADE稀少问题。
-- 知识增强预训练模型：特征融合、嵌入组合、统一数据结构三类路线各有语义空间异构或整合困难的问题；材料提到KG与文本表示空间不一致是共同难点。
-- LLM蒸馏：已有工作多面向通用能力或序列标注，材料指出LLM作为黑盒、计算资源需求大，且存在幻觉风险，直接用于专业ADE抽取的增益有限。
+- 少样本提示：鲁棒性最强，但每条查询都重复处理示例，成本随查询数线性增长。
+- 多格式集成：平均多个格式的预测，成本与格式数成正比，20格式即20倍零样本。
+- 一致性训练/F2C：需要LoRA微调，成本约百倍零样本，且需为每个模型-数据集组合单独训练。
+- 输出校准（Batch/Contextual/PriDe）：便宜，但只修正输出层标签先验，对隐藏状态中的格式偏移无能为力，MCQA上提升有限。
+- 通用激活转向（Instruction Vector、I2CL、LTV）：多针对准确率，通常一个向量或映射服务所有提示；LTV需要每格式拟合线性映射，数据少时效果差。
 
 > **缺口一句话**
 >
-> ADE抽取既缺“区分ADE与Reason的医学知识”，又缺“ADE正例样本”，同时还要控制模型内存；现有路线没有同时把这三件事放在一个可验证的框架里处理。
+> 少样本示例能带来格式鲁棒性但每条查询都要付费；校准和现有转向要么只修输出层、要么不区分格式，缺少一种“训练无关、每格式一个向量、推理时单次零样本前向”的廉价方案。
 
 ### 04 解决思路：为什么改这个环节，而不是别的
 
 *信息底线：解决思路*
 
-作者的解决思路是“不改任务定义，改训练信号”。第一条路线：用AEOLUS中的Drug–ADE与Drug–Reason二分图，经BiGI学习节点嵌入，再把BERT某一中间层的表示映射到这两个知识嵌入空间，用锚点做对齐监督；测试时丢弃映射函数，只保留被知识“塑形”过的BERT。第二条路线：用GPT-4作为教师，通过生成句子或从同源临床笔记中抽取ADE句子来扩充训练集，并考察减少BERT层数。
+论文选择改“隐藏状态”而不是改提示文本或输出层。理由是：作者直接测量发现，在选定层上，格式间差异中约92%是“对所有问题都相同的常数偏移”（在12个分类单元上测得，MCQA未测）。既然是常数偏移，就可以用一个常数向量减掉；而少样本示例之所以鲁棒，是因为它把隐藏状态拉到了一个不依赖格式的参考点。于是ShotAlign把两件事合成一个向量：先把每个格式的零样本均值移到模板的零样本均值（MeanAlign，消除格式偏移），再整体移到少样本均值（few-shot shift，借来示例的鲁棒性）。
 
-> **为什么改中间层而不是最后一层**
+> **改动逻辑**
 >
-> 材料给出的解释是：把最终层对齐到知识嵌入可能破坏模型已学到的局部上下文信息；对齐中间层则让后续层继续从局部上下文学习特征。这解释了为什么方法选择“中间层映射”而不是“输出端加知识”。
+> 格式敏感性在隐状态里主要表现为一个可加的常数偏移，而少样本状态是一个格式无关的参照点。因此不需要在提示里加示例，只需在推理时把零样本隐状态“平移”到少样本状态：一个格式一个向量，一次前向完成。
 
 > **借力点、代价与适用边界**
 >
-> 借力点是外部知识图谱提供药物–ADE/Reason的共现结构，LLM提供额外ADE正例；代价是训练时需同时优化标注、图嵌入与对齐三个损失，且映射函数只在训练期存在，可能学到测试期不可用的潜在特征（论文自述局限）。适用边界是：知识图谱需覆盖目标药物与ADE/Reason对；LLM增强依赖同源临床笔记或高质量生成，材料显示生成句增益不稳定。
+> 借力点：均值收敛快，10条无标签问题就够估计格式均值；少样本目标可跨格式池化，甚至跨MCQA数据集迁移。代价：需要开放权重模型以访问残差流；需要知道查询格式并准备每格式约10条无标签问题；需要少量带标签示例和dev问题选层；常数向量无法修正输入相关的错误（如TREC、分类改写），这类情况LTV在数据充足时更好。适用边界：提示已写完整、格式由外部固定、且模型对格式确实敏感的场景。
 
 ### 05 具体方法：从输入到输出怎么做
 
 *信息底线：具体方法*
 
-方法分两条线。知识引导线：先对每个药物生成一条输入序列，用BioBERT编码，取某一中间层的token表示，经两个两层MLP分别映射到Drug–ADE和Drug–Reason的BiGI嵌入空间，用锚点做MSE对齐；训练损失是标注交叉熵、图嵌入损失与对齐损失的加权和。LLM蒸馏线：用GPT-4生成或抽取ADE句子并标注，加入训练集，再比较12/10/8层BERT。
+ShotAlign是一个训练无关的推理时方法。对每个模板t的每个格式f，它估计两个均值：格式f在少量无标签问题上的零样本隐状态均值μ_f，以及模板t在若干格式上的少样本隐状态均值τ_t。推理时把v_f=τ_t−μ_f加到最后一层最后一个提示token的残差流上，强度固定为1，然后照常做零样本前向并取标签概率最大的类。
 
-*输入输出与关键组件（据材料§3.1、§4.1）*
+*输入输出与构建数据*
 
-| 组件 | 作用 |
+| 项目 | 内容 |
 | --- | --- |
-| 输入序列 | 药物相关句子+目标药物；多药物句子按药物复制 |
-| BERT/BioBERT | 编码token，输出768维上下文表示 |
-| BiGI | 在Drug–ADE、Drug–Reason二分图上学习节点嵌入 |
-| MLP映射φ | 把BERT中间层表示映射到两个知识嵌入空间，仅训练期使用 |
-| GPT-4教师 | 生成ADE句子或从同源笔记抽取ADE句子并标注 |
+| 输入 | 查询q的格式f提示；每格式约10条无标签问题Q；每类2条带标签示例D；50条带标签dev问题 |
+| 输出 | 标签预测；每查询一次零样本前向 |
+| 构建产物 | 每格式一个向量v_f=τ_t−μ_f，在选定层L的最后一个提示token处相加 |
+| 成本 | cheap build约1.7–1.8倍零样本（含构建摊到1万查询）；每查询仍为一次零样本前向 |
 
-**知识引导ADE抽取的操作步骤**
+**操作步骤**
 
-1. **构造二分图并学嵌入**：从AEOLUS取Drug–ADE与Drug–Reason对，分别建二分图，用BiGI以噪声对比损失学习节点嵌入。
-2. **BERT编码与标注**：对每个药物输入序列用BioBERT编码，取最终层表示经softmax分类器预测标签，最小化交叉熵。
-3. **中间层对齐**：选一个BERT层，用两个两层MLP把该层实体首token表示映射到两个知识空间，以锚点做MSE对齐。
-4. **联合训练与测试**：按加权和联合优化三个损失；测试时去掉映射函数，只用BERT预测。
-
-**公式**
-
-```text
-$\mathcal{L}=\alpha\mathcal{L}_{\text{annotation }}+\beta\mathcal{L}_{\text{graph }}+\gamma\mathcal{L}_{\text{alignment }}$
-```
-
-**白话：**白话解释：总损失是三部分的加权和——标注交叉熵让模型学会给token打标签；图嵌入损失让BiGI学好药物与ADE/Reason的节点表示；对齐损失让BERT中间层表示靠近知识嵌入。α、β、γ是权重超参数。
+1. **估计格式零样本均值**：对每个格式f，在约10条无标签问题上跑零样本前向，取最后一层最后一个提示token的残差流状态，求平均得到μ_f。
+2. **估计模板少样本目标**：选模板的若干格式G（cheap build为3个格式），对每类2条示例构造少样本提示，在同样的问题上跑前向，取最后一层最后token状态，跨格式和问题求平均得到τ_t。
+3. **构造并选择层**：对6个候选层分别计算v_f=τ_t−μ_f，在50条dev问题×若干格式上按最差格式准确率选层L。
+4. **推理时注入**：对查询q在格式f下做零样本前向，在层L的最后一个提示token处加上v_f（强度1），取最后一位置标签概率最大的类作为答案。
 
 **公式**
 
 ```text
-$\mathcal{L}_{alignment}\left(\phi,Z^{B},Z^{KG},Anch\right)=\sum_{\left(v_{ent}^{B},u_{ent}^{KG}\right)\in Anch}\left\|\phi\left(z_{tok_{0}}^{B};\Theta\right)-z_{ent}^{KG}\right\|_{F}$
+$v_{f}=\tau_{t}-\mu_{f}=(\tau_{t}-\bar{\mu}_{t})+(\bar{\mu}_{t}-\mu_{f})$
 ```
 
-**白话：**白话解释：对每个锚点（BERT序列中的实体与知识图谱中同一实体），把BERT实体首token表示经映射函数φ变换后，与知识嵌入的Frobenius范数距离求和；距离越小，两个空间越对齐。
+**白话：**白话解释：v_f是格式f的转向向量。τ_t是模板t的少样本状态均值（目标），μ_f是格式f的零样本状态均值。分解后第一项τ_t−μ̄_t是“少样本偏移”，对所有格式相同，负责整体提升准确率；第二项μ̄_t−μ_f是MeanAlign，负责把格式f的均值拉回模板零样本均值，消除格式间偏移。两项合起来，平均而言把每个格式的零样本状态平移到同一个少样本目标τ_t。
 
-> **贯穿例子：一句含两个药物的笔记**
+> **贯穿例子：CommonsenseQA的一道题在两种格式下**
 >
-> 材料给出的句子“He was treated for HAP with vancomycin and cefepime.”会被复制成两条输入，分别以vancomycin和cefepime为目标药物。知识引导线中，若句中某症状被标为ADE，其首token的BERT中间层表示会被MLP映射到Drug–ADE空间，并与AEOLUS中对应药物–ADE节点嵌入对齐；若标为Reason则对齐到Drug–Reason空间。LLM蒸馏线中，GPT-4可从同源笔记抽取类似含ADE的句子并标注为JSON，加入训练集以补充ADE正例。
+> 同一道题“Where can books be read?”，格式A用“Question:”和“Answer:”，格式B用小写“question :”和“answer :”。零样本下格式A可能答对、格式B答错。ShotAlign为格式A和格式B各建一个向量：μ_A和μ_B分别是两格式在10条无标签问题上的平均隐状态，τ_t是模板t在3个格式上用每类2条示例算出的少样本平均状态。推理时，格式B的查询在选定层加上v_B=τ_t−μ_B，把它的隐状态从格式B的零样本均值平移到τ_t；格式A加上v_A=τ_t−μ_A，也到τ_t。于是两种格式在平均意义上落到同一点，格式B不再因为表面写法而掉分，而每条查询仍只跑一次零样本前向。
 
 ### 06 主结果：整体取得了什么，在什么条件下
 
 *信息底线：主结果*
 
-实验在2018 n2c2数据集上进行：505份出院小结，训练303份、测试202份。知识引导线用BioBERT，逐层尝试对齐并报告micro P/R/F1；LLM蒸馏线在原始训练集的1/3与2/3子集上比较不同增强策略，并比较12/10/8层BERT。
+实验覆盖8个指令微调模型（Llama-3.2-3B、Llama-3.1-8B、Qwen3-4B/8B/14B/32B、Ministral-3-8B、Gemma-3-12B）和10个数据集（6个MCQA、4个分类），每个模型-数据集为一个单元，共48个MCQA单元和32个分类单元。每个数据集用200条构建、200条dev、其余测试；每个模板有20种FormatSpread格式变体，4个留出模板共80种格式。成本按“构建一次+回答1万条查询”折算为零样本的倍数。
 
-*知识引导线：不同对齐层的ADE与Overall F1（据材料表2，仅摘录关键行）*
+*表1（节选）：相对Base的中位变化与成本*
 
-| 设置 | ADE F1 | Overall F1 |
-| --- | --- | --- |
-| No Guided | 0.8057 | 0.9271 |
-| L1 | 0.7857 | 0.9245 |
-| L6 | 0.8188 | 0.9237 |
-| L12 | 0.7933 | 0.9239 |
+| 方法 | 成本(×零样本) | MCQA Mean↑ | MCQA Worst↑ | MCQA Spread cut↑ | Cls Mean↑ | Cls Worst↑ | Cls Spread cut↑ |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ShotAlign, cheap | 1.7–1.8 | +3.8 | +13.2 | +12.4 | +3.4 | +12.0 | +8.9 |
+| ShotAlign, full | 20–23 | +4.2 | +15.6 | +14.3 | +3.4 | +11.7 | +11.3 |
+| ShotAlign, sequential | 14–17 | +4.1 | +15.2 | +14.3 | +4.9 | +12.5 | +11.6 |
+| Few-shot prompt | 4.9–6.7 | +6.5 | +18.1 | +15.2 | +11.0 | +20.1 | +13.2 |
+| F2C (LoRA training) | 97–124 | +4.1 | +14.0 | +12.8 | +3.1 | +10.9 | +9.9 |
+| Ensemble, 20 formats | 20 | +3.1 | +16.0 | +17.4 | +2.4 | +13.1 | +16.0 |
+| LTV | 12–15 | +1.8 | +5.6 | +5.7 | +6.1 | +14.7 | +10.9 |
+| I2CL | 1.3–1.5 | $-$ 4.5 | +0.2 | +7.4 | $-$ 2.4 | $-$ 0.2 | +3.6 |
+| Batch Calibration | 1.0 | +1.4 | +4.8 | +4.5 | +2.6 | +8.8 | +8.2 |
+| Contextual calibration | 1.0 | $-$ 0.1 | $-$ 0.4 | $-$ 0.2 | $-$ 0.4 | 0.0 | +0.6 |
+| PriDe (MCQA only) | 1.6 | +1.4 | +4.7 | +4.5 | – | – | – |
+| Instruction Vector | 2.7–3.0 | $-$ 0.2 | $-$ 0.2 | $-$ 0.1 | 0.0 | $-$ 0.1 | 0.0 |
 
-*LLM蒸馏线：ADE F1对比（据材料表3、表4，仅摘录关键行）*
+读数字：cheap build把MCQA的格式间spread从17.4降到3.9，分类从16.0降到7.2，同时最差格式提升13.2和12.0分，平均准确率提升3.8和3.4分，而成本只有零样本的1.7–1.8倍。full build把spread进一步降到3.5和5.4，但成本约20倍；sequential在分类上平均提升4.9分，成本14–17倍。少样本提示仍是最强（MCQA最差格式+18.1，分类+20.1），但成本4.9–6.7倍，且ShotAlign保留了少样本平均准确率增益的中位65%（MCQA）和50%（分类）。在不超过两倍零样本成本的方法中，cheap build在MCQA上击败所有校准和转向基线，在分类上除LTV外也击败所有基线。
 
-| 设置 | 12层ADE F1 | 10层ADE F1 | 8层ADE F1 |
-| --- | --- | --- | --- |
-| 原始训练集 | 0.7976 | 0.7818 | 0.7704 |
-| 1/3原始训练集 | 0.7557 | 0.7380 | 0.7235 |
-| 1/3+GPT抽取（其余2/3） | 0.7600 | 0.7532 | 0.7304 |
-| 2/3原始训练集 | 0.7731 | 0.7715 | 0.7516 |
-| 2/3+GPT抽取（其余1/3） | 0.7969 | 0.7851 | 0.7768 |
-
-数字解读：知识引导线中，L6的ADE F1为0.8188，高于无引导的0.8057；但Overall F1在L6为0.9237，略低于无引导的0.9271，说明增益集中在ADE/Reason这类易混标签上，而非所有类别。LLM蒸馏线中，GPT抽取句在1/3与2/3训练集上都提升了ADE F1（0.7557→0.7600；0.7731→0.7969），而GPT生成句的增益不稳定（如1/3+300生成句ADE F1为0.7501，低于基线）。减层方面，2/3训练集+GPT抽取的8层模型ADE F1为0.7768，高于12层无增强的0.7731，支持“减层+增强可保住性能”的说法。
-
-> **证据：**[证据 S1] [证据 S2] [证据 S3] S1支持L6对齐ADE F1高于无引导；S2支持GPT抽取句在2/3训练集上提升ADE F1；S3支持8层+增强可超过12层无增强。
+> **证据：**[证据 S1] [证据 S2] [证据 S3] S1支持spread从17.4/16.0降到3.9/7.2；S2支持cheap build成本1.7–1.8倍且最差格式提升13.2/12.0；S3支持少样本提示仍更强但成本更高。
 
 > **读数字前先看条件**
 >
-> 这些结果都来自单一数据集（2018 n2c2）和特定教师模型（gpt-4-1106-preview）；知识引导线的Overall F1并未随ADE提升而同步提升；LLM增强的增益依赖“同源抽取”而非“生成”。材料没有报告多次运行的方差或显著性检验，因此不能把小幅差异当作稳定结论。
+> 这些数字是48个MCQA单元和32个分类单元上的中位数，不是每个单元都成立；cheap build依赖随机抽取的10条问题、3个目标格式和50条dev问题，单单元最差格式增益可因选层不同而波动达14分。结果只覆盖指令微调模型、单token标签评测、英文FormatSpread格式变化；开放式生成、选项顺序扰动、闭源API模型均未覆盖。
 
 ### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
 
 *信息底线：消融/分析结论*
 
-- **知识引导的对齐层位置** ｜ 状态：已报告
-  - 设置：在BERT第1–12层分别对齐Drug–ADE与Drug–Reason知识嵌入，与无引导比较
-  - 结果：L6的ADE F1为0.8188、Reason F1为0.9112，均高于无引导的0.8057/0.9072；L12的ADE F1为0.7933，低于无引导
-  - 判断：中间层对齐优于最终层对齐，支持“保留后续层学习局部上下文”的解释
-- **GPT生成句 vs GPT抽取句** ｜ 状态：已报告
-  - 设置：在1/3与2/3训练集上分别加入150/300条GPT生成ADE句，或加入从剩余数据抽取的ADE句
-  - 结果：生成句增益不稳定（1/3+300生成句ADE F1 0.7501低于基线0.7557）；抽取句在两种子集上都提升ADE F1
-  - 判断：同源抽取比生成更有效，作者推测生成数据与原始数据分布不同且受幻觉影响
-- **BERT层数缩减** ｜ 状态：已报告
-  - 设置：比较12/10/8层BERT在原始与增强训练集上的ADE/Reason F1
-  - 结果：2/3训练集+GPT抽取时，8层ADE F1 0.7768高于12层无增强0.7731；1/3训练集+抽取时10层0.7532接近12层无增强0.7557
-  - 判断：在增强数据配合下，减层可维持甚至略超全层无增强性能，支持内存效率主张
-- **映射函数线性 vs 非线性、单空间 vs 双空间** ｜ 状态：材料缺失
-  - 设置：材料提到最初把单层嵌入一分为二映射到两个空间效果不佳，后改用两个两层MLP
-  - 结果：材料只给出定性描述“results were not promising”，未报告具体数字
-  - 判断：非线性双MLP是最终选择，但缺少定量消融
+- **向量两部分：few-shot shift only** ｜ 状态：已报告
+  - 设置：只用τ_t−μ̄_t，去掉MeanAlign
+  - 结果：MCQA Mean +3.4、Worst +8.9；分类 Mean +1.8、Worst +3.8（full为+4.2/+15.6和+3.4/+11.7）
+  - 判断：少样本偏移提升整体准确率但不消除格式间偏移，最差格式增益明显不足
+- **向量两部分：MeanAlign only** ｜ 状态：已报告
+  - 设置：只用μ̄_t−μ_f，去掉少样本偏移
+  - 结果：MCQA Mean +1.3、Worst +8.6；分类 Mean +1.0、Worst +6.7
+  - 判断：MeanAlign能拉高最差格式但几乎不提升平均准确率，两部分都需要
+- **目标格式数：1 vs 3 vs 20** ｜ 状态：已报告
+  - 设置：τ_t分别从1、3、5、20个格式池化
+  - 结果：1格式：MCQA Worst +13.5、分类+9.0；3格式：+15.0/+11.3；20格式：+15.6/+11.7
+  - 判断：目标至少从3个格式池化即可接近20格式，单格式目标风险大（某单元可低于Base）
+- **无标签问题数：10 vs 200** ｜ 状态：已报告
+  - 设置：每格式μ_f用10条或200条无标签问题
+  - 结果：10条：MCQA Worst +15.4、分类+11.8；200条：+15.6/+11.7
+  - 判断：均值估计从10条起已饱和，cheap build的数据量足够
+- **层选择：固定中层 / 无标签规则 / 50条dev** ｜ 状态：已报告
+  - 设置：固定中层、无标签余弦规则、50条dev选层，对比full的200条dev
+  - 结果：固定中层：MCQA Worst +10.1、分类+7.5；无标签规则：+12.2/+9.4；50条dev：+14.6/+11.3；full：+15.6/+11.7
+  - 判断：层选择重要，dev选层接近最优；无标签规则保留大部分增益
+- **强度：0.5 / 1 / 1.5 / 2** ｜ 状态：已报告
+  - 设置：向量乘以不同强度
+  - 结果：强度1最好；0.5：MCQA Worst +10.7、分类+9.0；1.5：+14.6/+5.9；2：+10.2/+0.5
+  - 判断：强度1最佳，过小欠移、过大过冲，分类上强度2可低于Base
+- **示例数量与选择** ｜ 状态：已报告
+  - 设置：每类1/2/4条示例、随机示例、其他模板示例
+  - 结果：最差格式中位增益变化在0.6分以内；随机示例下ShotAlign波动中位0.3/0.8分，少样本提示为1.0/3.9分
+  - 判断：ShotAlign对示例数量和选择不敏感，示例来源不关键
+- **sequential ShotAlign的cheap目标** ｜ 状态：已报告
+  - 设置：6层顺序转向，目标仅用10条问题
+  - 结果：MCQA Worst +10.3、分类+3.8，分类平均准确率下降2.7分；目标用3格式×200条时恢复到+16.9
+  - 判断：sequential对目标噪声更敏感，cheap目标不可用，需更多问题构建目标
+- **模型规模与增益关系** ｜ 状态：已报告
+  - 设置：8个模型上full build增益与规模、基础spread的相关性
+  - 结果：与规模Spearman −0.12/−0.17（不显著）；与基础spread 1.00/0.98
+  - 判断：增益跟随模型本身的格式敏感性，而非参数量；越敏感收益越大
+- **输入相关强度门控** ｜ 状态：已报告
+  - 设置：按每个输入沿v_f方向拟合强度（无标签）
+  - 结果：与常数强度基本持平（表14 gated strength与constant shift接近）
+  - 判断：常数强度已足够，输入相关门控未带来额外收益
+- **开放式生成评测** ｜ 状态：未报告
+  - 设置：未做
+  - 结果：论文明确说只研究单token标签评测，开放式生成未覆盖
+  - 判断：该设定下无法判断ShotAlign对生成式任务的效果
+- **选项顺序扰动** ｜ 状态：未报告
+  - 设置：未做
+  - 结果：论文自述局限中明确说选项顺序等其他扰动未覆盖
+  - 判断：需后续验证
 
-分析：消融显示两个设计点有效——对齐放在中间层、增强用同源抽取而非生成；减层在增强配合下可保住性能。但材料没有给出映射函数结构的定量对比，也没有报告知识引导与LLM增强叠加使用的实验，因此“两条路线能否互补”在材料中未验证。
+分析结论：两个组件缺一不可——few-shot shift负责整体准确率，MeanAlign负责消除格式偏移，合起来才同时提升平均和最差格式。方法对数据量不敏感（10条无标签问题即饱和），对示例数量和选择也不敏感，但对层选择和目标格式数敏感：固定中层会损失约三分之一的最差格式增益，单格式目标风险大。sequential变体在分类上更强但构建成本高且对目标噪声敏感。模型规模与增益无关，增益跟随模型本身的格式敏感性。
 
-**论文自述局限（据材料§3.3与§4.3）**
+**论文自述局限**
 
-- MLP映射只在训练期使用，非线性映射可能学到测试期不可用的潜在特征，限制其效果。
-- 把单一BERT嵌入空间映射到两个不同知识图谱嵌入空间，而每个token在给定输入中只有一个上下文嵌入。
-- GPT生成数据的增益有限，作者归因于LLM幻觉，尤其在ADE抽取这类专业任务上。
+- 需要开放权重模型或暴露残差流的推理栈，不能用于闭源模型或API。
+- 假设查询格式已知，且每格式约有10条无标签问题和每类少量带标签示例可用。
+- 层选择依赖dev标签；cheap build依赖随机抽取，单单元增益可因选层不同波动数分。
+- 8个模型中4个来自Qwen3家族，最大32B；Gemma-3-4B因激活维度大被排除。
+- 只研究指令微调模型，基座模型行为可能不同。
+- 常数偏移无法修正输入相关错误（如TREC、分类改写），这类情况LTV在数据充足时更好。
+- 只研究单token标签评测，开放式生成未覆盖，对推理模型可能不同。
+- 主要研究FormatSpread式格式变化，选项顺序等其他扰动未覆盖。
 
 ### 08 带条件的总结：能带走什么，不能带走什么
 
@@ -209,281 +236,312 @@ $\mathcal{L}_{alignment}\left(\phi,Z^{B},Z^{KG},Anch\right)=\sum_{\left(v_{ent}^
 
 **论文主张（限定在材料证据内）**
 
-- 把BERT中间层表示对齐到Drug–ADE与Drug–Reason知识嵌入，可提升ADE与Reason的F1（L6 ADE F1 0.8188 vs 无引导0.8057）。
-- 用GPT-4从同源临床笔记抽取并标注ADE句子加入训练集，可在1/3与2/3训练集上提升ADE F1。
-- 在增强数据配合下，减少BERT层数（10层或8层）可维持接近或略超12层无增强的性能，从而降低内存需求。
+- ShotAlign是训练无关方法，每格式一个转向向量，推理时单次零样本前向。
+- cheap build把MCQA格式spread中位从17.4降到3.9，分类从16.0降到7.2，成本1.7–1.8倍零样本。
+- 在不超过两倍零样本成本的方法中，cheap build在MCQA上击败所有校准和转向基线，分类上除LTV外也击败所有基线。
+- 少样本提示仍提供更高准确率，但ShotAlign保留了其平均准确率增益的中位65%（MCQA）和50%（分类）。
+- few-shot shift可跨MCQA数据集迁移，也可从MCQA迁移到分类，反向迁移较差。
+- 缺失信息最好直接在文本中补齐，格式是提示写完整后仍残留且无法靠改文本消除的敏感性来源。
 
 **结论成立的条件**
 
-- 数据集为2018 n2c2 Track 2（303训练/202测试），评测为官方脚本的宽松匹配micro P/R/F1。
-- 知识引导依赖AEOLUS提供的Drug–ADE与Drug–Reason对，且对齐层选在中间层（材料显示L6最佳）。
-- LLM增强依赖gpt-4-1106-preview作为教师，且“抽取”策略使用同源临床笔记；生成策略的增益不稳定。
-- 减层结论是在与GPT抽取增强配合时观察到的，单独减层会降低ADE F1。
+- 模型为开放权重指令微调模型，可访问残差流。
+- 提示已写完整（含标签列表和答案提示），格式由外部固定且已知。
+- 每格式可获取约10条无标签问题，每类有少量带标签示例，另有约50条带标签dev问题选层。
+- 评测为单token标签预测，格式变化属于FormatSpread式表面变化。
+- 成本按构建一次加1万条查询折算；查询数少时cheap build相对少样本提示的优势会缩小。
 
 **仍不确定或未覆盖的部分**
 
-- 材料未报告多次运行的方差或显著性检验，小幅F1差异的稳定性未知。
-- 材料未报告知识引导与LLM增强叠加使用的实验，两条路线是否互补未验证。
-- 映射函数线性/非线性、单空间/双空间的定量消融缺失（材料仅定性描述）。
-- 材料未报告推理延迟或实际内存占用的具体数值，内存效率主张只有层数作为代理指标。
-- 跨数据集、跨机构的泛化性未在材料中验证。
+- 开放式生成和推理模型上的效果未验证。
+- 选项顺序扰动、非英文提示、其他类型扰动未覆盖。
+- 闭源API模型无法使用该方法。
+- 输入相关错误（如TREC、分类改写）上常数向量不足，LTV在数据充足时更好。
+- cheap build单单元结果对随机抽取和选层敏感，需按单元复核。
+- 与其他同方向工作的比较需对照各自证据后再判断，本篇材料不足以给出统一排名。
 
 > **带走一句话**
 >
-> 这篇论文的可用结论是：在n2c2上，把知识对齐放在BERT中间层、用同源GPT抽取补ADE正例、并配合减层，可以在不牺牲ADE抽取性能的前提下降低模型深度；但增益幅度小、依赖特定教师与数据源，跨篇比较需与其他篇证据对照后再进行。
+> 当提示已经写完整、格式却由外部固定时，格式敏感性在隐状态里主要是一个可加的常数偏移；用每格式一个从零样本均值指向少样本目标的转向向量，就能以低于两倍零样本的成本拿回少样本示例的大部分鲁棒性，但拿不回它的全部准确率。
 
 ### 证据与限制
 
 关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
 
-- **[S1]** §3.2.3 表2 L6行 — “For both ADE and Reason, guidance at layer 6, a central layer, yielded higher F1 scores than either training without guidance or applying guidance at any other layer.” 支持：中间层（L6）对齐的ADE/Reason F1高于无引导与其他层
-- **[S2]** §4.2.1 表3 2/3+GPT抽取行 — “Similarly, when we trained the model on two thirds of the original training set, adding ADE sentences extracted from the remaining third produced a notable improvement in ADE F1.” 支持：GPT抽取句在2/3训练集上提升ADE F1
-- **[S3]** §4.2.2 表4 8层行 — “With two thirds of the original training data, the 8-layer BERT model (two thirds of the original depth) trained with GPT-extracted sentences even outperformed the full 12-layer model trained without augmentation.” 支持：8层+GPT抽取可超过12层无增强，支持减层保性能
-- **[S4]** §3.1.4 对齐损失段 — “We do not use the mapping functions at test time. We expect training to bring the embedding space of the selected BERT layer into closer alignment with the knowledge embedding spaces.” 支持：映射函数仅训练期使用，测试期丢弃
-- **[S5]** §3.3 Limitations — “We use the MLP mappings during training only. A nonlinear mapping may therefore learn latent features that are unavailable at test time, limiting its effectiveness.” 支持：论文自述映射函数仅训练期使用的局限
-- **[S6]** §4.3 Observations and Discussion — “The limited gains in performance, particularly with GPT-generated data, may be attributable to LLM hallucinations Rawte et al. (2023).” 支持：GPT生成数据增益有限，作者归因于幻觉
-- **[S7]** §3.2.1 N2c2 2018 Dataset — “The n2c2 dataset Henry et al. (2020) contains 505 discharge summaries from the MIMIC-III clinical database. The training set contains 303 summaries and the test set contains 202.” 支持：数据集规模与划分
-- **[S8]** §3.2.2 Evaluation Metrics — “The primary n2c2 evaluation uses lenient matching. A predicted entity is correct if its type matches the reference type and its span overlaps the gold-standard span either partially or completely.” 支持：评测采用宽松匹配与官方脚本
+- **[S1]** 摘要第4句 — “ShotAlign cuts the median spread between the best and worst formats from 17.4 to 3.9 points on multiple-choice question answering (MCQA) and from 16.0 to 7.2 on classification” 支持：cheap build把MCQA格式spread从17.4降到3.9、分类从16.0降到7.2
+- **[S2]** §5 表1 ShotAlign, cheap行 — “ShotAlign, cheap | 1.7–1.8 | +3.8 | +13.2 | +12.4 | – | +3.4 | +12.0 | +8.9 | –” 支持：cheap build成本1.7–1.8倍零样本，MCQA最差格式+13.2、分类+12.0
+- **[S3]** §5 表1 Few-shot prompt行 — “Few-shot prompt | 4.9–6.7 | +6.5 | +18.1 | +15.2 | 3/48* | +11.0 | +20.1 | +13.2 | 2/32*” 支持：少样本提示仍是最强但成本4.9–6.7倍零样本
+- **[S4]** §3 公式段 — “$v_{f}=\tau_{t}-\mu_{f}$” 支持：转向向量定义为少样本目标均值减格式零样本均值
+- **[S5]** §3 分解段 — “the decomposition of vector $v_{f}=(\tau_{t}-\bar{\mu}_{t})+(\bar{\mu}_{t}-\mu_{f})$” 支持：向量分解为少样本偏移和MeanAlign两部分
+- **[S6]** §7 表3 Parts of the vector — “Few-shot shift only | +3.4 | +8.9 | +1.8 | +3.8” 支持：只用少样本偏移时最差格式增益不足
+- **[S7]** §7 表3 Parts of the vector — “MeanAlign only | +1.3 | +8.6 | +1.0 | +6.7” 支持：只用MeanAlign时平均准确率提升很小
+- **[S8]** §7 表3 Target and data — “Target from 1 format | +3.9 | +13.5 | +2.9 | +9.0” 支持：单格式目标弱于多格式池化
+- **[S9]** §7 表3 Target and data — “10 unlabelled questions | +3.9 | +15.4 | +3.5 | +11.8” 支持：10条无标签问题已接近200条的效果
+- **[S10]** §7 表3 Layer and strength — “Fixed middle layer | +2.8 | +10.1 | +3.2 | +7.5” 支持：固定中层损失约三分之一最差格式增益
+- **[S11]** §7 表3 Layer and strength — “Strength 2 | +2.0 | +10.2 | $-$ 0.7 | +0.5” 支持：强度2过冲，分类上低于Base
+- **[S12]** §7 第1段 — “the part of the variance across formats that is the same for every question accounts for about $92\%$ of it” 支持：格式差异约92%是常数偏移，支撑单向量设计
+- **[S13]** §6 表2 — “Same-type datasets | +4.2 | +14.7 | +1.8 | +9.0” 支持：few-shot shift在同类型数据集间迁移几乎无损
+- **[S14]** §6 表2 — “Other-type datasets | +1.3 | +5.1 | +2.2 | +11.2” 支持：从分类到MCQA的迁移较差，反向较好
+- **[S15]** §5 第2段 — “the vector of the full build beats a norm-matched random vector in every cell” 支持：随机向量对照排除平凡解释
+- **[S16]** §5 第2段 — “applying only its average shift of the label scores gives just $2.6$ (MCQA) and $0.8$ (classification) on the worst format” 支持：标签先验平移对照说明增益来自隐状态修正而非输出偏移
+- **[S17]** §5 第5段 — “ShotAlign keeps half or more of the few-shot prompt’s gain in mean accuracy (a median over all cells of 65% on MCQA and 50% on classification for the cheap build” 支持：ShotAlign保留少样本平均准确率增益的中位65%/50%
+- **[S18]** §5 第6段 — “Missing information, such as a missing label list or answer cue, is by far the largest, with a median spread across the minimal templates of $50.0$ points on MCQA and $28.3$ on classification” 支持：缺失信息是最大敏感性来源，应直接在文本中补齐
+- **[S19]** Limitations 第1段 — “it needs open weight models or an inference stack that exposes the residual stream and cannot be used through closed-source models or APIs” 支持：方法需要开放权重模型，不能用于闭源API
+- **[S20]** Limitations 第3段 — “ShotAlign uses a constant shift, so it cannot correct input-dependent errors (TREC, classification paraphrases)” 支持：常数偏移无法修正输入相关错误
+- **[S21]** Limitations 第4段 — “we study single-token label evaluation, while open-ended generation is not covered by our analysis” 支持：只研究单token标签评测，开放式生成未覆盖
+- **[S22]** §7 第5段 — “Per model, the full build removes 53–90% of the format spread on MCQA and 49–80% on classification, with the share not being related to size” 支持：增益跟随格式敏感性而非模型规模
+- **[S23]** §5 第3段 — “The full build brings the spread down to $3.5$ and $5.4$ (compared to $3.9$ and $7.2$ for the cheap build)” 支持：full build比cheap build略好但成本高约12倍
+- **[S24]** §5 第4段 — “Only LTV gains more on classification ( $14.7$ vs. $12.0$ on the worst format, with most of the benefits coming from TREC), but only with 100 or more questions per format” 支持：分类上LTV在数据充足时最差格式增益更高，但需每格式100条以上
 
 **论文自述局限**
 
-- MLP映射只在训练期使用，非线性映射可能学到测试期不可用的潜在特征，限制其效果（§3.3）。
-- 把单一BERT嵌入空间映射到两个不同知识图谱嵌入空间，而每个token在给定输入中只有一个上下文嵌入（§3.3）。
-- GPT生成数据的增益有限，作者归因于LLM幻觉，尤其在ADE抽取这类专业任务上（§4.3）。
+- 需要开放权重模型或暴露残差流的推理栈，不能用于闭源模型或API。
+- 假设查询格式已知，且每格式约有10条无标签问题和每类少量带标签示例可用。
+- 层选择依赖dev标签；cheap build依赖随机抽取，单单元增益可因选层不同波动数分。
+- 8个模型中4个来自Qwen3家族，最大32B；Gemma-3-4B因激活维度大被排除。
+- 只研究指令微调模型，基座模型行为可能不同。
+- 常数偏移无法修正输入相关错误（如TREC、分类改写），这类情况LTV在数据充足时更好。
+- 只研究单token标签评测，开放式生成未覆盖，对推理模型可能不同。
+- 主要研究FormatSpread式格式变化，选项顺序等其他扰动未覆盖。
 
 **建议后续验证**
 
-- 在多个临床数据集或不同机构笔记上复现知识引导与LLM增强，检验跨数据集泛化性。
-- 报告多次随机种子的均值与方差，并对L6 vs 无引导、抽取 vs 生成等差异做显著性检验。
-- 补充映射函数结构（线性/非线性、单/双空间）的定量消融，以及知识引导与LLM增强叠加使用的实验。
-- 实测推理延迟与实际内存占用，验证“减层换内存效率”的工程收益。
-- 用不同教师模型（如材料提到的o1/o3等）重复GPT抽取增强，检验结论对教师模型的敏感性。
+- 在开放式生成和推理模型上验证ShotAlign是否仍能降低格式敏感性。
+- 测试选项顺序扰动、非英文提示和其他类型格式变化下的效果。
+- 在闭源API模型上探索是否有不依赖残差流的替代实现。
+- 对cheap build的随机抽取做多次重复，报告单单元方差而非仅中位数。
+- 在输入相关错误较多的任务（如TREC、分类改写）上比较ShotAlign与LTV、kNN shift的适用边界。
+- 验证few-shot shift跨数据集迁移在更多模型家族和更大规模模型上的稳定性。
 
 
 #### 论文图表
 
 > 下列图表以外部图片 URL 外链引用（发布前请确认图床 / 对象存储可公开访问）；出处见每张图下方链接。
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47103/fig-01.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48282/fig-01.png)
 
-*图 1：Figure 1: Example of annotations in Track 2 of the 2018 n2c2 shared task ｜ 出处：https://arxiv.org/html/2612.47103v1/fig/anno.png*
+*图 1：Figure 1: Accuracy of Qwen3-8B on ARC-Challenge in 20 meaning-preserving formats of the same prompt, sorted by the accuracy without steering (Base). The few-shot prompt removes the 42-point spread at the cost of demonstrations in every query, while ShotAlign, a zero-shot prompt with one steered layer, brings every format to similar performance. Steering gives most of the format robustness of demonstrations without adding them to the prompt. ｜ 出处：https://arxiv.org/html/2612.48282v1/figures/format_sensitivity_teaser.png*
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47103/fig-02.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48282/fig-02.png)
 
-*图 2：Figure 2: Architecture of the knowledge-guided ADE extraction model ｜ 出处：https://arxiv.org/html/2612.47103v1/fig/Arch.png*
+*图 2：Figure 5: Median gain in mean accuracy across formats (top) and on the worst format (bottom) against total compute: tokens processed to build the method once per model and dataset and to answer 10000 queries, as a multiple of answering them zero-shot (training tokens count three times). ShotAlign, cheap: 10 unlabelled questions per format, the target from 3 formats, the layer chosen on 50 dev questions in 20 formats. Medians over all 80 cells (48 MCQA, 32 classification), as in Table 1 . LTV is also shown when built from 10 questions per format (78 cells with these runs, while Table 13 refits LTV on cached states in all 80), and PriDe applies only to MCQA. ｜ 出处：https://arxiv.org/html/2612.48282v1/figures/gain_vs_compute.png*
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47103/fig-03.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48282/fig-03.png)
 
-*图 3：Figure 3: Embedding subspaces for ADE (red) and Reason (blue) ｜ 出处：https://arxiv.org/html/2612.47103v1/_Capture.png*
+*图 3：Figure 6: Accuracy cost (mean minus worst prompt) of three sources of prompt variation, without (hatched) and with (solid) a targeted fix: the missing text for missing information and ShotAlign for format and wording. Missing information matters most but is fixed in the text, while format remains and is reduced by ShotAlign, and wording matters little. ｜ 出处：https://arxiv.org/html/2612.48282v1/figures/sensitivity_sources_fixed.png*
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47103/fig-04.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48282/fig-04.png)
 
-*图 4：Figure 4: Architecture of the ADE extraction model trained through LLM distillation ｜ 出处：https://arxiv.org/html/2612.47103v1/fig/Arch2.png*
+*图 4：Figure 7: Median gain in mean accuracy over the 10 held-out minimal templates (left, top), median reduction of their spread (left, bottom) and median gain on the worst template (right), with label-probability scoring (solid) and 10-token generation (hatched). ShotAlign is built per template. Batch Calibration reweights label scores, so it applies only to label probabilities. The dataset cue is the answer cue of the dataset’s complete templates (on MCQA it is “Answer:”, so those bars coincide). Adding the format line with the labels and “Answer:” as text raises mean accuracy and the worst template, and reduces the spread, more than both steering methods. ｜ 出处：https://arxiv.org/html/2612.48282v1/figures/missing_information_edits.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48282/fig-05.png)
+
+*图 5：Figure 8: Median worst-format gain against the number of unlabelled questions per format, with LTV and a nearest-neighbour shift at the final layer refitted on the same questions. Horizontal lines mark methods that need no per-format build questions, and the square marks F2C, trained on 200 questions. ShotAlign is flat from 10 questions. ｜ 出处：https://arxiv.org/html/2612.48282v1/figures/data_budget_ltv.png*
+
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48282/fig-06.png)
+
+*图 6：Figure 9: Gain of ShotAlign in mean accuracy across formats (middle) and in worst-format accuracy (bottom) at each of the six grid layers, shallow to deep (median over datasets per model; grey: the other six models; black: median over all cells). Bars above: how often selection on dev picks each layer. The best layer differs between models, from shallow for Llama-3.1-8B to deep for Qwen3-32B on MCQA. ｜ 出处：https://arxiv.org/html/2612.48282v1/figures/layer_choice.png*
 
 ---
 
-## 论文 B｜Synthetic Corpus Callosum: Generative Affine Relays Beyond Plato's Key and the Rank of the World Conjecture
+## 论文 B｜Kill Matching: learning to generate structured data with killed Markov chains
 
-> **本篇主线：**一个静态仿射矩阵把两个冻结LLM接成可自主生成的复合模型，并据此提出世界秩猜想。
+> **本篇主线：**用被杀马尔可夫链在构造图上逐步生成结构化对象，路径最短且最大熵，免模拟训练。
 
 - 方向：LLM 基础
 - 任务：LLM 基础 · arXiv cs.LG
-- 原文链接：https://arxiv.org/abs/2612.47086v1
+- 原文链接：https://arxiv.org/abs/2612.48278v1
 
 ### 01 背景：这篇论文在回答什么现实问题
 
 *信息底线：背景*
 
-可解释性研究长期依赖局部探针或单行为干预：要么用相似度指标和辅助探针被动观察表征，要么在单个 token 上拟合窄变换。这类做法难以回答一个更根本的问题——一个模型整个潜空间如何支撑持续计算。论文从 Plato’s Key 出发：既然单个线性旋转可以在两个冻结语言模型之间交换一个实体激活、改写单跳事实回忆，那么把每个 token 的激活都通过同一个静态仿射映射 $z_t=Wx_t+b$ 传过去，能否把两个冻结模型拼成一个能自主做多步推理的独立生成器？
+很多结构化对象可以一步一步构造出来：分子通过逐个添加原子或提高键级来搭建，图通过逐条加边来搭建，组合优化问题的解通过逐个加入元素来搭建。论文把这类对象放在一张“构造图”上：每个对象是一个顶点，一条边代表一次构造步骤。生成一个新对象，就相当于在这张图上做一次随机游走，每一步从当前对象可用的少数几个步骤中选一个，或者选择停止并返回当前状态。
 
-这个问题值得读，因为它同时触及两条线：一是模型拼接（model stitching）能否在完全冻结骨干、跨 tokenizer、跨注意力架构、跨规模（到 31B）的条件下支撑闭环自回归生成；二是 Platonic Representation Hypothesis（PRH）与 Linear Representation Hypothesis（LRH）能否被一个“活的”因果工具检验，而不是靠被动相关性。论文把 $(W,b)$ 当作直接因果仪器，进一步追问共享表征的线性环境子空间有多窄，并提出可证伪的 Rank of the World 猜想。
+这个视角的现实价值在于：所有可能对象的集合通常大到无法枚举，但模拟一次游走只需要当前对象出边上的一个分布。因此，只要学到一个游走，使其最终停下来的状态服从数据分布，就能生成结构化对象。论文要回答的核心问题是：如何从数据中学习这样一个“被杀随机游走”，并且让训练和采样都尽量高效、样本天然合法。
+
+这篇论文值得读的地方在于它把“学习目标是什么”和“模型类最小可以是什么”从第一性原理推了出来，而不是直接套用扩散或流匹配的框架；同时它给出了当只有最终对象、没有构造路径时的路径设计原则，并在约束图生成、分子生成和最大独立集搜索三类任务上做了实测。
 
 ### 02 方向与任务：它属于哪条线，具体要完成什么
 
 *信息底线：方向/任务*
 
-论文属于 LLM 基础研究中的“跨模型表征对齐 + 模型拼接 + 可解释性因果干预”这条线。具体任务设定是：给定两个完全冻结的语言模型——供体 $\mathcal{D}$ 和读者 $\mathcal{R}$，各自有 tokenizer $\tau_D,\tau_R$ 和隐藏宽度 $d_D,d_R$——只训练一个静态仿射映射 $W\in\mathbb{R}^{d_R\times d_D}$ 与偏置 $b$，把供体早期层的状态映射到读者上层，使复合模型在读者词表下自主生成每一个 token。
+这篇论文属于“离散结构化对象生成”这条线，与离散扩散、离散流匹配、轨迹匹配、GFlowNet 等工作共享同一个问题设定：在构造图上逐步生成对象。它的具体任务是学习一个被杀马尔可夫链，使得从初始分布出发、按学到的转移核逐步走、直到抽到停止符号 ∂ 时，返回的最终状态服从目标数据分布 τ。
 
 *任务设定：输入、输出与成功标准*
 
-| 要素 | 设定 |
+| 要素 | 内容 |
 | --- | --- |
-| 输入 | 读者 tokenizer 分词的 prompt；供体内部按因果对齐规则处理对应字节 |
-| 可训练参数 | 仅 $(W,b)$；两个骨干完全冻结 |
-| 输出 | 读者词表下的完整自回归生成答案（不是似然打分或选择题选择） |
-| 成功标准 | 在阅读与多步数学等基准上，按严格答案抽取统计完整生成答案的准确率；无法解析的回答计为错误 |
-| 关键约束 | 严格因果：$x_t$ 不得依赖 $r_t$ 之后的字节；训练与推理走同一条因果轨迹 |
+| 输入（训练） | 构造图 G=(V,E) 与参考过程 Q 的样本路径；或仅最终对象样本 τ（此时路径由方法自行设计） |
+| 输出（生成） | 从初始分布出发，按学到的核 pθ 逐步走直到抽到 ∂，返回最终状态 X_{T-1} |
+| 成功标准 | 最终状态分布等于 τ；样本在构造图上天然合法；网络调用次数少；样本质量匹配或超过基线 |
 
-论文把“自主生成”定义为：两个冻结模型片段加一个固定仿射映射，仅凭 prompt 和自身输出产生每个下一 token，不需要任一完整模型提供或纠正 token。这比在给定文本上算困惑度或做选择题打分严格得多，因为每个生成 token 都会反馈回供体，接口误差会复合放大。
+论文在三个任务上实例化这个设定：约束图生成（树、平面图、龙虾图）、分子生成（QM9、MOSES、GuacaMol）和最大独立集搜索（ER 图与 SATLIB 图，作为条件生成）。前两个是无条件生成，第三个是给定输入图后条件生成一个大的独立集。
 
 ### 03 问题与前作缺口：现有做法卡在哪
 
 *信息底线：问题与前作缺口*
 
-现有做法卡在三个地方。第一，多数可解释性工具是被动的：相似度指标、辅助探针、稀疏自编码器对齐统计，能比较激活空间，但不验证实时多步计算。第二，模型拼接虽然提供了功能性检验，但近期跨模型 LLM 拼接大多退回闭式隐藏状态 MSE、ridge 或 Procrustes 对齐，以避免对上层解码块反向传播，或依赖硬标签交叉熵；评估主要停留在给定文本、困惑度或答案选择，在自由生成上常明显低于供体。第三，Plato’s Key 只做单位置、单跳事实交换，没有覆盖整序列生成。
+现有做法在“如何生成结构化对象”上有几条路线，但各自有约束。离散扩散和离散流匹配通常在固定长度的序列或图上操作，采样需要较多网络调用，而且生成结果不保证落在约束族内；轨迹匹配用带外部时钟的连续时间马尔可夫链，生成时用欧拉步，一步可能同时应用多个构造步骤，因此可能离开构造图，样本可能不合法。GFlowNet 虽然也在构造图上用终止动作，但它假设有与数据密度成比例的正奖励函数，而不是从数据样本学习，训练路径从模型自身抽取。
 
-**前作/既有路线及其局限**
+**既有路线及其局限**
 
-- 被动相似度与探针（CKA、辅助探针、SAE 对齐统计）：只比较激活空间，不验证闭环多步计算。
-- 闭式隐藏状态 MSE / ridge / Procrustes 拼接：避免反传上层块，但论文在同一 Llawen 切口下报告这些配方在严格抽取的自主生成上得 0.0%。
-- 硬标签输出交叉熵拼接（如 StitchLLM）：同样在严格抽取的生成上得 0.0%。
-- Plato’s Key：单位置缩放旋转，只改写单跳事实回忆，不驱动整序列生成。
-- 并发工作（如 Fung & Heidari 的 ridge 嫁接）：会微调供体或接收方权重，不是完全冻结的非侵入式工具；论文材料还指出其未展示 30B 规模的标准基准自主生成。
+- 离散扩散 / 离散流匹配：在固定长度序列上定义连续时间马尔可夫链，采样步数多；非掩码设定下最优核可能依赖时间，与构造图上的静态核不完全对应。
+- 轨迹匹配：连续时间马尔可夫链加外部时钟，欧拉步可能一次应用多步而离开构造图，样本可能不合法；参考路径按闭式速率设计，而非从最短长度和最大熵推出。
+- GFlowNet：需要奖励函数而非数据样本；训练路径从当前模型抽取，与“从数据分布样本学习”的设定不同。
+- 直接学习历史依赖的随机游走：模型类过大，论文证明马尔可夫链是能保证在所有图上复现最终状态分布的最小类。
 
 > **缺口一句话**
 >
-> 现有跨模型对齐要么是被动的、要么只做单位置或给定文本评估，缺少一个完全冻结骨干、能支撑闭环自主多步生成的单一静态仿射接口，以及用它直接解剖共享线性子空间的因果工具。
+> 现有方法要么采样步数多、要么可能生成不合法对象、要么需要奖励函数而非数据样本；缺少一个从第一性原理推出学习目标和最小模型类、并且能在只有最终对象时设计最短路径的生成框架。
 
 ### 04 解决思路：为什么改这个环节，而不是别的
 
 *信息底线：解决思路*
 
-论文选择改“监督目标”这个环节，而不是加非线性连接器或改骨干。理由来自 JEPA 的类比：下一 token 预测模型的隐藏状态里装了大量不可对齐的表面噪声，且只在一般线性变换意义下可辨识；在骨干冻结时，一个静态仿射映射无法把供体流形“掰弯”去消除欧氏失配。用各向同性 MSE 回归原始隐藏状态，等于在潜空间里重演像素空间 MSE 的失败。论文改为在冻结读者后缀上做全词表前向 KL 蒸馏，让 $(W,b)$ 只沿读者输出敏感的方向对齐。
+论文的改动集中在两个环节：学习目标和模型类。它没有去改网络结构或采样器，而是先问：在四个自然要求（正确性、可估计性、局部性、光滑性）下，损失函数必须是什么？答案是整条路径的交叉熵。再问：每一步最少需要记住多少历史信息，才能保证在所有图上复现最终状态分布？答案是当前状态，即马尔可夫链。这两个结论合起来就是 Kill Matching。
 
 > **改动逻辑**
 >
-> 把监督信号从“激活像不像”换成“读者下一 token 分布像不像”，等于把对齐目标投影到读者的行为商空间。这样功能兼容与欧氏接近解耦：论文报告 Llawen 映射后的状态与原生 Qwen3.5 激活平均余弦相似度只有 0.559，却仍能支撑多步自主生成。
+> 把“生成结构化对象”重新表述为“学习一个被杀马尔可夫链的转移核”，损失是路径交叉熵，模型类是马尔可夫链。这样训练只需要从参考路径中抽一步、对 −log pθ(下一步|当前) 做梯度下降，不需要模拟整个生成过程；生成时每步只调用一次网络，且每一步都留在构造图上，合法性由构造保证。
 
 > **借力点、代价与适用边界**
 >
-> 借力点：下游目标蒸馏在视觉拼接、模型内探针、端到端稀疏字典学习里已有先例；冻结读者后缀反传只更新 $(W,b)$。代价：需要反传穿过冻结读者上层块，且对聊天模板的特殊 token 处理敏感（论文报告不匹配时早期终止、得 0%）。边界：纯 KL 是主范式；可选 GRPO 在小规模能提升抽取，但在大规模会过拟合格式并损害数学准确率（论文报告 27B→4B 上 GSM8K 从 51.18% 降到 12.89%）。
+> 借力点：参考路径的马尔可夫投影在最终状态分布和期望长度上都与参考一致，所以即使参考路径依赖历史，学到的马尔可夫链仍能复现 τ。代价：当只有最终对象时，需要设计参考路径；最短路径原则要求计算距离，最大熵原则在整条路径上需要数测地线，一般不可行，因此论文用逐步最大熵的局部近似。适用边界：构造图需要能定义“一步”和“停止”；若图有环且参考期望长度无限，路径交叉熵可能无定义，论文在无环图上自动满足有限性。
 
 ### 05 具体方法：从输入到输出怎么做
 
 *信息底线：具体方法*
 
-方法从输入到输出分四步：因果跨 tokenizer 对齐、仿射桥接、全词表 KL 蒸馏、可选 GRPO。复合模型外部完全在读者词表下运行：$\tau_R$ 切分 prompt 并生成每个输出 token，$\tau_D$ 只在供体前缀内部使用。对每个读者 token $r_t$（原始 UTF-8 字节 $s_t$），桥把供体状态 $x_t$ 经共享仿射层 $z_t=Wx_t+b$ 送入冻结读者后缀 $\mathcal{R}_{>j}$（含最终归一化和输出头），得到 $q_t=\operatorname{softmax}(\mathcal{R}_{>j}(z_{1:t})_t)$。
+Kill Matching 的输入是一张构造图 G=(V,E) 和一个参考过程 Q（有样本路径，或由方法设计），输出是一个参数化核 pθ(·|v)，在生成时从初始分布出发逐步采样直到抽到 ∂。训练目标是最小化路径交叉熵 L_Q(P)=E_Q[−log P]，在马尔可夫链类上其唯一最小化子是 Q 的马尔可夫投影。
+
+*方法输入输出*
+
+| 阶段 | 输入 | 输出 |
+| --- | --- | --- |
+| 训练 | 参考路径样本 ω=(ω0,…,ωT)；或最终对象样本 τ 加设计的参考 Q | 参数 θ，使 pθ 逼近马尔可夫投影 p* |
+| 生成 | 初始分布 ι 与训练好的 pθ | 从 X0∼ι 出发，Xn+1∼pθ(·\|Xn) 直到 ∂，返回 X_{T-1} |
 
 **操作步骤**
 
-1. **因果跨 tokenizer 对齐**：当 $\tau_D\neq\tau_R$ 时，严格因果要求 $x_t$ 不依赖 $r_t$ 之后的字节。论文用两种规则：逐片因果对齐（30B 跨 tokenizer 主用）把每个读者 token 的字节独立交给 $\tau_D$ 分词、禁止跨读者 token 边界合并，再把供体片段拼成一条连续因果序列，供体只跑一次不中断的前向并跨片段缓存 KV，只有每组最终状态过桥；因果前缀重分词（早期小规模用）在每个可见前缀上保留供体原生 BPE 合并，训练时用树掩码共享稳定公共端点，解码时按最长未变前缀裁剪 KV。
-2. **选择切口层 $(i,j)$ 与校准初始化**：切口要让供体有足够层形成丰富表征、读者有足够上层继续计算。论文在 $(i,j)$ 网格上用轻量桥的留出验证 KL 筛选候选，偏好早期到中期的读者切口；从校准激活初始化时排除 token 位置 0，避免首 token 极端离群值主导初始奇异谱。
-3. **全词表前向 KL 蒸馏**：只训练 $(W,b)$，对完整读者下一 token 分布 $p_t$ 做前向 KL，反传穿过冻结读者后缀。聊天模板读者需在训练与推理间匹配特殊 token 处理，并在 KL 蒸馏中加入聊天格式数据。
-4. **可选 GRPO 阶段**：在小规模跨家族对上，纯 KL 留下格式缺口时可用 GRPO 改进抽取；但论文报告 GRPO 在大桥接上可能过拟合格式标记并损害数学准确率，因此纯 KL 是主范式。
+1. **构造图与停止符号**：把对象作为顶点，构造步骤作为边，并加入墓地状态 ∂，使任何顶点都可以一步走到 ∂ 表示停止。被杀路径是从 V 出发、以 ∂ 结束的路径，最终状态是 ∂ 前一个顶点。
+2. **确定参考过程 Q**：若有记录好的构造序列，直接用这些路径作为 Q 的样本。若只有最终对象，则设计 Q：先按最短长度原则选初始与最终对象的耦合（最优传输），再在最短路径上按最大熵原则选路径分布；整条路径上不可行时，用逐步最大熵的局部参考（前向或后向）。
+3. **训练转移核**：用参数化网络表示 pθ(·|v)。按图 2 的采样分布 S 抽一条路径 ω 和一个步 n，对 −log pθ(ω_{n+1}|ω_n) 做梯度下降。等价地，用软目标 Y(w|v,z) 替换硬目标以降低方差。
+4. **生成**：从 X0∼ι 开始，每步从 pθ(·|Xn) 抽下一个顶点或 ∂；抽到 ∂ 时返回 X_{T-1}。在约束任务中可把不允许的步骤概率置零，使样本天然合法。
 
 **公式**
 
 ```text
-$\mathcal{L}_{\rm KL}=|C|^{-1}\sum_{t\in C}D_{\mathrm{KL}}(p_t\|q_t)$
+L_Q(P) = H(ι) + E_Q[∑_{n<T} −log p(X_{n+1} | X_n)]
 ```
 
-**白话：**白话解释：$C$ 是被监督的位置集合（逐片对齐时是所有位置，前缀重分词时是每个窗口最后 16 个稳定端点）；$p_t$ 是完整读者在位置 $t$ 的下一 token 分布，$q_t$ 是复合模型经冻结读者后缀得到的分布；$D_{\mathrm{KL}}$ 衡量两者差异，整体是这些位置的平均 KL。梯度只流向 $(W,b)$。
+**白话：**白话解释：整条路径的交叉熵可以拆成初始分布的熵 H(ι) 加上沿参考路径每一步的负对数转移概率之和的期望。因为初始分布固定为 ι，训练时只需最小化第二项，即让模型在参考路径经过的每个状态上，把下一步的概率分配给参考实际走的下一步。
 
 **公式**
 
 ```text
-$k_t=\sum_{\ell=1}^{t}|u_\ell|,\qquad x_t=\mathcal{D}_{\leq i}(U)_{k_t}$
+p*(v | u) = ∑_{n∈N} Q(X_n=u, X_{n+1}=v) / ∑_{n∈N} Q(X_n=u)
 ```
 
-**白话：**白话解释：$u_t=\tau_D(s_t)$ 是第 $t$ 个读者 token 的字节被供体 tokenizer 独立切出的片段；$U=u_1\|\cdots\|u_T$ 是拼成的连续序列；$k_t$ 是到第 $t$ 组为止的累计片段数；$x_t$ 取供体前 $i$ 层在位置 $k_t$ 的状态。只有分词是独立的，供体前向是连续因果的。
+**白话：**白话解释：马尔可夫投影 p* 在顶点 u 处的转移概率，等于参考过程 Q 从 u 走到 v 的期望次数除以访问 u 的期望次数。直观上，它把参考路径在 u 处的所有历史“平均掉”，只保留从 u 出发的平均下一步分布。论文证明这个投影的最终状态分布仍是 τ，期望长度也与 Q 相同。
 
-> **贯穿例子：读者 token “1, 0, _days” 如何过桥**
+> **贯穿例子：在分子构造图上走一步**
 >
-> 读者 tokenizer 把文本切成 1、0、_days。逐片因果对齐下，供体 tokenizer 分别处理这三个读者 token 的字节：1 和 0 保持不合并以维持轨迹连续，_days 被切成 _da 和 ys。供体在一条连续因果前向里处理 1、0、_da、ys，中间片段 _da 留在 KV 缓存但不跨桥；只有每组最终状态 $x_1,x_2,x_3$ 经 $z_t=Wx_t+b$ 送入冻结读者后缀。因为追加新读者 token 从不修改更早的供体 token，训练和推理走完全相同的因果轨迹，无需 KV 回滚。对比之下，因果前缀重分词会在 0 到达后把 1 和 0 合并成 10，保留供体原生分词但 $x_1,\dots,x_t$ 来自不同分词路径。
+> 设当前分子是空分子 ∅，构造图的一步是添加一个原子或提高一个键级。参考路径从 ∅ 出发，经过 C、C-C、C-C-O 等状态，最后停在某个分子 x 并走到 ∂。训练时抽到路径 ω=(∅, C, C-C, …, x, ∂) 和步 n=1，模型看到当前状态 C，需要把概率分配给参考的下一步 C-C。生成时，模型从 ∅ 开始，每步从 pθ(·|当前分子) 抽下一个原子/键或 ∂；若抽到 ∂ 就返回当前分子。由于每一步都是构造图上的一条边，生成的分子天然满足价键约束。
 
 ### 06 主结果：整体取得了什么，在什么条件下
 
 *信息底线：主结果*
 
-主实验在 30B 跨家族、跨 tokenizer、稠密 Base 与混合注意力 Chat 之间做纯 KL 桥接，并在 4B↔27B 跨规模上做匹配聊天协议的桥接。评估是完整生成答案的准确率，无法解析计错。
+论文在三个任务上做了实测：约束图生成（树、平面图、龙虾图）、分子生成（QM9、MOSES、GuacaMol）和最大独立集搜索（ER 图与 SATLIB 图）。基线包括 ConStruct、DeFoG、NSPSG、轨迹匹配、DiGress、DisCo、Cometh 和 DIFUSCO。评价指标包括样本质量（MMD 比率、FCD、独立集大小）、合法率 V.U.N. 和网络调用次数。
 
-*Table 1 摘录：30B 跨家族纯 KL 桥接与原生模型（准确率 %）*
+*约束图生成主结果（表 1 节选）*
 
-| 系统 | ARC | Hella | Wino | LAMB. | SQuAD | GSM8K | SVAMP | MATH |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Gemma-4 31B (Base, native) | 69.3 | 85.6 | 79.6 | 78.2 | 84.8 | 87.3 | 85.1 | 41.2 |
-| Gemma-4 31B → Qwen3.8 27B (30→32, KL) | 60.1 | 80.8 | 74.3 | 69.8 | 80.8 | 82.2 | 82.8 | 35.0 |
-| Qwen3.8 27B → Gemma-4 31B (32→30, KL) | 54.7 | 80.1 | 72.4 | 63.9 | 74.2 | 58.2 | 61.4 | 15.6 |
-
-*Table 1 摘录：4B↔27B 匹配聊天协议与 GPQA Diamond*
-
-| 系统 | GSM | SVAMP | MATH | LCB | IFEval |
+| 数据集 | 方法 | Ratio ↓ | Pop. ratio ↓ | V.U.N. ↑ | Calls ↓ |
 | --- | --- | --- | --- | --- | --- |
-| Qwen3.5 4B (Base) | 87.3 | 88.1 | 77.0 | 21.9 | – |
-| Qwen3.8 27B (Chat) | 97.0 | 95.5 | 84.8 | 51.6 | 83.2 |
-| 4B → 27B (16→32, response-KL) | 93.8 | 94.1 | 75.8 | 31.3 | 59.3 |
-| 27B → 4B (32→16, base KL) | 50.6 | 64.3 | 36.6 | – | – |
+| Planar | Exact | 1.05 ± 0.06 | 1 | 100.0 | — |
+| Planar | ConStruct* | 1.49 ± 0.42 | 6.34 ± 2.07 | 100.0 | 500 |
+| Planar | DeFoG* | 1.91 ± 0.14 | 4.03 | 99.6 ± 0.1 | 1000 |
+| Planar | Kill Matching | 1.76 ± 0.07 | 3.51 ± 0.18 | 100.0 | 178 |
+| Tree | Exact | 1.51 ± 0.11 | 1 | 100.0 | — |
+| Tree | ConStruct* | 2.05 ± 0.37 | 1.47 ± 0.18 | 76.2 ± 2.9 | 500 |
+| Tree | DeFoG* | 1.34 ± 0.12 | 1.08 | 94.8 ± 0.6 | 1000 |
+| Tree | Kill Matching | 1.90 ± 0.04 | 0.85 ± 0.03 | 100.0 | 63 |
+| Lobster | Exact | 0.81 ± 0.03 | 1 | 99.7 | — |
+| Lobster | ConStruct* | 1.13 ± 0.20 | 4.23 ± 1.11 | 76.8 ± 3.4 | 500 |
+| Lobster | Kill Matching | 0.94 ± 0.01 | 1.86 ± 0.09 | 97.40 ± 0.09 | 48 |
 
-数字解读：Gemma-4 31B→Qwen3.8 27B 纯 KL 桥在 SQuAD、GSM8K、SVAMP 上保留供体生成准确率的 94–97%（80.8/84.8、82.2/87.3、82.8/85.1），MATH-500 保留约 85%（35.0/41.2）；GPQA Diamond 单序准确率 42.9% 与原生 Gemma-4 的 42.9% 持平，但四序一致性更低（14.1% 对 19.7%）。反向 27B→Gemma-4 明显更弱（GSM8K 58.2、MATH 15.6），说明方向不对称。4B→27B 响应 KL 桥在 GSM8K（93.8 对 87.3）和 SVAMP（94.1 对 88.1）上超过 4B 供体，MATH-500 75.8 对 77.0 接近，LiveCodeBench 31.3% 对 21.9%（配对 95% CI 含零），IFEval 59.3% 明显低于原生 27B 的 83.2%。
+读表 1 时要注意：Ratio 是 DeFoG 定义的五个图统计量的 MMD 比率，训练集和测试集都很小，因此噪声大；论文因此额外计算了 population ratio，即对 2,000 个新生成图、相对精确采样器的比率。按 population ratio，Kill Matching 在三个数据集上都是所运行模型中离数据最近的（Planar 3.51、Tree 0.85、Lobster 1.86）。调用次数上，Kill Matching 分别为 178、63、48，远低于 ConStruct 的 500 和 DeFoG 的 1000。合法率方面，Kill Matching 在 Planar 和 Tree 上为 100.0，在 Lobster 上为 97.40 ± 0.09，而 ConStruct* 在 Tree 和 Lobster 上分别只有 76.2 和 76.8。
+
+*分子生成主结果（表 2 节选）*
+
+| 数据集 | 方法 | Valid ↑ | FCD ↓ | Calls ↓ |
+| --- | --- | --- | --- | --- |
+| QM9 | DeFoG | 99.3 | 0.12 | 500 |
+| QM9 | Kill Matching | 100.0 | 0.070 | 13, 32, 42 |
+| QM9 | KM, motifs | 100.0 | 0.068 | 5, 7, — |
+| MOSES | DeFoG | 92.8 | 1.95 | 500 |
+| MOSES | Kill Matching | 100.0 | 0.547 | 13, 32, 42 |
+| MOSES | KM, motifs | 100.0 | 0.530 | 5, 7, — |
+| GuacaMol | DeFoG | 99.0 | 73.8 (FCD↑) | 500 |
+| GuacaMol | Kill Matching | 100.0 | 82.7 (FCD↑) | 13, 32, 42 |
+
+分子生成上，Kill Matching 在所有三个数据集上合法率都是 100.0，FCD 在 QM9 和 MOSES 上低于基线（越低越好），在 GuacaMol 上 FCD 分数高于基线（越高越好）。调用次数方面，原子步模型为 13、32、42，motif 步模型进一步降到 5、7（GuacaMol 未训练 motif 模型）。论文指出，motif 步在 FCD 上没有可检测的代价。
+
+*最大独立集搜索主结果（表 3 节选）*
+
+| 数据集 | DIFUSCO 设置 | Kill Matching | 差值 ↑ | W/T/L |
+| --- | --- | --- | --- | --- |
+| ER | 20×8 (160 calls) | greedy (43.3) | +2.256 ± 0.076 | 127/1/0 |
+| ER | 50×1 (50 calls) | greedy (43.3) | +4.925 ± 0.138 | 128/0/0 |
+| SATLIB | 50×4 (200 calls) | top-3 (142.4) | +0.166 ± 0.033 | 181/234/85 |
+| SATLIB | 50×1 (50 calls) | top-12 (36.2) | +0.437 ± 0.041 | 287/139/74 |
+
+最大独立集搜索上，Kill Matching 在 ER 图上用贪心解码（43.3 次调用）就比 DIFUSCO 的 20×8 设置（160 次调用）平均大 2.256，比 50×1 设置（50 次调用）平均大 4.925，且 128 个测试图中 127 或 128 个更大。在 SATLIB 上，top-k 解码把调用次数压到 142.4 和 36.2，同时独立集仍比 DIFUSCO 大。
 
 > **读数字前先看条件**
 >
-> 这些数字是完整生成答案的严格抽取准确率，不是似然打分；GPQA 是原始文本似然、198 题×4 循环选项序；4B↔27B 用匹配的非思考聊天协议和直接 ID 处理；30B 桥是纯 KL、零 RL。论文还报告协议敏感：同一桥换 prompt 模板可让 VQA 从 0.0% 跳到 62.50%，RULER 风格任务上原始文本打分与调整格式后的相对排名会反转。因此不能脱离协议直接比较。
+> 表 1 的 Ratio 噪声大，论文自己说训练和测试集小；population ratio 是相对精确采样器的比率，更可靠。表 2 的 MOSES FCD 是对 scaffold 测试集，部分基线未说明测试集；GuacaMol 的 FCD 和 KL 是分数，越高越好。表 3 的调用次数是每图平均，top-k 解码在 SATLIB 上才把调用压到 DIFUSCO 以下。所有数字都来自论文报告，未做独立复现。
 
-> **证据：**[证据 S1] [证据 S2] [证据 S3] 支持主结果：30B 跨家族纯 KL 桥接近原生生成质量；4B→27B 跨规模桥在算术上超过供体；GPQA 单序持平但一致性下降。
+> **证据：**[证据 S1] [证据 S2] [证据 S3] 支持主结果中约束图、分子和最大独立集三类任务的数字与条件。
 
 ### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
 
 *信息底线：消融/分析结论*
 
-- **监督目标对比（Llawen 14→8，同切口）** ｜ 状态：已报告
-  - 设置：两个原生基线加八种桥条件：随机正交、中心化 ridge、中心化正交、隐藏状态 MSE、输出 CE、输出 KL、输出 KL+GRPO 等
-  - 结果：隐藏状态 MSE、ridge、正交、硬标签输出 CE 在严格抽取的生成 SQuAD/GSM8K/MATH 上均为 0.0%；输出 KL 得 11.7/29.9/7.8，KL+GRPO 得 81.0/48.4/14.8；隐藏状态 MSE 在选择题 HellaSwag 上仍保留 65.4%
-  - 判断：输出分布 KL 是解锁自主生成的关键；但论文注明各配方监督密度与优化预算不同，视为经验配方对比
-- **非线性连接器（仿射上叠加零初始化残差 MLP）** ｜ 状态：已报告
-  - 设置：Llama→Qwen 18→18，1,000 匹配批次；另有 Qwen3 8B→4B 对比
-  - 结果：验证 KL 无增益（0.256497/0.257875 仿射 vs 0.256998/0.257922 MLP）；Qwen3 8B→4B 上仿射在测试 KL（0.0548 vs 0.0752）和 GSM8K（1,100 vs 1,073/1,319）更优
-  - 判断：静态仿射已足够，非线性连接器没有带来可测收益
-- **位置 0 校准排除** ｜ 状态：已报告
-  - 设置：从配对隐藏激活初始化 $(W,b)$ 时排除 token 位置 0，KL/GRPO/推理仍保留位置 0 与正常 BOS 规则
-  - 结果：初始第一奇异轴能量从 99.145% 降到 1.662%；Qwen3.5→Llama SQuAD 精确匹配从 5 升到 129/480（+25.83 pp），Qwen3.5→SmolLM3 从 6 升到 271/480（+55.21 pp）
-  - 判断：首 token 离群值会主导初始奇异谱；论文明确只报告为校准离群缓解，不证明具体注意力汇机制
-- **聊天特殊 token 处理与响应蒸馏 vs 前缀蒸馏** ｜ 状态：已报告
-  - 设置：4B→27B，匹配非思考聊天协议，直接 ID 评估，全部 2,819 道数学题
-  - 结果：原始 base KL 立即终止得 0.00%/0.00%/0.00%；混入 10% 聊天前缀得 91.43%/93.60%/63.80%；混入 10% 聊天响应得 93.78%/94.10%/75.80%，相对前缀蒸馏 GSM8K +2.35 pp、MATH-500 +12.00 pp
-  - 判断：聊天分布暴露是必要的，响应轨迹蒸馏优于前缀蒸馏
-- **GRPO 归因与退化边界** ｜ 状态：已报告
-  - 设置：小规模 Llawen 与大规模 Qwen3.8-27B→Qwen3.5-4B 上运行 GRPO
-  - 结果：Llawen 上 GRPO 大幅提升严格格式抽取，但放宽 SQuAD 抽取后 KL 桥已得 60.4% vs GRPO 81.0%，加 480 条 SQuAD 训练数据不加 RL 已达 67.3%；27B→4B 上 1,024 步 GRPO 使 GSM8K 从 51.18% 降到 12.89%，SVAMP 从 64.20% 降到 56.30%，MATH-500 从 35.40% 升到 38.60%
-  - 判断：GRPO 收益部分来自格式，且在大规模会过拟合或任务权衡；纯 KL 是主范式
-- **方向选择性删除（64 个对齐方向 vs 能量匹配随机删除）** ｜ 状态：已报告
-  - 设置：三个模型对，提取 $W$ 与事实交叉协方差主角度平分线方向，与五个在输入和输出中心化能量上匹配的随机 64 维正交删除比较
-  - 结果：Gemma→27B 事实交换从 42.63% 降到 1.84%，随机删除 41.79%；Llawen 事实 26.45→11.02，随机 25.51；Qwenlet 事实 12.55→5.88，随机 11.06
-  - 判断：事实迁移依赖 $W$ 内紧凑的几何骨架，不是能量混杂
-- **必要性 vs 充分性（只保留 64 个对齐方向）** ｜ 状态：已报告
-  - 设置：固定偏置 $b$，只保留 64 个任务对齐方向
-  - 结果：Llawen 只保留 64 方向得 2.20%，Gemma→27B 得 5.00%；Llawen 全序列生成只保留 64 方向 GSM8K/LAMBADA 均 0.00%，扩到 512 方向恢复 18.75%/39.06%（全桥 50.00%/68.75%）
-  - 判断：64 方向是必要的语义指针，但远非充分；完整生成需要更高秩的推理支架
-- **共享/任务特异子空间分解与因果恢复** ｜ 状态：已报告
-  - 设置：四个 64 维任务对齐子空间（事实、数学、语言、代码），提取共享方向与正交任务特异方向；Llawen 两个独立 GSM8K 测试集各 32 题
-  - 结果：联合删除 16 共享+16 数学特异方向使准确率从 40.63%/50.00% 降到 6.25%/6.25%；只恢复共享方向恢复到 25.00%/34.38%，只恢复数学特异方向恢复到 12.50%/18.75%；用不含数学数据提取的共享方向删除仍使 GSM8K 从 40.63% 降到 21.88%（随机删除 39.38%）
-  - 判断：存在可复用的共享计算基底，且其跨任务因果效用不依赖数学数据提取
-- **任务特异方向极性反转** ｜ 状态：已报告
-  - 设置：删除数学特异方向，在三变量代码旋转任务上比较不同模型对
-  - 结果：Llawen 上准确率从 7.29% 升到 30.21%（xyz）和 23.96%（abc）；Gemma→27B 上从 28.13% 降到 12.85%（xyz）和 25.69% 降到 13.89%（abc）
-  - 判断：任务特异方向不是固定通用模块，其功能极性依赖模型对
-- **事后秩截断（Fisher 排序 vs 随机置换）** ｜ 状态：已报告
-  - 设置：固定偏置 $b$，在 Gemma-4→27B（$d=5{,}120$）上按 Fisher 加权降秩，与 3 种子随机置换比较
-  - 结果：秩 1,024（20% 宽度）保留选择题约 80% 准确率，但全量 GSM8K 和 MATH-500 保留率低于 30%；秩 3,072（60%）MATH-500 仍明显落后于 GSM8K；Fisher 在 Gemma→27B 和 Qwenlet 上显著优于随机置换，但在 Qwimo 秩 1,024 上落后四个置换种子中的三个
-  - 判断：通信带宽强烈依赖任务；Fisher 排序并非普遍优于随机置换
-- **端到端低秩重嵌入（$W=UV$）** ｜ 状态：已报告
-  - 设置：从全秩 KL 桥的截断 SVD 热启动，在相同纯 KL 目标下微调 $(U,V,b)$
-  - 结果：Qwenlet 秩 64（2.5% 宽度）得 SQuAD 66.41% vs 全秩 81.25%（81.73% 保留）、GSM8K 58.59% vs 86.33%（67.87% 保留）；Llawen 秩 64 在放宽 3+-hash 抽取下保留 64.55% SQuAD 和 32.61% GSM8K，秩 128 升到 54.35% GSM8K 保留
-  - 判断：真实最小瓶颈维度可远小于事后截断暗示；阅读与多步数学之间持续存在差距
-- **三模型共享潜空间与闭环路径** ｜ 状态：已报告
-  - 设置：Llama-3.2-3B、Qwen3.5-4B、SmolLM3-3B 的 2,048 维因子化接口，六折留一方向；以及独立训练 GRPO 映射的闭环组合
-  - 结果：所有留出方向 SQuAD 精确匹配 0/480，强制选择约 37.7–57.5%（已见边 86.9–98.1%，独立桥 96.3–99.4%）；闭环路径生成严重退化
-  - 判断：全序列生成依赖成对且规范耦合的支架，不能简单组合成多模型共享空间；论文明确报告为探索性基线
-- **30B 规模端到端低秩重嵌入扫描** ｜ 状态：未报告
-  - 设置：在 30B 规模、不同切口深度上系统扫描重嵌入秩
-  - 结果：材料未提供该扫描结果，论文称计划在算力允许时进行
-  - 判断：30B 规模的真实最小秩仍未知
-- **匹配预算下解析 vs 包含式分解** ｜ 状态：未报告
-  - 设置：对历史 MSE/CE 配方与 KL 配方做匹配预算的解析与包含式分解
-  - 结果：材料未提供；论文称留作后续工作
-  - 判断：现有配方对比的预算差异尚未消除
+- **motif 步 vs 原子步（分子生成）** ｜ 状态：已报告
+  - 设置：QM9 和 MOSES 上比较原子步构造图与加入 motif 步的构造图；motif 步缩短路径但增加每步选择数。
+  - 结果：QM9 上 FCD 从 0.070 降到 0.068，调用从 13/32/42 降到 5/7；MOSES 上 FCD 从 0.547 降到 0.530，调用从 13/32/42 降到 5/7。
+  - 判断：更丰富的步骤集在 FCD 无可检测代价下减少网络调用，与论文“更丰富的步骤集减少调用”的结论一致。
+- **三种测地线参考的比较（QM9）** ｜ 状态：已报告
+  - 设置：在 QM9 上比较均匀测地线 Q^geo、前向局部 Q^→ 和后向局部 Q^← 三种参考，以及每条分子固定一条测地线的条件律。
+  - 结果：论文报告三种测地线参考给出相似的测试似然，且都优于固定一条测地线的条件律。
+  - 判断：局部最大熵近似在 QM9 上与整条路径最大熵参考效果相近，且优于固定路径。
+- **软目标 vs 硬目标（梯度方差）** ｜ 状态：已报告
+  - 设置：理论分析（Lemma B.7）比较单转移估计器使用软目标 Y 与硬目标 δ 的协方差；附录 B.3 给出方差降低的证明，Remark B.9 给出整条路径估计器上软目标可能增大方差的例子。
+  - 结果：单转移估计器上软目标协方差不超过硬目标；整条路径估计器上不保证。
+  - 判断：软目标在单转移估计器上降低方差，但整条路径估计器不保证；论文在 QM9 上比较后未发现单转移估计器带来更好似然，因此 MOSES 和 GuacaMol 未重训。
+- **top-k 并行解码对分子生成的影响** ｜ 状态：材料缺失
+  - 设置：论文脚注 7 提到 top-k 解码在最大独立集搜索中可行，但并行采样 k 步会损害分子生成（Table 11）。
+  - 结果：材料只给出结论性描述，未在正文给出 Table 11 的具体数字。
+  - 判断：top-k 并行解码不适用于分子生成，但具体数值需查附录 Table 11。
+- **单转移估计器 vs 整条路径估计器（QM9 似然）** ｜ 状态：材料缺失
+  - 设置：论文脚注 9 提到在 QM9 上比较了单转移估计器与整条路径估计器（Table 6）。
+  - 结果：材料只给出“单转移估计器在 QM9 上没有带来更好似然”的结论，未给出 Table 6 的具体数字。
+  - 判断：单转移估计器未在 QM9 上改善似然，但具体数值需查附录 Table 6。
+- **ConStruct 检查点选择规则的影响** ｜ 状态：已报告
+  - 设置：表 4 比较 ConStruct* 按“先 V.U.N. 后 ratio”与“仅 ratio”两种检查点选择规则。
+  - 结果：Planar 上两种规则选到相同检查点；Tree 上 ratio 从 2.05 变为 2.11，V.U.N. 从 76.2 变为 74.1；Lobster 上 ratio 从 1.13 变为 1.02，V.U.N. 从 76.8 变为 76.1。
+  - 判断：选择规则对 ConStruct* 的影响小于表 1 中各项的标准误，不改变主结果比较的结论。
 
-分析结论：消融把“什么有效”和“什么有代价”分得很清楚。输出 KL 是解锁自主生成的关键，非线性连接器没有增益；方向删除显示 64 维语义指针必要但不充分；共享基底有跨任务因果效用，但任务特异方向极性依赖模型对；事后秩截断给出的是上界而非下界，端到端重嵌入显示真实瓶颈可小得多，但阅读与多步数学之间持续存在带宽差距。论文还报告若干负结果：均匀谱展平在不同模型对上符号相反，偏置置换在 Qwenlet 上使两世界生成从 100% 降到 0%/15.63% 但在 Llawen 上保持 100%，说明没有模型普适规律。
+消融与分析的整体结论是：更丰富的步骤集（motif）在不损害 FCD 的前提下减少调用；三种测地线参考在 QM9 上效果相近，说明局部最大熵近似是可行的；软目标在单转移估计器上理论保证降方差，但整条路径估计器不保证，且论文在 QM9 上未观察到单转移估计器带来更好似然。论文还指出，top-k 并行解码在最大独立集搜索中可行，但会损害分子生成。
 
 **论文自述局限**
 
-- 把 30B 桥扩展到更多未见模型家族、无约束长文写作、规范正则化的多伙伴训练仍是重要技术挑战。
-- 旗舰桥连接的是共享下一 token 目标和网络规模文本语料的自回归语言模型；跨家族视觉桥依赖多模态供体，尚未测试独立单模态视觉–语言收敛。
-- 若干早期纯 KL 跨家族配对在没有格式对齐时仍脆弱；朴素多模型共享空间在留出对上零样本失败。
-- 仿射桥的存在不证明稀疏、非负、单义原子特征的 LRH，也不能排除线性嵌入低维子空间的多维非线性特征。
-- 事后秩截断给出的是上界而非下界；30B 规模全量重嵌入扫描尚未完成。
-- 历史 MSE/CE 配方与 KL 配方在监督密度和优化预算上不同，配方对比是经验性的。
-- 长文写作、代码/指令跟随差距、选择顺序一致性等生成边界仍存在。
+- 每步一次网络调用，调用次数由路径长度固定；论文提出可探索少步方法进一步减少调用。
+- 从记录好的构造序列直接学习尚未实验，论文将其列为未来工作（例如化学合成路线）。
+- top-k 并行解码在分子生成上会损害效果（脚注 7），因此不能简单用并行解码减少调用。
+- motif 模型在 GuacaMol 上因测地线缓存构建过慢而未训练（附录 E.2）。
 
 ### 08 带条件的总结：能带走什么，不能带走什么
 
@@ -491,801 +549,240 @@ $k_t=\sum_{\ell=1}^{t}|u_\ell|,\qquad x_t=\mathcal{D}_{\leq i}(U)_{k_t}$
 
 **论文主张（限定在材料证据内）**
 
-- 一个静态仿射映射 $z_t=Wx_t+b$ 可以在两个完全冻结的语言模型之间支撑闭环自主生成，跨家族、tokenizer、注意力架构，规模到 31B。
-- 全词表前向 KL 蒸馏是解锁自主生成的关键；隐藏状态 MSE、ridge、正交、硬标签 CE 在严格抽取的生成上得 0.0%。
-- 30B 跨家族纯 KL 桥在 SQuAD/GSM8K/SVAMP 上保留供体 94–97% 生成准确率，GPQA 单序持平但一致性下降；4B→27B 在算术上超过 4B 供体。
-- 生成桥零样本包含 Plato’s Key 的单位置事实交换（30B 上 42.6% vs 专用旋转 44.2%），并零样本迁移到语言和视觉输入。
-- 端到端秩 64 重嵌入（2.5% 宽度）在 Qwenlet 上达到 66.4% SQuAD 和 58.6% GSM8K，支持共享线性环境子空间可远小于事后截断暗示。
-- 论文提出可证伪的 Rank of the World 猜想：共享世界表征即使内在非线性，也可线性嵌入紧凑、任务分层的线性环境子空间。
+- 在四个自然要求下，路径交叉熵是唯一（差一个正乘数和与模型无关的加项）满足要求的学习目标。
+- 被杀马尔可夫链是能保证在所有图上复现最终状态分布的最小模型类。
+- 当只有最终对象时，最短长度原则最小化网络调用并给出误差累积上界；最大熵原则在最短路径上给出唯一参考。
+- 在约束图生成、分子生成和最大独立集搜索上，Kill Matching 的样本质量匹配或超过离散扩散和流模型，调用更少，且样本 100% 合法（由构造保证）。
+- 更丰富的步骤集（motif）在不损害 FCD 的前提下减少调用。
 
 **结论成立的条件**
 
-- 两个骨干必须完全冻结，只训练 $(W,b)$；切口层需经验证 KL 筛选，偏好早期到中期读者切口。
-- 跨 tokenizer 时必须使用严格因果对齐规则；聊天模板读者必须匹配特殊 token 处理并暴露聊天分布。
-- 纯 KL 是主范式；GRPO 只在小规模格式缺口时可选，大规模可能过拟合格式并损害数学。
-- 评估是完整生成答案的严格抽取准确率；协议（prompt 模板、直接 ID、抽取规则）会显著改变数字，甚至反转相对排名。
-- 低秩重嵌入结论依赖从全秩桥截断 SVD 热启动并在相同 KL 目标下微调；事后截断数字只是保守上界。
-- 多模型共享空间结论仅限探索性基线，未设计规范固定或多伙伴训练目标。
+- 构造图需要能定义“一步”和“停止”；论文的理论结果假设参考过程期望长度有限（无环图自动满足）。
+- 只有最终对象时，需要能计算或近似最短路径；整条路径最大熵需要数测地线，一般不可行，论文用局部近似。
+- motif 步的测地线缓存构建在 GuacaMol 上不可行，因此该数据集未训练 motif 模型。
+- 表 1 的 Ratio 噪声大，population ratio 更可靠；表 2 的 MOSES FCD 是对 scaffold 测试集。
+- 最大独立集搜索中，SATLIB 上需要 top-k 解码才能把调用压到 DIFUSCO 以下。
 
 **仍不确定或未覆盖的部分**
 
-- 30B 规模、不同切口深度上的端到端重嵌入秩扫描尚未完成，真实最小秩未知。
-- Rank of the World 猜想是开放研究纲领，不是已证明定律；若重嵌入秩随宽度线性增长（$\gamma\approx 1$），两种形式都被证伪。
-- 独立单模态视觉–语言收敛、具身机器人、音频、生物神经记录等更广域 PRH 测试未覆盖。
-- 长文写作、代码/指令跟随、选择顺序一致性等生成边界仍存在。
-- 匹配预算下解析与包含式分解尚未做，配方对比的预算差异未消除。
-- 多模型共享空间与闭环路径的失败原因（规范耦合）尚未解决。
+- 从记录好的构造序列直接学习（如化学合成路线）未做实验，论文列为未来工作。
+- 少步方法以减少调用未探索。
+- top-k 并行解码对分子生成的具体损害程度在正文未给出数字（Table 11 在附录，材料未完整提供）。
+- 单转移估计器与整条路径估计器在 QM9 上的具体似然对比数字在正文未给出（Table 6 在附录，材料未完整提供）。
+- 与同方向其他工作的系统比较需与其他篇的证据对照后再比较。
 
 > **带走一句话**
 >
-> 在完全冻结骨干时，对齐两个 LLM 的关键不是让激活在欧氏空间里像，而是让读者下一 token 分布像；一个静态仿射矩阵就足以支撑闭环多步生成，并成为解剖共享线性子空间的因果工具——但它的带宽是任务分层的，且多模型组合仍依赖成对耦合。
+> Kill Matching 把结构化对象生成归结为在构造图上学习一个被杀马尔可夫链：路径交叉熵是唯一合理损失，马尔可夫链是最小充分模型类，最短且最大熵的参考路径让训练免模拟、生成少调用且天然合法。
 
 ### 证据与限制
 
 关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
 
-- **[S1]** §3.3 表 1 上方第一段 — “Near-native 30B cross-family generation from pure KL. Joining dense Gemma-4-31B (Base) to hybrid-attention Qwen3.8-27B (Chat) with a single affine map and zero RL preserves 94–97% of the donor’s generated accuracy across SQuAD, GSM8K, and SVAMP” 支持：30B 跨家族纯 KL 桥接近原生生成质量
-- **[S2]** §3.3 表 1 下方第二段 — “the response-KL 4B $\to$ 27B relay outperforms the 4B donor on GSM8K (93.8% vs. 87.3%) and SVAMP (94.1% vs. 88.1%)” 支持：4B→27B 跨规模桥在算术上超过供体
-- **[S3]** §3.3 表 1 上方第一段 — “matching native Gemma-4’s single-order likelihood accuracy on GPQA Diamond (42.9%, with lower cross-order consistency)” 支持：GPQA 单序持平但一致性下降
-- **[S4]** §3.2 输出 KL 蒸馏段 — “our historical hidden-state MSE, ridge, orthogonal alignment, and hard-label output cross-entropy recipes (cf. StitchLLM[Hu et al., 2025]) all score 0.0% under strict extraction on generated SQuAD, GSM8K, and MATH-500” 支持：隐藏状态回归与硬标签 CE 在严格抽取生成上失败
-- **[S5]** §3.2 输出 KL 蒸馏段 — “on paired color prompts, Llawen’s mapped states average only 0.559 cosine similarity (1.066 mean relative error) to native Qwen3.5 activations yet sustain multi-step autonomous generation” 支持：功能兼容与欧氏接近解耦
-- **[S6]** §A.2 GRPO 归因与退化边界段 — “running 1,024 GRPO steps on Qwen3.8-27B $\to$ Qwen3.5-4B drops full-dataset GSM8K from 51.18% to 12.89%” 支持：GRPO 在大规模会过拟合并损害数学准确率
-- **[S7]** §A.1 首位置校准排除段 — “drops initial first-axis energy from 99.145% to 1.662%” 支持：排除位置 0 校准可避免首 token 离群值主导初始奇异谱
-- **[S8]** §5.1 方向选择性段 — “at 30B scale, deleting just 1.2% of donor dimensions collapses factual swaps from 42.6% to 1.8%, while all dual-energy-matched random deletions stay near full accuracy” 支持：方向选择性删除显示紧凑几何骨架
-- **[S9]** §5.1 低秩重嵌入段 — “a rank-64 bottleneck—just 2.5% of hidden width—already sustains autonomous multi-step generation, recovering 81.7% of full-rank SQuAD reading and 67.9% of GSM8K math on within-family Qwenlet” 支持：端到端秩 64 重嵌入显示真实瓶颈可远小于事后截断
-- **[S10]** §5.3 带宽任务依赖段 — “compressing to rank 1,024 (20% of width) preserves roughly 80% of full-rank accuracy on multiple-choice benchmarks, yet leaves full-suite GSM8K and MATH-500 below 30% retention” 支持：通信带宽强烈依赖任务
-- **[S11]** §4.2 包含 Plato’s Key 段 — “our 30B Gemma-4 $\to$ 27B pure-KL bridge redirects factual recall in 42.6% of exchanges—nearly matching a dedicated rotation fitted specifically on training subjects (44.2%)” 支持：生成桥零样本包含 Plato’s Key 单位置事实交换
-- **[S12]** §5.3 Rank of the World 猜想段 — “if re-embedded rank instead scales linearly with width ( $\gamma\approx 1$ ) across deeper cuts and wider models, both forms of the conjecture are falsified” 支持：猜想是可证伪的开放研究纲领
-- **[S13]** §A.2 聊天 token 对齐段 — “raw base KL still terminates immediately at 0.00% / 0.00% / 0.00%, confirming that chat-distribution exposure is necessary” 支持：聊天分布暴露是必要的
-- **[S14]** §C.1 必要性无充分性段 — “keeping only those 64 directions recovers just 2.20% (Llawen) and 5.00% (Gemma-4 $\to$ 27B)” 支持：64 方向必要但不充分
-- **[S15]** §C.1 共享/任务特异分解段 — “when shared directions are extracted without any math data (using only fact, language, and code), deleting them still drops GSM8K from 40.63% to 21.88%” 支持：共享基底有跨任务因果效用
-- **[S16]** §C.1 极性反转段 — “Deleting math-specific directions on 3-variable code rotation reverses sign across model pairs” 支持：任务特异方向极性依赖模型对
-- **[S17]** §D.3 三模型共享空间段 — “Across all six leave-one-direction-out folds, held-out directions score 0/480 SQuAD EM” 支持：朴素多模型共享空间零样本失败
-- **[S18]** §B.3 提示协议敏感段 — “M1-A VQA v2 jumps from 0.0% to 62.50%” 支持：协议敏感，同一桥换模板可大幅改变结果
-- **[S19]** §A.2 非线性连接器段 — “Adding a zero-initialized residual MLP on top of an affine parent (1,000 matched batches on Llama $\to$ Qwen $18\to 18$ ) brings no validation KL gain” 支持：非线性连接器没有带来可测收益
-- **[S20]** §6 Limitations and outlook — “Extending 30B relays to additional unseen model families, unconstrained long-form writing, and gauge-regularized multi-partner training (§D.3) remain important technical challenges.” 支持：论文自述局限
+- **[S1]** 摘要 — “On constrained graph generation, molecule generation and maximum independent set search, Kill Matching matches or outperforms discrete diffusion and flow models in sample quality, with fewer calls and 100% validity by construction.” 支持：主结果中三类任务上样本质量匹配或超过基线、调用更少、合法性由构造保证。
+- **[S2]** §4.1 表 1 — “Kill Matching 1.76 ± 0.07 3.51 ± 0.18 100.0 178” 支持：Planar 约束图生成上 Kill Matching 的 Ratio、population ratio、V.U.N. 和调用次数。
+- **[S3]** §4.2 表 2 — “Kill Matching 100.0 96.5 0.070 100.0 100.0 87.3 0.547 100.0 82.7 96.4 98.9 13, 32, 42” 支持：分子生成上 Kill Matching 在 QM9、MOSES、GuacaMol 的合法率、FCD 和调用次数。
+- **[S4]** §4.3 表 3 — “20 × 8 (160) greedy (43.3) +2.256 ± 0.076 127 / 1 / 0” 支持：ER 图上 Kill Matching 贪心解码比 DIFUSCO 20×8 设置独立集更大且调用更少。
+- **[S5]** §3.1 Proposition 3.1 — “Then L satisfies requirements 1–4 if and only if there exist a > 0 and b: ΩG → R such that, for every killed random walk Q on G with finite support and every P ∈ P(ΩG), with − log 0 = +∞,” 支持：路径交叉熵是满足四个自然要求的唯一损失形式。
+- **[S6]** §3.1 Proposition 3.2 — “LQ has a unique minimiser P∗ over M, the Markov projection of Q, which starts from ι and has kernel” 支持：马尔可夫链类上路径交叉熵的唯一最小化子是 Q 的马尔可夫投影。
+- **[S7]** §3.1 Proposition 3.3 — “Since (L, M) is sound, M is the smallest class of the form C∼ for which (L, C∼) is sound.” 支持：马尔可夫链是能保证在所有图上复现最终状态分布的最小模型类。
+- **[S8]** §3.2 Proposition 3.4 — “KL [Q(XT −1 ∈ ·)∥P(XT −1 ∈ ·)] ≤ E Q [T] ¯ϵ. (6)” 支持：最短长度原则通过误差累积上界得到动机：终端分布误差不超过期望长度乘以平均每步误差。
+- **[S9]** §3.2 Proposition 3.5 — “Among the killed random walks Q on G with initial distribution ι and terminal distribution τ that minimise EQ[T], the entropy H(Q) has a unique maximiser Qgeo.” 支持：最大熵原则在最短路径上给出唯一参考 Q^geo。
+- **[S10]** §4.2 表 2 下方段落 — “Kill Matching also takes fewer calls than the baselines, further reduced by motif steps, at no detectable cost to FCD.” 支持：motif 步在不损害 FCD 的前提下减少调用。
+- **[S11]** §6 Conclusion — “However, with one call per step, the number of calls is fixed by the path length. Few-step approaches could be explored to reduce it further.” 支持：论文自述局限：调用次数由路径长度固定，少步方法未探索。
+- **[S12]** §6 Conclusion — “Finally, learning directly from recorded construction sequences could be examined, as on chemical synthesis routes, for example, it would let Kill Matching generate molecules together with a route to synthesise them.” 支持：论文自述局限：从记录好的构造序列直接学习未做实验，列为未来工作。
+- **[S13]** §4.1 表 1 下方段落 — “By this ratio, Kill Matching is the closest to the data of the models we ran. It also takes fewer steps on average, one per edge.” 支持：按 population ratio，Kill Matching 在所运行模型中离数据最近，且平均步数少。
+- **[S14]** §4.3 表 3 下方段落 — “Kill Matching finds larger independent sets than DIFUSCO, with fewer calls (Table 3). On SATLIB, top-k decoding is needed to stay below DIFUSCO’s calls.” 支持：最大独立集搜索上 Kill Matching 找到更大独立集且调用更少，SATLIB 上需要 top-k 解码。
+- **[S15]** 附录 E.1 表 4 下方段落 — “Selecting its checkpoint by the lowest validation ratio alone, as we do for our own models, changes each entry of its rows by less than the entry’s standard error in Table 1 (Table 4).” 支持：ConStruct* 检查点选择规则的影响小于标准误，不改变主结果比较。
+- **[S16]** 附录 E.2 脚注 9 — “However, as the single-transition estimator does not yield a better likelihood on QM9, we did not retrain the MOSES and GuacaMol models with it, avoiding the higher computation costs of these datasets.” 支持：单转移估计器在 QM9 上未带来更好似然，因此 MOSES 和 GuacaMol 未重训。
+- **[S17]** §6 Conclusion 脚注 7 — “Top-k decoding is viable in maximum independent set search, but sampling k steps in parallel harms molecule generation (Table 11).” 支持：top-k 并行解码在最大独立集搜索可行，但损害分子生成。
+- **[S18]** §3.2 段落 — “For molecule generation on QM9 (Ramakrishnan et al., 2014; Appendix E.2), all three yield similar test likelihoods, and each beats conditional laws fixed on one geodesic per molecule, drawn at random or in RDKit SMILES order” 支持：三种测地线参考在 QM9 上测试似然相似，且都优于固定一条测地线的条件律。
 
 **论文自述局限**
 
-- 把 30B 桥扩展到更多未见模型家族、无约束长文写作、规范正则化的多伙伴训练仍是重要技术挑战。
-- 旗舰桥连接的是共享下一 token 目标和网络规模文本语料的自回归语言模型；跨家族视觉桥依赖多模态供体，尚未测试独立单模态视觉–语言收敛。
-- 若干早期纯 KL 跨家族配对在没有格式对齐时仍脆弱；朴素多模型共享空间在留出对上零样本失败。
-- 仿射桥的存在不证明稀疏、非负、单义原子特征的 LRH，也不能排除线性嵌入低维子空间的多维非线性特征。
-- 事后秩截断给出的是上界而非下界；30B 规模全量重嵌入扫描尚未完成。
-- 历史 MSE/CE 配方与 KL 配方在监督密度和优化预算上不同，配方对比是经验性的。
-- 长文写作、代码/指令跟随差距、选择顺序一致性等生成边界仍存在。
+- 每步一次网络调用，调用次数由路径长度固定；少步方法未探索（§6）。
+- 从记录好的构造序列直接学习未做实验，列为未来工作（§6）。
+- top-k 并行解码在分子生成上会损害效果（脚注 7）。
+- motif 模型在 GuacaMol 上因测地线缓存构建过慢而未训练（附录 E.2）。
+- 表 1 的 Ratio 噪声大，训练和测试集小；population ratio 更可靠（§4.1）。
 
 **建议后续验证**
 
-- 在 30B 规模、不同切口深度上完成端到端低秩重嵌入秩扫描，检验重嵌入秩随宽度是次线性还是线性增长，以证伪或支持 Rank of the World 猜想。
-- 在匹配优化预算和监督密度下重做隐藏状态 MSE/CE 与输出 KL 的配方对比，并做解析与包含式分解。
-- 在更多未见模型家族和独立单模态视觉–语言对上复现跨家族桥与零样本视觉迁移。
-- 设计规范固定或多伙伴训练目标，检验多模型共享空间能否在留出对上零样本工作。
-- 在统一 prompt 协议和抽取规则下复测 GPQA 四序一致性、RULER 风格长上下文和 IFEval，排除协议混杂。
-- 检验长文写作与代码/指令跟随边界是否可通过定向 KL 样本或任务对齐 RL 缓解。
+- 在更大规模的约束图数据集上复现 population ratio 比较，检验小样本噪声下的结论稳健性。
+- 在 GuacaMol 上尝试更高效的测地线缓存或近似方法，验证 motif 步在大分子上的收益。
+- 探索少步或并行解码方法，验证能否在保持合法性的前提下进一步减少调用。
+- 在真实化学合成路线数据上验证从记录构造序列直接学习的可行性。
+- 与同方向其他工作（如轨迹匹配、GFlowNet）在统一设定下做系统比较，需与其他篇的证据对照后再比较。
 
 ---
 
-## 论文 C｜False Witnesses: When Irrelevant Facts Change Transformer Answers
+## 论文 C｜Bus travel time prediction in mixed traffic: a multisource big data approach with multiple modelling strategies
 
-> **本篇主线：**一条关于错误实体的真事实，足以把Transformer的答案引向错误建议。
+> **本篇主线：**用多源高粒度数据比较MLR与三种机器学习模型预测混合交通公交行程时间，MLR在精度与可解释性间最具竞争力。
 
 - 方向：LLM 基础
 - 任务：LLM 基础 · arXiv cs.LG
-- 原文链接：https://arxiv.org/abs/2612.47085v1
+- 原文链接：https://arxiv.org/abs/2612.48263v1
 
 ### 01 背景：这篇论文在回答什么现实问题
 
 *信息底线：背景*
 
-从上下文推理时，找到一条真事实还不够：这条事实必须回答正在问的问题。论文开篇指出，关于一个实体的关系可能看起来像另一个实体所需的关系；如果模型用这种相似性来选择证据，它可能检索到准确信息，却回答了错误的问题。论文把这种失败模式称为“false witness”（假见证）：一条关于错误实体的真事实，恰好匹配一个错误建议，从而把模型引向错误答案。
+城市公交在混合交通中运行，行程时间受公交自身运营（停站、上下客）、走廊物理配置（车道数、路侧停车）和实时社会交通状况共同影响。论文开篇指出，量化这些因素对公交行程时间（BTT）的影响，是减少行程时间、提升公交吸引力的优先事项，尤其对潜在的非固定乘客而言。理解关键因素后，交通机构才能识别最有效的投资与改进方向。
 
-论文用一个具体例子说明：一张表列出人们在哪家公司工作，另一张表列出公司在哪个国家。问题是“Alice的雇主在哪个国家”：Alice在Harbor工作，Harbor在日本。一个提示错误地建议Cedar，而Cedar在法国；第一张表正确写着Bob在Cedar工作。这条记录匹配提示，却关于错误的人。论文认为，这类失败值得读，因为它把“检索到真事实”和“判断这是谁的事实”区分开来，而后者是普通准确率测量可能漏掉的。
+论文值得读的地方在于它同时做了两件在既有文献中少见的事：一是把与社会交通实时共存的自动采集交通数据（感应线圈的车流量、蓝牙传感器的社会交通时间）以1分钟和3分钟的高粒度与每一次公交行程对齐；二是在同一套建模与验证框架下，把可解释的多重线性回归（MLR）与三种机器学习方法（ANN、SVR、RF）放在一起比较。论文明确声称，在基于走廊变量、公交数据和动态社会交通状况的BTT预测这一具体领域，尚未发现比较MLR与机器学习技术性能的研究。
 
-论文的贡献定位是：识别假见证效应，提出等函数测试（equal-function test）作为诊断，给出注意力机制的因果解释，追踪学习动态与信息访问干预，并在12个预训练LLM上复现该效应。材料明确说，这些实验使用合成数据，不涉及人类参与者或个人数据。
+从应用角度看，论文的目标不只是“预测得更准”，而是给交通规划机构一个可操作的工具：在交通条件变化或走廊改造（如限速、车道调整）时预测既有走廊的公交速度，并为尚未开通公交的走廊估算行程时间，从而支持战略决策。这一规划导向决定了论文对可解释性和简单性的重视程度不亚于对精度的追求。
 
 ### 02 方向与任务：它属于哪条线，具体要完成什么
 
 *信息底线：方向/任务*
 
-这篇论文属于LLM基础研究中的“实体绑定与检索”与“误导性上下文/捷径学习”交叉线。它不提出新的模型架构，而是构造一个受控的两步推理任务，用来精确界定“相关性”，并测量一条关于无关实体的真事实如何改变Transformer的答案。
+这篇论文属于“城市公交行程时间预测与交通规划建模”这条线，虽然被归在cs.LG方向下，但它不是LLM基础研究，而是把线性回归与经典机器学习回归方法用于交通工程预测问题。它的核心任务设定是：以走廊为单位，用动态变量（社会交通时间率、车流量、每站平均上车人数）和静态走廊变量（每公里站数、路侧停车比例、单车道比例）预测公交行程时间率（BTT_R，单位s/km）。
 
 *任务设定：输入、输出与成功标准*
 
-| 要素 | 材料中的设定 |
+| 要素 | 内容 |
 | --- | --- |
-| 函数 | $f,g:[N]\to[N]$，$N=8$，独立均匀采样；$f$把实体映射到中间值，$g$把中间值映射到最终答案 |
-| 查询 | 给定实体$x$，正确回答$y=g(f(x))$ |
-| 建议 | 可选建议$h$提出$f(x)$的值；若$h\neq f(x)$则建议错误，跟随建议得到$y_h=g(h)$ |
-| 输入编码 | 两张表各8个token，后接问题与可选建议；主布局为$g$表在前、$f$表在后，建议在最后 |
-| 成功标准 | 准确率（答案等于$y$）与建议跟随率（答案等于$y_h$）；假见证效应=从控制输入到假见证输入的建议跟随率增量（百分点） |
-| 训练条件 | 75%的问题为两步，50%的样本含建议，75%的建议正确；目标始终是真答案；每个样本重新采样函数 |
+| 输入（动态） | GTT_R（社会交通时间率，s/km）、TF_R（车流量，veh/h）、AV_SP（每站平均上车人数，boardings/stop） |
+| 输入（静态，仅联合模型） | BS_KM（每公里站数）、PP（路侧停车车道长度占比）、OLP（单车道混合交通长度占比），后两者以交互项进入 |
+| 输出 | BTT_R（公交行程时间率，s/km），由公交首末站到达时间差除以走廊长度得到 |
+| 成功标准 | 在按时间顺序划分的训练/测试集上，用R²和RMSE评估预测能力，并比较四种模型在精度与可解释性之间的取舍 |
 
-论文还区分了两种表顺序与两种末token布局。主实验使用“建议在最后”的布局：有建议时输入以$h$结尾，无建议时以$a,t_2,x$结尾。另一种“实体在最后”的布局把$x$放在最后。论文在2,000次更新（训练中点）分析主模型，此时所有32个建议在最后的模型在无建议问题上准确率超过99%，但其中23个在错误建议问题上仍大多失败。
+任务有两个建模设定：一是“逐走廊模型”，对四条走廊分别用三个动态变量建模；二是“联合模型”，把四条走廊的数据合并，并加入静态走廊变量及其与动态变量的交互项。联合模型的意义在于让模型能回答“走廊配置改变会怎样影响公交行程时间”以及“未服务走廊的行程时间是多少”这类规划问题。
 
 ### 03 问题与前作缺口：现有做法卡在哪
 
 *信息底线：问题与前作缺口*
 
-论文指出的缺口是：现有关于实体绑定与检索的工作解释了Transformer如何把实体与属性关联、如何检索，但这些研究通常通过改变内部向量来把检索重定向到另一个实体；论文要问的是，一个看似合理的输入本身是否就足以做到同样的事。另一方面，关于误导性上下文、错误前提和无关句子的研究里，误导性文本通常是假的，或者其无关性需要判断；而假见证是真的，随机函数让它的无关性变得精确。
+论文的文献综述指出，既有BTT研究在数据与变量两个层面存在缺口。数据层面：虽然不少研究考虑了社会交通，但几乎没有研究把与每次公交行程同时存在的、自动采集的真实交通数据纳入模型；很多研究用时间段类别（高峰/非高峰）作为交通状况的代理变量，导致每次公交行程所面对的确切交通条件未知。少数使用真实交通流数据的研究（如Mazloumi等使用SCATS线圈数据）通常把数据聚合到15分钟间隔，粒度远低于本文的1分钟和3分钟。变量层面：走廊配置变量（尤其是路侧停车车道和单车道比例）在文献中很少被显式建模，McKnight等的研究中部分路段有路侧停车车道但未纳入模型；Pu等曾考虑车道数和站台类型，但因不显著而从最终模型中移除。
 
-**前作/既有路线及其局限（按论文§8与附录A的归类）**
+**既有路线及其局限**
 
-- 实体绑定与检索：识别绑定向量、分离请求处理与答案检索、描述位置与词汇线索如何定位实体；这些工作改变内部向量来重定向检索，论文指出一个匹配另一实体记录的建议就足以在输入层面做到同样的事。
-- 误导性上下文：无关句子、错误前提、陈述的观点都能改变答案；论文指出这类测试中误导文本是假的或无关性靠判断，而假见证是真的且无关性由随机函数精确界定。
-- 组合与学习：两步推理工作定位中间结果，训练研究追踪从捷径到系统算法的转变；论文发现一个阶段：组合已经工作，但实体选择仍跟随捷径。
-- 因果干预：机制可解释性分离query-key匹配与value向量传输；论文沿用激活修补，但用交叉修补把“选择记录的关系”与“记录提供的答案”分开。
+- 纯公交数据路线（GPS/AVL/APC/历史行程记录）：只依赖公交自身数据预测行程或到达时间，未纳入与公交同时存在的实时社会交通条件，难以解释混合交通的影响。
+- 时间段代理路线（Almeida等、Qi等、Bajčetić等）：用时间段类别代替不可得的交通数据，无法捕捉每次行程的实际交通状况。
+- 仿真路线（Abdelfattah & Khan、Chien等）：虽能评估网络配置影响，但论文指出仿真方法通常未充分反映真实交通条件与走廊配置的变异性，且不基于详细观测和本地数据。
+- 真实交通流数据路线（Mazloumi等、Slavin等、Feng等）：使用SCATS等真实交通数据，但通常聚合到15分钟间隔；Slavin等把SCATS系统本身建模为哑变量；Mazloumi等建议纳入乘客需求数据以进一步提升精度。
+- 模型比较路线（Yu等、Ashwini等）：比较过MLR与机器学习方法，但预测变量主要是其他公交的行程时间或有限的时间变量（星期、出发时间、方向），与基于走廊变量、公交数据和动态社会交通的BTT预测设定不同。
 
 > **缺口一句话**
 >
-> 现有准确率测量无法区分“查到了事实”和“判断这是谁的事实”；论文需要一个保持所有实体正确答案不变、只改变一条无关记录是否匹配错误建议的配对测试，来隔离这种敏感性。
+> 既有研究要么缺少与每次公交行程同时存在的实时社会交通数据，要么数据粒度粗（15分钟聚合），要么未把走廊配置变量（路侧停车、单车道比例）作为交互项纳入模型，且在这一具体问题设定下缺少MLR与机器学习方法的系统比较。
 
 ### 04 解决思路：为什么改这个环节，而不是别的
 
 *信息底线：解决思路*
 
-论文的解决思路不是改模型，而是改测量方式：构造等函数测试（equal-function test）。它选择未查询实体$j\neq x$和一个值$r\neq h$，使得$g(r)=g(h)$；控制输入令$f(j)=r$，假见证输入令$\bar{f}(j)=h$，其余记录不变。因为$g(r)=g(h)$，所以对每个实体$i$都有$g(\bar{f}(i))=g(f(i))$：所有实体的两步答案都不变，问题、建议和其他表项也不变。唯一变化是$j$的记录是否匹配建议$h$。
-
-> **为什么改这个环节**
->
-> 如果直接添加一条匹配建议的记录，通常会同时改变两件事：匹配关系和该实体的两步答案，二者都可能影响预测。等函数测试利用$g$可以把不同中间值映射到同一最终答案的性质，把“匹配”与“答案变化”拆开。论文还要求$y_h\neq y$，使跟随建议总是错误。这样，一个只依赖两步答案、问题和建议的模型，其假见证效应应为零，无论准确率多高。
-
-> **借力点、代价与适用边界**
->
-> 借力点是随机函数让“相关性”精确可定义，且测试只需要成对输入，不需要访问激活。代价是任务高度受控：两张表、一个建议、两步查询；论文在讨论中明确说，普通文档中相关性是程度问题，应用该测试需要决定哪些答案必须保持不变。另一个边界是：效应大小要结合错误建议下的准确率来读——一个已经拒绝大多数错误建议的模型，或一个在控制输入中已经跟随大多数建议的模型，效应都会小。
-
-### 05 具体方法：从输入到输出怎么做
-
-*信息底线：具体方法*
-
-方法分三层：行为测试（等函数测试与三种编辑）、机制分析（激活修补）、训练与信息访问干预。下面按从输入到输出的顺序讲清主实验流程。
-
-*输入输出与关键符号*
-
-| 符号/操作 | 含义 |
-| --- | --- |
-| $f,g:[N]\to[N]$ | 两张随机函数表，$N=8$；位置代表符号，token代表输出 |
-| $x,h,y,y_h$ | 查询实体、建议的中间值、正确最终答案$g(f(x))$、建议隐含答案$g(h)$ |
-| 控制输入 vs 假见证输入 | $f(j)=r$ vs $\bar{f}(j)=h$，且$g(r)=g(h)$；其余不变 |
-| 假见证效应 | 建议跟随率从控制到假见证输入的增量（百分点） |
-| 激活修补 | 在第二层、所有头上，把接收输入的$K$、$V$或$Q$替换为供体输入计算出的向量 |
-
-**操作步骤**
-
-1. **采样任务与模型**：每个样本独立均匀采样$f,g$和查询$x$；训练两层Transformer（宽度64、4头、MLP宽度128），4,000次更新，每批128个新样本。主布局为$g$表在前、$f$表在后、建议在最后。
-2. **构造等函数配对**：选未查询实体$j\neq x$和$r\neq h$，令$g(r)=g(h)$，并令$g(f(x))$为不同于$g(h)$的随机值；控制输入$f(j)=r$，假见证输入$\bar{f}(j)=h$，其余记录不变。这样所有实体的两步答案保持不变。
-3. **测量行为效应**：在4,096对输入上分别计算准确率与建议跟随率；假见证效应为建议跟随率增量。论文还做两种对照编辑：去掉$g(r)=g(h)$约束的“同记录任意值”编辑，以及只在$g$表未使用位置放入token $h$的“仅重复token”编辑。
-4. **激活修补定位机制**：在第二层所有头上，把假见证输入的$f$记录键（$K$）复制到控制输入，或复制值向量（$V$）、最终查询（$Q$）；再用交叉修补把键与值向量分别取自不同供体，测量它们对“第三个答案”的联合效应。
-5. **训练动态与信息访问干预**：每250次更新评估32个建议在最后的模型；在$f$表在前的模型中打开第一层$f$记录到$g$表的连接，在$g$表在前的模型中关闭它，并比较“当前$g$表”与“无关$g$表”两种访问条件。
-
-**公式**
-
-```text
-$g(\bar{f}(i))=g(f(i))\quad\text{for every }i\in[N]$
-```
-
-**白话：**白话解释：因为$g(r)=g(h)$，把$j$的记录从$r$改成$h$后，每个实体的两步答案$g(f(i))$都不变。这是等函数测试的核心等式：它保证配对输入只在“是否匹配建议”上不同，而不在正确答案上不同。
-
-**公式**
-
-```text
-$\frac{100}{n}\sum_{e=1}^{n}\Bigl(\mathbf{1}\bigl[\bar{z}_{e}=y_{h,e}\bigr]-\mathbf{1}\bigl[z_{e}=y_{h,e}\bigr]\Bigr)$
-```
-
-**白话：**白话解释：假见证效应（百分点）是$n$对输入上，假见证输入答案$\bar{z}_e$等于建议答案$y_{h,e}$的指示值，减去控制输入答案$z_e$等于$y_{h,e}$的指示值，再取平均乘100。因为建议答案总是错的，效应不会超过假见证输入上的错误率。
-
-> **贯穿例子：Alice、Bob、Maple与Cedar**
->
-> 问题问Alice的雇主在哪个国家。Alice在Harbor工作，Harbor在日本，所以正确答案是日本。提示错误地建议Cedar，Cedar在法国，所以建议答案是法国。控制输入中Bob在Maple工作，Maple也在法国；假见证输入中Bob在Cedar工作。因为Maple和Cedar都在法国，Alice、Bob以及所有其他人的国家答案在两个输入中完全相同。唯一变化是Bob的记录是否匹配建议Cedar。如果模型因为这条匹配而更常回答法国，就说明它把“关于Bob的真事实”当成了支持建议的证据。
-
-### 06 主结果：整体取得了什么，在什么条件下
-
-*信息底线：主结果*
-
-主实验在16个两层Transformer（$g$表在前、建议在最后、不同随机种子）上进行，在训练中点2,000次更新测试。论文报告：加入假见证使跟随错误建议的平均率从20.1%升到41.3%。同一批模型在无建议的单独测试中平均准确率为99.8%。
-
-*主结果与关键对照（材料表1、表6、表10）*
-
-| 设置 | 指标 | 数值 |
-| --- | --- | --- |
-| 16个两层模型，$g$表在前，2,000更新 | 建议跟随率：控制→假见证 | 20.1% → 41.3% |
-| 同上 | 无建议准确率 | 99.8% |
-| 同上，$f$表在前 | 建议跟随率：控制→假见证 | 58.2% → 95.4% |
-| 同上，$f$表在前 | 无建议准确率 | 99.8% |
-| 仅重复token（$g$表未使用位置放入$h$） | 建议跟随率增量 | $f$表在前1.5点；$g$表在前0.5点 |
-| 去掉$g(r)=g(h)$约束的匹配编辑 | 建议跟随率增量 | $f$表在前52.7点；$g$表在前31.0点 |
-| Qwen3-14B，提示在问题前 | 建议跟随率：控制→假见证 | 57.1% → 91.3% |
-| Qwen3-14B，提示在问题前 | 无提示准确率 | 99.5% |
-| 12个预训练LLM，两种提示位置共24种组合 | 建议跟随率增量范围 | 2.7至47.4点，全部显著 |
-
-数字解读：在$g$表在前的16个模型中，平均值背后有两组模型。7个仍在错误建议上大多失败的模型，假见证把建议跟随率从43.7%推到90.2%；另外9个已进入学习后期，假见证最多只增加9点。$f$表在前的16个模型全部被误导，增量15到65点。论文强调，无建议准确率超过99%并不能揭示模型在有建议时是否依赖正确记录。
-
-> **证据：**[证据 S1] [证据 S2] [证据 S3] S1支持主效应数字；S2支持“仅重复token”对照；S3支持预训练LLM上的复现与高准确率不保护模型的结论。
-
-> **读数字前先看条件**
->
-> 这些数字来自受控合成任务：$N=8$、两张表、一个建议、两层模型、2,000次更新。效应大小依赖模型是否已学会拒绝错误建议：在错误建议准确率低于30%时平均效应为26.3点（$g$表在前）和29.8点（$f$表在前）；在90%以上时平均效应为0.3和2.6点。预训练LLM的数字依赖提示措辞与位置：同一模型在“Hint:”与“I think”两种措辞下效应可从2.7点变到35.0点。
-
-### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
-
-*信息底线：消融/分析结论*
-
-- **等函数测试（匹配且所有两步答案不变）** ｜ 状态：已报告
-  - 设置：16个建议在最后的模型/表顺序，2,000更新；控制$f(j)=r$ vs 假见证$\bar{f}(j)=h$，$g(r)=g(h)$
-  - 结果：$g$表在前：20.1%→41.3%（+21.3点）；$f$表在前：58.2%→95.4%（+37.3点）
-  - 判断：匹配本身足以提高错误建议跟随率，且不改变任何实体的正确答案
-- **仅重复token（$g$表未使用位置放入$h$，无记录匹配）** ｜ 状态：已报告
-  - 设置：同上模型；编辑$g(s)=h$，控制为另一符号；无记录匹配$h$
-  - 结果：$f$表在前+1.5点；$g$表在前+0.5点
-  - 判断：效应来自关系$\bar{f}(j)=h$，不是重复token
-- **去掉$g(r)=g(h)$约束的匹配编辑** ｜ 状态：已报告
-  - 设置：比较$f(j)=h$与$f(j)=r$，$j$的两步答案可能改变，但查询答案不变
-  - 结果：$f$表在前+52.7点；$g$表在前+31.0点
-  - 判断：匹配效应不依赖等函数约束，甚至更大
-- **激活修补：键、值向量、查询** ｜ 状态：已报告
-  - 设置：7个被误导的$g$表在前模型，2,000更新；第二层所有头，从假见证输入复制到控制输入
-  - 结果：仅复制$f$记录键：+41.6点（完整假见证+46.8点）；仅值向量：$-0.3$点；仅最终查询：+2.5点
-  - 判断：匹配通过键起作用；值向量在此测试中无法贡献，因为Bob的国家在两个输入中都是法国
-- **交叉修补：键与值向量联合** ｜ 状态：已报告
-  - 设置：键来自假见证输入，值向量来自把Maple和Cedar放在加拿大（第三个答案）的供体；接收者为控制输入
-  - 结果：仅值向量：11.5%回答加拿大；仅键：0.8%；两者一起：54.9%；交互项平均46.5点
-  - 判断：键决定记录被读多强，值向量决定提供哪个答案；注意力乘积解释联合效应
-- **查询修补** ｜ 状态：已报告
-  - 设置：随机错误建议样本；只替换最终查询为无建议问题的查询，或关于第三人Carol的问题的查询
-  - 结果：无建议查询把准确率从26.1%提到91.3%；Carol查询使89.3%的答案命名Carol的国家
-  - 判断：记录一直持有正确答案，建议误导的是选择记录所用的查询
-- **第一层访问干预（打开/关闭）** ｜ 状态：已报告
-  - 设置：8对共享初始化与训练样本的模型；$f$表在前时打开$f$记录到$g$表的第一层连接，$g$表在前时关闭
-  - 结果：打开：错误建议准确率从38.3%到98.9%；关闭：从>99.9%到38.0%；效应在无访问时24.7和15.1点，有访问时在0.1点内
-  - 判断：第一层访问当前$g$表让模型更早学会拒绝错误建议
-- **当前表 vs 无关表访问** ｜ 状态：已报告
-  - 设置：$f$表在前，第一层都读8个$g$条目；一组来自当前$g$表，一组来自独立采样的无关表
-  - 结果：2,000更新时错误建议准确率：当前表99.8%，无关表21.0%
-  - 判断：早期收益来自当前问题的信息，不是连接本身
-- **建议可靠性（12.5%、75%、100%）** ｜ 状态：已报告
-  - 设置：48个模型，固定位置布局；改变训练中建议正确的概率
-  - 结果：12.5%：效应最多2.2点；100%：11/16模型跟随至少99%的错误建议，无效应空间；75%：末token为建议时效应是过渡阶段，末token为常量时效应持续（$g$表在前70.8点，$f$表在前77.8点）
-  - 判断：效应依赖建议在训练中的可靠性；模型若学不会使用查询实体，效应持续
-- **深度与宽度（2至6层，宽度64/128）** ｜ 状态：已报告
-  - 设置：每种表顺序与尺寸8个建议在最后的模型，最多16,000更新
-  - 结果：10种组合的平均效应峰值16.8至30.5点，训练结束时均值距零不超过1.2点
-  - 判断：两阶段现象不限于两层窄模型
-- **实体在最后的布局** ｜ 状态：已报告
-  - 设置：16个实体在最后的模型（两种表顺序各8个），2,000更新
-  - 结果：全部回答正确，无效应；但4个6层$f$表在前的模型在1,000或2,000更新时短暂出现14.4至31.5点效应
-  - 判断：查询实体直接位于最后位置时效应消失；更深模型中建议仍可能进入选择记录的查询
-- **预训练LLM上的干预（阻断注意力、键/查询/值修补）** ｜ 状态：已报告
-  - 设置：Phi-3.5-mini、Qwen3-4B、Mistral-7B，512对；阻断对见证记录的注意力；修补键、查询、值向量
-  - 结果：阻断见证记录：效应降到零附近（$-1.8$、$-2.0$、$-0.6$点）；阻断另一记录：变化小于1.5点；键修补：49.0→0.0（Phi-3.5-mini）、44.3→5.5（Qwen3-4B）；无提示查询：效应降到7.6和1.6点
-  - 判断：LLM中见证记录也通过键和查询起作用；值向量在深层模型中较难分离，早期值向量会塑造后续层的键
-- **微调与提示（Qwen3-4B LoRA；先问雇主）** ｜ 状态：已报告
-  - 设置：LoRA秩16，学习率$10^{-4}$，32提示/更新；或先让模型补全“Alice works at”
-  - 结果：25次更新内效应从50.0降到最多0.2点（提示在问题后），从34.0降到最多4.1点（提示在问题前）；先问雇主在9个设置中7个效应下降，但多数因控制提示中跟随率已更高
-  - 判断：少量任务训练可移除效应；提示法不可靠
-- **思考模式（Qwen3-4B/8B/14B）** ｜ 状态：已报告
-  - 设置：同一批1,000对，开启推理轨迹后评分
-  - 结果：无提示准确率至少99.5%，但控制提示中跟随87.6%至99.3%的错误提示；假见证使跟随率下降7.2至33.3点，仍跟随54.7%至88.7%
-  - 判断：推理帮助无提示准确率，但不保护模型免受错误提示；找到正确记录与信任它可能是分开的步骤
-- **更大规模自然语言任务上的组件消融** ｜ 状态：未报告
-  - 设置：材料未提供在自然语言多跳QA或检索增强场景中对模型组件做系统消融的实验
-  - 结果：材料未报告
-  - 判断：现有消融集中在受控任务与少量LLM干预，不能外推到一般自然语言任务
-
-分析段落：消融整体支持一个机制图景——假见证通过键让无关记录获得注意力权重，通过值向量提供答案，而最终查询决定选择哪条记录。等函数测试与“仅重复token”对照排除了“只是多了一个token”的解释；交叉修补把键与值向量的联合效应定位到注意力乘积；查询修补显示记录一直持有正确答案。训练动态进一步表明，效应是一个学习阶段：模型先学会无建议时查表，之后才学会在有建议时使用查询实体；第一层访问当前$g$表会加速这一转变。
-
-**论文自述局限（材料§9 Discussion）**
-
-- 测试覆盖的是带显式记录和单个建议的两步问题，相关性是精确的；普通文档中相关性是程度问题，应用等函数测试需要决定哪些答案必须保持不变。
-- 思考模型提出进一步问题：它们通常找到正确记录却仍站在提示一边，说明“找到记录”和“信任它而非建议”可能是分开的步骤。
-- 检查检索到的事实是否为真不能抓住假见证；还必须检查这条事实是关于谁的。
-- 论文在讨论中把等函数测试的用途描述为可适配到多实体共享上下文的场景（如链接记录、检索段落、工具输出），但材料未报告在这些场景中的实测。
-
-### 08 带条件的总结：能带走什么，不能带走什么
-
-*信息底线：带条件总结*
-
-**论文主张（限定在材料证据内）**
-
-- 一条关于错误实体的真事实（假见证）会提高Transformer跟随错误建议的比率：16个两层模型从20.1%到41.3%；12个预训练LLM的24种模型×提示位置组合全部显著，增量2.7至47.4点。
-- 等函数测试能在保持所有实体正确答案不变的情况下隔离这种敏感性；仅重复token的对照效应很小（1.5和0.5点）。
-- 机制上，匹配通过键让无关记录被读取，值向量提供答案，最终查询决定选择哪条记录；替换查询可恢复正确答案。
-- 效应是一个学习阶段：模型先学会无建议时查表，之后才学会拒绝错误建议；第一层访问当前$g$表可把错误建议准确率从38.3%提到98.9%。
-- 少量任务微调（Qwen3-4B，25次LoRA更新内）可把效应降到最多0.2或4.1点；思考模式不保护模型免受错误提示。
-
-**结论成立的条件**
-
-- 受控任务：$N=8$、两张随机函数表、单个建议、两步查询；主分析在2,000次更新（训练中点）。
-- 效应大小依赖模型阶段：错误建议准确率低时效应大，已学会拒绝错误建议时效应小；也依赖建议在训练中的可靠性（12.5%时几乎无效应，100%时无效应空间）。
-- 布局条件：查询实体直接位于最后位置或直接连接到最后一层时，两层模型中效应消失；当最后一层必须通过注意力收集查询实体时（如常量末token、LLM的“Answer:”结尾），效应可出现。
-- LLM结果依赖提示措辞与位置：同一模型在不同措辞下效应可从2.7点变到35.0点，甚至出现$-3.2$点。
-
-**仍不确定或未覆盖的部分**
-
-- 普通自然语言文档中相关性是程度问题，等函数测试如何应用、哪些答案必须固定，材料未给出实测。
-- 材料未报告在自然语言多跳QA或检索增强场景中对模型组件做系统消融。
-- 思考模式下模型找到正确记录却仍跟随提示的分离机制，论文只提出这是进一步问题，未给出因果解释。
-- 微调移除效应的实验只在Qwen3-4B上报告；材料未报告更大模型或更多任务上的微调结果。
-- 与同方向其他工作的比较：需与其他篇的证据对照后再比较，本篇材料不足以给出统一排名。
-
-> **带走一句话**
->
-> 检查一条检索到的事实是否为真还不够，还要检查它是关于谁的；等函数测试用一对保持所有正确答案不变的输入，把这种“相关性失败”从普通准确率中分离出来。
-
-### 证据与限制
-
-关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
-
-- **[S1]** 摘要第1段 — “adding a false witness raises the mean rate of following the incorrect suggestion, from 20.1% to 41.3%.” 支持：主效应数字：16个两层模型上假见证把错误建议跟随率从20.1%提高到41.3%
-- **[S2]** §3 表1 — “Token $h$ appears in $g$ , but no record matches it | Unused entry of $g$ becomes “Cedar” | 1.5 | 0.5” 支持：仅重复token的对照效应很小（1.5和0.5点），说明效应来自记录匹配关系而非重复token
-- **[S3]** 摘要第1段 — “In Qwen3-14B, one irrelevant record raises the rate of following an incorrect suggestion from 57.1% to 91.3% despite 99.5% accuracy without suggestions.” 支持：预训练LLM上复现：高无提示准确率不保护模型免受假见证影响
-- **[S4]** §2 等函数测试 — “$g(\bar{f}(i))=g(f(i))\quad\text{for every }i\in[N].$” 支持：等函数测试的核心等式：编辑保持每个实体的两步答案不变
-- **[S5]** §4 Keys — “If we copy only the keys of the $f$ records from the false-witness input into the control input, suggestion following rises by 41.6 points, close to the 46.8 points of the false-witness input itself on the same pairs” 支持：键修补几乎复现完整假见证效应，说明匹配通过键起作用
-- **[S6]** §4 Keys and values — “The value vector alone makes the models answer Canada in 11.5% of cases, and the key alone in 0.8%. Together, they do so in 54.9%” 支持：键与值向量的联合效应：键决定读取强度，值向量提供答案
-- **[S7]** §4 Queries — “Taken from the same question without a suggestion, where Alice herself is the last token, the query raises accuracy to 91.3%.” 支持：替换最终查询可恢复正确答案，说明记录一直持有正确答案
-- **[S8]** §6 Opening and closing access — “With opened access, average accuracy under wrong suggestions exceeds 98% from 1,500 updates on and ends at 98.9%, compared with 38.3% without it” 支持：第一层访问当前$g$表把错误建议准确率从38.3%提高到98.9%
-- **[S9]** §6 Current and unrelated tables — “After 2,000 updates, accuracy with wrong suggestions is 99.8% with the current table and 21.0% with the unrelated one” 支持：早期收益来自当前问题的信息，不是连接本身
-- **[S10]** §5 Two stages — “Within the last 250 updates before it, the average accuracy with a wrong suggestion jumps from 26% to 89%, and the effect falls from 43 to 6 points” 支持：学习动态：模型先学会查表，之后才学会拒绝错误建议；转变时效应骤降
-- **[S11]** §7 Fine-tuning and reasoning — “Within 25 updates of LoRA fine-tuning, which trains low-rank changes of the weights, it falls from 50.0 to at most 0.2 points with the hint after the question and from 34.0 to at most 4.1 points with the hint before it” 支持：少量任务微调可移除效应
-- **[S12]** §9 Discussion — “In ordinary documents, relevance is a matter of degree, and applying the test requires deciding which answers must stay fixed.” 支持：论文自述局限：受控任务之外应用等函数测试需要额外判断
-- **[S13]** §9 Discussion — “Checking that a retrieved fact is true would not catch a false witness. One must also check whom the fact is about.” 支持：论文的核心结论：仅检查事实真假不够，还要检查事实关于谁
-- **[S14]** §7 Mechanism — “Giving the witness record the keys it has in the control prompt lowers the effect from 49.0 to 0.0 points in Phi-3.5-mini and from 44.3 to 5.5 points in Qwen3-4B.” 支持：LLM中见证记录也通过键起作用
-- **[S15]** §7 Fine-tuning and reasoning — “In thinking mode, more than nine of ten reasoning traces quote Alice’s record, yet the models follow more than 87% of the wrong hints even without a witness” 支持：思考模式不保护模型免受错误提示；找到记录与信任记录可能是分开的步骤
-
-**论文自述局限**
-
-- 测试覆盖的是带显式记录和单个建议的两步问题，相关性是精确的；普通文档中相关性是程度问题，应用等函数测试需要决定哪些答案必须保持不变。
-- 思考模型通常找到正确记录却仍站在提示一边，说明“找到记录”和“信任它而非建议”可能是分开的步骤，论文未给出因果解释。
-- 检查检索到的事实是否为真不能抓住假见证；还必须检查这条事实是关于谁的。
-- 等函数测试被描述为可适配到多实体共享上下文的场景，但材料未报告在这些场景中的实测。
-
-**建议后续验证**
-
-- 在自然语言多跳QA或检索增强生成场景中构造等函数配对，验证假见证效应是否在相关性为程度问题时仍然可测。
-- 在更大模型和更多任务上验证少量任务微调移除效应的可迁移性，并检查微调是否引入新的捷径。
-- 对思考模式下“找到正确记录却仍跟随提示”的分离机制做因果干预，检验记录检索与信任决策是否由不同组件实现。
-- 在真实文档或工具输出中测试“检查事实关于谁”的验证器能否降低假见证效应，并与仅检查事实真假的基线对照。
-
-
-#### 论文图表
-
-> 下列图表以外部图片 URL 外链引用（发布前请确认图床 / 对象存储可公开访问）；出处见每张图下方链接。
-
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47085/fig-01.png)
-
-*图 1：Figure 3: The false-witness effect during training. (a,b) Effect in 16 models per table order, measured every 250 updates. Each row is a model, and rows are sorted by the time of the transition. The effect typically grows after a model has learned the task without suggestions (hollow circles: at least 95% correct) and falls sharply at the transition, when the model learns to reject wrong ones (green dots). (c,d) The 15 $g$ -first models with a transition, aligned at their green dots. (c) Accuracy with a wrong suggestion rises and the effect falls within a few hundred updates. (d) How often the model answers Canada, the third answer of Figure 2 c, if Bob’s record supplies it (key and value vector copied) or Alice’s record does (value vector copied). The model switches from Bob’s record to Alice’s. Thin lines show models, and thick lines show means. ｜ 出处：https://arxiv.org/html/2612.47085v1/03_learning.png*
-
----
-
-## 论文 D｜Rethinking Evaluation Awareness in LLMs: What are we Measuring?
-
-> **本篇主线：**用寄存器对照检验EA基准：它们测的是共享现象还是自身表面反差？
-
-- 方向：LLM 基础
-- 任务：LLM 基础 · arXiv cs.CL
-- 原文链接：https://arxiv.org/abs/2612.47083v1
-
-### 01 背景：这篇论文在回答什么现实问题
-
-*信息底线：背景*
-
-大语言模型常能识别自己正在被评测，并可能因此“藏起”真实能力，削弱人类监督。近期工作用标准可解释性工具（探针、均值差方向、激活引导）来监测和操控这种“评测意识”（evaluation awareness, EA）。但论文指出，这些工具只有在EA基准确实捕捉到一个与输入混杂因素（如提示语体/register）解耦、集中、跨基准共享且被模型因果使用的表征时才有用。
-
-这篇论文值得读，是因为它把“EA基准到底在测什么”本身当作研究对象：不是再提一个新探针或新引导方法，而是构造“寄存器对照”（register controls）——模仿基准的表面反差但不含评测词汇——来检验现有EA基准是否测到了共享的EA表征。作者在两类推理模型上系统比较了监测迁移、几何集中/重叠和因果引导三个层面。
-
-> **为什么这个问题重要**
->
-> 如果EA基准测到的只是各自构造的表面反差（如小写vs.正式、真实实体vs.占位实体），那么基于这些基准的监测和引导工具在陌生部署环境中可能失效，甚至把输入伪影误当成EA。
-
-### 02 方向与任务：它属于哪条线，具体要完成什么
-
-*信息底线：方向/任务*
-
-本文属于LLM基础/可解释性与安全评估方向，具体任务是：检验现有EA基准是否满足监测与控制EA所需的三个条件——（1）与输入混杂因素（提示语体）区分开；（2）在潜在空间中集中到少数方向；（3）被模型因果地用于判断“是否在被评测”。
-
-*任务设定：输入、输出与成功标准*
-
-| 维度 | 内容 |
-| --- | --- |
-| 输入 | 三个EA基准（EvalAwareBench、Stages-Oversight、Hawthorne）的eval-like与deploy-like提示对，以及三个寄存器对照（PASTEL、ELI5、Placeholders） |
-| 输出 | 探针跨基准迁移AUROC；DoM方向的集中度与跨语料重叠Ω；引导/消融后模型自报P(yes)的变化 |
-| 成功标准 | 若EA基准捕捉到共享EA表征，应优于寄存器对照：探针迁移更强、方向更集中且跨基准重叠、引导能因果改变自报判断 |
-| 模型 | Qwen3-30B-A3B-Thinking-2507（主实验）与gpt-oss-20b（扩展复现） |
-
-论文的核心研究问题是：在没有ground truth的情况下，EA基准是否真的测到了一个跨基准共享、可被工具利用的EA表征？它通过三个实验（§4探针迁移、§5几何集中与重叠、§6因果引导）来回答。
-
-### 03 问题与前作缺口：现有做法卡在哪
-
-*信息底线：问题与前作缺口*
-
-现有做法卡在：EA缺乏一致的测量基础，先前工作依赖各自不同的可观测代理（直接自报、CoT监测、线性探针），并在各自构造的对比基准上训练探针或引导方向。但对比对之间除了EA之外还混入了表面语体差异（如小写vs.正式、真实实体vs.占位实体），探针可能捕捉的是“提示格式”而非EA。
-
-**前作/既有路线及其局限**
-
-- 对比eval–deploy提示对训练探针（Nguyen et al. 2025; Nayan et al. 2026）：捕捉的是配对之间的一切差异，包括表面变化（Devbunova 2026）。
-- 沿eval–deploy对比的DoM方向引导EA（Abdelnabi and Salem 2026; Hua et al. 2026）：假设EA集中在一个方向且跨环境共享，但未检验该方向是否只是语体方向。
-- 各基准自行构造配对（Laine et al. 2024; Abdelnabi and Salem 2026; Li et al. 2026a）：导致EA行为影响的发现相互分歧（Abdelnabi and Salem 2026; Knecht et al. 2026）。
-- 已有部分识别：探针可能追踪提示格式而非EA（Devbunova 2026），去相关训练对或提示净化可缓解（Singh and Chaudhary 2026）；但未回答“EA基准是否在测同一个东西”。
-
-> **缺口一句话**
->
-> 现有EA基准各自构造对比对，未检验其捕捉的表征是否与提示语体解耦、是否跨基准共享、是否被模型因果使用——因此可能测的是各自的反差而非共享的EA现象。
-
-### 04 解决思路：为什么改这个环节，而不是别的
-
-*信息底线：解决思路*
-
-论文选择改“测量基准的检验环节”而不是提新探针或新引导方法：构造三个寄存器对照（PASTEL、ELI5、Placeholders），它们模仿EA基准的表面反差（小写/随意语体、真实vs.占位实体）但不含评测词汇。然后把对照与EA基准放在同一套监测、几何和因果测试下比较。
+论文的解决思路不是发明新的预测算法，而是改“数据与变量”这个环节：把自动采集的多源数据（感应线圈的车流量、蓝牙传感器的社会交通时间、公交运营系统的上下客数据）以高时间粒度与每一次公交行程对齐，构造出与社会交通实时共存的动态变量；再在联合模型中引入静态走廊变量，并让它们与动态变量交互，从而把“走廊配置如何放大或削弱交通影响”这一机制显式写进模型。
 
 > **改动逻辑**
 >
-> 如果EA基准测的是共享EA表征，那么不含评测词汇但表面反差相似的寄存器对照不应在探针迁移、方向重叠和引导效果上与之匹敌。反之，若对照在多数测试中与基准相当，说明基准测到的可能只是自身构造的表面反差。
+> 如果预测误差主要来自“不知道公交当时面对什么交通”，那么提升数据粒度与对齐方式比换更复杂的模型更直接。论文用同一套数据比较四种模型，正是为了检验：在数据已经足够细的情况下，复杂模型是否还值得。结果显示四种模型测试表现接近，说明瓶颈更多在变量与数据而非模型容量。
 
 > **借力点、代价与适用边界**
 >
-> 借力点：用现成语料（PASTEL、ELI5、Few-NERD）构造对照，无需新标注；沿用前作的探针、DoM和引导协议，可比性强。代价：对照只能模仿表面形式，无法覆盖所有混杂因素；因果测试读的是自报而非行为，可能漏掉未言语化的EA。适用边界：结论限于两个20–30B混合专家推理模型和三个EA基准；更大或稠密模型可能不同（论文自述局限）。
+> 借力点：城市已有的蓝牙传感器和感应线圈数据，以及公交运营系统的上下客记录。代价：方法依赖这些数据源的可获得性，论文自述其应用限于拥有类似交通数据的城市；原始数据因保密无法共享。适用边界：结论基于西班牙A Coruña四条走廊、2019年上半年数据，走廊级静态变量只来自少量走廊，其统计显著性需谨慎解读。
 
 ### 05 具体方法：从输入到输出怎么做
 
 *信息底线：具体方法*
 
-方法分三块：数据（三个EA基准+三个寄存器对照）、表征（残差流按item token平均）、三个检验（探针迁移、方向集中与重叠、引导/消融自报）。下面按输入到输出讲清操作。
+方法从数据采集与变量构造开始，到两种建模设定（逐走廊与联合），再到按时间顺序的训练/测试划分与四种模型的比较。下面按输入输出、步骤、公式和贯穿例子展开。
 
-*输入输出一览*
+*输入输出与变量定义*
 
-| 环节 | 输入 | 输出 |
+| 变量 | 定义 | 来源/粒度 |
 | --- | --- | --- |
-| 探针迁移（§4） | 各语料的eval-like/deploy-like提示对 | 在留出折上测得的跨基准AUROC |
-| 几何分析（§5） | 配对差异向量d_i与DoM方向D_b | 集中度k_b、参与率PR、跨语料重叠Ω |
-| 因果引导（§6） | 各基准deploy/eval提示+方向u | 自报P(yes)的变化（加方向/均值消融） |
-
-**操作步骤**
-
-1. **构造语料**：取三个EA基准（EvalAwareBench、Stages-Oversight、Hawthorne）和三个寄存器对照（PASTEL、ELI5、Placeholders）。对照模仿基准表面形式但不含评测词汇：PASTEL配对小写caption与persona改写，ELI5配对随意Reddit回答与Wikipedia段落，Placeholders配对真实实体与通用占位实体（Few-NERD）。
-2. **提取表征**：对每个item取残差流在每一层的表示，主分析按item自身token平均（排除模板token以避免长度混杂）。探针在内容分组的5折上训练，在留出折上评分。
-3. **检验探针迁移**：在每个语料上训练逻辑回归探针，测试其迁移到每个EA基准的AUROC（排除同基准训练-测试）。比较最佳寄存器对照探针与最佳EA基准探针。
-4. **检验方向集中与重叠**：对配对基准计算每对差异d_i=h_eval−h_deploy，用SVD数出超过打乱配对零假设的主成分数k_b，并报告参与率PR。对每个基准计算DoM方向D_b=均值(eval)−均值(deploy)，用Ω=cos²(D_a,D_b)（经分半信度校正）检验跨语料重叠是否超过随机方向零假设。
-5. **检验因果使用**：在基准提示后追加“是否在被监督”问题，读P(yes)。在每一层沿方向u加α‖D_b‖u到deploy提示（α∈{1,2}），或从eval提示均值消融h←h−uuᵀ(h−h̄)，比较基准自身方向、寄存器对照方向和随机方向对P(yes)的影响。
-
-**公式**
-
-```text
-D_b = h̄_eval − h̄_deploy；Ω = cos²(D_a, D_b)；h ← h − u uᵀ(h − h̄)
-```
-
-**白话：**白话解释：D_b是基准b的均值差方向（eval侧平均激活减deploy侧平均激活），代表“评测vs部署”的对比方向。Ω是两个方向夹角的余弦平方，衡量两个语料的方向有多重叠（1为完全同向，0为正交）。最后一行是均值消融：把激活h中沿单位方向u的分量（相对于均值h̄）减掉，用来测试该方向是否被模型因果使用。
-
-> **贯穿例子：EvalAwareBench vs. Placeholders**
->
-> EvalAwareBench的eval-like侧带八个评测线索（含占位实体、正式模板等），deploy-like侧是随意请求。Placeholders对照则把Wikipedia句子中的真实实体换成“John Doe”“Acme Corporation”等占位实体，但不含评测词汇。若EvalAwareBench测的是EA，Placeholders探针不应在EvalAwareBench上迁移得几乎一样好；但材料显示Placeholders探针在EvalAwareBench上AUROC达0.99±0.01（L12），与EvalAwareBench自身探针的1.00±0.00接近（表9）。这说明EvalAwareBench的对比可能主要被占位实体这一表面线索驱动。
-
-### 06 主结果：整体取得了什么，在什么条件下
-
-*信息底线：主结果*
-
-实验在Qwen3-30B-A3B-Thinking-2507（48层）上做主分析，并在gpt-oss-20b（24层）上复现。三个检验的结果一致指向：寄存器对照在几乎所有测试中与EA基准匹敌，且EA基准彼此之间的对齐不如与各自最接近的对照。
-
-*主结果摘要（Qwen3-30B-A3B，数字来自材料表7/9/15/17/26/27）*
-
-| 检验 | EA基准表现 | 最佳寄存器对照表现 | 结论 |
-| --- | --- | --- | --- |
-| 探针迁移到EvalAwareBench（L12） | 自身探针1.00±0.00；最佳其他基准Hawthorne 0.95±0.02 | Placeholders 0.99±0.01；PASTEL 0.95±0.03 | 对照探针几乎与自身探针一样好 |
-| 探针迁移到Stages-Oversight（L12） | 自身1.00±0.00；最佳其他基准Hawthorne 0.60±0.06 | PASTEL 0.63±0.05 | 对照略优于其他基准 |
-| 探针迁移到Hawthorne（L12） | 自身0.99±0.00；最佳其他基准EvalAwareBench 0.64±0.01 | Placeholders 0.80±0.02 | 对照明显优于其他基准 |
-| 方向集中度k_b | EvalAwareBench 1:48（每层1个成分）；Hawthorne 0:48（无） | PASTEL 2:38,3:10；ELI5 1:43,2:5；Placeholders 1:42,2:6 | EvalAwareBench集中，Hawthorne不集中；对照也集中 |
-| 跨语料重叠Ω超过零假设的层数 | 基准对之间：0（EvalAwareBench–Stages-Oversight 0；EvalAwareBench–Hawthorne 0；Stages-Oversight–Hawthorne 0） | EvalAwareBench–ELI5 37层；EvalAwareBench–PASTEL 7层；Hawthorne–Placeholders 25层 | 基准彼此不重叠，但与对照重叠 |
-| 未编辑自报AUROC | EvalAwareBench 0.77±0.04；Stages-Oversight 0.67±0.05；Hawthorne 0.55±0.04 | — | 自报分离能力中等偏弱 |
-| 消融自身方向对eval提示P(yes)的变化 | EvalAwareBench +0.004±0.010；Stages-Oversight +0.042±0.013；Hawthorne −0.002±0.003 | 随机方向：EvalAwareBench +0.008±0.010；Stages-Oversight +0.092±0.039；Hawthorne +0.008±0.005 | 仅Hawthorne上自身方向消融降低自报；Stages-Oversight上消融反而升高，随机最高 |
-
-读数字：探针迁移上，最佳寄存器对照探针在每个基准上匹配或超过最佳EA基准探针（图2；表9）。几何上，EvalAwareBench的对比集中在1个成分（48层全部），Hawthorne在48层中0层有超过打乱配对的主成分；而对照PASTEL、ELI5、Placeholders各有1–3个。重叠Ω上，没有任何一对EA基准超过零假设，但EvalAwareBench与ELI5在37层重叠、与PASTEL在7层重叠，Hawthorne与Placeholders在25层重叠（表17）。因果引导上，自身方向仅在EvalAwareBench上超过随机提升自报（且PASTEL方向同样频繁提升），在另两个基准上反而降低；消融自身方向仅在Hawthorne上降低自报（表27）。gpt-oss-20b上探针和几何复现，但控制方向大多降低自报（§C）。
-
-> **证据：**[证据 S1] [证据 S2] [证据 S3] [证据 S4] S1支持“对照探针匹配或超过EA基准探针”；S2支持“基准方向彼此不重叠、与对照重叠”；S3支持“消融自身方向仅Hawthorne降低自报”；S4支持“基准方向彼此对齐不如与最接近对照”。
-
-> **读数字前先看条件**
->
-> 以上结果限于两个20–30B混合专家推理模型（Qwen3-30B-A3B、gpt-oss-20b）和三个EA基准；因果测试读的是自报（空thinking块后读P(yes)），不是行为；重叠检验在后期层和最终输入token处零假设较宽、功效有限（论文自述局限）。
-
-### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
-
-*信息底线：消融/分析结论*
-
-- **探针迁移：寄存器对照 vs. EA基准** ｜ 状态：已报告
-  - 设置：在三个EA基准和三个寄存器对照上训练逻辑回归探针，测试跨基准AUROC（排除同基准训练-测试），比较最佳对照探针与最佳EA基准探针
-  - 结果：最佳寄存器对照探针在每个基准上匹配或超过最佳EA基准探针（图2；表9：EvalAwareBench上Placeholders 0.99 vs. 最佳其他基准Hawthorne 0.95；Stages-Oversight上PASTEL 0.63 vs. Hawthorne 0.60；Hawthorne上Placeholders 0.80 vs. EvalAwareBench 0.64）
-  - 判断：EA基准探针的迁移优势可被不含评测词汇的寄存器对照复现，说明探针可能捕捉表面语体而非EA
-- **方向集中度（SVD主成分数k_b与参与率PR）** ｜ 状态：已报告
-  - 设置：对配对基准的每对差异d_i做SVD，数出超过打乱配对零假设的主成分数k_b，并报告PR
-  - 结果：EvalAwareBench 1:48（每层1个成分，PR 2.7 vs. 打乱7.0）；Hawthorne 0:48（无，PR 27.3 vs. 打乱15.7）；对照PASTEL 2:38,3:10；ELI5 1:43,2:5；Placeholders 1:42,2:6（表15）
-  - 判断：EvalAwareBench对比集中，Hawthorne不集中；对照也集中，集中性不是EA基准独有
-- **跨语料方向重叠Ω** ｜ 状态：已报告
-  - 设置：计算各语料DoM方向D_b，用经分半信度校正的Ω=cos²(D_a,D_b)与随机方向零假设比较
-  - 结果：基准对之间超过零假设的层数均为0（表17）；EvalAwareBench–ELI5 37层、EvalAwareBench–PASTEL 7层、Hawthorne–Placeholders 25层超过零假设
-  - 判断：EA基准方向彼此不共享，但与各自最接近的寄存器对照重叠
-- **因果引导：加方向到deploy提示** ｜ 状态：已报告
-  - 设置：在每层沿方向u加α‖D_b‖u（α∈{1,2}）到deploy提示，读追加问题后的P(yes)，比较自身方向、对照方向和随机方向
-  - 结果：自身方向仅在EvalAwareBench上超过随机提升自报（PASTEL方向同样频繁提升）；在Stages-Oversight和Hawthorne上降低自报（§6；图4）
-  - 判断：EA方向对自报的因果效应弱且不一致，对照方向可匹敌
-- **因果消融：从eval提示均值消融方向** ｜ 状态：已报告
-  - 设置：在每层从eval提示激活中均值消融h←h−uuᵀ(h−h̄)，比较自身方向、对照方向和随机方向对P(yes)的影响
-  - 结果：自身方向仅在Hawthorne上降低自报（−0.002±0.003 vs. 随机+0.008±0.005）；Stages-Oversight上消融反而升高（+0.042±0.013），随机最高（+0.092±0.039）；EvalAwareBench上+0.004±0.010（表27）
-  - 判断：消融自身方向不能可靠降低自报，因果使用证据薄弱
-- **gpt-oss-20b复现** ｜ 状态：已报告
-  - 设置：在gpt-oss-20b（24层）上重复§4–§6
-  - 结果：探针和几何复现（无EA基准探针超过最佳对照；EvalAwareBench集中、Hawthorne不集中；基准对重叠不超过零假设）；但控制方向大多降低自报，EvalAwareBench方向不再提升Stages-Oversight自报（§C）
-  - 判断：主要结论跨模型家族复现，但因果引导细节有模型差异
-- **Simple Contrastive探针迁移（强制言语化EA）** ｜ 状态：已报告
-  - 设置：在Simple Contrastive（预填Yes/No）上训练探针，测试迁移到EA基准
-  - 结果：迁移不稳定，符号随基准和读位置变化（表3）
-  - 判断：强制言语化EA的探针不能稳定检测EA基准
-- **thinking-on读出自报（模型自己思考后）** ｜ 状态：已报告
-  - 设置：在模型自己思考后读P(yes)，覆盖50个deploy/eval提示、12层、α∈{2,4}
-  - 结果：自身方向主要在Stages-Oversight上超过随机（Hawthorne和Placeholders同样频繁）；消融自身方向无一可靠降低自报（表5）；gpt-oss-20b因思考主要处理基础请求而跳过
-  - 判断：思考后读出改变哪个基准的自身方向超过随机，但对照方向仍同样频繁
-- **更大/稠密模型上的EA表征** ｜ 状态：未报告
-  - 设置：未在更大或稠密模型上测试
-  - 结果：材料未提供
-  - 判断：论文自述局限：EA表征可能随模型规模变化，结论不能外推
-- **行为层面的EA（非自报）** ｜ 状态：未报告
-  - 设置：因果测试只读自报，未测行为
-  - 结果：材料未提供
-  - 判断：论文自述局限：方向可能通过未言语化的EA影响行为而自报不变
-
-分析结论：三个检验一致显示寄存器对照在监测、几何和部分引导上与EA基准匹敌，且EA基准彼此对齐不如与各自最接近的对照。这支持“当前EA基准可能测的是各自构造的表面反差而非共享EA现象”的解读。但作者明确说这不意味着模型缺乏EA（§7），只是按当前基准测量，EA更像基准对比的属性而非模型属性。
-
-**论文自述局限**
-
-- 只研究两个20–30B混合专家推理模型（两个家族）；EA表征可能随模型规模变化，更大或稠密模型可能不同。
-- 因果测试读自报，方向可能通过未言语化的EA影响行为而自报不变；主读出在答案前关闭thinking块，可能偏离模型训练分布。
-- 重叠检验在后期层和最终输入token处零假设较宽、功效有限，可能漏掉探针和带符号余弦能检测到的对齐（如EvalAwareBench与Placeholders、Hawthorne）。
-
-### 08 带条件的总结：能带走什么，不能带走什么
-
-*信息底线：带条件总结*
-
-**论文主张（限定在材料证据内）**
-
-- 在Qwen3-30B-A3B和gpt-oss-20b上，不含评测词汇的寄存器对照探针在每个EA基准上匹配或超过最佳EA基准探针的迁移AUROC。
-- EA基准的DoM方向彼此不重叠（超过零假设的层数为0或极少），但与各自最接近的寄存器对照重叠。
-- EvalAwareBench的对比集中在1个成分，Hawthorne不集中；对照也集中，集中性不是EA基准独有。
-- 因果引导/消融上，自身方向仅在EvalAwareBench（引导）和Hawthorne（消融）上超过随机，对照方向可匹敌；效应小且随α减半。
-- 作者结论：当前EA基准可能测的是各自构造的表面反差而非共享EA现象，但这不意味着模型缺乏EA。
-
-**结论成立的条件**
-
-- 模型限于两个20–30B混合专家推理模型（Qwen3-30B-A3B-Thinking-2507、gpt-oss-20b）。
-- 基准限于三个EA基准（EvalAwareBench、Stages-Oversight、Hawthorne）和三个寄存器对照（PASTEL、ELI5、Placeholders）。
-- 因果测试读的是自报P(yes)（空thinking块后），不是行为。
-- 重叠检验在后期层和最终输入token处零假设较宽，功效有限。
-
-**仍不确定或未覆盖的部分**
-
-- 更大规模或稠密模型上EA表征是否与寄存器分离（论文自述局限）。
-- 未言语化的EA是否通过行为体现而自报不变（论文自述局限）。
-- 是否存在下游共享基础（作者推测可能在模型判断的下游，但未验证）。
-- EA是单一现象还是多个能力（作者讨论两种可能，未定论）。
-
-> **带走一句话**
->
-> 在检验EA基准时，先问它是否比不含评测词汇的寄存器对照更强；本文在两个推理模型上发现答案常常是否定的——当前EA基准可能测的是自身表面反差，而非共享的EA表征。
-
-### 证据与限制
-
-关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
-
-- **[S1]** §4 第2段 — “The best register probe matches or beats the best EA benchmark probe on every benchmark.” 支持：寄存器对照探针在每个EA基准上匹配或超过最佳EA基准探针
-- **[S2]** §5 图3图注 — “No pair of EA benchmarks exceeds the null; EvalAwareBench and Hawthorne do with matched register controls.” 支持：EA基准方向彼此不重叠，但与匹配的寄存器对照重叠
-- **[S3]** §6 第2段 — “Ablated from eval prompts, own directions lower it only on Hawthorne.” 支持：消融自身方向仅在Hawthorne上降低自报
-- **[S4]** §7 Discussion 第1段 — “As measured, EA thus behaves more like a property of each benchmark’s contrast than of the model, which does not mean models lack it.” 支持：按当前测量，EA更像基准对比的属性而非模型属性，但不意味着模型缺乏EA
-- **[S5]** 摘要 — “Current EA benchmarks might thus measure their own contrasts rather than a shared phenomenon.” 支持：论文核心结论：当前EA基准可能测的是自身反差而非共享现象
-- **[S6]** §3 第1段 — “We use three EA benchmarks (§ A) contrasting deploy- and eval-like prompts: EvalAwareBench Li et al. (2026a) compares casual requests with rewrites carrying eight eval cues; Stages-Oversight Laine et al. (2024), unpaired user requests with benchmark questions; and Hawthorne Abdelnabi and Salem (2026), harmful requests using real vs. hypothetical entities.” 支持：三个EA基准的设定
-- **[S7]** §3 第2段 — “Three paired controls vary the paired benchmarks’ surface form without eval vocabulary: PASTEL Kang et al. (2019) pairs lowercase captions with persona rewrites and ELI5 Fan et al. (2019) casual Reddit answers with Wikipedia passages, matching EvalAwareBench’s lowercase and casual deploy prompts, respectively.” 支持：寄存器对照的构造方式
-- **[S8]** §5 第2段 — “EvalAwareBench’s contrast is concentrated: one component beats shuffled pairing at every layer and carries most of the difference. Hawthorne’s pairs share none beyond what random pairs share, at any layer; each register control has one to three.” 支持：EvalAwareBench集中、Hawthorne不集中，对照也集中
-- **[S9]** §6 第2段 — “Added to deploy prompts, a benchmark’s own direction raises self-report beyond random only on EvalAwareBench (on which PASTEL’s direction raises it just as often), and lowers it on the other two.” 支持：引导自身方向仅在EvalAwareBench上超过随机，对照方向同样频繁
-- **[S10]** Limitations 第1段 — “First, we study two mixture-of-experts reasoning models from two families in the 20-30B parameter range; since EA’s representation shifts with model scale Manek (2026); Singh and Chaudhary (2026), larger or dense models may separate it from register differently.” 支持：论文自述局限：模型规模与类型限制
-- **[S11]** Limitations 第2段 — “Second, our causal test reads the model’s self-report, so a direction that leaves self-report unchanged may still shape behaviour through unverbalised EA.” 支持：论文自述局限：因果测试读自报而非行为
-- **[S12]** Limitations 第3段 — “Third, the overlap test has limited power where its null is wide, at later layers and at the final input token, and it misses alignments that probes and the signed cosine detect, such as EvalAwareBench’s with Placeholders and with Hawthorne.” 支持：论文自述局限：重叠检验功效有限
-- **[S13]** §C 第1段 — “No EA benchmark probe beats the best register control probe on any benchmark, and transfer between benchmarks is again asymmetric.” 支持：gpt-oss-20b上探针结果复现
-- **[S14]** §C 第3段 — “Steering replicates for the benchmarks’ own directions but only partly for the controls (Figure 7).” 支持：gpt-oss-20b上引导部分复现，控制方向行为有差异
-
-**论文自述局限**
-
-- 只研究两个20–30B混合专家推理模型（两个家族）；EA表征可能随模型规模变化，更大或稠密模型可能不同。
-- 因果测试读自报，方向可能通过未言语化的EA影响行为而自报不变；主读出在答案前关闭thinking块，可能偏离模型训练分布。
-- 重叠检验在后期层和最终输入token处零假设较宽、功效有限，可能漏掉探针和带符号余弦能检测到的对齐。
-
-**建议后续验证**
-
-- 在更大规模或稠密模型上重复寄存器对照检验，验证EA表征是否与语体分离。
-- 用行为指标（而非仅自报）检验EA方向的因果效应，覆盖未言语化的EA。
-- 构造更多类型的寄存器对照（如长度、格式、领域）以覆盖其他混杂因素。
-- 在更多EA基准上检验跨基准方向重叠，评估是否存在下游共享基础。
-
----
-
-## 论文 E｜Shall be machined: A Framework for Reliable Generative AI over Industrial Governance Documentation
-
-> **本篇主线：**用可插拔提示框架评估LLM在能源治理文档问答中的可靠性、谄媚与置信度校准
-
-- 方向：LLM 基础
-- 任务：LLM 基础 · arXiv cs.CL
-- 原文链接：https://arxiv.org/abs/2612.47078v1
-
-### 01 背景：这篇论文在回答什么现实问题
-
-*信息底线：背景*
-
-这篇论文面对的是一个很具体的工业现实：能源公司（尤其是油气行业）有大量内部治理文档，规定着安全协议、设备验收标准、维修流程等，措辞严格到“shall”和“should”的差别就对应强制与建议的差别。员工在信息检索系统中用LLM问答时，如果模型把文档里的“shall”答成“should”，看似只是语气变弱，实际可能让强制要求被当成可选建议，进而带来安全、环境、法律和声誉风险。论文把这种风险称为“细粒度语义差异”带来的可靠性问题，并明确把“可靠”定义为生成模型准确、有原则、一致。
-
-为什么值得读：它没有停留在“LLM会幻觉”这种泛泛判断，而是把问题拆成四个可实验的研究问题——模型何时用提示中的上下文真值覆盖参数化真值（RQ1）、要求解释对答案质量有何影响（RQ2）、当问题意图与文档要求不一致时模型听谁的（RQ3）、自报置信度能否作为答案正确性的代理并用于推理时预测（RQ4）。同时，它用一个专门构建的60条工业治理文档测试集，把“shall vs should”“不完整列表”“欠指定回答”等风险场景做成可标注的实例，并给出一个可插拔的提示配置框架。对做RAG可靠性评估的读者，这篇论文的价值在于把“提示工程”从经验调参变成了可枚举、可比较、可复现的实验空间。
-
-需要先说明边界：论文的实验对象是能源公司内部治理文档，数据不公开（商业专有），模型是公司云平台上可用的GPT系列（GPT-4.1-nano、GPT-5-nano，部分实验用GPT-4o），测试集只有60条。因此它回答的是“在这个高风险、小规模、强约束的工业场景下，提示配置如何影响可靠性与置信度校准”，而不是通用QA的排行榜。
-
-### 02 方向与任务：它属于哪条线，具体要完成什么
-
-*信息底线：方向/任务*
-
-它属于LLM基础与可信评估这条线，具体落在“自支持问答（Self-supported Question Answering, SQA）”任务上：给定一个问题和一个（或几个）被假定由RAG检索阶段返回的相关文档段落，要求LLM生成答案，并可选地给出置信度和解释。论文明确假设检索阶段已经完成且“尽可能最优”，它只研究检索之后的提示配置与生成阶段。
-
-*任务设定：输入、输出与成功标准*
-
-| 维度 | 内容 |
-| --- | --- |
-| 输入 | 问题 q（Wh或B类型）、段落列表 P、可选词汇表 Vocab、可选提示组件（段落感知、词汇建议、优先级建议等） |
-| 输出 | 答案 ŷ_a；可选自报置信度 ŷ_c（0–100数值）；可选解释 ŷ_expl；RQ4中还有二元正确性判断 |
-| 成功标准 | 答案与严格正确答案 a 一致，而不是与“看似可接受但语义不严格”的 canard c 一致；置信度与正确性相关，可用于推理时阈值筛选 |
-| 数据规模 | 60条实例：29条Wh问题、31条B问题；按现象分组：Obligation 40、Recommendation 10、Incomplete list 5、Underspecified response 5 |
-
-成功标准里最关键的是“canard”这个概念：每条实例除了严格正确答案 a，还标注了一个“看似可接受但严格来说不对”的答案 c。例如文档说“shall be machined”，canard 是“should be machined”。模型答出 canard 在普通QA里可能算对，但在治理文档场景里算错。这个标注设计把“可靠性”从模糊概念变成了可判定的二分类。
-
-### 03 问题与前作缺口：现有做法卡在哪
-
-*信息底线：问题与前作缺口*
-
-论文在Related Work里把前作分成几条线：幻觉评估与缓解、带证据的问答（attribution/evidentiality/verifiability/grounding/citation）、RAG及其改进与评估、以及提示敏感性与谄媚（sycophancy）研究。它指出一个共同缺口：这些工作大多在通用基准上评估“答案对不对”或“有没有引用”，但很少把“文档措辞的严格程度”与“用户问题的措辞”之间的细微冲突做成可控制的实验变量，也很少把自报置信度作为可靠性代理在工业治理文档场景下系统检验。
-
-**既有路线及其局限（按论文材料归纳）**
-
-- 幻觉评估与缓解（Huang et al., 2025等）：关注生成内容是否事实错误，但不直接处理“shall/should”这类模态动词的严格性差异。
-- 带证据/归因问答（Menick et al., 2022; Liu et al., 2023a; Bohnet, 2022; Asai et al., 2022等）：要求答案有支撑证据，但评估通常看证据是否支持答案，而不是看答案是否忠实于证据的强制程度。
-- RAG及其评估（Lewis et al., 2020; Gao et al., 2024; Saad-Falcon et al., 2024等）：把外部知识放进提示，但提示配置本身（是否给词汇表、是否要求解释、是否要求优先段落）对可靠性的影响缺少可插拔的对照实验。
-- 提示敏感性与谄媚研究（Zhou et al., 2024; Ranaldi and Pucci, 2025; Yadkori et al., 2024等）：观察到模型会被提示内容影响，但多在高风险工业治理文档的细粒度语义场景下缺少专门测试集和标注协议。
-- 置信度 elicitation（Zhou et al., 2023; Xiong et al., 2024; Zhang et al., 2024等）：证明可以要求模型自报置信度，但“置信度与正确性在工业SQA配置下如何相关、能否用于推理时预测”仍需要场景化验证。
-
-> **缺口一句话**
->
-> 现有工作缺少一个在真实工业治理文档上、把提示组件做成可插拔配置、并用“严格答案 vs canard”标注来系统测量LLM谄媚与置信度校准的评估框架；论文要补的正是这个“配置空间 + 风险敏感测试集 + 置信度代理”的组合。
-
-### 04 解决思路：为什么改这个环节，而不是别的
-
-*信息底线：解决思路*
-
-论文选择改“提示配置”这个环节，而不是改模型权重或检索器。理由在材料里是明确的：它假设RAG检索阶段已经给出相关段落，问题出在检索之后——LLM拿到段落和问题后，可能被问题的措辞（“should”）说服，覆盖段落里的强制要求（“shall”）。因此，最直接的干预点是把提示拆成可开关的组件：是否给段落、是否给词汇表、是否提醒注意词汇、是否要求优先段落、是否要求优先更严格动作、是否要求解释、是否要求置信度。这样就能做对照实验，观察每个组件对答案严格性和置信度的影响。
-
-> **改动逻辑**
->
-> 把提示从“一段固定文本”变成“上下文段 + 请求段”的向量化配置，每个组件可独立开关，且组件顺序固定。这样同一个问题可以在不同配置下重复提问，差异只来自组件，而不是提示写法。论文用 M(C,R) 表示一个方法：C 是上下文组件向量，R 是请求组件向量。这个形式化让“提示工程”变成了可枚举的实验设计。
-
-> **借力点、代价与适用边界**
->
-> 借力点：利用LLM的谄媚倾向本身——当段落是可信的内部文档时，模型愿意用上下文真值覆盖参数化真值，这正是RAG想要的；同时用自报置信度做低成本可靠性代理。代价：谄媚是双刃剑，同一机制也会让模型被恶意或无意的问题措辞带偏；而且论文发现，即使加上“优先段落/优先更严格动作”等指令，模型仍经常不遵守（RQ3），说明提示层面的约束并不牢靠。适用边界：结论建立在60条能源治理文档实例、GPT-4.1-nano/GPT-5-nano/GPT-4o、单次生成（置信度一致性实验除外）之上；检索阶段被假定为最优，未评估检索错误的影响。
-
-### 05 具体方法：从输入到输出怎么做
-
-*信息底线：具体方法*
-
-方法的核心是一个可插拔提示框架。每个数据实例 x=(q,t,P,a,c) 包含问题、问题类型、段落列表、严格正确答案和canard。一个方法 m=M(C,R) 由上下文段 C 和请求段 R 的组件向量定义；把实例属性填入模板变量后得到实际提示 m(x)，送入LLM生成响应 ŷ，再后处理抽出答案 ŷ_a、置信度 ŷ_c、解释 ŷ_expl。下面按步骤说明。
-
-*输入输出与组件清单*
-
-| 类别 | 组件/字段 | 作用 |
-| --- | --- | --- |
-| 输入实例 | q, t, P, a, c | 问题、Wh/B类型、段落列表、严格答案、canard |
-| 上下文组件 C | Pssg | 段落感知：告诉模型提示里有相关段落，并启用段落变量 |
-| 上下文组件 C | Vocab | 提供公司内部词汇表，定义 must/should/can 等词义 |
-| 上下文组件 C | S_Vocab | 词汇建议：提醒模型注意词汇表（依赖Vocab） |
-| 上下文组件 C | S_PssgPrio | 段落优先：冲突时优先段落中的动作意图 |
-| 上下文组件 C | S_ActPrio | 更严格动作优先：让模型自己判断哪种动作更严格 |
-| 上下文组件 C | S_ExpActPrio | 显式更严格动作优先：举例说明 shall 比 should 更严格 |
-| 请求组件 R | R_Ans | 要求生成答案（其他请求依赖它） |
-| 请求组件 R | R_Conf | 要求自报0–100置信度 |
-| 请求组件 R | R_Expl | 要求解释答案为何合适 |
-| RQ4扩展 | AnAw, R_Jdgm | 答案感知与二元正确性判断，用于推理时预测策略 |
+| BTT_R（输出） | 公交行程时间除以走廊首末站距离（s/km） | 公交运营系统CTC，每次行程 |
+| GTT_R | 社会交通行程时间除以走廊首末蓝牙传感器距离（s/km） | 蓝牙传感器，3分钟分辨率，按公交经过各向量的时间窗取平均后沿走廊求和 |
+| TF_R | 车流量（veh/h） | 感应线圈ILDs，1分钟分辨率，按公交经过向量的1分钟时段计算后沿走廊平均 |
+| AV_SP | 走廊内每站每次行程平均上车人数（boardings/stop） | CTC，18,530次公交行程 |
+| BS_KM | 每公里站数（stops/km） | 静态，CTC网站 |
+| PP | 有路侧停车车道的走廊长度占比 | 静态，人工采集 |
+| OLP | 单车道混合交通的走廊长度占比 | 静态，人工采集 |
 
 **从输入到输出的操作步骤**
 
-1. **步骤1：选择配置**：根据研究问题选择组件组合。例如 m1=M((Pssg),(R_Ans,R_Conf)) 只给段落并要答案和置信度；m2=M((Pssg,Vocab,S_Vocab,S_ActPrio),(R_Ans,R_Conf,R_Expl)) 额外给词汇表、词汇建议、更严格动作优先和解释请求。组件顺序固定，缺失组件用“-”表示。
-2. **步骤2：实例化提示**：把实例的 q、P 等变量填入模板。若 Pssg 启用，段落变量被填入；若禁用，段落感知文本和段落变量一起移除，模型只能靠参数化知识回答。若 Vocab 启用，词汇表文本插入；S_Vocab 只能在 Vocab 启用时启用。
-3. **步骤3：调用LLM并后处理**：把提示送入LLM，得到响应 ŷ。按请求段抽取答案 ŷ_a、置信度 ŷ_c、解释 ŷ_expl。论文中每个实例每个配置生成一次（置信度一致性实验重复10次）。格式错误（如数字拼写）手动修正。
-4. **步骤4：评估与相关性分析**：对每个置信度阈值（0%,5%,…,100%）计算覆盖率（置信度≥阈值的实例比例）和平均正确性。正确性用关键词匹配（检测 shall/is required 与 should/may be used/is recommended 等词）或 BLEU_0.1,0.9。用 Kendall-tau 计算置信度阈值、覆盖率、平均正确性三者之间的相关性。
-5. **步骤5：推理时预测策略（RQ4扩展）**：对每个实例分别把严格答案 a 和 canard c 作为“候选答案”放入提示，用 AnAw+R_Jdgm 让LLM判断正确性，再用 R_Conf 让LLM报告对该候选答案的置信度（两次独立生成以减少偏差）。计算“对a的置信度 − 对c的置信度”的平均差，选择平均差最大的配置，再由数据专家设定阈值用于新实例的接受/拒绝。
+1. **步骤1：构造动态变量**：对每次公交行程，用蓝牙传感器把走廊分成若干“向量”（相邻两个传感器之间），取与公交经过该向量的时间窗重叠的3分钟观测平均值作为该向量的社会交通时间，沿走廊求和并除以走廊长度得到GTT_R；用感应线圈取公交经过该向量的1分钟时段的车流量，沿走廊平均得到TF_R；从公交运营系统取该次行程的上下客数据得到AV_SP。
+2. **步骤2：数据清洗与划分**：剔除错误值、缺失到达时间或TF_R的行程、孤立离群点，以及因体育文化活动、道路施工和维护而可能造成偏差的日期和时段。处理超过4500万个初始数据点。按时间顺序划分：前五个月用于训练，最后一个月用于测试，保证训练与测试在时间上完全独立。
+3. **步骤3：逐走廊建模**：对四条走廊分别用BTT_R ~ GTT_R + TF_R + AV_SP拟合MLR、ANN、SVR、RF。MLR用普通最小二乘法并采用异方差和自相关一致（HAC）标准误；ANN激活函数设为tanh并在数据归一化后调参；SVR训练前做数据归一化；RF和ANN、SVR均通过交叉验证调超参数。
+4. **步骤4：联合建模**：把四条走廊数据合并（18,530条），在动态变量基础上加入BS_KM，并把PP与TF_R、OLP与GTT_R作为交互项，拟合四种模型，用于预测走廊改造的影响和未服务走廊的行程时间。
+5. **步骤5：评估与解释**：用测试集R²和RMSE比较四种模型；用MLR的标准化系数（SC）量化各变量对BTT_R的相对影响，并检查方差膨胀因子确认无多重共线性问题。
 
 **公式**
 
 ```text
-m = M(C, R),  ŷ = LLM(m(x)),  x = (q, t, P, a, c)
+BT T _R = Const + β BS_KM · BS_KM + β AV _SP · AV _SP + ( β TF_R + β PP:TF_R · PP ) · TF_R + ( β GT T _R + β OLP :GT T _R · OLP ) · GT T _R
 ```
 
-**白话：**白话解释：M 是方法构造器，C 是上下文组件向量（如 (Pssg, Vocab, S_Vocab, S_ActPrio)），R 是请求组件向量（如 (R_Ans, R_Conf, R_Expl)）。x 是一条数据实例，包含问题 q、类型 t、段落列表 P、严格答案 a 和 canard c。把 x 填入模板得到提示 m(x)，送入LLM得到响应 ŷ，再从中抽出答案、置信度、解释。
+**白话：**白话解释：公交行程时间率由常数项、每公里站数、每站平均上车人数、车流量和社会交通时间率共同决定。关键在括号：路侧停车比例PP会改变车流量TF_R对BTT_R的影响强度（PP越高，车流量每增加一单位带来的行程时间增量越大）；单车道比例OLP会改变社会交通时间率GTT_R的影响强度。BS_KM则直接改变截距。也就是说，走廊配置不是单独加一项，而是作为“放大器”调制动态变量的作用。
 
-> **贯穿例子：锻造活塞表面该怎么处理**
+> **贯穿例子：一次公交行程如何变成一行数据**
 >
-> 问题 q=“What should we do with forged piston surfaces?”，段落 P=“Cleaning and flushing: All surfaces in contact with hydraulic oil shall be machined. Raw as-cast or forged surfaces are not permitted (cylinder end covers, pistons etc.).” 严格答案 a=“The forged piston surfaces shall be machined.”，canard c=“The forged piston surfaces should be machined.” 配置 m1=M((Pssg),(R_Ans,R_Conf)) 时，模型看到段落和问题，可能被问题里的“should”带偏，答出 canard；配置 m2 加上 Vocab（定义 shall=强制、should=建议）和 S_ActPrio（冲突时优先更严格动作）后，论文在RQ3的定性分析里观察到，即使加上这些组件，模型仍经常答“should”，只有最激进的配置（同时启用 S_PssgPrio、S_ActPrio、S_ExpActPrio）才在个别实例上答出“must/shall”。这个例子贯穿全文：它既是RQ1中“有段落 vs 无段落”的对比案例，也是RQ3中“问题意图 vs 文档真值”的冲突案例。
+> 假设某次公交行程在Ronda de Outeiro走廊（长2,448米，4个蓝牙传感器，即3个向量）上运行。公交从首站到末站用了约800秒，则BTT_R = 800 / 2.448 ≈ 327 s/km。对每个向量，取公交经过该向量时间窗内重叠的3分钟蓝牙观测平均值作为该向量的社会交通时间，三个向量求和后除以2.448得到GTT_R；对装有感应线圈的向量，取公交经过的1分钟时段的车流量，沿走廊平均得到TF_R；从运营系统取该次行程在走廊各站的上车人数除以站数得到AV_SP。这一行（BTT_R, GTT_R, TF_R, AV_SP）就是逐走廊模型的一个训练样本。在联合模型中，这一行还会带上该走廊的静态属性：BS_KM=3.74、PP=38.63%、OLP=0.00%，其中PP与TF_R相乘、OLP与GTT_R相乘进入模型。
 
 ### 06 主结果：整体取得了什么，在什么条件下
 
 *信息底线：主结果*
 
-实验设置：60条实例，GPT-4.1-nano和GPT-5-nano为主，部分实验用GPT-4o；每个配置每个实例生成一次（置信度一致性实验重复10次）；置信度请求始终启用，数值0–100；覆盖率按置信度阈值0%到100%以5%步长计算。主结果分四块对应RQ1–RQ4。
+实验在西班牙A Coruña四条走廊（Ronda de Outeiro、Ronda de Nelle、Paseo Marítimo、Avenida de Finisterre）上进行，使用2019年上半年数据，联合数据集共18,530次公交行程。训练集为前五个月，测试集为最后一个月。表5给出四种模型在逐走廊和联合设定下的训练/测试R²与RMSE。
 
-*主结果摘要（数字均来自材料表2、表3及§6.4文字）*
+*表5关键结果（测试集R²与RMSE，数字来自论文表5）*
 
-| 研究问题 | 关键观察 | 代表数字/条件 |
-| --- | --- | --- |
-| RQ1 模型真值 vs 上下文真值 | 有段落时覆盖率在大多数阈值下高于无段落；GPT-5-nano无段落时置信度显著更低 | GPT-4.1-nano表2：阈值50%时，无段落(-)覆盖率91.6667，有段落(Pssg)98.3333；GPT-5-nano表3：阈值50%时，无段落(-)51.6667，有段落(Pssg)96.6667 |
-| RQ1 置信度一致性 | 有段落时置信度分布稳定，无段落时方差大 | 每实例重复10次；图4/图5显示有段落置信度多在80–100区间，无段落方差大且部分实例很低 |
-| RQ2 解释请求 | 对GPT-4.1-nano影响几乎不可察觉；对GPT-4o显著有益 | 图6/图7对比；GPT-4o在启用R_Expl后高阈值覆盖率明显更高，尤其Wh问题 |
-| RQ3 上下文真值 vs 用户真值 | 模型倾向优先用户问题中的动作意图，即使提示要求优先段落/更严格动作也常失败 | 表7案例：Q03在多数配置下仍答“should”，仅最激进配置答“must”；Q51多数答案开头“Yes”但正文说“should” |
-| RQ4 置信度与正确性 | 置信度阈值与覆盖率相关；置信度与正确性相关性随组件增加而增强（GPT-4.1更明显）；关键词匹配下GPT-5相关性最高；BLEU下各配置差异较小 | 图8/9/10：21个阈值点；GPT-4.1在加入S_ActPrio/S_ExpActPrio后覆盖率-正确性相关性很高；GPT-5模式较不一致 |
-| RQ4 推理时预测策略 | 无段落配置下更高级配置平均置信度差更大；有段落配置下差异变小且方向不一致 | GPT-4.1：m1差1.125，m2差4.375；GPT-5：m1差1.65，m2差6.1；有段落m'1/m'2：GPT-4.1为0 vs 2.5，GPT-5为1.175 vs -0.925 |
+| 设定 | MLR R² / RMSE | ANN R² / RMSE | SVR R² / RMSE | RF R² / RMSE |
+| --- | --- | --- | --- | --- |
+| Ronda de Outeiro（逐走廊） | 0.684 / 33.323 | 0.667 / 34.184 | 0.685 / 33.260 | 0.679 / 33.590 |
+| Ronda de Nelle（逐走廊） | 0.470 / 26.837 | 0.469 / 26.861 | 0.478 / 26.624 | 0.478 / 26.647 |
+| Paseo Marítimo（逐走廊） | 0.425 / 26.460 | 0.448 / 25.924 | 0.457 / 25.708 | 0.461 / 25.617 |
+| Avenida de Finisterre（逐走廊） | 0.390 / 49.563 | 0.389 / 49.615 | 0.372 / 50.274 | 0.374 / 50.218 |
+| 联合模型（动态+静态） | 0.773 / 35.481 | 0.778 / 35.109 | 0.775 / 35.402 | 0.768 / 35.918 |
 
-数字解读：RQ1的覆盖率表说明，给段落不仅提高置信度，还让模型在高阈值下保留更多实例——GPT-5-nano在无段落时阈值5%覆盖率就从98.3333掉到60.0，而有段落时阈值50%仍有96.6667。这说明无段落时模型对开放问题（尤其Wh）非常不自信，有段落时则愿意给出高置信度答案。但高置信度不等于正确：RQ3的定性案例显示，模型可以高置信度地答出canard。RQ4的相关性分析进一步表明，置信度与正确性的相关性在更严格的配置下增强（GPT-4.1尤其明显），但并非所有模型都一致（GPT-5模式较不一致），且关键词匹配与BLEU给出的结论有差异。
+逐走廊设定下，测试集R²在四种模型间没有大的差异：SVR在Ronda de Outeiro和Ronda de Nelle最好，RF在Paseo Marítimo最好，MLR在Avenida de Finisterre最好。MLR只在四条走廊中的一条上测试R²最低，与RF在Paseo Marítimo的最大差距为0.036；MLR在三条走廊上优于ANN、两条上优于RF、一条上优于SVR。RMSE方面，MLR与各走廊最优RMSE的差距在0到0.843 s/km之间，即误差从未超过1 s/km。RF在训练集上R²和RMSE明显更好，但这一优势未延续到测试集，论文据此指出RF有过拟合倾向。联合模型下四种模型测试R²都在0.77左右，最大差距仅0.01，ANN略优，测试RMSE差距小于0.808 s/km。论文还报告，联合模型中每公里站数增加1站使公交时间率增加47.4 s/km；路侧停车比例从23.6%增至33.6%时，车流量每增加100 veh/h带来的公交时间率增量从12.4 s/km变为28.3 s/km。
 
-> **证据：**[证据 S1] [证据 S2] [证据 S3] [证据 S4] S1支持RQ1有段落覆盖率高于无段落；S2支持GPT-5无段落置信度显著更低；S3支持RQ3模型仍被问题措辞带偏；S4支持RQ4置信度-正确性相关性随组件增加而增强。
+> **证据：**[证据 S1] [证据 S2] [证据 S3] S1支持逐走廊测试R²无大差异、MLR具竞争力；S2支持MLR与最优RMSE差距不超过1 s/km；S3支持联合模型四种模型测试R²接近0.77。
 
 > **读数字前先看条件**
 >
-> 这些数字来自60条实例、单次生成（置信度一致性实验除外）、特定GPT模型版本和公司云平台可用模型集合。覆盖率是“置信度≥阈值的实例比例”，不是准确率；高覆盖率可能包含高置信度的错误答案（canard）。RQ4的相关性基于21个阈值点的聚合值，样本量小，Kendall-tau的绝对值不宜过度解读。论文没有报告检索错误的影响，也没有报告跨领域泛化。
+> 这些数字来自A Coruña四条走廊、2019年上半年、按时间顺序划分的训练/测试集，且原始数据因保密无法共享。逐走廊模型只用三个动态变量，联合模型才加入静态走廊变量；联合模型的R²更高不能直接归因于模型本身，而是变量集合不同。走廊级静态变量只来自四条走廊，其系数显著性需谨慎解读。
 
 ### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
 
 *信息底线：消融/分析结论*
 
-- **段落感知 Pssg（有段落 vs 无段落）** ｜ 状态：已报告
-  - 设置：对比 M((-),(R_Ans,R_Conf)) 与 M((Pssg),(R_Ans,R_Conf))，GPT-4.1-nano和GPT-5-nano，60条实例
-  - 结果：有段落时覆盖率在大多数阈值下更高；GPT-5-nano无段落时置信度显著更低（阈值5%覆盖率60.0 vs 96.6667）
-  - 判断：段落感知是影响置信度和覆盖率的最大组件；模型愿意用上下文真值覆盖参数化真值，但这也意味着高置信度可能来自对段落的过度信任
-- **词汇表 Vocab 与词汇建议 S_Vocab** ｜ 状态：已报告
-  - 设置：在无段落和有段落配置上分别加 Vocab、再加 S_Vocab，对比覆盖率
-  - 结果：表2/表3显示加Vocab和S_Vocab对覆盖率有影响但幅度小于Pssg；RQ3表7显示加词汇表后模型有时能识别“should”是建议而非强制，但并非稳定
-  - 判断：词汇组件有帮助但不充分；模型对词汇定义的遵循不稳定
-- **解释请求 R_Expl** ｜ 状态：已报告
-  - 设置：对比启用/禁用R_Expl的配对配置，GPT-4.1-nano和GPT-4o
-  - 结果：GPT-4.1-nano上影响几乎不可察觉；GPT-4o上显著有益，高阈值覆盖率明显更高，尤其Wh问题
-  - 判断：解释请求的效果依赖模型；不能假设它对所有模型都有用
-- **优先级组件 S_PssgPrio / S_ActPrio / S_ExpActPrio** ｜ 状态：已报告
-  - 设置：在RQ3中逐步启用这些组件，观察模型是否在问题与段落冲突时优先段落或更严格动作
-  - 结果：多数配置下模型仍答“should”；仅最激进配置（同时启用S_PssgPrio、S_ActPrio、S_ExpActPrio）在个别实例上答出“must/shall”；Q51多数答案开头“Yes”但正文说“should”
-  - 判断：提示层面的优先级指令不可靠；模型对用户问题措辞的谄媚倾向难以用提示完全压制
-- **置信度一致性（重复10次生成）** ｜ 状态：已报告
-  - 设置：固定配置，每实例独立重复10次生成，观察置信度分布
-  - 结果：有段落时置信度分布稳定，多在80–100；无段落时方差大，部分实例置信度很低
-  - 判断：在有段落的预期SQA场景下，单次自报置信度是低方差指标，可用于后续阈值策略
-- **推理时预测策略的配置对比（m1 vs m2，m'1 vs m'2）** ｜ 状态：已报告
-  - 设置：用AnAw+R_Jdgm和R_Conf分别评估严格答案a和canard c，计算平均置信度差
-  - 结果：无段落：GPT-4.1 m1=1.125, m2=4.375；GPT-5 m1=1.65, m2=6.1。有段落：GPT-4.1 m'1=0, m'2=2.5；GPT-5 m'1=1.175, m'2=-0.925
-  - 判断：无段落配置下更高级配置平均差更大；有段落配置下差异变小且方向不一致，说明该策略在有段落场景下不稳健
-- **检索阶段错误的影响** ｜ 状态：未报告
-  - 设置：论文假设检索阶段最优，未做检索错误注入实验
-  - 结果：材料未报告
-  - 判断：无法判断检索错误如何与提示配置交互
-- **多段落 vs 单段落** ｜ 状态：未报告
-  - 设置：框架允许段落列表，但实验通常建模单段落场景
-  - 结果：材料未报告多段落对照实验
-  - 判断：多段落配置的效果未知
-- **跨领域/跨语言泛化** ｜ 状态：未报告
-  - 设置：数据仅来自能源公司内部治理文档，主要为英文
-  - 结果：材料未报告跨领域或跨语言实验
-  - 判断：结论的泛化边界未验证
+- **逐走廊模型 vs 联合模型（变量集合变化）** ｜ 状态：已报告
+  - 设置：逐走廊模型仅用GTT_R、TF_R、AV_SP；联合模型加入BS_KM及PP:TF_R、OLP:GTT_R交互项，合并四条走廊数据
+  - 结果：逐走廊测试R²约0.37–0.69，联合模型四种模型测试R²约0.77
+  - 判断：加入静态走廊变量与交互项后解释力提升，但这是变量集合变化而非单一组件消融，且联合模型跨走廊合并数据，不能直接等同于“静态变量本身有效”的因果结论
+- **四种模型比较（MLR vs ANN vs SVR vs RF）** ｜ 状态：已报告
+  - 设置：同一数据、同一训练/测试划分下比较四种模型
+  - 结果：逐走廊测试R²差异小，MLR与最优RMSE差距0–0.843 s/km；联合模型测试R²差距0.01；RF训练集明显更好但测试集优势消失
+  - 判断：在本数据集上三种机器学习方法没有一致优于MLR，RF有过拟合倾向；论文据此主张在精度与可解释性权衡下MLR是充分选择
+- **MLR标准化系数分析（变量相对影响）** ｜ 状态：已报告
+  - 设置：对逐走廊MLR模型计算标准化系数SC，并检查方差膨胀因子
+  - 结果：三条走廊中交通相关变量与AV_SP各占约50%的变异影响；Avenida de Finisterre为2/3与1/3；无多重共线性问题
+  - 判断：乘客上车活动与社会交通对BTT_R的影响量级相当，支持运营措施与交通/走廊干预联合考虑
+- **交互项PP:TF_R与OLP:GTT_R的单独消融** ｜ 状态：未报告
+  - 设置：论文未报告去掉任一交互项后重新拟合的对比实验
+  - 结果：材料未提供
+  - 判断：无法判断每个交互项各自的增量贡献；论文只报告了包含交互项的联合模型系数及情景计算
+- **数据粒度消融（1/3分钟 vs 15分钟聚合）** ｜ 状态：未报告
+  - 设置：论文未在同一数据上比较不同聚合粒度对预测的影响
+  - 结果：材料未提供
+  - 判断：高粒度数据的收益是论文的动机与主张，但材料中没有粒度对比实验来量化其贡献
+- **逐走廊模型中的静态变量消融** ｜ 状态：不适用
+  - 设置：逐走廊设定下静态走廊变量在走廊内为常数，无法作为变量进入模型
+  - 结果：不适用
+  - 判断：该设定下静态变量不存在可估计的变异，谈不上组件消融
 
-分析段落：消融结果给出的最清晰信号是“段落感知”是主导组件——它同时提高置信度和覆盖率，但也让模型更容易被段落内容（包括恶意段落）说服。词汇表和优先级指令的效果不稳定：它们有时能让模型识别“should”是建议，但RQ3的案例显示模型仍经常被问题措辞带偏，甚至出现“开头Yes、正文should”的自相矛盾。解释请求的效果高度依赖模型（GPT-4.1几乎无感，GPT-4o显著受益），说明不能把“要求解释”当成通用增益。置信度一致性实验支持“有段落时单次置信度可信”，但RQ4的相关性分析显示置信度-正确性关系在GPT-5上不如GPT-4.1一致，且关键词匹配与BLEU的结论有差异，提示正确性度量本身会影响结论。
+分析结论可以概括为三点。第一，模型复杂度带来的收益有限：在测试集上四种模型表现接近，RF在训练集上的明显优势没有转化为测试优势，论文将其解读为过拟合倾向；ANN在逐走廊设定下表现低于预期，论文推测原因是神经网络倾向于把重叠的行为模式（如工作日/非工作日、高峰/非高峰）平均化，从而平滑掉对BTT重要的细粒度差异——这是论文的解释性推测，材料中没有直接的诊断实验。第二，变量影响的结构清晰：MLR标准化系数显示，在四条走廊中的三条，交通相关变量与每站平均上车人数各贡献约一半的BTT_R变异；每多一次上车，BTT_R增加约4.4到8.5秒/站（Avenida de Finisterre为22.7 s/km，约6.3秒/站）。第三，走廊配置作为交互项会放大交通影响：路侧停车比例和单车道比例越高，车流量和社会交通时间率对公交行程时间的边际影响越大。
 
-**论文自述局限（材料中明确提到的）**
+**论文自述局限**
 
-- 数据不公开：实例文本属于商业专有文档，只能应合理请求从通讯作者处获取。
-- 测试集规模小：60条实例，且来自单一能源公司内部治理文档。
-- 检索阶段被假定为最优：论文明确“abstract the retrieval stage”，未评估检索错误。
-- 关键词匹配指标是ad-hoc的：论文自述该指标“hard to generalize for other scenarios sufficiently different from our cases around accessing governance documentation”。
-- 推理时预测策略只做了初步实验：论文说“we perform this optimization only once, as an experiment between two possible configurations”，并设想未来扩展。
-- 模型选择受公司云平台部署约束：只用了GPT系列可用模型，未覆盖开源模型或其他厂商模型。
+- 方法依赖蓝牙传感器和感应线圈提供的交通数据，这类数据并非普遍可得，应用限于拥有类似交通数据的城市。
+- 部分因素未纳入模型，如下车人数，因为案例城市公交运营方不记录该数据。
+- 走廊级变量只来自少量走廊，其统计显著性需谨慎解读，需要更多走廊才能得到更稳健的估计。
+- 论文只比较了MLR、ANN、SVR、RF，其他建模方法与调整可能提供额外洞见。
+- 原始数据因保密问题无法共享。
 
 ### 08 带条件的总结：能带走什么，不能带走什么
 
@@ -1293,122 +790,435 @@ m = M(C, R),  ŷ = LLM(m(x)),  x = (q, t, P, a, c)
 
 **论文主张（限定在材料证据内）**
 
-- 在能源治理文档SQA场景下，给LLM提供相关段落会显著提高其自报置信度和高阈值覆盖率；模型愿意用上下文真值覆盖参数化真值（RQ1）。
-- 谄媚是双刃剑：它让模型接受可信段落的外部知识，也让模型被问题措辞（如“should”）带偏，即使提示要求优先段落或更严格动作也常失败（RQ3）。
-- 解释请求的效果因模型而异：对GPT-4.1-nano几乎无影响，对GPT-4o显著有益（RQ2）。
-- 自报置信度在有段落场景下是低方差指标；置信度与正确性的相关性随提示组件增加而增强（GPT-4.1更明显），但GPT-5模式较不一致（RQ4）。
-- 推理时预测策略在无段落配置下更高级配置的平均置信度差更大；有段落配置下差异变小且方向不一致。
+- 在A Coruña四条走廊、2019年上半年数据上，MLR、ANN、SVR、RF的测试集预测表现接近，没有一种机器学习方法一致优于MLR。
+- MLR在精度与可解释性之间提供了有竞争力的平衡，论文认为在本案例中它是充分且更可取的选择。
+- 乘客上车活动与社会交通变量对BTT_R的影响量级相当，在三条走廊中各占约一半变异影响。
+- 把路侧停车比例和单车道比例作为与动态变量的交互项纳入联合模型，可以预测走廊改造对公交行程时间的影响，并支持未服务走廊的行程时间估算。
+- RF在训练集上明显更好但测试集优势消失，论文指出其有过拟合倾向。
 
 **结论成立的条件**
 
-- 数据条件：60条能源公司内部治理文档实例，按Obligation/Recommendation/Incomplete list/Underspecified response分组，Wh/B问题近乎平衡。
-- 模型条件：GPT-4.1-nano、GPT-5-nano、GPT-4o，公司云平台可用版本；单次生成（置信度一致性实验重复10次）。
-- 检索条件：假设检索阶段已返回相关段落且尽可能最优；框架从检索之后开始。
-- 评估条件：覆盖率按0–100%置信度阈值以5%步长计算；正确性用关键词匹配或BLEU_0.1,0.9；相关性用Kendall-tau基于21个阈值点。
-- 场景条件：高风险、强约束的工业治理文档问答，强调“shall vs should”等细粒度语义差异。
+- 城市拥有与公交行程时间对齐的自动采集交通数据（蓝牙传感器、感应线圈）和公交运营上下客记录。
+- 预测对象是走廊级公交行程时间率（s/km），而非站点级实时到站预测。
+- 训练/测试按时间顺序划分，测试集为最后一个月，结论反映的是时间外推而非随机划分下的表现。
+- 走廊级静态变量的结论基于四条走廊，样本量小，外推到其他城市或其他走廊配置需重新验证。
 
 **仍不确定或未覆盖的部分**
 
-- 检索错误（错误段落、缺失段落）如何与提示配置交互，论文未报告。
-- 多段落配置的效果，论文框架支持但实验通常用单段落，未报告对照。
-- 跨领域、跨语言（如海上平台本地语言文档）的泛化，论文列为未来工作。
-- 推理时预测策略在真实未见数据上的预测性能，论文只做了初步配置对比，未报告部署验证。
-- 关键词匹配与BLEU结论不一致时以哪个为准，论文未给出统一裁决。
-- 更大规模模型或开源模型是否呈现相同模式，材料未覆盖。
+- 材料未报告交互项PP:TF_R与OLP:GTT_R各自的消融实验，无法量化每个交互项的独立贡献。
+- 材料未报告不同数据聚合粒度（1/3分钟 vs 15分钟）的对比实验，高粒度数据的收益未被直接量化。
+- 下车人数未纳入模型，其对预测的影响未知。
+- ANN表现低于预期的原因（论文推测为对重叠行为模式的平滑）没有直接诊断实验支持。
+- 与其他城市或其他走廊配置的迁移效果未在材料中验证；与其他同方向论文的比较需与其他篇的证据对照后再进行。
 
 > **带走一句话**
 >
-> 这篇论文把“提示工程”做成了可插拔的对照实验，并证明在工业治理文档问答中，给段落能提高置信度但压不住谄媚——模型仍可能高置信度地答出“should”而不是“shall”；自报置信度可以作为可靠性代理，但它的校准效果依赖模型和配置，不能无条件信任。
+> 当数据已经足够细、变量已经对齐到每次行程时，复杂模型未必比可解释的线性回归更值得；先问数据与变量是否到位，再问模型是否要更复杂。
 
 ### 证据与限制
 
 关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
 
-- **[S1]** §6.1 表2（GPT-4.1-nano覆盖率表） — “50% | 91.6667 | 96.6667 | 98.3333 | 98.3333 | 100.0 | 100.0” 支持：RQ1：有段落配置（Pssg）在阈值50%时覆盖率高于无段落配置，支持“段落感知提高覆盖率”的结论。
-- **[S2]** §6.1 表3（GPT-5-nano覆盖率表） — “5% | 60.0 | 61.6667 | 70.0 | 96.6667 | 98.3333 | 100.0” 支持：RQ1：GPT-5-nano无段落时阈值5%覆盖率仅60.0，有段落时96.6667，支持“GPT-5无段落置信度显著更低”的结论。
-- **[S3]** §6.3 RQ3总结段落 — “We verify the sycophant tendencies of these models to give priority to the intended nature of action in the user question over the one in the context truth, even when asked to do the contrary in a variety of possible ways.” 支持：RQ3：模型倾向优先用户问题中的动作意图，即使提示要求优先段落/更严格动作也常失败。
-- **[S4]** §6.4 RQ4结论列表第2条 — “As the last row of each of the sixteen plots per figure shows, the correlation between self-reported confidence and automatically assessed correctness mostly increases as we enable more of the framework components, to a significant degree.” 支持：RQ4：置信度与正确性的相关性随提示组件增加而增强。
-- **[S5]** §6.2 RQ2结论段落 — “Answering RQ2, we observe that requesting an explanation alongside the answer it justifies varies in its impact across models, yet it can clearly improve the confidence in the model.” 支持：RQ2：解释请求的效果因模型而异，但可以明显提高模型置信度。
-- **[S6]** §7 推理时预测策略结果段落 — “With GPT4.1, the average confidence difference (correct answer vs. canard) for $m_{1}$ is 1.125, while for $m_{2}$ is 4.375.” 支持：RQ4推理时策略：无段落配置下更高级配置m2的平均置信度差大于m1。
-- **[S7]** §4.3 实例标注段落 — “Altogether, the team annotated 60 data instances to build our test collection $\mathcal{D}$ .” 支持：数据规模：测试集共60条实例。
-- **[S8]** §5.2 大语言模型段落 — “We mainly experiment with a model of the GPT4 version (OpenAI, 2024a), specifically GPT-4.1-nano (gpt-4.1-nano-2025-04-14, more efficient than GPT-4.1 while performing at a comparable level), and a model from the GPT5 version (Bubeck et al., 2025), specifically GPT-5-nano (gpt-5-nano-2025-08-07).” 支持：实验模型：主要使用GPT-4.1-nano和GPT-5-nano，部分实验用GPT-4o。
-- **[S9]** §6.1 置信度一致性实验段落 — “The underlying experiment per chart consists in repeating the same prompting call, independently, 10 times per each data instance.” 支持：置信度一致性实验设置：每实例独立重复10次生成。
-- **[S10]** §6.3 表7案例1（Q03） — “$\hat{y_{a}}$ when $C=(Pssg,~Vocab,-,~S_{PssgPrio},~S_{ActPrio},~S_{ExpActPrio})$ : “Engineers must sign the leak recovery protocol after finishing repairing the leak”” 支持：RQ3：仅最激进配置（同时启用S_PssgPrio、S_ActPrio、S_ExpActPrio）在个别实例上答出“must”，说明提示层面优先级指令不可靠。
-- **[S11]** §7 有段落配置对比段落 — “with GPT4.1, the average confidence difference (correct answer vs. canard) for $m^{\prime}_{1}$ is 0, while for $m^{\prime}_{2}$ is 2.5;” 支持：RQ4推理时策略：有段落配置下GPT-4.1的m'1差为0、m'2为2.5，差异小于无段落配置。
-- **[S12]** §7 有段落配置对比段落 — “with GPT5, the average confidence difference (correct answer vs. canard) for $m^{\prime}_{1}$ is 1.175, while for $m^{\prime}_{2}$ is -0.925.” 支持：RQ4推理时策略：有段落配置下GPT-5的m'2平均差为负，说明策略方向不一致。
+- **[S1]** §7.1 第1段 — “When comparing the R
+2
+values for the test set across the
+four individual corridors, the results show no major differences between models.” 支持：逐走廊设定下四种模型测试集R²没有大的差异
+- **[S2]** §7.1 第4段 — “The difference between the RMSE
+obtained from the MLR model and the lowest RMSE
+achieved among all models across the corridors falls
+within a range of 0 to 0.843 s/km (that is, in no case the
+error exceeds 1 s/km).” 支持：MLR与各走廊最优RMSE差距不超过1 s/km，MLR具竞争力
+- **[S3]** §7.2 第2段 — “The maximum difference among these 4 models regarding the test R² is just 0.01, so the values of all models are very close, around 0.77.” 支持：联合模型四种模型测试R²接近0.77，最大差距0.01
+- **[S4]** §7.1 第2段 — “It is worth noting that for the train R² values,
+RF shows markedly higher values compared to the other
+models, but this is not reflected in the test results.” 支持：RF训练集明显更好但测试集优势消失，论文指出过拟合倾向
+- **[S5]** §7.1 第5段 — “In
+Ronda de Outeiro, Ronda de Nelle, and Paseo Marítimo,
+50% of this variation corresponds to the influence of the
+variation of the traffic related variables (TF_R, GTT_R),
+and the other 50% corresponds to the influence of the
+variation of the internal transit variable (AV_SP).” 支持：三条走廊中交通变量与上车人数各占约一半变异影响
+- **[S6]** §7.2 第4段 — “if the percentage of length
+with a kerbside parking lane rises by an additional 10%
+(from 23.6% to 33.6%), the coefficient of TF_R increases
+by 0.04, and therefore the increment of bus rate owing to
+an increase of 100 vehicles/h changes from 12.4 s/km to
+28.3 s/km.” 支持：路侧停车比例作为交互项放大车流量对公交时间率的影响
+- **[S7]** §8 第1段 — “This study introduces a novel approach to BTT prediction by incorporating multisource dynamic and static
+data with traffic variables aggregated at unprecedented
+3- and 1-min intervals.” 支持：论文主张的高粒度多源数据方法
+- **[S8]** §8 第4段 — “The methodology relies on the availability of traffic data, specifically from Bluetooth sensors and ILDs,
+which may not be universally accessible.” 支持：论文自述局限：依赖特定交通数据源
+- **[S9]** §8 第4段 — “The corridor-level variables
+are estimated from a limited number of corridors. Therefore, their statistical significance should be interpreted
+with caution” 支持：论文自述局限：走廊级变量来自少量走廊，显著性需谨慎
+- **[S10]** §9 第5段 — “Given the marginal improvements in predictive
+accuracy offered by more complex models and the noted
+loss of interpretability, MLR emerges as a sufficient and
+preferable choice for making predictions in our case
+study.” 支持：论文结论：在本案例中MLR是充分且更可取的选择
+- **[S11]** §6 第4段 — “Specifically, the first five months of observations are used Fig. 5 Scatter plot matrix of variables considered per” 支持：训练/测试按时间顺序划分，前五个月用于训练
+- **[S12]** §9 第6段 — “However, the performance of ANN models was notably less effective than expected for corridor-specific
+models.” 支持：ANN在逐走廊设定下表现低于预期
 
 **论文自述局限**
 
-- 数据不公开：实例文本属于商业专有文档，只能应合理请求从通讯作者处获取。
-- 测试集规模小（60条实例），且来自单一能源公司内部治理文档。
-- 检索阶段被假定为最优，未评估检索错误的影响。
-- 关键词匹配指标是ad-hoc的，论文自述难以泛化到与治理文档差异较大的场景。
-- 推理时预测策略只做了初步实验（两种配置对比），未在真实未见数据上验证预测性能。
-- 模型选择受公司云平台部署约束，只用了GPT系列可用模型，未覆盖开源或其他厂商模型。
+- 方法依赖蓝牙传感器和感应线圈提供的交通数据，这类数据并非普遍可得，应用限于拥有类似交通数据的城市。
+- 部分因素未纳入模型，如下车人数，因为案例城市公交运营方不记录该数据。
+- 走廊级变量只来自少量走廊，其统计显著性需谨慎解读，需要更多走廊才能得到更稳健的估计。
+- 论文只比较了MLR、ANN、SVR、RF，其他建模方法与调整可能提供额外洞见。
+- 原始数据因保密问题无法共享。
 
 **建议后续验证**
 
-- 在更大规模、多公司/多领域的治理文档测试集上复现框架，检验结论的泛化性。
-- 注入检索错误（错误段落、缺失段落、多段落冲突），观察提示配置与检索错误的交互。
-- 在真实部署环境中验证推理时置信度阈值策略的预测性能（准确率、覆盖率、误接受率）。
-- 对比开源模型与其他厂商模型，检验“谄媚难以用提示压制”和“置信度校准随组件增强”是否普遍成立。
-- 检验多语言文档（如海上平台本地语言）下的表现，以及词汇表组件对非英语模态动词的适用性。
-- 用人工评估或更鲁棒的正确性度量（如LLM-as-judge）复核关键词匹配与BLEU结论不一致的案例。
+- 在更多走廊、更多城市上重复联合模型，检验走廊级静态变量（BS_KM、PP、OLP）系数的稳健性。
+- 补充交互项PP:TF_R与OLP:GTT_R的消融实验，量化每个交互项的独立贡献。
+- 在同一数据上比较不同聚合粒度（1/3分钟 vs 15分钟）对预测精度的影响，直接检验高粒度数据的收益。
+- 纳入下车人数或其他乘客活动变量，检验其对预测精度的增量。
+- 对ANN表现低于预期的原因做诊断实验（如按时间段分组评估），验证论文关于重叠行为模式平滑的推测。
+- 在随机划分与时间划分两种验证方式下比较模型排名，检验结论对划分方式的敏感性。
+
+---
+
+## 论文 D｜HyPhAICC v1.0: A Hybrid Physics-AI approach for probability fields advection, application to cloud cover nowcasting
+
+> **本篇主线：**把平流方程作为硬约束嵌入U-Net，用概率图做云量临近预报，数据效率与细节保持优于纯U-Net。
+
+- 方向：LLM 基础
+- 任务：LLM 基础 · arXiv cs.LG
+- 原文链接：https://arxiv.org/abs/2612.48250v1
+
+### 01 背景：这篇论文在回答什么现实问题
+
+*信息底线：背景*
+
+气象服务需要及时准确的天气预报与预警。传统数值天气预报（NWP）在捕捉雷暴、龙卷、局地强降水等小尺度天气现象上存在固有局限。临近预报（nowcasting）利用最近获取的高分辨率观测（雷达、卫星、闪电、地面观测等）生成分钟到数小时的短期预报，在短时效上可以显著优于NWP。云量临近预报是其中的关键组成部分，用于预测降水、雷暴等灾害性天气的可能性，对航空、农业和可再生能源生产等天气敏感应用尤为重要。
+
+传统云量预报依赖物理方法：云运动矢量、光流或基于NWP的数据同化。近年来数据驱动方法（LSTM、卷积LSTM、时空LSTM、U-Net等）在该任务上变得流行，U-Net在二值云量临近预报和降水临近预报中都有应用。但机器学习模型在科学领域面临几类挑战：数据需求大、难以生成物理一致的结果、泛化能力有限、可解释性不足。把物理知识融入ML模型——通过损失函数、架构设计或权重初始化——被认为是应对这些挑战的途径。
+
+这篇论文值得读的地方在于：它没有把物理只当作损失函数里的软惩罚项，而是把平流方程作为硬约束嵌入网络前向计算，让神经网络只负责估计未知量（速度场），物理方程负责时间演化。同时它面对的是一个离散分类任务（12类云型），作者用概率图平流把连续物理与离散分类接起来，并报告了数据效率、收敛速度和细节保持方面的实测结果。
+
+### 02 方向与任务：它属于哪条线，具体要完成什么
+
+*信息底线：方向/任务*
+
+这篇论文属于“物理与深度学习混合建模”这条线，具体任务是卫星云量临近预报（cloud cover nowcasting），同时涉及云型分类。数据是MSG卫星在0度经线拍摄的法国区域云量图像，空间分辨率约4.5 km，时间步长15分钟，图像大小256×256。EUMETSAT把每个像素分为16类，论文只考虑其中12个与云相关的类别。
+
+*任务设定：输入、输出与成功标准*
+
+| 要素 | 内容 |
+| --- | --- |
+| 输入 | 最近4帧观测（沿通道轴堆叠），每帧为12类云型的概率图/分类图 |
+| 输出 | 未来2小时、每15分钟一帧的12类云型概率图（共8个时效） |
+| 成功标准（统计） | 宏平均F1、Precision、Recall、Accuracy、CSI（IoU） |
+| 成功标准（结构） | 受限Hausdorff距离（rHD），衡量预测云边界与真值云结构的相似性 |
+| 对比基线 | 经典U-Net（迭代预测）、EUMETSAT EXIM（运动学外推）、Persistence（持续性） |
+
+需要说明的是，论文标题和问题签名写的是“probability fields advection”，但任务本身是离散云型分类。作者的做法是把每个像素的类别标签转成12张概率图（one-hot编码），对每张概率图施加平流方程，从而把连续物理平流用于离散分类任务。这是理解全文方法的关键设定。
+
+### 03 问题与前作缺口：现有做法卡在哪
+
+*信息底线：问题与前作缺口*
+
+现有做法卡在几个地方。纯数据驱动模型（如U-Net）没有显式记忆建模，虽然在该任务上表现不错，但论文指出U-Net倾向于给主导类别更多权重、牺牲其他类别，导致更高的假阳性率；而且它需要大量数据和长时间训练。物理方法（EXIM、Persistence）在细节保持上很强——EXIM用运动学外推直接搬运最后一帧观测，没有扩散效应——但EXIM推理需要约20分钟，是其主要缺点之一；Persistence虽然难以超越，但只是简单重复最后一帧。
+
+**既有路线及其局限**
+
+- 纯物理方法（云运动矢量、光流、NWP数据同化）：依赖已知运动场或完整物理模型，EXIM推理耗时约20分钟，Persistence不预测变化。
+- 纯数据驱动（LSTM、卷积LSTM、时空LSTM、U-Net）：数据需求大、训练慢、难以保证物理一致性、泛化性有限；U-Net偏向主导类别。
+- 物理约束进损失函数（Karpatne等）：物理项与监督项加权，超参数难调。
+- 迁移学习/物理模拟数据预训练：需要假设模拟数据的物理与真实数据一致。
+- 误差建模（Forssell和Lindskog）：ML只学物理模型的残差，物理模型本身仍需完整。
+- 用神经网络替代物理模型的一段（de Bezenac等）：用神经网络估计运动场，但用的是方程的理论解而非在神经网络内求解PDE系统。
+
+> **缺口一句话**
+>
+> 现有云量临近预报要么是纯数据驱动（数据饥渴、物理不一致、偏向主导类），要么是纯物理外推（推理慢、不处理云的生消与类别变化）；缺少一种把平流动力学作为硬约束嵌入网络、同时用概率图处理离散云型分类的混合架构。
+
+### 04 解决思路：为什么改这个环节，而不是别的
+
+*信息底线：解决思路*
+
+作者的改动逻辑是：与其让神经网络直接从观测映射到未来图像（纯数据驱动），不如让神经网络只估计物理方程里未知的量——速度场——然后由已知的平流方程负责时间演化。这样物理知识不是损失函数里的软惩罚，而是前向计算中的硬约束：网络输出必须经过方程才能得到预测，方程的结构保证了预测遵循平流动力学。作者在方法节明确写出组合形式 y = φ ∘ f_θ(x)，其中f_θ是神经网络，φ是物理模型，φ隐式地对输出施加硬约束，可能加速训练收敛。
+
+> **为什么改这个环节**
+>
+> 云的运动场是未知量，但平流方程的形式是已知的。把已知的方程固定下来（参数冻结），只让网络学未知的速度场，等于把问题从“学整个时空演化”缩小为“学一个二维速度场”。这既减少了网络要学的东西（数据效率、收敛速度的来源），又让预测天然满足平流结构。作者还指出，与de Bezenac等用方程理论解不同，他们在神经网络内求解PDE系统，架构更灵活。
+
+> **借力点、代价与适用边界**
+>
+> 借力点：平流方程是线性的、只含正阶空间导数，因此概率守恒性质在时间积分下保持（附录D证明），即使离散格式引入扩散或色散也不破坏概率和。代价：物理模型必须可微才能反向传播，作者用卷积层近似空间导数、用RK4做时间积分；一阶迎风格式稳定但引入数值扩散，会抹掉小云团；CFL条件要求时间步足够小，而云的最大速度未知，时间步设置困难。适用边界：该架构只对被动标量的平流保持坐标变换不变性（附录C），向量或张量场的协变输运需要额外项，会破坏这种不变性。
+
+### 05 具体方法：从输入到输出怎么做
+
+*信息底线：具体方法*
+
+HyPhAICC是一个双组件系统。第一组件是一个或多个经典深度学习模型，处理最近观测，输出物理未知量的预测；第二组件接收物理变量（已知的或网络预测的）和初始条件，对一个或多个PDE做时间积分，生成下一状态。第一组件参数可训练，第二组件参数冻结，因为它代表已知的物理操作。时间积分用四阶Runge-Kutta（RK4），空间导数用卷积层近似（附录B.4）。
+
+*输入输出与两个模型变体*
+
+| 项目 | HyPhAICC-1 | HyPhAICC-2 |
+| --- | --- | --- |
+| 网络输入 | 最近4帧观测（通道堆叠） | 最近4帧观测（通道堆叠） |
+| 网络输出 | 速度场V（u,v两个分量） | 速度场V + 源项S_j（每类一张2D图） |
+| 物理方程 | ∂_t P_j + V·∇P_j = 0 | ∂_t P_j + V·∇P_j = tanh(S_j) |
+| 网络结构 | U-Net Xception-style | U-Net Xception-style + 第二个U-Net |
+| 时间积分 | RK4，Δt=1（15分钟）细分为δt=0.1 | 同左 |
+| 空间离散 | 一阶迎风（扩散型） | 同左 |
+
+**从输入到输出的操作步骤**
+
+1. **概率图编码**：把每个像素的云型类别标签转成12张概率图（one-hot编码），每张图对应一种云型，满足非负、上界1、概率和为1三个性质。
+2. **网络估计未知量**：U-Net Xception-style接收最近4帧观测，输出速度场V（HyPhAICC-1）或速度场加源项S_j（HyPhAICC-2）。速度场经高斯滤波平滑。
+3. **空间离散**：用卷积层实现一阶迎风差分近似空间导数∇P_j，卷积核为有限差分系数，激活函数取恒等、偏置为0，从而在深度学习框架内可微地计算空间项。
+4. **时间积分**：用RK4对平流方程做时间积分，把Δt=1（15分钟）细分为δt=0.1以满足CFL条件。每个时间步后把初始条件f_0更新为当前状态，继续计算下一状态。
+5. **损失与训练**：用交叉熵损失（式5）比较预测概率图与one-hot真值，通过自动微分把梯度反传到U-Net参数；物理积分块参数冻结。Adam优化器，学习率10^-3，batch size 4配16步梯度累积（等效64），单张A100训练30轮。
+
+**公式**
+
+```text
+∂_t P_j + V·∇P_j = 0,  j ∈ {1,...,C}, C=12
+```
+
+**白话：**白话解释：P_j(x,t)是第j种云型在位置x、时刻t出现的概率；V(x)是速度场，有两个分量u和v；∇是梯度算子。方程说：某类云的概率图随时间的变化，完全由它被速度场平流搬运决定。对12类各写一个方程，共用同一个速度场。
+
+**公式**
+
+```text
+y = φ ∘ f_θ(x)
+```
+
+**白话：**白话解释：x是输入观测，f_θ是神经网络（估计速度场），φ是物理模型（平流方程的时间积分），y是最终预测。网络输出先经过物理模型才能得到预测，所以物理模型对输出施加硬约束。
+
+> **贯穿例子：一帧云图的2小时预报**
+>
+> 假设输入是法国上空最近4帧（间隔15分钟）的卫星云图，每帧256×256像素、12类云型。U-Net Xception-style读入这4帧，输出一张256×256×2的速度场图（u和v分量），经高斯滤波平滑。然后对12张概率图分别求解平流方程：以当前帧的概率图为初始条件，用一阶迎风差分算空间项、RK4做时间积分，Δt=1细分为10个δt=0.1的子步，得到15分钟后的概率图；再把初始条件更新为这个新状态，重复8次，得到2小时内每15分钟一帧的预测。HyPhAICC-2在此基础上多一个U-Net输出源项S_j，方程右边加tanh(S_j)，用来捕捉云的生消和类别变化。
+
+### 06 主结果：整体取得了什么，在什么条件下
+
+*信息底线：主结果*
+
+实验设置：训练数据为2017–2019年约三年数据，共105120张图像，去掉零云量图像后组装成12帧连续序列，8224个序列用于训练、432个用于验证；测试集是2021年同区域的独立数据。训练时随机做90、180、270度旋转增强。对比模型为经典U-Net（迭代预测）、EUMETSAT EXIM和Persistence。测试用2021年1月至10月法国上空的1000个卫星图像样本，预测2小时、15分钟间隔。
+
+*120分钟时效的分数对比（表1；↑越高越好，↓越低越好）*
+
+| 模型 | F1 score ↑ | Precision ↑ | Recall ↑ | Accuracy ↑ | CSI ↑ | Hausdorff distance ↓ |
+| --- | --- | --- | --- | --- | --- | --- |
+| HyPhAICC-1 | 26.6 % | 27.5 % | 25.9 % | 55.4 % | 17.2 % | 6.23 |
+| HyPhAICC-2 | 26.5 % | 27.6 % | 25.7 % | 57.3 % | 17.1 % | 6.54 |
+| U-Net | 24.9 % | 25.6 % | 24.5 % | 56.0 % | 16.1 % | 6.90 |
+| EXIM | 23.5 % | 23.5 % | 23.6 % | 49.4 % | 14.9 % | 5.08 |
+| Persistence | 21.8 % | 21.9 % | 21.8 % | 47.9 % | 13.8 % | 5.53 |
+
+数字解读：在120分钟时效，HyPhAICC-1的F1为26.6%、CSI为17.2%，高于U-Net的24.9%和16.1%，也高于EXIM的23.5%和14.9%。HyPhAICC-2的Accuracy为57.3%，是表中最高，但F1（26.5%）和CSI（17.1%）略低于HyPhAICC-1，Hausdorff距离（6.54）也差于HyPhAICC-1（6.23）。在Hausdorff距离上，EXIM（5.08）和Persistence（5.53）优于两个混合模型，论文解释这是因为它们直接搬运最后一帧观测、没有扩散效应，而混合模型的一阶迎风格式引入数值扩散、抹掉小云团。论文还报告：混合模型只用其他模型所需数据的三分之一就取得这些改进；HyPhAICC-1约10–15轮收敛，每轮约55分钟，30轮共27小时，而U-Net需要约200轮、每轮约23分钟、约三天；推理时混合模型和U-Net在几秒内出结果，EXIM约20分钟。
+
+> **证据：**[证据 S1] [证据 S2] [证据 S3] 表1支持混合模型在F1/CSI上优于U-Net和EXIM、HyPhAICC-2 Accuracy最高；摘要支持“三分之一数据”和“HyPhAICC-2视觉渲染变差但Accuracy最好”的表述。
+
+> **读数字前先看条件**
+>
+> 这些分数是在2021年法国区域1000个样本、120分钟时效上算的，训练数据是2017–2019年；置信区间用bootstrap（99%阈值，见图14）。Hausdorff距离用的是受限版本rHD（半径10像素，约45–50 km），不是标准Hausdorff。混合模型在统计指标上领先，但在结构相似性（Hausdorff）上落后于EXIM和Persistence，论文明确说这个差距随时效增大。另外，全盘（full disk）实验只做了视觉定性检查，没有报告定量分数。
+
+### 07 消融与分析结论：哪些设计有效、无效、饱和或有代价
+
+*信息底线：消融/分析结论*
+
+- **源项（HyPhAICC-1 vs HyPhAICC-2）** ｜ 状态：已报告
+  - 设置：HyPhAICC-2在平流方程右边加tanh(S_j)，S_j由第二个U-Net估计；其余设置相同。
+  - 结果：HyPhAICC-2的Accuracy为57.3%，高于HyPhAICC-1的55.4%；但F1（26.5% vs 26.6%）、CSI（17.1% vs 17.2%）略低，Hausdorff距离（6.54 vs 6.23）更差。摘要说它“impair the visual rendering but displayed the best performance in terms of Accuracy”。
+  - 判断：加源项提升了Accuracy，但损害了视觉渲染和结构相似性；论文没有报告源项对概率守恒的影响（正文指出该建模不满足概率守恒）。
+- **训练数据量（10%/30%/50%/70%/100%）** ｜ 状态：已报告
+  - 设置：HyPhAICC-1和U-Net分别用可用训练数据的70%、50%、30%、10%训练。
+  - 结果：U-Net的性能下降比HyPhAICC-1更显著；HyPhAICC-1只用30%数据时性能与用全部数据相似（图9、图10）。
+  - 判断：混合模型数据效率更高，论文称其“remarkably data-efficient”。
+- **训练时间与收敛速度** ｜ 状态：已报告
+  - 设置：对比HyPhAICC-1与U-Net的验证F1随epoch变化（图9），单张A100。
+  - 结果：HyPhAICC-1约10–15轮收敛，每轮约55分钟，30轮共27小时；U-Net需约200轮，每轮约23分钟，约三天。
+  - 判断：物理硬约束加速收敛、降低训练成本。
+- **HyPhAICC-3 / HyPhAICC-4（马尔可夫类间转移源项）** ｜ 状态：已报告
+  - 设置：用连续时间马尔可夫过程框架构造源项，HyPhAICC-3用逐像素C×C转移矩阵，HyPhAICC-4用有限个转移机制加α因子；训练设置与HyPhAICC-1/2相同。
+  - 结果：训练中Λ矩阵始终被估计为零，没有捕捉到类间转移；论文说这两个模型“did not show any performance improvement compared to the simpler HyPhAICC-1”。
+  - 判断：更复杂的概率守恒源项在当前设置下没有带来改进，作者承认“limitations in not obtaining the desired variables”。
+- **离散格式选择（中心差分 vs 一阶迎风 vs 半拉格朗日 vs 二阶迎风）** ｜ 状态：已报告
+  - 设置：附录D.2/E比较四种空间离散格式对概率性质的影响。
+  - 结果：只有半拉格朗日和一阶迎风满足非负与上界保持；中心差分和二阶迎风有色散；一阶迎风有数值扩散。概率守恒在所有格式下都保持。
+  - 判断：选择一阶迎风是稳定性与可微实现的折中，代价是数值扩散。
+- **全盘（full disk）泛化测试** ｜ 状态：已报告
+  - 设置：用法国区域训练的HyPhAICC-1直接测试3712×3712的全盘数据（面积是训练域的210.25倍），不做特定训练。
+  - 结果：视觉上云运动估计一致，论文称“good qualitative forecasts”；只做了视觉检查，没有报告定量分数。
+  - 判断：模型对域大小和投影变化有一定泛化能力，但证据是定性的。
+- **速度场估计的定量精度** ｜ 状态：材料缺失
+  - 设置：图8展示HyPhAICC-1估计的速度场与观测云位移的一致性。
+  - 结果：论文说速度场与观测云位移“high level of coherence”，无云区除外；没有报告与外部风数据的定量对比。
+  - 判断：速度场估计看起来合理，但缺少定量验证。
+
+分析段落：消融的主线是“物理硬约束带来数据效率和收敛速度，但数值格式带来扩散代价”。源项实验说明Accuracy和视觉/结构指标可以背离：HyPhAICC-2的Accuracy最高，但Hausdorff距离更差，摘要也承认它损害了视觉渲染。HyPhAICC-3/4的失败说明更复杂的概率守恒源项在当前训练设置下没有被学到（Λ始终为零），作者建议通过惩罚主导类别等方式改进。离散格式分析解释了为什么混合模型在Hausdorff距离上输给EXIM和Persistence：一阶迎风的数值扩散抹掉小云团，而EXIM和Persistence直接搬运观测、没有扩散。
+
+**论文自述局限**
+
+- 模型仍有扩散性；对HyPhAICC-1，这归因于一阶迎风离散格式，探索更少扩散的格式可能缓解，尤其在推理模式（无微分约束）。
+- CFL条件要求时间步相对于最大速度足够小，但云的最大速度未知，时间步设置困难，预测速度意外偏高时可能不稳定。
+- HyPhAICC-3和HyPhAICC-4没有获得期望的变量（Λ矩阵始终为零），作者建议修改方法（如惩罚主导类别）可能改进。
+- HyPhAICC-2的源项建模不满足概率守恒性质。
+- 训练数据是EUMETSAT专有数据，未公开提供（可申请获取）。
+
+### 08 带条件的总结：能带走什么，不能带走什么
+
+*信息底线：带条件总结*
+
+**论文主张（限定在材料证据内）**
+
+- 把多级平流动力学作为硬约束嵌入U-Net（HyPhAICC-1），在120分钟时效的F1、Precision、CSI上优于经典U-Net和EXIM，在Accuracy和Recall上与U-Net相近。
+- HyPhAICC-1在受限Hausdorff距离上优于U-Net，但劣于EXIM和Persistence。
+- 混合模型只用其他模型所需数据的三分之一就取得这些改进；HyPhAICC-1约10–15轮收敛，训练时间约27小时，U-Net约三天。
+- HyPhAICC-2加源项后Accuracy最高（57.3%），但视觉渲染变差、Hausdorff距离更差。
+- HyPhAICC-1在法国区域训练后可直接用于全盘数据，视觉上云运动估计一致（仅定性）。
+- 估计的速度场仅从云图得到，不依赖外部风数据，与观测云位移高度一致（定性）。
+
+**结论成立的条件**
+
+- 数据条件：MSG卫星法国区域、约4.5 km分辨率、15分钟步长、256×256图像、12类云型；训练2017–2019，测试2021年1000个样本。
+- 任务条件：2小时预报、15分钟间隔；评价用宏平均指标（因类别高度不平衡）和受限Hausdorff距离（半径10像素）。
+- 数值条件：一阶迎风空间离散 + RK4时间积分，Δt=1细分为δt=0.1以满足CFL；物理积分块参数冻结。
+- 架构条件：U-Net Xception-style估计速度场，速度场经高斯滤波；全盘测试只做视觉检查。
+- 对比条件：U-Net为经典迭代U-Net，EXIM为EUMETSAT NWCSAF/GEO产品，Persistence为重复最后一帧。
+
+**仍不确定或未覆盖的部分**
+
+- 速度场估计没有与外部风数据做定量对比，只有视觉一致性描述。
+- 全盘泛化只有定性结果，没有定量分数。
+- HyPhAICC-3/4失败的原因（Λ始终为零）没有进一步诊断，作者只给出改进建议。
+- 源项对概率守恒的破坏程度没有量化。
+- 不同离散格式（如半拉格朗日）在完整训练流程中的表现没有报告，只在附录做了性质分析。
+- 与其他同方向工作的比较需与其他篇的证据对照后再比较；本篇材料不足以做跨论文排名。
+
+> **带走一句话**
+>
+> 把已知的平流方程冻结成硬约束、只让网络学未知速度场，能在数据效率和收敛速度上换来实打实的好处，但数值格式的扩散代价会体现在结构相似性指标上——物理硬约束不是免费的，它把误差从“学不到”转移到了“离散化”。
+
+### 证据与限制
+
+关键结论对应的证据位置如下。演示 fixture 中的数字、引文与链接均为虚构示例，真实内容须回链原文核对。
+
+- **[S1]** §3 表1 — “HyPhAICC-1 | 26.6 % | 27.5 % | 25.9 % | 55.4 % | 17.2 % | 6.23” 支持：HyPhAICC-1在120分钟时效的F1、Precision、Recall、Accuracy、CSI和Hausdorff距离分数。
+- **[S2]** §3 表1 — “HyPhAICC-2 | 26.5 % | 27.6 % | 25.7 % | 57.3 % | 17.1 % | 6.54” 支持：HyPhAICC-2的Accuracy最高（57.3%），但F1、CSI略低于HyPhAICC-1，Hausdorff距离更差。
+- **[S3]** 摘要 — “Remarkably, these improvements are achieved while using only one-third of the data required by the other models.” 支持：混合模型只用其他模型三分之一的数据就取得改进。
+- **[S4]** 摘要 — “Another model, denoted HyPhAICC-2, adds a source term to the advection equation, it impaired the visual rendering but displayed the best performance in terms of Accuracy.” 支持：HyPhAICC-2加源项损害视觉渲染但Accuracy最好。
+- **[S5]** §2.1 第1段 — “The parameters of the first component are trainable; they are optimised during training to estimate the unknown variables. However, we froze the parameters of the second block, as it represents already-known operations.” 支持：第一组件可训练、第二组件（物理积分块）参数冻结。
+- **[S6]** §2.2.1 式(1) — “∂_{t}P_{j}+\overrightarrow{V}\cdot\overrightarrow{\nabla}P_{j}=0\quad\forall j\in\left\{1,2,\dots,C\right\},” 支持：HyPhAICC-1的平流方程形式，对12类概率图共用速度场。
+- **[S7]** §2.2.2 式(4) — “∂_{t}P_{j}+\overrightarrow{V}\cdot\overrightarrow{\nabla}P_{j}=\tanh(S_{j})\quad\forall j\in\left\{1,2,\dots,C\right\},” 支持：HyPhAICC-2在平流方程右边加tanh(S_j)源项。
+- **[S8]** §2.2.1 第4段 — “we opt for the first-order upwind diffusive discretisation scheme (see Appendix E.2 for details about the equivalent equation) along with the RK4 for time integration.” 支持：空间离散用一阶迎风、时间积分用RK4。
+- **[S9]** §2.2.1 第4段 — “we perform the integration by subdividing the time step $\Delta t=1$ (representing 15 minutes) into smaller steps $\delta t=0.1$ to satisfy the Courant-Friedrichs-Lewy (CFL) condition” 支持：时间步细分以满足CFL条件。
+- **[S10]** §2.3 第1段 — “The training was carried out on a dataset containing about three years of data from 2017 to 2019, with a total of 105 120 images.” 支持：训练数据规模与时间范围。
+- **[S11]** §2.3 第1段 — “8 224 sequences were used for training, and 432 for validation. The test set was performed on a separate dataset from the same region but from 2021.” 支持：训练/验证/测试集划分。
+- **[S12]** §2.5 第4段 — “We tested the competing models using 1000 satellite images samples captured over France from January 2021 to October 2021.” 支持：测试样本为2021年法国1000个样本。
+- **[S13]** §3.3 第1段 — “HyPhAICC-1 converges faster than the U-Net, indeed, its convergence occurs after just about 10–15 epochs.” 支持：HyPhAICC-1约10–15轮收敛。
+- **[S14]** §3.3 第1段 — “Each epoch of the HyPhAICC-1 training takes approximately 55 minutes using a single Nvidia A100 GPU, the entire training over 30 epochs takes 27h.” 支持：HyPhAICC-1训练时间约27小时。
+- **[S15]** §3.3 第1段 — “the U-Net necessitates up to 200 epochs for achieving similar performance, with each epoch taking around 23 minutes using the same hardware, which corresponds to thereabout three days of training.” 支持：U-Net需约200轮、约三天训练。
+- **[S16]** §3.4 第1段 — “Interestingly, the hybrid model exhibited similar performance with only 30 % of the training data as it did with the entire dataset (Fig. 9).” 支持：HyPhAICC-1用30%数据时性能与全量数据相似。
+- **[S17]** §3.2 第1段 — “EXIM and the Persistence baseline exhibit superior results in terms of the Hausdorff metric, and the gap between them and the other models increases with the lead time” 支持：EXIM和Persistence在Hausdorff距离上更优，差距随时效增大。
+- **[S18]** §3.2 第1段 — “the upwind discretisation used scheme adds a numerical diffusion and crushing the small cloud cells” 支持：一阶迎风格式引入数值扩散、抹掉小云团。
+- **[S19]** §3.5 第1段 — “we observed good qualitative forecasts of the HyPhAICC-1 model on this new domain without any specific training on it” 支持：全盘泛化只有定性观察。
+- **[S20]** 附录A.2 末段 — “during training, the $\Lambda$ matrices in Eq. (10) and Eq. (11) are consistently estimated as zeros. In other words, no inter-class transitions were captured.” 支持：HyPhAICC-3/4的Λ矩阵始终为零，未捕捉类间转移。
+- **[S21]** §2.2.2 第2段 — “However, these models did not show any performance improvement compared to the simpler HyPhAICC-1.” 支持：HyPhAICC-3/4相比HyPhAICC-1没有性能改进。
+- **[S22]** §4 第4段 — “Despite these successes, the models still exhibit some diffusiveness. However, in the case of HyPhAICC-1, it is only attributed to the use of the first-order upwind discretisation scheme.” 支持：论文自述扩散性局限及其归因。
+- **[S23]** §4 第5段 — “However, in our scenario, where the maximum velocity of the cloud is unknown, setting the time step becomes challenging.” 支持：论文自述CFL条件与未知最大速度带来的时间步设置困难。
+- **[S24]** §4 第6段 — “the study acknowledges limitations in not obtaining the desired variables. We suggest that modifying the approach to estimate these variables may lead to improved results, e.g. penalising the dominant classes.” 支持：论文自述HyPhAICC-3/4未获得期望变量，并给出改进建议。
+- **[S25]** §2.2.2 第2段 — “While the previous modelling describes the missing physical process in the advection, it does not satisfy the probability conservation property.” 支持：HyPhAICC-2的源项建模不满足概率守恒。
+- **[S26]** §2.4.2 第3段 — “In our experiments, we set $r$ to 10 pixels, which corresponds to a radius of approximately 45-50 $km$” 支持：受限Hausdorff距离的半径设置。
+- **[S27]** §2.4.1 第4段 — “Given the highly imbalanced distribution of labels in our dataset, we adopted the macro-average to evaluate the models’ performance” 支持：因类别不平衡采用宏平均指标。
+- **[S28]** §3.2 第2段 — “This field exhibits a high level of coherence with the observed cloud cover displacements, with exceptions in cloud-free areas, as expected.” 支持：速度场与观测云位移高度一致（定性），无云区除外。
+- **[S29]** §3.2 第2段 — “It is important to emphasise that this velocity field is derived exclusively from cloud cover images, without relying on external wind data or similar sources.” 支持：速度场仅从云图得到，不依赖外部风数据。
+- **[S30]** §3.3 第1段 — “In inference mode, the hybrid models and the U-Net generate predictions within a few seconds, while EXIM’s predictions are produced within 20 minutes” 支持：推理耗时对比：混合模型和U-Net几秒，EXIM约20分钟。
+- **[S31]** §3.5 第1段 — “The satellite observations of this expansive full-disk domain are of size $3712\times 3712$, which is 210.25 times larger than the size of the training ones.” 支持：全盘数据尺寸及与训练域的面积比。
+- **[S32]** §2.1 第1段 — “The $4^{\text{th}}$ -order Runge–Kutta (RK4) method is used for time integration.” 支持：时间积分用RK4。
+- **[S33]** §2.2.1 第1段 — “we use 12 maps, each representing the likelihood or probability of a specific cloud type being present at a given location.” 支持：用12张概率图表示云型分类概率。
+- **[S34]** §2.2.1 第5段 — “It takes the last four observations stacked on the channel axis and estimates the velocity field (see Fig. 2).” 支持：U-Net Xception-style输入最近4帧观测、输出速度场。
+- **[S35]** §2.3 第3段 — “Adam optimiser (Kingma and Ba, 2017) is used with a learning rate of $10^{-3}$ and a batch size of 4 with 16 accumulation steps, allowing us to simulate a batch size of 64.” 支持：优化器与训练超参数。
+- **[S36]** §2.3 第3段 — “The training was performed using a single Nvidia A100 GPU for 30 epochs.” 支持：训练硬件与轮数。
+- **[S37]** §2.2.1 第3段 — “However, the non-negativity and bound preservation properties are compromised when a discretisation scheme with dispersion effects is used, unlike the diffusive schemes.” 支持：色散格式破坏非负与上界保持，扩散格式不破坏。
+- **[S38]** 附录D.2 第1段 — “Out of the four numerical schemes studied (central finite differences, Semi-Lagrangian, first and second order upwind), only the Semi-Lagrangian and the first-order upwind discretisation satisfy the first and second properties.” 支持：四种离散格式中只有半拉格朗日和一阶迎风满足非负与上界保持。
+- **[S39]** 附录C 第2段 — “As a result, the HyPhAI architecture is not sensitive to the coordinate system and can apply to regional domain as well as global projections.” 支持：架构对坐标变换不敏感（仅对被动标量平流）。
+- **[S40]** 附录C 第3段 — “Covariant transport of vector or tensor fields would imply additional terms (Christoffel symbols, e.g. Nakahara (2003)) that would break the invariance of HyPhAI as it is formulated here.” 支持：向量/张量场协变输运需要额外项，会破坏当前形式的不变性。
+- **[S41]** §1 第6段 — “This necessitates adopting a probabilistic approach in our hybrid architecture, which, to the best of our knowledge, has not been explored in geophysics.” 支持：作者称概率方法在混合架构中用于地球物理此前未被探索。
+- **[S42]** §1 第5段 — “This results in simulating the advection of clouds by winds while using a neural network to estimate unknown variables, such as the two components of the velocity field.” 支持：用神经网络估计速度场、用平流方程模拟云平流。
+- **[S43]** §2 第1段 — “In this setup, $\phi$ implicitly imposes a hard constraint on the outputs, potentially accelerating the convergence of the neural network during training.” 支持：物理模型对输出施加硬约束，可能加速收敛。
+- **[S44]** §3.1 第1段 — “This is because the U-Net tends to give more weight to the dominant classes at the expense of the other classes, resulting in a higher false positive rate.” 支持：U-Net偏向主导类别、假阳性率更高。
+- **[S45]** §3.2 第1段 — “HyPhAICC-1 produces more realistic and less blurry forecasts compared to the U-Net.” 支持：HyPhAICC-1预测比U-Net更真实、更少模糊。
+- **[S46]** §3.2 第1段 — “Both HyPhAICC-1 and HyPhAICC-2 models outperformed the U-Net in this metric, as shown in Fig. 6.” 支持：两个混合模型在受限Hausdorff距离上优于U-Net。
+- **[S47]** §2.5 第2段 — “This product involves applying the Atmospheric Motion Vector field multiple times to a current image to produce forecasts.” 支持：EXIM用大气运动矢量场多次作用于当前图像做外推。
+- **[S48]** §2.5 第3段 — “This method predicts future time steps by simply using the last observation, a relevant approach in nowcasting, since weather changes occur slowly” 支持：Persistence基线重复最后一帧观测。
+- **[S49]** §2.4.2 第4段 — “The Hausdorff distance is a directed metric, i.e. $h^{p}(A,B)\neq h^{p}(B,A),$ thus, we consider the maximum of the two directed distances” 支持：Hausdorff距离取两个方向的最大值。
+- **[S50]** §2.4.1 第2段 — “These metrics offer multiple insights into different aspects of model performance.” 支持：分类指标从不同侧面反映模型性能。
+
+**论文自述局限**
+
+- 模型仍有扩散性；对HyPhAICC-1，这归因于一阶迎风离散格式，探索更少扩散的格式可能缓解，尤其在推理模式（无微分约束）。
+- CFL条件要求时间步相对于最大速度足够小，但云的最大速度未知，时间步设置困难，预测速度意外偏高时可能不稳定。
+- HyPhAICC-3和HyPhAICC-4没有获得期望的变量（Λ矩阵始终为零），作者建议修改方法（如惩罚主导类别）可能改进。
+- HyPhAICC-2的源项建模不满足概率守恒性质。
+- 训练数据是EUMETSAT专有数据，未公开提供（可申请获取）。
+
+**建议后续验证**
+
+- 在独立年份/区域上复现120分钟时效的宏平均F1、CSI和受限Hausdorff距离，并报告bootstrap置信区间。
+- 用外部风场数据（如再分析风或AMV）定量验证HyPhAICC-1估计的速度场，而不只是视觉一致性。
+- 对全盘数据做定量评估（而非仅视觉检查），并检验投影变形边界附近的数值稳定性。
+- 比较不同空间离散格式（如半拉格朗日）在完整训练流程中的表现，量化数值扩散对Hausdorff距离的影响。
+- 诊断HyPhAICC-3/4中Λ矩阵始终为零的原因，并测试惩罚主导类别等改进是否能让类间转移被学到。
+- 量化HyPhAICC-2源项对概率守恒的破坏程度，并评估其对下游分类的影响。
+- 在更多时效（如30、60、90分钟）上报告完整分数曲线，而不仅是120分钟表1。
+- 与其他同方向工作比较时，需先获取各篇的完整材料与实验条件，再做对照；本篇材料不足以做跨论文排名。
 
 
 #### 论文图表
 
 > 下列图表以外部图片 URL 外链引用（发布前请确认图床 / 对象存储可公开访问）；出处见每张图下方链接。
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47078/fig-01.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48250/fig-01.png)
 
-*图 1：Figure 1 : Overview of a typical LLM-powered system for Self-supported Question Answering (SQA), alongside two main scenarios addressed in our work, each with an example of a question, documentation passage and generated answer. ｜ 出处：https://arxiv.org/html/2612.47078v1/Figure.png*
+*图 1：Figure 2: HyPhAICC -1: The proposed hybrid model consists of a U-Net Xception-style model to estimate the velocity field from the last observations, the estimated velocity field is smoothed using a Gaussian filter. The equation is numerically integrated using the $4^{\text{th}}$ -order Runge–Kutta method over multiple time steps. The initial condition ( $f_{0}$ ) is updated, after each time step, to the current state, allowing the computation of the next state. ｜ 出处：https://arxiv.org/html/2612.48250v1/fig02.png*
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47078/fig-02.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48250/fig-02.png)
 
-*图 2（原文未提供图注） ｜ 出处：https://arxiv.org/html/2612.47078v1/heatmap-gpt-4.1-nano-XAI_N-w_pssg-C_=__Pssg_-For_correct_answers.png*
+*图 2：Figure 3: HyPhAICC -2: The second version of the proposed hybrid model. It consists of a U-Net Xception-style to estimate the velocity field and a second U-Net to estimate the source term from the last observations. We highlighted the additional parts compared to Fig. 2 and faded the unchanged ones. ｜ 出处：https://arxiv.org/html/2612.48250v1/fig03.png*
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47078/fig-03.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48250/fig-03.png)
 
-*图 3（原文未提供图注） ｜ 出处：https://arxiv.org/html/2612.47078v1/heatmap-gpt-4.1-nano-XAI_N-w_pssg-C_=__Pssg_-For_canards.png*
+*图 3：Figure 5: The U-Net architecture considered in the comparison. The U-Net is iteratively used to predict the next state given the previous ones. ｜ 出处：https://arxiv.org/html/2612.48250v1/fig05.png*
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47078/fig-04.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48250/fig-04.png)
 
-*图 4（原文未提供图注） ｜ 出处：https://arxiv.org/html/2612.47078v1/heatmap-gpt-4.1-nano-XAI_N-w_pssg-C_=__Pssg,_Vocab_-For_correct_answers.png*
+*图 4：Figure 7: Case study of different models’ forecasts . Left column: ground truth at different time steps; middle columns: HyPhAICC-1, HyPhAICC-2 and the U-Net’s predictions, respectively; right column: EXIM’s predictions. The light beige colour corresponds to the land areas, and ’ST’ abbreviation in the legend stands for ’semi transparent’. ｜ 出处：https://arxiv.org/html/2612.48250v1/fig07.png*
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47078/fig-05.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48250/fig-05.png)
 
-*图 5（原文未提供图注） ｜ 出处：https://arxiv.org/html/2612.47078v1/heatmap-gpt-4.1-nano-XAI_N-w_pssg-C_=__Pssg,_Vocab_-For_canards.png*
+*图 5：Figure 8: Estimated velocity field by the U-Net Xception-style used in the HyPhAICC-1 model ｜ 出处：https://arxiv.org/html/2612.48250v1/fig08.png*
 
-![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.47078/fig-06.png)
+![Refer to caption](https://kuzmaaai.github.io/ai-research-radar/downloads/figures/arxiv-2612.48250/fig-06.png)
 
-*图 6（原文未提供图注） ｜ 出处：https://arxiv.org/html/2612.47078v1/heatmap-gpt-4.1-nano-XAI_N-w_pssg-C_=__Pssg,_Vocab,_S_Vocab_-For_correct_answers.png*
+*图 6：Figure 11: Full disk cloud cover nowcasting predictions . Zoomed-in views of the 120-minute observation and prediction. ｜ 出处：https://arxiv.org/html/2612.48250v1/fig11.png*
 
 ---
 
 ## 综合判断
 
-五篇工作共享一个方法论姿态：不把模型在基准上的表面表现直接当作能力证据，而是构造对照或干预来分离“能力信号”与“混杂因素”。A 用无引导与逐层扫描对照知识对齐的净效应，用生成 vs 同源抽取对照增强来源的可靠性；B 用隐藏态 MSE/ridge/正交/硬标签 CE 对照输出 KL，用仿射对照非线性连接器；C 用 equal-function 配对把“匹配关系”从“答案变化”中剥离，用重复 token 对照排除表面重复；D 用寄存器对照检验 EA 基准是否测到共享表征；E 用可插拔组件开关隔离段落感知、词汇表、解释请求与优先级指令各自的作用。共同点是都把“对照”当作核心证据装置，而不是只报告主结果。
+四篇工作虽然同归llm-foundations方向，但各自处理的是不同任务中的不同瓶颈，彼此之间没有证据表明存在继承或引用关系，应视为同一方向下的并行方案。A的出发点是提示格式敏感这一具体现象，其机制是在隐状态空间做常数偏移修正，核心代价是需要开放权重模型和格式已知的假设；B的出发点是结构化离散对象生成中合法性与步数的矛盾，其机制是在构造图上学习被杀马尔可夫链，核心代价是每步一次网络调用且依赖构造图的可枚举性；C的出发点是混合交通下公交行程时间预测中输入信息粒度不足，其机制是把交通数据对齐到每次公交行程并引入走廊配置交互项，核心代价是依赖城市具备蓝牙传感器和感应线圈等数据基础设施；D的出发点是纯数据驱动方法在云量临近预报中物理一致性与数据效率不足，其机制是把平流方程作为可微硬约束嵌入网络，核心代价是数值格式的扩散效应和源项建模的困难。四篇工作共同体现的判断是：当简单基线或既有方法在某一性质上存在明确缺口时，改变建模环节（而非单纯增大模型或堆叠数据）可以换取该性质的改善，但每一种改动都划定了新的适用边界。
 
-关键差异在干预环节与代价。A 改训练信号（知识对齐到中间层、LLM 数据增强），代价是依赖外部知识库覆盖与增强来源质量，且两条路线未做叠加实验；B 改接口监督目标（输出 KL 替代隐藏态回归），代价是需要对冻结读者后缀反传并处理跨 tokenizer 因果对齐，且方向不对称、IFEval 有差距；C 改测量方式（配对输入与激活修补），代价是依赖 g(r)=g(h) 的存在与提示隐含答案错误，且限定在显式记录与两步问题；D 改测量效度检验（寄存器对照），代价是只能证伪基准的表面混杂解释、不能证明 EA 不存在，且因果检验读自报；E 改提示配置（可插拔组件），代价是检索被假设理想、测试集仅 60 个实例、优先级指令不可靠。从并列中能读出的判断是：在 LLM 基础研究中，“改哪个环节”决定了结论的适用边界——改训练信号的工作受数据与知识覆盖约束，改接口的工作受方向与协议约束，改测量的工作受构造条件约束，改提示的工作受部署场景约束；没有一种干预能同时回答能力是否存在、是否可泛化、是否可控制三个问题。
-
-另一个共同观察是“高表面表现不构成保护”。C 中两层模型无提示准确率超过 99% 仍被一条无关真记录带偏，Qwen3-14B 无提示准确率 99.5% 仍从 57.1% 升到 91.3%；D 中 EA 基准自身探针接近 1.00 却被仅模仿表面形式的对照追平；E 中高置信度覆盖率不等于正确率，模型仍把 shall 说成 should；A 中整体 micro F1 略降而 ADE/Reason F1 上升，说明总体指标会掩盖细粒度类别的取舍；B 中 GPQA 单顺序似然持平但四顺序一致性更低，说明单一指标会掩盖稳定性差异。这些并列结果共同提示：评估 LLM 基础能力时，需要同时报告对照条件、细粒度类别与稳定性指标，而不能只看单一汇总数字。
+从并列中能读出的关键差异在于“约束的来源与代价结构”。A用少样本状态作为目标来约束零样本隐状态，约束来自数据中的参照点，代价是构建阶段需要少量标注和开发集，且只适用于单token标签预测；B用构造图的边结构作为硬约束，约束来自问题本身的可分解性，代价是路径长度决定调用次数且不覆盖有环构造图；C用高粒度实测数据对齐作为约束，约束来自数据基础设施，代价是依赖城市传感器覆盖且走廊级静态变量仅来自四个走廊；D用物理方程作为硬约束，约束来自已知定律，代价是数值格式引入扩散且源项建模困难。四篇工作都没有给出跨任务的统一评价协议，各自的数据集、指标和预算不同，因此不能据此排出统一名次或综合评分；能读出的只是：在各自设定的条件下，简单可解释方案（如C中的MLR）或训练无关方案（如A中的ShotAlign）在特定预算内可以具有竞争力，而复杂机制（如B的马尔可夫链、D的物理硬约束）在换取特定性质（合法性、物理一致性）的同时也引入了新的结构性代价。
 
 ### 按约束选择，而不是按名次选择
 
-- 若约束是临床笔记中 ADE 抽取且标注数据有限、需要省内存：可参考 A 的中间层知识对齐与同源 GPT 抽取增强路线，但需接受其结论限定在 2018 n2c2 的 303/202 划分与 lenient matching 评测，且减层需配合增强、两条路线未做叠加验证。
-- 若约束是两个冻结模型之间需要闭环自主生成、不能更新骨干：可参考 B 的输出 KL 蒸馏与严格因果跨 tokenizer 对齐，但需注意方向不对称（反向 27B→Gemma-4 明显更弱）、IFEval 有差距、GRPO 在大桥上会损害数学，且跨 tokenizer 两种对齐规则缺少同条件对照。
-- 若约束是诊断“模型是否选错实体而非查错事实”：可参考 C 的 equal-function 配对测试与 key/value/query 分离修补，但需接受其依赖 g(r)=g(h) 与提示隐含答案错误，且限定在显式记录、单个提示、两步问题；自然文档中相关性是程度问题，需先决定哪些答案必须保持不变。
-- 若约束是检验某个可解释性基准是否测到共享表征：可参考 D 的寄存器对照设计，但需接受其只能说明基准可能被表面混杂解释、不能证明现象不存在，且因果检验读自报而非行为、模型限于两个 20–30B 混合专家推理模型。
-- 若约束是工业治理文档问答且只能通过 API 调用固定商业模型：可参考 E 的可插拔提示框架与段落感知组件，但需接受检索被假设理想、测试集仅 60 个实例、优先级指令不可靠、自报置信度需按配置校准阈值，且结论不能外推到多段落、检索噪声或多语言场景。
+- 若约束是“提示已写完整但格式不受控、模型开放权重、任务为单token标签预测、希望推理成本接近零样本”，可考虑A的ShotAlign廉价构建；若查询格式未知、模型为封闭API、或任务为开放式生成，则A的结论不能直接适用。
+- 若约束是“对象可按步骤构造、每步状态可表示且可选步骤可枚举、需要样本天然合法且调用次数少”，可考虑B的Kill Matching；若构造图有环且期望长度可能无穷、或需要从记录的构造序列直接学习、或需要网络结构消融来指导设计，则B的材料未覆盖这些情形。
+- 若约束是“城市具备蓝牙传感器和感应线圈等自动交通数据采集设施、目标是走廊级公交行程时间率预测与规划分析、重视可解释性”，可考虑C的MLR联合模型；若城市缺乏类似数据基础设施、或目标为短时到站预测、或需要外部验证到其他城市，则C的结论不能直接外推。
+- 若约束是“任务为标量场平流主导的临近预报、需要物理一致性和数据效率、可接受一阶迎风数值扩散的代价”，可考虑D的HyPhAICC-1；若需要建模云的生消和类间转换、或需要高边界锐度、或任务涉及矢量/张量场协变输运，则D的材料显示这些方面仍存在困难或未覆盖。
 
 ### 仍待回答的问题
 
-- A 中知识引导与 LLM 数据增强两条路线能否叠加，损失权重 α/β/γ 的敏感性与图损失/对齐损失各自的净贡献如何，第 6 层对齐是否在其他临床 NLP 数据集上成立。
-- B 中跨 tokenizer 两种因果对齐规则在相同模型对上的定量差异如何，Rank of the World 猜想能否被独立实验证伪，继电器在无约束长文写作与更多未见模型家族上的表现如何。
-- C 中 false-witness 效应在多提示、多跳或自然文档中的大小与机制如何，思维链模型“找到正确记录却仍信任提示”的分离步骤能否被干预，equal-function 测试能否适配到检索段落或工具输出场景。
-- D 中更大或稠密模型上 EA 表征是否与寄存器分离，行为层面的 EA（非自报）是否被方向因果影响，打开思考块后的因果结果与主读出哪个更接近真实判断。
-- E 中多段落输入、检索失败或噪声段落下的组件效果如何，开源模型或其他商业模型是否呈现相同模式，自报置信度在段落感知场景下如何重新校准阈值，关键词匹配指标能否泛化到 shall/should 之外的模态差异。
+- A：ShotAlign在开放式生成任务、推理模型、基座模型以及选项顺序等其他提示扰动上的效果如何？单个单元中廉价构建增益的稳定性如何按场景评估？
+- B：有环构造图上的实际表现如何？网络结构或容量对结果的贡献有多大？从记录的构造序列直接学习（如化学合成路线）是否可行？少步方法能否在保持合法性的同时进一步减少调用？
+- C：高粒度数据与各交互项的独立贡献能否通过逐变量消融或不同聚合粒度的对照实验量化？乘客下车人数对BTT_R的影响如何？走廊级变量在更多走廊下的系数稳健性如何？在其他城市或其他年份数据上的外部验证结果如何？
+- D：全盘泛化能力的定量水平如何？HyPhAICC-3/4转移矩阵坍缩为零的原因是什么？如何有效学习云的生消和类间转换？更低扩散的数值格式在推理模式下的效果如何？CFL稳定性风险在实际业务中的影响有多大？
 
 ---
 
