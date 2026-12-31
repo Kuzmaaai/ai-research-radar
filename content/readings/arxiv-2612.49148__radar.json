@@ -1,0 +1,614 @@
+{
+  "paperId": "arxiv-2612.49148",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T06:32:10.300Z",
+  "deck": "这项工作改了什么：用最近原型做可认证的事实编辑与激活引导，改得准且少伤无关答案。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于 LLM 基础方向（cs.LG），处理的是两类不重训练就改变语言模型行为的工具：事实编辑（把一条新事实写进模型）与激活引导（在推理时给隐藏状态加一个向量）。问题签名说得很直白：改一条事实或推一下隐藏状态，很容易把本应保持不变的答案也一起扰动。论文要同时守住“该改的改对”和“不该改的别动”这两端。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：多数已发表编辑器在改写问法（rephrased questions）上得分高，但会伤到相邻主题的问题（neighboring questions）；而权重编辑器一改就作用于所有输入，很难事先说清哪些提示会受影响。论文的做法是把编辑存成模型表示空间里的少数“原型”点，只在输入靠近原型时才加向量，并用参考文本自动定半径，从而给出“哪些提示被编辑触及、其余提示预测不变”的认证。"
+        },
+        {
+          "type": "p",
+          "text": "论文还把这套最近原型的几何用到引导上：把类均值当作原型，用输入到类均值的距离预测它能被推多远，再用校准把预测变成“允许的强度”。材料中给出的两个任务场景是 CounterFact 事实编辑（如把 Porsche 911 的制造者改成 Honda）和新闻/百科文本分类的激活引导（如把 Sports 推向 Business 而不动 Politics）。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分两路。权重编辑器（ROME、MEMIT、AlphaEdit 等）把低秩更新写进前馈权重，或训练网络来写更新（CaPEdit），或微调若干层（PFT）；它们改的是权重，因此作用于每个输入，且不提供“哪些提示会变”的清单。记忆式编辑器把编辑放在权重之外，用分类器、神经元、稀疏编码或存储键来决定是否生效（GRACE、NeuralDB、MEMOIR、LOKI 等），但决定“是否生效”的那部分通常是训练或调出来的。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（据材料 §5 与 §3.2）",
+          "items": [
+            "权重编辑器（ROME/MEMIT/AlphaEdit）：改权重，作用于所有输入；材料中 MEMIT 与 AlphaEdit 在 GPT-2 XL 上做 1,000 次编辑后，10,000 个相邻问题的分数全部被移动。",
+            "CaPEdit：先在约 10,000 条同基准事实上训练一个网络来写编辑，改写问题 97%、相邻问题 88%。",
+            "PFT：微调模型五层的权重，改写 96%、相邻 87%。",
+            "DOW-KE、MetaKE、BLUE 等：改写问题 97–98%，但相邻问题只有 75–79%。",
+            "GRACE 等存储键编辑器：用切分区域避免编辑互相干扰，但切分只会让键不再触发，材料显示切分在 ZsRE 上损失 12.3 到 23.0 点。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有编辑器要么改权重、无法事先说清哪些提示会受影响，要么把“是否生效”的判定训练/调出来；缺少一种不训练、不改权重、且能对每条提示给出“预测不变”认证的编辑方式。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：把编辑存成“若干存储键 + 一个向量”，只在某个 token 的键落入存储键半径内时加向量，且加的是最近存储键的向量。每个存储键的半径取它到最近参考键距离的一半，参考键来自“预测必须不变”的参考文本，因此半径不训练也不调。这样一次未编辑模型的运行就能列出哪些提示会被触及；没被触及的提示被认证为预测不变。引导任务同理：类均值是原型，输入到类均值的距离给出预测极限，再用校准选一个公共因子。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "关键改动不在“怎么拟合向量”（向量仍用 ROME 的目标做梯度下降），而在“编辑在哪里生效、生效多远”这一环：用参考文本自动定半径，把“是否触及”变成可事先计算、可认证的几何判断；再用最近存储键决定用哪个向量，避免编辑之间互相压缩半径。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "认证是单侧的：它只保证未被触及的提示预测不变，不保证被触及的提示改对了。认证依赖“前馈块输出只依赖该位置的键、其余计算只看当前位置及之前”的条件；在混合专家模型上，浮点舍入可能让认证预测移动（材料 §2.5）。引导的保证是平均意义上的（对与校准输入同分布的输入），不针对某一个固定输入。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分两部分：编辑（Algorithm 1）与引导（Algorithm 2）。编辑部分：对每个主题拟合一个向量，使它在主题最后一个 token 处加到某个前馈块输出上时，能让新答案更可能；同时存三个键（该主题在编辑提示中的键、主题在 21 个上下文中的平均键、以及作为“后文提及”时的平均键），键的距离在一个从 Wikipedia 估计的线性映射后计算。每个存储键的半径是它到最近参考键距离的一半。推理时，若某 token 的键落入某存储键半径内，就加最近存储键的向量；文本出现新答案后编辑停止作用。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（据 Algorithm 1、Algorithm 2 与 §2.1–§2.4）",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "编辑存储",
+              "模型、一个前馈块、新事实（主题提示 + 新答案）、预测必须不变的参考文本",
+              "编辑后的模型（权重不变），以及一个能把提示认证为不受影响的检查"
+            ],
+            [
+              "编辑检查",
+              "一条提示",
+              "该提示上是否有键触发；无触发则认证预测不变"
+            ],
+            [
+              "引导校准",
+              "模型、带标签文本、要引导的类对 (s,t)、强度网格、容忍比例 η",
+              "每个文本、每个类对允许的强度"
+            ],
+            [
+              "引导新文本",
+              "一条新文本",
+              "若模型标为 s 则允许任意强度；否则只允许网格中低于 κ·g_st 的强度"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "编辑的操作步骤（Algorithm 1）",
+          "items": [
+            {
+              "title": "拟合向量",
+              "text": "对每个主题，用梯度下降（模型权重固定）拟合一个向量，使它在主题最后一个 token 处加到前馈块输出上时让新答案更可能，同时让主题裸名后的下一个词预测接近未编辑模型。材料称一次拟合最多 25 次迭代，Llama-3-8B-Instruct 上平均 1.33 秒。"
+            },
+            {
+              "title": "存三个键",
+              "text": "存编辑提示中的键、主题在 21 个上下文（空文本加 20 段短文本）中的平均键、以及把主题名和句号放在前面作为“后文提及”时的平均键。键的距离在一个从 Wikipedia 估计、保留 512 个方向的线性映射后计算。"
+            },
+            {
+              "title": "定半径",
+              "text": "每个存储键的半径取它到最近参考键距离的一半。参考键来自参考文本（包括词表每个 token 在首位置的键，以及 Wikipedia 文本后位置的约 35,000 到 37,500 个键）。半径不训练也不调。"
+            },
+            {
+              "title": "推理时触发",
+              "text": "在每个 token，若其键落入某存储键半径内，就把最近存储键的向量加到该块输出上。文本出现新答案后编辑停止作用；新提及主题可重新触发。"
+            },
+            {
+              "title": "认证提示",
+              "text": "用未编辑模型跑一次提示；若没有键触发，则在该提示上编辑不会改变任何预测（Proposition 2.1）。被触及的提示需要另行测量是否改对。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "r(c) = ρ_N(c) = (1/2) min{ ||c - n|| : n ∈ N, n ≠ c }",
+          "plain": "白话：每个存储键 c 的半径 r(c) 等于它到参考键集合 N 中最近一个键距离的一半。N 是“预测必须不变”的参考文本的键。这样任何参考键都不会落入半径内，而半径完全由参考文本决定，不需要训练或调参。"
+        },
+        {
+          "type": "formula",
+          "expression": "ε*(x,u) = min{ (||x-θ_i||^2 - ||x-θ_j||^2) / (2⟨u, θ_i-θ_j⟩) : ⟨u, θ_i-θ_j⟩ > 0 }",
+          "plain": "白话：引导时，x 当前最近的原型是 θ_j，沿单位方向 u 推。ε*(x,u) 是 x 离开 θ_j 的最近原型区域、让另一个原型 θ_i 变得最近的最小强度。分母为正才计入，空集取正无穷。这就是“预测极限”的几何来源。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：Porsche 911 的制造者",
+          "text": "CounterFact 编辑把“Porsche 911 由 Porsche 制造”改成“由 Honda 制造”。编辑在主题最后一个 token（911）处存键和向量。问“Porsche 911 由谁制造”时，911 的键落入存储键半径，模型转向 Honda。问相邻主题 Porsche 924 时，没有键落入半径，答案不变，该问题被认证。但问“Porsche 911 GT1”时，文本先读到 911 才看到 GT1，编辑已经触发，答案会改——这是材料明确指出的副作用。引导例子：把 Sports 推向 Business 的向量也会推到 Politics 文章，类均值距离用来预测每篇文章能被推多远。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：编辑在 CounterFact（2,000 次编辑，Llama-3-8B-Instruct）与 ZsRE（两种已发表协议：1,000 条逐条编辑、2,000 条每批 100 条）上评测，模型包括 GPT-2 XL、两个 Llama-3 8B 指令模型、Mistral-7B，以及三个混合专家模型（OLMoE-1B-7B、Qwen3-30B-A3B、gpt-oss-20b）。引导在四个 1.5B–7B 指令模型上做 AG News（4 类）与 DBpedia-14（14 类）分类，强度网格 32 档，从 0.003 到 3 倍表示范数中位数。"
+        },
+        {
+          "type": "table",
+          "caption": "CounterFact 2,000 次编辑，Llama-3-8B-Instruct（数字来自材料 §3.2 与 Figure 7）",
+          "headers": [
+            "方法",
+            "改写问题（generalization）",
+            "相邻问题（specificity）",
+            "是否改权重/训练"
+          ],
+          "rows": [
+            [
+              "未编辑模型",
+              "—",
+              "89.3%",
+              "—"
+            ],
+            [
+              "本文默认（每主题一向量）",
+              "96.4%",
+              "87.3%",
+              "不改权重、不训练网络"
+            ],
+            [
+              "本文 22 键宽半径变体",
+              "98.3%",
+              "87.7%",
+              "不改权重、不训练网络"
+            ],
+            [
+              "CaPEdit",
+              "97%",
+              "88%",
+              "训练网络（约 10,000 条事实）"
+            ],
+            [
+              "PFT",
+              "96%",
+              "87%",
+              "微调五层权重"
+            ],
+            [
+              "DOW-KE",
+              "97–98%",
+              "78.9%",
+              "改权重"
+            ],
+            [
+              "MetaKE / BLUE",
+              "97–98%",
+              "75–79%",
+              "改权重"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：默认版本在改写问题上 96.4%、相邻问题 87.3%，相邻问题比未编辑模型低约 2 个百分点（材料摘要说“falls by two percentage points”）。在已发表编辑器中，只有 CaPEdit 与 PFT 在两个分数上都达到或接近默认版本，而它们分别训练网络和微调权重；本文不改权重、不训练网络。宽半径变体改写 98.3% 更高，但认证覆盖更少：它在 2,502 条留出文本的首 token 上触发 3 次，默认版本 0 次。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "支持“默认版本在改写与相邻问题上同时接近最好已发表编辑器，且不改权重”这一结论。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些分数是“在两个给定答案中偏好哪一个”（平均对数概率比较），不是模型自由生成答案的准确率。材料 §3.2 补充：新答案是模型第一选择的比例在改写问题上只有 65.8%（编辑问题上 99.95%）。此外，已发表分数来自各自论文、没有置信区间，且同一编辑器不同作者运行差异可以很大（材料举 MEMIT 改写 64.65% 与 89.3% 两例）。ZsRE 上本文并非全面领先：批量协议下 29 个已发表运行中有 16 个在改写问题上领先，DOW-KE 领先 5.3 点。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "最近存储键 vs 切分编辑区域",
+              "setup": "七组编辑（四组 CounterFact、三组 ZsRE），相同半径，比较“最近存储键决定向量”与“把不同编辑的区域切开”。",
+              "result": "切分在 CounterFact 上损失最多 4.4 点，在 ZsRE 上损失 12.3 到 23.0 点；最近存储键在相邻问题上最多损失 0.39 点。",
+              "conclusion": "不切分、由最近存储键决定向量，在改写问题上明显更好，相邻问题代价很小。",
+              "status": "reported"
+            },
+            {
+              "name": "每主题一向量 vs 每编辑一向量",
+              "setup": "同一主题有多条事实时，比较共享一个向量与每条编辑一个向量。",
+              "result": "在逐条编辑的 ZsRE 上，每主题一向量改写 85.5 对 92.9（Llama-3）、88.3 对 94.0（Mistral-7B）；在批量编辑、同主题答案相同的集合上，每主题一向量反而高于每条单独存。",
+              "conclusion": "每主题一向量在“同主题多答案”时牺牲改写分数，在“同主题同答案”时有帮助。",
+              "status": "reported"
+            },
+            {
+              "name": "编辑结束规则（statement / passage）",
+              "setup": "每条编辑单独存，比较“一直作用”“陈述新答案后停止”“文本转向其他主题后停止”。",
+              "result": "陈述后问相邻主题：一直作用损失 3.9 点（六个模型平均），陈述规则 0.08；仅提及主题后：一直作用损失 40.1，passage 规则 0.16。但结束编辑也放弃回指问题：陈述后“刚提到的那个”问题新事实偏好从 94.5% 降到 59.2%。",
+              "conclusion": "结束规则显著减少对后文的污染，代价是放弃回指编辑主题的问题；两种规则适用于不同文本场景。",
+              "status": "reported"
+            },
+            {
+              "name": "认证检查的有效性",
+              "setup": "1,000 次编辑存于 Llama-3.1-8B-Instruct，检查六个基准的 10,819 个问题、1,134 段普通文本、10,000 个相邻问题。",
+              "result": "列表只含 41 个基准问题、34 段文本、297 个相邻问题；被认证的基准问题重跑后分数完全不变。七组共 80,000 个相邻问题中认证 75,676 个，其中偏好答案改变 0 个；列表中的 4,324 个有 1,440 个改变。",
+              "conclusion": "认证是单侧的且有效：未触及的提示预测不变；被触及的提示需要另行测量。",
+              "status": "reported"
+            },
+            {
+              "name": "引导规则比较（类均值、置信度、两者结合、LDA 探针、单一强度）",
+              "setup": "两个 7B 模型、AG News 与 DBpedia-14、两个深度，共八个设置，统一校准到 95% 标签保持。",
+              "result": "允许的安全强度比例：单一强度 69%、类均值 69%、LDA 探针 62%、置信度 79%、类均值+置信度 82%；在八个设置中两者结合都高于其余四种。",
+              "conclusion": "类均值距离与置信度结合，在同等标签保持率下允许更多安全强度。",
+              "status": "reported"
+            },
+            {
+              "name": "类均值预测单个输入翻转强度",
+              "setup": "13 个设置中比较预测翻转强度与实测翻转强度的秩相关，并测试按预测设每输入强度是否优于每类对共享强度。",
+              "result": "秩相关 0.35 到 0.698；按预测设强度在九个测试设置中没有一个同时降低平均强度并减少副作用，八个设置副作用反而增大。梯度预测的秩相关为 0.697 到 0.94。",
+              "conclusion": "类均值适合预测“保护输入能推多远”，不适合预测单个输入何时翻转。",
+              "status": "reported"
+            },
+            {
+              "name": "混合专家模型上后续路由对编辑的响应",
+              "setup": "在 Qwen3-30B-A3B 上把后续块的专家与路由权重固定为未编辑运行的结果。",
+              "result": "有效性从原值降到 92.3%，泛化降到 84.8%；另外两个模型泛化下降不超过 1.2 点。",
+              "conclusion": "在 Qwen3-30B-A3B 上部分编辑依赖后续路由对加入向量的响应。",
+              "status": "reported"
+            },
+            {
+              "name": "浮点舍入对混合专家认证的影响",
+              "setup": "材料 §2.5 与 Appendix A.2 讨论专家批量计算时舍入依赖组大小。",
+              "result": "材料指出一个触发的键可能改变后续块中专家一起计算的 token 组，从而让认证预测因舍入移动；未给出量化实验。",
+              "conclusion": "认证在精确算术下成立，浮点下可能被舍入破坏；材料未报告量化影响。",
+              "status": "missing_material"
+            },
+            {
+              "name": "引导在 1.5–1.7B 模型上的规则比较",
+              "setup": "Qwen2.5-1.5B 与 SmolLM2-1.7B 的八个设置。",
+              "result": "材料称置信度单独与两者结合表现相当；SmolLM2-1.7B 上类均值对翻转比例的预测失败。",
+              "conclusion": "小模型上类均值+置信度的优势不明显。",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的主线是“编辑之间如何共存”和“编辑何时停止”。最近存储键不切分区域，在改写问题上明显优于切分，代价是相邻问题最多 0.39 点；每主题一向量在逐条编辑、同主题多答案时损失改写分数，但在同主题同答案时有益。结束规则把“陈述后问相邻主题”的损失从 3.9 点降到 0.08 点，但放弃回指问题（94.5% 降到 59.2%），说明“编辑作用多久”是一个需要按场景选择的权衡。认证检查在 80,000 个相邻问题中认证 75,676 个且无一改变偏好，支持其单侧保证。引导方面，类均值距离与置信度结合在 95% 标签保持下允许 82% 的安全强度，高于置信度单独 79%；但类均值对单个输入翻转强度的预测秩相关只有 0.35 到 0.698，不如梯度预测。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（据材料 §2.5、§4.1、§4.2 与 §3.2）",
+          "items": [
+            "认证是单侧的：只保证未触及的提示预测不变，不保证被触及的提示改对（§2.1）。",
+            "混合专家模型上，浮点舍入可能让认证预测移动（§2.5）。",
+            "引导的保证是平均意义上的，对与校准输入同分布的输入成立，不针对某个固定输入（§4.1）。",
+            "引导保证只覆盖网格上的强度，且实验中只覆盖每个输入测量的类对（§4.1、§4.2）。",
+            "类均值是单个输入翻转强度的差预测器（§4.2）。",
+            "编辑在主题名后立即触发，因此会作用于以该主题名开头的其他问题（§2.3）。",
+            "结束规则会放弃回指编辑主题的问题（§3.5）。",
+            "ZsRE 上并非全面领先，16 个已发表运行在改写问题上领先（§3.2）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "用存储键+向量、半径取到最近参考键距离一半的编辑方式，不改权重、不训练网络，在 CounterFact 2,000 次编辑后 Llama-3-8B-Instruct 改写问题 96.4%、相邻问题 87.3%（未编辑 89.3%）。",
+            "一次未编辑模型运行即可认证哪些提示不受编辑影响；1,000 次编辑下 10,819 个基准问题中只有 41 个需要重测，被认证的问题分数完全不变。",
+            "最近存储键决定向量、不切分编辑区域，在改写问题上优于切分，相邻问题代价最多 0.39 点。",
+            "编辑在陈述新答案后停止，可把“陈述后问相邻主题”的损失从 3.9 点降到 0.08 点（六个模型平均）。",
+            "引导时类均值距离与置信度结合，在 95% 标签保持下允许 82% 的安全强度，高于置信度单独 79%。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "认证依赖前馈块输出只依赖该位置的键、其余计算只看当前位置及之前；混合专家模型上需精确算术，浮点舍入可能破坏认证。",
+            "编辑分数是“两个给定答案中偏好哪一个”，不是自由生成准确率；新答案作为第一选择的比例在改写问题上为 65.8%。",
+            "引导保证是平均意义上的，对与校准输入同分布的输入成立，且只覆盖网格强度与测量的类对。",
+            "结束规则的收益与代价取决于文本是否回指编辑主题；两种规则适用于不同场景。",
+            "已发表对比分数来自各自论文、无置信区间，同一编辑器不同运行差异可能很大。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "混合专家模型上浮点舍入对认证的实际影响，材料未给出量化实验。",
+            "引导在 1.5–1.7B 小模型上类均值+置信度的优势不明显，SmolLM2-1.7B 上类均值预测翻转比例失败。",
+            "ZsRE 上本文并非全面领先，16 个已发表运行在改写问题上领先。",
+            "编辑会作用于以主题名开头的其他问题（如 Porsche 911 GT1），材料未给出通用解决办法。",
+            "引导的保证不针对单个固定输入，也不覆盖未测量的类对。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "把编辑存成带参考半径的最近原型，换来的是“不改权重、可事先认证哪些提示会变”；代价是认证只保证不变、不保证改对，且编辑作用多久需要按场景在陈述规则与 passage 规则之间权衡。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 1 段",
+      "quote": "After $2{,}000$ CounterFact edits, Llama-3-8B-Instruct prefers the new answer to the old one on $96\\%$ of rephrased questions, and its score on questions about related subjects falls by two percentage points.",
+      "supports": "默认版本在 2,000 次 CounterFact 编辑后改写问题 96%、相邻问题下降约 2 个百分点。"
+    },
+    {
+      "id": "S2",
+      "locator": "§3.2 第 2 段",
+      "quote": "With its default version, the model prefers the new answer on $96.4\\%$ of the rephrased questions and the right one on $87.3\\%$ of the neighboring ones, where the unedited model scores $89.3\\%$.",
+      "supports": "默认版本改写 96.4%、相邻 87.3%，未编辑模型相邻 89.3%。"
+    },
+    {
+      "id": "S3",
+      "locator": "§3.2 第 2 段",
+      "quote": "These scores are $0.4$ and $0.9$ points below CaPEdit’s and equal to PFT’s.",
+      "supports": "只有 CaPEdit 与 PFT 在两个分数上达到或接近默认版本。"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.3 第 1 段",
+      "quote": "With $1{,}000$ edits stored on Llama-3.1-8B-Instruct, the list holds $41$ of $10{,}819$ questions from six benchmarks",
+      "supports": "认证检查在 1,000 次编辑下只列出 41 个需要重测的基准问题。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.3 第 1 段",
+      "quote": "Run again with the edits in place, the certified benchmark questions gave exactly the same scores",
+      "supports": "被认证的问题重跑后分数完全不变。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.4 第 1 段",
+      "quote": "With $10{,}000$ edits in one codebook and one vector per subject, the model prefers the new answer on $96.4\\%$ of the rephrased questions of the $1{,}000$ edits that are scored, against $96.3\\%$ with each edit stored alone",
+      "supports": "最近存储键不切分时，10,000 次编辑的改写分数与单独存储相当。"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.4 第 1 段",
+      "quote": "With one vector per edit, cutting the regions of the edits apart loses up to $4.4$ points on CounterFact, and $12.3$ to $23.0$ on ZsRE",
+      "supports": "切分编辑区域在改写问题上损失明显。"
+    },
+    {
+      "id": "S8",
+      "locator": "§3.4 第 2 段",
+      "quote": "On neighboring questions, deciding by the nearest stored key loses at most $0.39$ points compared with cutting.",
+      "supports": "最近存储键在相邻问题上的代价很小。"
+    },
+    {
+      "id": "S9",
+      "locator": "§3.5 第 1 段",
+      "quote": "If the edit ends at its statement, they lose $0.14$ and $0.08$.",
+      "supports": "陈述规则把陈述后问相邻主题的损失降到 0.14（GPT-2 XL）与 0.08（六个模型平均）。"
+    },
+    {
+      "id": "S10",
+      "locator": "§3.5 第 2 段",
+      "quote": "Once an edit has ended at its statement, a question that says “the one just mentioned” is left to the unedited model, which prefers the new fact on $71.8\\%$ (GPT-2 XL) and $59.2\\%$ (six models) of such questions.",
+      "supports": "结束编辑会放弃回指问题，新事实偏好从 94.5% 降到 59.2%。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.2 第 2 段",
+      "quote": "With $95\\%$ of the labels kept, one strength for all inputs allows $69\\%$ of them, the class means alone $69\\%$, the boundary of the LDA probe $62\\%$, and the model’s confidence $79\\%$.",
+      "supports": "引导规则比较：单一强度 69%、类均值 69%、LDA 探针 62%、置信度 79%。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.2 第 2 段",
+      "quote": "Class means and confidence together allow $82\\%$, more than each of the four rules above in all eight settings.",
+      "supports": "类均值与置信度结合允许 82% 的安全强度，在八个设置中都高于其余四种规则。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.2 第 4 段",
+      "quote": "In the $13$ settings, the predicted and the measured flip strength have a rank correlation of $0.35$ to $0.698$",
+      "supports": "类均值对单个输入翻转强度的预测秩相关只有 0.35 到 0.698。"
+    },
+    {
+      "id": "S14",
+      "locator": "§2.5 第 1 段",
+      "quote": "A key that fires later in the text, or in another text of the batch, can change which tokens an expert of a later block computes together, and so move a certified prediction by rounding",
+      "supports": "混合专家模型上浮点舍入可能让认证预测移动。"
+    },
+    {
+      "id": "S15",
+      "locator": "§3.2 第 3 段",
+      "quote": "The new answer is the first choice on $99.95\\%$ of the edited questions and on $65.8\\%$ of the rephrased ones, against $0.3\\%$ and $0.5\\%$ before editing.",
+      "supports": "新答案作为第一选择的比例在改写问题上只有 65.8%，说明偏好分数不等于生成准确率。"
+    },
+    {
+      "id": "S16",
+      "locator": "§3.2 第 1 段",
+      "quote": "Published runs of one editor can differ: MEMIT scores $64.65\\%$ on rephrased questions in one and $89.3\\%$ in another",
+      "supports": "已发表分数来自不同运行，差异可能很大。"
+    },
+    {
+      "id": "S17",
+      "locator": "§3.2 第 4 段",
+      "quote": "In batches of $100$, our editor scores $91.4$ on rephrased questions, within $1.1$ points of AlphaEdit, BLUE, NeuralDB and MetaKE.",
+      "supports": "ZsRE 批量协议下本文改写 91.4，接近若干已发表编辑器。"
+    },
+    {
+      "id": "S18",
+      "locator": "§3.2 第 4 段",
+      "quote": "It is about $2$ points behind PFT, CAKE [84] and AlphaEdit+ [82], and $5.3$ behind DOW-KE.",
+      "supports": "ZsRE 上本文并非全面领先，落后 PFT/CAKE/AlphaEdit+ 约 2 点、DOW-KE 5.3 点。"
+    },
+    {
+      "id": "S19",
+      "locator": "§3.6 第 1 段",
+      "quote": "With $1{,}000$ CounterFact edits stored at once, OLMoE-1B-7B, Qwen3-30B-A3B and gpt-oss-20b prefer the new fact on every edited question and on $93.0$ to $96.7\\%$ of the rephrased ones.",
+      "supports": "三个混合专家模型上改写问题 93.0 到 96.7%。"
+    },
+    {
+      "id": "S20",
+      "locator": "§3.6 第 1 段",
+      "quote": "They get $0.6$ to $1.0$ points fewer of the neighboring questions right than before editing.",
+      "supports": "混合专家模型上相邻问题下降 0.6 到 1.0 点。"
+    },
+    {
+      "id": "S21",
+      "locator": "§2.1 第 2 段",
+      "quote": "The certificate is one-sided: where a key fires, a prediction there or later may change or stay the same. It promises only that certified predictions stay the same.",
+      "supports": "认证是单侧的，只保证未触及的提示预测不变。"
+    },
+    {
+      "id": "S22",
+      "locator": "§4.1 第 4 段",
+      "quote": "The guarantee averages over inputs drawn like the calibration inputs. It says nothing about one fixed input, or about the inputs that are allowed one fixed strength.",
+      "supports": "引导保证是平均意义上的，不针对固定输入。"
+    },
+    {
+      "id": "S23",
+      "locator": "§2.3 第 1 段",
+      "quote": "For the same reason, an edit can act on a question that names its subject, whichever fact the question asks for, and the answer may then change.",
+      "supports": "编辑会作用于以主题名开头的其他问题。"
+    },
+    {
+      "id": "S24",
+      "locator": "§3.3 第 2 段",
+      "quote": "In GPT-2 XL, $1{,}000$ edits made in one batch by MEMIT or AlphaEdit moved the scores of all $10{,}000$ neighboring questions and changed the preferred answer on $1{,}171$ and $1{,}451$ of them.",
+      "supports": "权重编辑器作用于所有输入，无法给出“哪些提示会变”的清单。"
+    },
+    {
+      "id": "S25",
+      "locator": "§3.3 第 1 段",
+      "quote": "Over seven sets of $1{,}000$ to $10{,}000$ CounterFact edits on GPT-2 XL, two Llama models and three mixtures of experts (Appendix B.9), the check certifies $75{,}676$ of the $80{,}000$ neighboring questions scored",
+      "supports": "七组共 80,000 个相邻问题中认证 75,676 个。"
+    },
+    {
+      "id": "S26",
+      "locator": "§3.3 第 1 段",
+      "quote": "The preferred answer changed on none of them. It changed on $1{,}440$ of the $4{,}324$ listed ones.",
+      "supports": "被认证的相邻问题偏好答案改变 0 个；列表中的 4,324 个有 1,440 个改变。"
+    },
+    {
+      "id": "S27",
+      "locator": "§3.4 第 1 段",
+      "quote": "In the two sets edited one at a time, it falls short of each edit stored alone: on rephrased questions it scores $85.5$ against $92.9$ on Llama-3, and $88.3$ against $94.0$ on Mistral-7B.",
+      "supports": "每主题一向量在逐条编辑的 ZsRE 上低于每条单独存。"
+    },
+    {
+      "id": "S28",
+      "locator": "§3.6 第 3 段",
+      "quote": "On Qwen3-30B-A3B, some edits work only because the later routers respond to the added vector. With the experts and routing weights of the later blocks taken from the unedited run, efficacy falls to $92.3\\%$ and generalization to $84.8\\%$.",
+      "supports": "Qwen3-30B-A3B 上部分编辑依赖后续路由对加入向量的响应。"
+    },
+    {
+      "id": "S29",
+      "locator": "§4.2 第 4 段",
+      "quote": "In none does it both lower the average strength and lessen the side effect, the change in the model’s predictions of tokens other than the labels, by more than sampling error.",
+      "supports": "按类均值预测设每输入强度没有同时降低平均强度并减少副作用。"
+    },
+    {
+      "id": "S30",
+      "locator": "§4.2 第 4 段",
+      "quote": "The gradient’s prediction, the strength at which a first-order expansion of the margin reaches zero, is a better guide to the flip strength in all $13$ settings",
+      "supports": "梯度预测比类均值更好地预测单个输入翻转强度。"
+    }
+  ],
+  "limits": [
+    "认证是单侧的：只保证未触及的提示预测不变，不保证被触及的提示改对（§2.1）。",
+    "混合专家模型上，浮点舍入可能让认证预测移动（§2.5）。",
+    "引导的保证是平均意义上的，对与校准输入同分布的输入成立，不针对某个固定输入（§4.1）。",
+    "引导保证只覆盖网格上的强度，且实验中只覆盖每个输入测量的类对（§4.1、§4.2）。",
+    "类均值是单个输入翻转强度的差预测器（§4.2）。",
+    "编辑在主题名后立即触发，因此会作用于以该主题名开头的其他问题（§2.3）。",
+    "结束规则会放弃回指编辑主题的问题（§3.5）。",
+    "ZsRE 上并非全面领先，16 个已发表运行在改写问题上领先（§3.2）。"
+  ],
+  "suggestedValidation": [
+    "在混合专家模型上量化浮点舍入对认证预测的影响，验证“精确算术下认证成立”在实际推理中的边界。",
+    "在更多模型与任务上复现“类均值+置信度”引导规则，特别是 1.5–1.7B 小模型与未测量的类对。",
+    "测试编辑在主题名作为更长词/数字前缀时的副作用（如 Porsche 911 GT1），并验证把问题键加入参考键的保护流程。",
+    "在自由生成（而非两答案偏好）设置下评估编辑效果，检验 65.8% 第一选择比例对实际应用的影响。",
+    "验证结束规则在长文本、多轮对话中的表现，以及陈述规则与 passage 规则的选择准则。",
+    "对已发表编辑器的对比分数做统一复现，控制运行差异（材料指出同一编辑器不同运行差异可达 20 点以上）。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49148.txt",
+    "materialChars": 201975,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 41245,
+      "completion_tokens": 9422,
+      "total_tokens": 50667
+    },
+    "generatedAt": "2026-12-31T06:32:10.300Z"
+  }
+}

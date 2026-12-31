@@ -1,0 +1,566 @@
+{
+  "paperId": "arxiv-2612.49116",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T06:53:11.536Z",
+  "deck": "这项工作改了什么：CaLiCaNet-T用孪生ViT与跨模态注意力做端到端相机-LiDAR自校准，兼顾跨域泛化与可解释性。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "车辆感知依赖多模态传感器融合，而融合的前提是每个传感器的内参和传感器之间的外参足够准确。论文开篇给出的具体后果是：相机与LiDAR外参一旦有误，交通标志对应的LiDAR点会被投影到图像中标志之外（Fig. 1）。现实中传感器出厂时做下线校准（end-of-line calibration），但机械位移、振动和温度变化会在车辆运行中改变校准参数，因此论文把问题设定为自然驾驶条件下的连续自校准（continuous self-calibration）。"
+        },
+        {
+          "type": "p",
+          "text": "论文的问题签名是“Vehicle perception sensors require accurate calibration for multi-modal sensor fusion.”。它把多模态感知传感器校准限定为被动成像传感器（如单目相机）与能生成点云的三维测距传感器（LiDAR、高分辨率雷达）之间的校准，并聚焦无靶标（targetless）方法：不依赖车间里的棋盘格，而是直接从环境特征中建模“靶标”。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它同时处理了深度学习自校准的两个现实短板。第一是泛化：网络常在单一数据集上训练，而不同自动驾驶车辆的传感器配置并不标准化，单一数据集无法可靠代表所有配置；论文直接追问“一个在多个数据集上训练的自校准网络能否达到数据集专用网络的精度”。第二是可解释性：黑盒预测难以诊断失败，也增加安全认证和工业认证的难度；论文把可解释性作为与校准精度并列的设计目标，并明确联系到功能安全标准ISO 26262-3中的汽车安全完整性等级判定。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作在三个层面留下缺口。静态靶标校准无法处理运行中的漂移；无靶标方法用环境特征替代靶标，但动态环境中的非静态特征带来可复现性问题；深度学习方法提高了鲁棒性，却把泛化能力绑在训练数据的多样性上。论文还指出，绝大多数LiDAR-相机外参校准方法假设内参已知、准确且固定，而温度、振动等因素会改变内参，不准确的内参会导致次优的外参。"
+        },
+        {
+          "type": "list",
+          "title": "论文点名的前作及其局限",
+          "items": [
+            "静态靶标校准（如棋盘格）：工业实践，但无法应对车辆运行中的校准漂移。",
+            "无靶标/自校准：Nagy等用Structure-from-Motion，SemAlign和Calib-Anything分别用语义分割和实例分割；动态环境中同一校准特征不一定每次驾驶都可用。",
+            "外参深度学习：LCCNet用代价体积关联特征，BEVCalib在鸟瞰图融合，DST-Calib构造深度差图，CMRNext用光流估计点-像素对应再解PnP；但多数假设内参已知且固定，且残差偏航误差（yaw）比其他轴更大。",
+            "Transformer自校准：CalibFormer先关联特征再用Transformer估计外参，DPCalib用跨注意力关联估计深度图与投影点云；两者都在KITTI上训练且只估计外参，跨域表现和能否估计内参尚不清楚。",
+            "端到端联合校准：作者前作CaLiCaNet联合估计内外参；Bultmann等用100帧对的像素-点对应联合优化内外参；本文改为从四帧对直接预测修正量，并把每个预测追溯到单个相机和LiDAR patch。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有深度自校准方法要么只在单一数据集上训练、泛化能力受训练域限制，要么是黑盒、无法说明哪些相机和LiDAR区域支撑了某个校准参数的预测；同时多数方法假设内参固定，且偏航轴残差最大。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是CaLiCaNet-T：用共享权重的孪生ViT-B/16分别提取相机图像和投影LiDAR点云的特征，再用三个跨注意力分支分别学习内参、旋转、平移的相机-LiDAR对应关系，端到端联合估计内参修正和外参修正。针对泛化，论文把KITTI、Waymo、nuScenes合并成跨域训练集并等权采样；针对可解释性，训练时显式监督跨模态注意力对应相机-LiDAR patch，推理后用参数特定的归因方法可视化每个预测依赖的区域；针对偏航残差，用多帧相机-LiDAR一致性（coherence）做几何精修。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文把“跨模态对应”从隐式副产品变成显式监督目标：注意力权重被高斯目标监督到投影对应位置，并配一个学习到的null gate处理没有LiDAR对应的相机patch。这样既让网络在patch级别而非预定义物体类别上选择校准特征，又让归因图有可核对的语义——它显示的是网络实际用来做预测的相机和LiDAR区域。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文明确限定：内参自校准只针对相机，LiDAR距离误差对平移精度的影响留作未来工作（三个训练数据集中只有KITTI提供逐激光距离修正）；畸变模型选用Brown-Conrady，理由是所用前视相机最宽水平视场约90°；网络设计为在线但非实时，每个四帧窗口一次估计，实测每窗口1.25±0.47秒（n=600）。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "CaLiCaNet-T把自校准形式化为3D-2D对应问题：对每个LiDAR三维点，区分它在图像平面上的投影和图像中实际观测到的对应点，校准就是找使重投影误差最小的内外参。网络输入是一对相机图像和投影LiDAR扫描（用扰动后的校准参数投影，三通道编码高度、深度、强度），输出是内参修正、旋转修正和平移修正；推理时把预测参数与下线校准值比较得到失校准量。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（据§III-C与补充材料I-A）",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "相机输入",
+              "RGB图像，网络输入384×384，24×24相机patch网格"
+            ],
+            [
+              "LiDAR输入",
+              "投影点云，网络输入384×480，24×30 LiDAR patch网格，三通道为高度、深度、强度"
+            ],
+            [
+              "骨干",
+              "共享权重ViT-B/16（SWAG，ImageNet-1K微调），92.6M参数"
+            ],
+            [
+              "输出",
+              "内参修正（$f_x,f_y,c_x,c_y,k_1,k_2,p_1,p_2$）、旋转修正（四元数）、平移修正（$t_x,t_y,t_z$）"
+            ],
+            [
+              "聚合",
+              "四帧窗口：内参和平移取均值，旋转取分量中位数后归一化"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "特征提取",
+              "text": "相机图像和投影LiDAR扫描分别送入共享权重的ViT-B/16；共享权重的理由是两者从不同视角观测同一环境特征，作者前作报告权重共享使旋转验证损失降低21%。之后对每个模态的特征分别做自注意力、残差连接和层归一化。"
+            },
+            {
+              "title": "三路跨模态注意力",
+              "text": "内参、旋转、平移三个分支各有一个16头跨注意力模块，相机特征作query，LiDAR特征作key-value；每个分支附加一个学习到的key-value对和一个零key-value对，并用学习到的null gate降低无可靠对应相机patch的跨注意力贡献。旋转分支还使用相机patch与其注意到的LiDARpatch之间的偏移量。"
+            },
+            {
+              "title": "查询回归",
+              "text": "每个分支的查询回归器用学习到的query在两层解码器中关注patch特征，得到单个特征向量，再经前馈网络输出该分支的校准修正；内参分支用独立的残差头分别细化相机矩阵和畸变系数。"
+            },
+            {
+              "title": "四帧聚合",
+              "text": "一个窗口是同一记录会话的四对相机-LiDAR帧。内参和平移对四帧预测取平均；旋转预测的是相对名义旋转$\\bar{R}$的四元数，先对齐符号，再取分量中位数并归一化为单位长度。"
+            },
+            {
+              "title": "一致性精修",
+              "text": "在初始窗口估计附近以0.1°步长扫描偏航偏移-5°到5°，每次旋转LiDAR扫描、重投影、按图像超像素分组，用超像素内LiDAR返回的一致性打分并加权汇总成曲线，用二次插值取峰值作为偏航修正；相机X、Z轴各用学习到的头从单帧一致性曲线预测修正，最后用中位数四元数合并。平移和内参在旋转精修中保持固定。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\lambda\\begin{bmatrix}u&v&1\\end{bmatrix}^{\\top}=K\\left(R\\mathbf{p}_{L}+\\mathbf{t}\\right)$",
+          "plain": "白话：LiDAR点$\\mathbf{p}_L$先经外参旋转$R$和平移$\\mathbf{t}$变到相机坐标系，再乘内参矩阵$K$得到齐次图像坐标$(u,v)$，$\\lambda$是该点在相机坐标系中的深度。校准就是让这个投影与图像中观测到的对应点尽量重合。"
+        },
+        {
+          "type": "formula",
+          "expression": "$s_{fm}(\\delta)=\\frac{1}{3}\\left[\\frac{\\lambda_{\\max}(A)}{\\operatorname{tr}(A)}+\\left(1-\\frac{\\sigma_{I}}{0.25}\\right)_{+}+\\frac{n_{\\max}}{n_{fm}(\\delta)}\\right]$",
+          "plain": "白话：这是单个超像素在偏航偏移$\\delta$下的一致性分数，三项取平均。第一项$\\lambda_{\\max}(A)/\\operatorname{tr}(A)$衡量超像素内点云法向的集中程度（$A=\\sum_j\\mathbf{n}_j\\mathbf{n}_j^{\\top}$），平面越一致分数越高；第二项奖励归一化强度标准差$\\sigma_I$小的超像素；第三项$n_{\\max}/n_{fm}(\\delta)$是最大DBSCAN簇点数占超像素点数的比例。三项都高说明该超像素的LiDAR返回在几何、强度和聚类上自洽，偏航对齐得好。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个四帧窗口的偏航精修",
+          "text": "取Waymo一个四帧窗口，网络先给出内参、旋转、平移的逐帧预测并聚合。偏航精修时，把LiDAR扫描绕相机Y轴从-5°到5°以0.1°步长旋转并重投影，图像用Felzenszwalb-Huttenlocher方法切成超像素，每个超像素按式(9)打分，再用一个小MLP预测的对数权重按式(10)加权汇总成一条曲线。若初始偏航有偏差，投影点会横向跨过超像素边界，曲线峰值就偏离0；二次插值定位峰值后得到共享偏航修正。相机X、Z轴则对每帧单独算一致性曲线，由学习到的头预测修正。论文在Waymo未见过的传感器配置上报告偏航MAE从0.4722°降到0.2280°。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：训练集合并KITTI、Waymo、nuScenes，共228,817训练帧和50,545验证帧，等权采样以抵消Waymo帧数远多于另两个数据集的不平衡；KITTI留出odometry序列00做验证，Waymo和nuScenes用官方划分。端到端实验同时扰动内外参，外参专用实验只扰动外参并固定内参。评估用12,469个四帧窗口（KITTI 1,100、nuScenes 1,485、Waymo 9,884），同一窗口四帧施加相同扰动。内参误差以名义值百分比报告，畸变系数以系数单位报告，旋转分解为欧拉角MAE，平移以厘米MAE报告，重投影误差以像素报告。"
+        },
+        {
+          "type": "table",
+          "caption": "端到端校准精度（据Table II，仅列部分列）",
+          "headers": [
+            "数据集/策略",
+            "旋转均值[°]",
+            "平移均值[cm]",
+            "内参均值[%]",
+            "重投影[px]"
+          ],
+          "rows": [
+            [
+              "KITTI 合并(43)",
+              "0.098",
+              "0.88",
+              "0.483",
+              "6.75"
+            ],
+            [
+              "KITTI 数据集专用(78)",
+              "0.150",
+              "1.28",
+              "0.683",
+              "10.31"
+            ],
+            [
+              "nuScenes 合并(43)",
+              "0.130",
+              "0.74",
+              "0.327",
+              "9.84"
+            ],
+            [
+              "nuScenes 数据集专用(118)",
+              "0.141",
+              "0.85",
+              "0.303",
+              "10.47"
+            ],
+            [
+              "Waymo 合并(43)",
+              "0.183",
+              "1.24",
+              "0.699",
+              "24.25"
+            ],
+            [
+              "Waymo 数据集专用(20)",
+              "0.204",
+              "1.53",
+              "0.719",
+              "25.23"
+            ],
+            [
+              "全部 合并(43)",
+              "0.169",
+              "1.15",
+              "0.636",
+              "20.99"
+            ],
+            [
+              "PandaSet 零样本",
+              "0.886",
+              "21.79",
+              "7.072",
+              "131.74"
+            ],
+            [
+              "PandaSet 微调(9)",
+              "0.088",
+              "1.49",
+              "0.364",
+              "10.53"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：与在相同每数据集样本数上训练的数据集专用网络相比，合并网络在KITTI上把平均旋转和平移误差降低35.0%和31.1%，nuScenes上降低7.6%和12.8%，Waymo上降低10.5%和18.9%；全部窗口的平均旋转误差为0.169°对0.192°，平移为1.15 cm对1.28 cm。论文还报告，训练到各自计划结束的数据集专用网络平均旋转和平移MAE为0.164°和1.09 cm，因此单个合并网络与三个完全训练的网络相当，而总训练样本为10.1百万对13.7百万。内参方面，合并网络把焦距和主点的平均MAE从0.67%降到0.64%，畸变系数MAE降低26%到36%，只有$f_y$的MAE更高，主要来自nuScenes。"
+        },
+        {
+          "type": "p",
+          "text": "外参专用对比（Table III）：在KITTI的LCCNet协议下，本文外参专用模型三轴平均旋转MAE为0.061°，LCCNet一阶段为0.351°、五阶段为0.076°，CMRNext为0.058°；五阶段LCCNet的平移MAE最低（0.63 cm对本文0.86 cm）。在BEVCalib协议下，本文平移MAE（0.75 cm对0.83 cm）和重投影误差（0.87 px对1.36 px）更低，但旋转MAE更高（0.035°对0.030°）。在nuScenes官方验证集上，本文旋转MAE为0.069°对BEVCalib的0.158°，重投影误差3.70 px对13.45 px。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字都带条件：合并网络与数据集专用网络的对比是在“每数据集相同训练样本数”下做的，而数据集专用网络训练到计划结束后的平均旋转和平移MAE（0.164°、1.09 cm）反而略优于合并网络的0.169°、1.15 cm；外参对比中，各方法使用各自论文定义的划分和扰动范围，本文搜索范围为±5°、±0.25 m，而LCCNet和BEVCalib为±20°、±1.5 m；PandaSet零样本的旋转改善伴随平移MAE从12.57 cm升到21.79 cm，主要来自$t_y$的-33.12 cm偏差；补充材料Table S3显示，合并网络相对数据集专用网络的重投影误差改善在Waymo上95%置信区间为[-0.4, 8.2]%，包含零。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持合并网络在12,469个窗口上的总体误差水平；S2支持合并网络相对数据集专用网络的旋转和平移误差降幅；S3支持PandaSet零样本旋转改善但平移变差这一带条件的结论。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "一致性精修（coherence refinement）",
+              "setup": "合并网络，12,469个四帧验证窗口，比较精修开关",
+              "result": "三个数据集上三个欧拉角MAE均下降，唯一例外是nuScenes的$r_x$（0.1407°到0.1421°）；最大降幅在Waymo的$r_y$，从0.3249°到0.2459°",
+              "conclusion": "一致性精修对偏航最有效，对$r_x$在nuScenes上略有代价",
+              "status": "reported"
+            },
+            {
+              "name": "下线校准$c_x$先验（阈值+逆方差加权）",
+              "setup": "11,949个窗口，$c_x^0-c_x=\\pm 5$ px，比较直接用网络估计$\\hat{c}_x$与用$\\tilde{c}_x$",
+              "result": "Waymo偏航MAE从0.2453°降到0.1606°；KITTI和nuScenes变化为-0.003°（95% CI [-0.008°, +0.001°]）和-0.005°（95% CI [-0.015°, +0.003°]）",
+              "conclusion": "先验在Waymo上收益明显，在KITTI和nuScenes上置信区间包含零；补充材料Table S5显示Waymo上网络$c_x$估计权重仅0.14",
+              "status": "reported"
+            },
+            {
+              "name": "辅助损失$L_{\\text{auxiliary}}$（防过校正）",
+              "setup": "10%训练帧训练30轮，有/无辅助损失，在2,494个校准输入窗口上评估",
+              "result": "校准输入的平均旋转MAE从0.218°降到0.078°；平移从1.82 cm降到0.54 cm；扰动范围缩放到2%、5%、10%时误差均降低，100%全范围时两者相当",
+              "conclusion": "辅助损失主要防止对已校准输入过校正，对小幅失校准有效，对全范围扰动无明显代价",
+              "status": "reported"
+            },
+            {
+              "name": "注意力损失$L_{\\text{attention}}$",
+              "setup": "10%训练帧，有/无注意力损失，在24帧上按Fig. 6(a)标准评估对应正确率",
+              "result": "正确匹配的相机patch比例从80%降到不足1%（Table IV：KITTI 84.7%对0.4%，nuScenes 83.0%对0.3%，Waymo 71.1%对0.2%）",
+              "conclusion": "相机-LiDAR对应关系基本由注意力损失产生，而非任务损失的自然副产品",
+              "status": "reported"
+            },
+            {
+              "name": "窗口帧数（1/2/4帧）",
+              "setup": "合并网络，同一12,469个窗口，分别按单帧、两帧、四帧估计",
+              "result": "全部窗口平均旋转MAE从0.231°降到0.192°再降到0.169°，平移从1.58 cm降到1.33 cm再降到1.15 cm；四帧相对单帧各降27%",
+              "conclusion": "多帧聚合有效，但从两帧到四帧的收益小于从一帧到两帧；论文未评估超过四帧",
+              "status": "reported"
+            },
+            {
+              "name": "未见传感器配置（Waymo六个片段）",
+              "setup": "Waymo 202个验证片段中6个（294个窗口）的LiDAR光束仰角在训练集中未出现，比较精修开关",
+              "result": "未见配置偏航MAE从0.4722°降到0.2280°，已见配置从0.3204°降到0.2465°；两组差距从0.152°缩小到0.019°；六个片段中五个改善",
+              "conclusion": "精修对未见配置的偏航帮助更大，但论文自述受限于未见配置数量少、片段间差异大和场景内容不同",
+              "status": "reported"
+            },
+            {
+              "name": "孪生权重共享",
+              "setup": "材料仅在补充材料I-A2引用作者前作CaLiCaNet的Table II，称权重共享使旋转验证损失降低21%",
+              "result": "本文未报告在CaLiCaNet-T上单独开关权重共享的消融数字",
+              "conclusion": "该设计有前作依据，但本文材料未给出本网络上的独立消融结果",
+              "status": "not_reported"
+            },
+            {
+              "name": "null gate",
+              "setup": "补充材料I-A2给出门控公式和统计：有效投影patch的平均null注意力权重至多2.2%，无有效投影patch至少69.7%",
+              "result": "材料未报告去掉null gate后的校准精度对比",
+              "conclusion": "门控行为有统计描述，但缺少组件消融",
+              "status": "not_reported"
+            },
+            {
+              "name": "LiDAR内参（距离修正）",
+              "setup": "论文明确将LiDAR距离误差对平移精度的影响留作未来工作，三个训练数据集中只有KITTI提供逐激光距离修正",
+              "result": "未做",
+              "conclusion": "该组件在本文设定下不存在，谈不上消融",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融结果呈现清晰的层次。注意力损失是“有/无”级别的开关——去掉后对应正确率从80%跌到不足1%，说明显式监督是跨模态对应存在的必要条件，而不是锦上添花。辅助损失的作用是防止网络对已校准输入过校正：没有它时校准输入的平均旋转误差为0.218°，有它时为0.078°；在2%到10%的小扰动范围内它都降低误差，到100%全范围时两者相当，说明它主要约束小失校准区域的行为。一致性精修和下线校准先验都集中在偏航上，且收益高度依赖数据集：Waymo上网络$c_x$估计权重仅0.14，先验把偏航MAE从0.2453°降到0.1606°；KITTI和nuScenes上置信区间包含零。多帧聚合的收益递减（一帧到两帧大于两帧到四帧），且论文未评估超过四帧。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "未见传感器配置的结论受限于样本量小（6个片段、5种未见模式）、片段间偏航MAE差异大以及两组场景内容不同。",
+            "内参自校准只针对相机，LiDAR距离误差对平移精度的影响留作未来工作。",
+            "网络设计为在线但非实时，每个四帧窗口一次估计，实测1.25±0.47秒（n=600）。",
+            "PandaSet零样本平移误差增大，论文归因于网络可能记住了训练数据集中仅相差几厘米的相机-LiDAR平移。",
+            "论文未评估超过四帧的窗口。",
+            "补充材料指出，归因图按模态分别归一化，因此不显示预测置信度或两个模态的相对贡献。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在KITTI、Waymo、nuScenes合并训练的一个端到端网络，在12,469个验证窗口上达到平均旋转MAE 0.169°、平移MAE 1.15 cm、重投影误差20.99 px，焦距和主点平均误差0.64%。",
+            "与在相同每数据集样本数上训练的数据集专用网络相比，合并网络把平均旋转误差降低7.6%到35.0%，平移误差降低12.8%到31.1%。",
+            "显式监督跨模态注意力使相机-LiDAR对应正确率从不足1%提升到80%（10%训练帧设定下）。",
+            "一致性精修在Waymo未见传感器配置上把偏航MAE从0.4722°降到0.2280°。",
+            "在未见过的PandaSet上零样本旋转MAE为0.886°，十轮微调后为0.088°和1.49 cm。",
+            "外参专用模型在KITTI和nuScenes上取得比BEVCalib更低的重投影误差。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "合并网络与数据集专用网络的对比是在每数据集相同训练样本数下做的；数据集专用网络训练到计划结束后，平均旋转和平移MAE（0.164°、1.09 cm）略优于合并网络。",
+            "外参对比中各方法使用各自论文定义的划分和扰动范围，本文搜索范围为±5°、±0.25 m，小于LCCNet和BEVCalib的±20°、±1.5 m。",
+            "PandaSet零样本的旋转改善伴随平移MAE从12.57 cm升到21.79 cm，主要来自$t_y$的-33.12 cm偏差。",
+            "一致性精修和下线校准先验的收益集中在Waymo，在KITTI和nuScenes上偏航变化的置信区间包含零。",
+            "重投影误差相对数据集专用网络的改善在Waymo上95%置信区间包含零。",
+            "内参自校准只覆盖相机，LiDAR距离修正未处理。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "归因图与校准误差之间的因果关系：论文只报告了掩蔽实验（74.2%的比较中掩蔽最相关patch比随机掩蔽改变预测更多）和对应正确率与旋转误差的负相关，未证明归因图能预测失败。",
+            "低光照或恶劣天气下归因图变化是否与更大校准误差一致，论文列为未来工作。",
+            "真实道路上的失校准数据：论文使用合成扰动，未来工作才考虑现场测量的失校准数据集。",
+            "超过四帧的窗口、孪生权重共享和null gate在CaLiCaNet-T上的独立消融未报告。",
+            "LiDAR距离误差对平移精度的影响未评估。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "CaLiCaNet-T说明：把跨模态对应显式监督进注意力，能让一个跨域训练的端到端自校准网络在精度上与数据集专用网络相当，并让每个校准预测可追溯到具体的相机和LiDAR区域——但偏航精修和下线先验的收益目前主要落在Waymo上，且零样本平移仍受传感器配置记忆的限制。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第4句",
+      "quote": "Over 12,469 validation windows (KITTI, Waymo, nuScenes), we obtain mean absolute errors of $0.169^\\circ$ and 1.15 cm per axis and a mean LiDAR reprojection error of 20.99 px.",
+      "supports": "合并网络在12,469个验证窗口上的总体旋转、平移和重投影误差水平。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第5句",
+      "quote": "Compared to dataset-specific networks trained on the same number of samples per dataset, the combined network reduces mean rotation error by 7.6% to 35.0% and mean translation error by 12.8% to 31.1%.",
+      "supports": "合并网络相对数据集专用网络的旋转和平移误差降幅，以及“相同每数据集样本数”这一对比条件。"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要第7句",
+      "quote": "On PandaSet, zero-shot calibration achieves sub-degree rotation accuracy ($0.886^\\circ$). After ten epochs of fine-tuning, we obtain $0.088^\\circ$ and 1.49 cm per axis.",
+      "supports": "PandaSet零样本旋转精度和十轮微调后的旋转、平移精度。"
+    },
+    {
+      "id": "S4",
+      "locator": "§IV-A 第4段",
+      "quote": "Trained to the end of their schedules, the dataset-specific networks achieve average rotation and translation MAEs of $0.164^{\\circ}$ and 1.09 cm, compared to $0.169^{\\circ}$ and 1.15 cm for the combined network.",
+      "supports": "数据集专用网络训练到计划结束后略优于合并网络，说明合并网络优势依赖“相同样本数”条件。"
+    },
+    {
+      "id": "S5",
+      "locator": "§IV-B 第1段",
+      "quote": "Without any training on PandaSet, we reduce the rotation MAE by more than 40% in each of the 103 scenes. Over all 716 windows, the average rotation MAE decreases by 64.2%, from $2.472^{\\circ}$ to $0.886^{\\circ}$. However, the average translation MAE increases from 12.57 to 21.79 cm, mainly due to a bias of $-33.12$ cm in $t_{y}$.",
+      "supports": "PandaSet零样本旋转改善伴随平移变差，且平移偏差主要来自$t_y$。"
+    },
+    {
+      "id": "S6",
+      "locator": "§IV-D 第1段",
+      "quote": "The largest reduction is in $r_{y}$ on Waymo, from $0.3249^{\\circ}$ to $0.2459^{\\circ}$.",
+      "supports": "一致性精修在Waymo偏航上的最大降幅。"
+    },
+    {
+      "id": "S7",
+      "locator": "§IV-D 第1段",
+      "quote": "Without the auxiliary loss, the average rotation MAE for a calibrated input increases from $0.078^{\\circ}$ to $0.218^{\\circ}$ over 2,494 windows.",
+      "supports": "辅助损失防止对已校准输入过校正的消融结果。"
+    },
+    {
+      "id": "S8",
+      "locator": "§IV-D 第1段",
+      "quote": "On the 24 frames used for attribution analysis, the average percentage of correctly matched camera patches decreases from 80% to less than 1%",
+      "supports": "注意力损失是相机-LiDAR对应关系存在的必要条件。"
+    },
+    {
+      "id": "S9",
+      "locator": "§IV-D 第2段",
+      "quote": "Thresholding and inverse-variance weighting reduce the yaw MAE from $0.2453^{\\circ}$ to $0.1606^{\\circ}$ on Waymo.",
+      "supports": "下线校准$c_x$先验在Waymo上对偏航的收益。"
+    },
+    {
+      "id": "S10",
+      "locator": "§IV-D 第3段",
+      "quote": "For the unseen sensor rigs, coherence refinement reduces the yaw MAE of the combined network from $0.4722^{\\circ}$ to $0.2280^{\\circ}$, compared to a reduction from $0.3204^{\\circ}$ to $0.2465^{\\circ}$ for the previously seen sensor rigs.",
+      "supports": "一致性精修对未见传感器配置的偏航帮助更大。"
+    },
+    {
+      "id": "S11",
+      "locator": "§IV-A 第5段",
+      "quote": "Under the LCCNet protocol, the rotation MAEs averaged over the three axes are $0.351^{\\circ}$ after one LCCNet stage, $0.076^{\\circ}$ after five stages, and $0.061^{\\circ}$ for our extrinsic-only model.",
+      "supports": "外参专用模型在KITTI LCCNet协议下的旋转MAE对比。"
+    },
+    {
+      "id": "S12",
+      "locator": "§IV-A 第5段",
+      "quote": "On nuScenes, our extrinsic-only model obtains $0.069^{\\circ}$ compared with $0.158^{\\circ}$ for BEVCalib.",
+      "supports": "外参专用模型在nuScenes上相对BEVCalib的旋转MAE优势。"
+    },
+    {
+      "id": "S13",
+      "locator": "§III-C3",
+      "quote": "Under our setup, this takes $1.25\\pm 0.47$ s per window ($n=600$, see runtime breakdown in supplementary Section IV-C).",
+      "supports": "网络为在线但非实时，每四帧窗口耗时1.25±0.47秒。"
+    },
+    {
+      "id": "S14",
+      "locator": "§III-D 第2段",
+      "quote": "In 74% of the comparisons over 576 additional frames, masking the 5% most relevant patches changed the prediction more than masking the same number of randomly selected patches",
+      "supports": "归因图高相关patch对预测有更大影响，但平移在相机patch上为例外。"
+    },
+    {
+      "id": "S15",
+      "locator": "补充材料Table S3",
+      "quote": "Waymo | $[6.2,14.7]$ | $[16.3,21.4]$ | $[-0.4,8.2]$",
+      "supports": "合并网络相对数据集专用网络的重投影误差改善在Waymo上95%置信区间包含零。"
+    },
+    {
+      "id": "S16",
+      "locator": "§IV-D 第1段",
+      "quote": "Furthermore, using four frames instead of one reduces the average rotation and translation MAEs by 27%.",
+      "supports": "四帧聚合相对单帧的收益。"
+    },
+    {
+      "id": "S17",
+      "locator": "补充材料I-A2",
+      "quote": "In our previous work[Rachman2023CaLiCa, Table II], weight sharing reduced the validation loss for rotation by $21\\%$.",
+      "supports": "权重共享的依据来自作者前作，而非本文独立消融。"
+    },
+    {
+      "id": "S18",
+      "locator": "§IV-A 第1段",
+      "quote": "Across all validation windows, the combined network also reduces the average MAE of the focal lengths and the principal point from 0.67% to 0.64%, and the MAEs of the distortion coefficients by 26% to 36%.",
+      "supports": "合并网络在内参和畸变系数上的改善幅度。"
+    }
+  ],
+  "limits": [
+    "未见传感器配置的结论受限于样本量小（6个片段、5种未见模式）、片段间偏航MAE差异大以及两组场景内容不同。",
+    "内参自校准只针对相机，LiDAR距离误差对平移精度的影响留作未来工作。",
+    "网络设计为在线但非实时，每个四帧窗口一次估计，实测1.25±0.47秒（n=600）。",
+    "PandaSet零样本平移误差增大，论文归因于网络可能记住了训练数据集中仅相差几厘米的相机-LiDAR平移。",
+    "论文未评估超过四帧的窗口。",
+    "补充材料指出，归因图按模态分别归一化，因此不显示预测置信度或两个模态的相对贡献。"
+  ],
+  "suggestedValidation": [
+    "在真实道路现场测量的失校准数据上验证，而非仅用合成扰动；论文将此类数据集列为未来工作。",
+    "在低光照、雨等恶劣天气下检验归因图变化是否与更大的校准误差一致；论文将此项列为未来工作。",
+    "在更多未见传感器配置和更多片段上重复一致性精修与下线先验的评估，以检验Waymo上偏航收益的可推广性。",
+    "在CaLiCaNet-T上单独开关孪生权重共享和null gate，补齐本文未报告的组件消融。",
+    "评估超过四帧的窗口以及LiDAR距离误差对平移精度的影响。",
+    "在统一扰动范围和统一划分下与LCCNet、CMRNext、BEVCalib做外参对比，以消除搜索范围差异带来的不可比性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49116.txt",
+    "materialChars": 102597,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 29073,
+      "completion_tokens": 8765,
+      "total_tokens": 37838
+    },
+    "generatedAt": "2026-12-31T06:53:11.536Z"
+  }
+}

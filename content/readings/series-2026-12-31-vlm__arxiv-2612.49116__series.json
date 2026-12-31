@@ -1,0 +1,1112 @@
+{
+  "paperId": "arxiv-2612.49116",
+  "mode": "series",
+  "seriesId": "series-2026-12-31-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T07:13:36.942Z",
+  "deck": "本篇主线：CaLiCaNet-T用孪生ViT与跨模态注意力做端到端相机-LiDAR自校准，并显式监督对应关系以兼顾泛化与可解释。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "车辆感知依赖多模态传感器融合，而融合的前提是准确的相机内参与相机-LiDAR外参标定。论文指出，实际车辆在出厂时做下线标定（end-of-line calibration），但机械位移、振动和温度变化会在车辆运行中改变标定参数，因此需要自然驾驶条件下的连续自校准。"
+        },
+        {
+          "type": "p",
+          "text": "论文进一步指出两个现实问题：其一，深度学习自校准方法往往在特定数据集上训练，训练域会限制泛化能力，而不同车辆的传感器配置并不标准化；其二，黑盒算法在车辆运行设计域（ODD）中的风险建模仍是开放问题，低标定误差本身并不能说明哪些图像与点云区域贡献了某个参数的估计，这给故障诊断、安全认证和工业认证带来困难。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它把“跨域泛化”和“可解释性”同时作为设计目标，而不是只追求最低标定误差：用跨数据集联合训练检验单一网络能否接近数据集专用网络，用显式监督的相机-LiDAR patch对应关系与参数级归因图回答“预测依据是什么”。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于多模态感知传感器自校准这条线，具体是相机-LiDAR的无目标（targetless）端到端自校准：不依赖棋盘格等人工靶标，直接从自然驾驶场景的相机图像与投影后的LiDAR点云中估计标定修正量。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "同一记录会话中四个相机-LiDAR帧对组成的窗口；相机RGB图像与按扰动标定投影的LiDAR点云（编码高度、深度、强度三通道）"
+            ],
+            [
+              "输出",
+              "相机内参修正（焦距、主点、径向与切向畸变系数）与相机-LiDAR外参修正（旋转四元数与平移向量）"
+            ],
+            [
+              "成功标准",
+              "各轴旋转与平移MAE、焦距与主点相对名义值的百分比误差、畸变系数误差、LiDAR重投影误差（像素）；跨数据集与未见数据集上的泛化；对应关系正确率与归因图可解释性"
+            ],
+            [
+              "运行约束",
+              "面向在线而非实时校准，每四帧窗口一次估计，材料报告每窗口1.25±0.47 s（n=600）"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文明确把问题限定为被动成像传感器（单目相机）与能生成点云的三维测距传感器（LiDAR，并称同一形式也适用于高分辨率雷达）之间的标定；内参自校准只针对相机，LiDAR测距误差对平移精度的影响留作未来工作。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在三个相互关联的地方。第一，静态靶标标定无法处理运行中的标定漂移，而无目标自校准在动态环境中面临鲁棒性与可复现性问题。第二，深度学习自校准方法大多在KITTI上训练和评估，KITTI只覆盖特定地理区域与特定传感器配置，训练域限制了泛化；已有工作要么对每个数据集单独训练，要么只把KITTI与少数数据集组合，单一端到端网络跨多数据集能否接近数据集专用网络仍不清楚。第三，绝大多数LiDAR-相机外参标定方法假设内参已知且准确，但内参会因温度、振动变化，不准确的内参会导出次优的外参；同时黑盒预测缺少可解释性，难以诊断失败与支撑安全认证。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "静态靶标标定（如棋盘格）：工业实践，但无法应对车辆运行中的标定漂移。",
+            "无目标/自校准（Structure-from-Motion、语义或实例分割、Calib-Anything）：用环境特征替代靶标，但动态环境中同一标定特征不一定每次驾驶都可用，鲁棒性与可复现性是关键挑战。",
+            "深度学习外参自校准（LCCNet、BEVCalib、DST-Calib、CMRNext）：在KITTI上精度高，但多数假设内参已知且固定；CMRNext等还报告残余yaw误差相对其他轴更大。",
+            "Transformer自校准（CalibFormer、DPCalib）：用交叉注意力关联特征，但都在KITTI上训练且只估计外参，跨域表现与能否估计内参尚不清楚。",
+            "可解释性工具（Grad-CAM、多模态Transformer相关性传播）：在分类与检测中常用，但在自校准中尚未广泛实现。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有自校准要么依赖单一训练域、要么假设内参固定、要么是黑盒，缺少一个同时跨域泛化、联合估计内参与外参、并能追溯每个预测到具体相机与LiDAR patch的端到端方法。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改三个环节而不是只改回归头：一是把训练域从单一数据集扩展到KITTI、Waymo、nuScenes联合训练，并用Vision Transformer作为共享特征提取器（论文引用ViT在更多训练数据下精度收益更大的结论）；二是把内参与外参放在同一网络中联合估计，不再假设内参准确；三是把相机-LiDAR patch对应关系作为显式监督目标，并在此基础上做参数级归因，使可解释性成为设计目标而非事后附加。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "跨域泛化靠“更多域的数据+对数据量更敏感的ViT骨干”；内参漂移靠“端到端联合估计”而不是先修内参再修外参；可解释性靠“训练时监督跨模态注意力对应关系”，让注意力权重本身具有几何含义，再用梯度与注意力传播得到每个参数的归因图。此外，针对yaw误差最大的问题，用多帧相机-LiDAR一致性（coherence）做几何精修。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：跨模态注意力能在LiDAR点投影到错误图像patch时仍关联特征；四帧窗口聚合与coherence精修利用时间冗余；端到端标定值作为先验约束主点漂移。代价：每窗口需处理四帧并计算超像素与法向，材料报告每窗口1.25±0.47 s，是“在线但非实时”；训练目标中分出注意力监督项，作者自述在KITTI上平移误差比五阶段LCCNet高2.3 mm，但两者都低于LiDAR单点2 cm测距精度。适用边界：假设标定缓慢漂移、扰动在训练范围内（旋转±5°、平移±0.25 m、内参±10%名义值）；平移估计对未见传感器配置泛化差，需要微调。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "CaLiCaNet-T的输入是一个四帧窗口：每帧包含相机RGB图像和按扰动标定投影的LiDAR点云（三通道编码高度、深度、强度）。相机图像与LiDAR投影分别送入共享权重的ViT-B/16孪生特征提取器，各自做自注意力后，由三个多头交叉注意力分支（内参、旋转、平移，各16头）以相机特征为query、LiDAR特征为key-value学习对应关系；每个分支带一个学习到的null gate处理没有LiDAR对应的相机patch。四个query回归器输出内参、旋转四元数与平移修正。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键组件",
+          "headers": [
+            "环节",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "四帧窗口；相机图像（384×384）与LiDAR投影（384×480）；24×24相机patch网格与24×30 LiDAR patch网格"
+            ],
+            [
+              "骨干",
+              "共享ViT-B/16（SWAG，ImageNet-1K微调），92.6M参数"
+            ],
+            [
+              "跨模态模块",
+              "三个交叉注意力分支（内参/旋转/平移），各16头；null gate；旋转分支额外使用patch位置偏移"
+            ],
+            [
+              "输出",
+              "内参修正（fx, fy, cx, cy, k1, k2, p1, p2）、旋转四元数修正、平移向量修正"
+            ],
+            [
+              "后处理",
+              "四帧聚合（内参/平移取均值，旋转取中位四元数）+ coherence精修yaw与X/Z轴旋转"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "投影与特征提取",
+              "text": "用扰动后的标定参数把LiDAR点投影到相机图像，编码高度、深度、强度三通道；相机图像与LiDAR投影分别经共享ViT-B/16提取patch特征，再各自做自注意力。"
+            },
+            {
+              "title": "跨模态对应与门控",
+              "text": "三个分支分别用相机特征作query、LiDAR特征作key-value计算交叉注意力；null gate根据相机特征与注意力输出预测该patch是否缺少可靠LiDAR对应，并缩放注意力贡献；旋转分支还利用相机patch与所关注LiDAR patch的位置偏移。"
+            },
+            {
+              "title": "回归与损失监督",
+              "text": "四个query回归器输出内参、旋转、平移修正；总损失包含内参/旋转/平移监督、辅助损失（校准输入不应被过度修正）、方差损失、重投影损失、注意力对应监督、coherence损失与窗口损失。"
+            },
+            {
+              "title": "四帧聚合",
+              "text": "对窗口内四帧预测：内参与平移取均值；旋转先对齐四元数符号，取分量中位数并归一化。"
+            },
+            {
+              "title": "Coherence精修",
+              "text": "在初始yaw估计附近以0.1°步长扫描±5°，对每帧LiDAR点按图像超像素分组，用表面法向一致性、强度标准差与DBSCAN聚类占比计算超像素一致性分数，加权汇总成窗口曲线，取峰值经二次插值作为yaw修正；X/Z轴用每帧曲线经学习头预测修正；主点cx用下线标定值做阈值与逆方差加权融合。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\lambda\\begin{bmatrix}u&v&1\\end{bmatrix}^{\\top}=K\\left(R\\mathbf{p}_{L}+\\mathbf{t}\\right)$",
+          "plain": "白话：LiDAR点p_L先经外参旋转R和平移t变到相机坐标系，再经内参矩阵K投影到图像坐标(u,v)，λ是该点在相机坐标系下的深度。标定就是找使投影点与图像中对应点重投影误差最小的K、R、t。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\operatorname{Attention}(Q,K,V)=\\operatorname{softmax}\\left(\\frac{QK^{\\top}}{\\sqrt{d_{k}}}\\right)V$",
+          "plain": "白话：Q来自相机特征，K和V来自LiDAR特征，d_k是每个注意力头的维度。softmax给出每个相机patch对各个LiDAR patch的注意力权重，加权求和得到跨模态特征；论文用高斯目标监督这些权重，使其对应真实的相机-LiDAR patch对应关系。"
+        },
+        {
+          "type": "formula",
+          "expression": "$s_{fm}(\\delta)=\\frac{1}{3}\\left[\\frac{\\lambda_{\\max}(A)}{\\operatorname{tr}(A)}+\\left(1-\\frac{\\sigma_{I}}{0.25}\\right)_{+}+\\frac{n_{\\max}}{n_{fm}(\\delta)}\\right]$",
+          "plain": "白话：对第f帧第m个超像素在yaw偏移δ下的一致性打分。第一项是法向矩阵A的最大特征值与迹之比，衡量点法向是否一致；第二项惩罚超像素内归一化强度标准差σ_I过大；第三项是最大DBSCAN簇点数占比。三项平均后按点数与学习权重汇总成窗口曲线，峰值位置即yaw修正。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个四帧窗口的标定修正",
+          "text": "假设某Waymo窗口的四帧相机-LiDAR对带有±5°旋转与±0.25 m平移的扰动。网络对每帧输出内参、旋转、平移修正；四帧内参与平移取均值，旋转取中位四元数。随后coherence精修在初始yaw附近扫描±5°：把每帧LiDAR点按超像素分组，计算法向一致性、强度一致性与聚类占比，汇总曲线峰值给出共享yaw修正；X/Z轴由每帧曲线经学习头给出修正，再与yaw组合成每帧旋转并取中位四元数。主点cx若与下线标定值差异超过阈值T则保留下线值，否则按逆方差加权融合。最终输出一组内参与外参修正，用于把LiDAR点重新投影到图像上。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在KITTI、nuScenes、Waymo三个数据集上联合训练与评估，共12,469个四帧验证窗口（KITTI 1,100、nuScenes 1,485、Waymo 9,884），每个窗口四帧施加相同扰动。对比对象是“数据集专用网络”，按每个数据集约3.36百万训练样本（联合训练时的期望样本数）选取最接近的检查点。另在未见数据集PandaSet上做零样本与微调评估，并在KITTI与nuScenes上按LCCNet与BEVCalib协议做仅外参标定对比。"
+        },
+        {
+          "type": "table",
+          "caption": "端到端标定精度（表II摘录，MAE）",
+          "headers": [
+            "数据集/策略",
+            "旋转均值[°]",
+            "平移均值[cm]",
+            "内参均值[%名义值]",
+            "重投影[px]"
+          ],
+          "rows": [
+            [
+              "KITTI 联合(43轮)",
+              "0.111/0.133/0.049",
+              "1.03/0.48/1.13（均值0.88）",
+              "0.88",
+              "6.75"
+            ],
+            [
+              "KITTI 数据集专用(78轮)",
+              "0.171/0.195/0.085",
+              "1.48/0.83/1.53（均值1.28）",
+              "1.28",
+              "10.31"
+            ],
+            [
+              "nuScenes 联合(43轮)",
+              "0.142/0.190/0.059",
+              "0.58/0.55/1.09（均值0.74）",
+              "0.74",
+              "9.84"
+            ],
+            [
+              "nuScenes 数据集专用(118轮)",
+              "0.157/0.193/0.073",
+              "0.62/0.70/1.22（均值0.85）",
+              "0.85",
+              "10.47"
+            ],
+            [
+              "Waymo 联合(43轮)",
+              "0.195/0.247/0.107",
+              "1.65/0.96/1.11（均值1.24）",
+              "1.24",
+              "24.25"
+            ],
+            [
+              "Waymo 数据集专用(20轮)",
+              "0.173/0.272/0.168",
+              "1.96/1.24/1.39（均值1.53）",
+              "1.53",
+              "25.23"
+            ],
+            [
+              "全部 联合(43轮)",
+              "0.181/0.230/0.096（均值0.169）",
+              "1.47/0.87/1.11（均值1.15）",
+              "1.15",
+              "20.99"
+            ],
+            [
+              "PandaSet 零样本",
+              "0.615/1.515/0.526（均值0.886）",
+              "12.00/33.13/20.25（均值21.79）",
+              "21.79",
+              "131.74"
+            ],
+            [
+              "PandaSet 微调(9轮)",
+              "0.088/0.110/0.066（均值0.088）",
+              "1.64/0.82/2.02（均值1.49）",
+              "1.49",
+              "10.53"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "读数字：联合网络相对数据集专用网络，在KITTI上平均旋转与平移误差分别降低35.0%与31.1%，nuScenes上降低7.6%与12.8%，Waymo上降低10.5%与18.9%；全部窗口的旋转轴均值从0.192°降到0.169°，平移均值从1.28 cm降到1.15 cm（按表II全部行）。焦距与主点平均误差从0.67%降到0.64%，畸变系数MAE降低26%到36%，只有fy的MAE更高（主要来自nuScenes）。训练到各自计划结束的数据集专用网络平均旋转与平移MAE为0.164°与1.09 cm，联合网络为0.169°与1.15 cm，即一个网络与三个完全训练的网络相当，总训练样本10.1百万对13.7百万。PandaSet零样本把平均旋转MAE从2.472°降到0.886°（降64.2%），但平移MAE从12.57 cm升到21.79 cm，主要因ty有-33.12 cm偏差；微调十轮后旋转与平移MAE降到0.088°与1.49 cm。仅外参对比中，KITTI LCCNet协议下旋转均值0.061°（LCCNet五阶段0.076°、CMRNext 0.058°），平移均值0.86 cm（LCCNet五阶段0.63 cm）；BEVCalib协议下平移均值0.75 cm、重投影0.87 px低于BEVCalib的0.83 cm与1.36 px，但旋转均值0.035°高于BEVCalib的0.030°；nuScenes上旋转均值0.069°对BEVCalib的0.158°。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字成立的条件是：扰动范围旋转±5°、平移±0.25 m、内参±10%名义值；数据集专用网络按“每数据集约3.36百万样本”选检查点而非训练到收敛；联合网络与专用网络使用相同窗口与扰动；仅外参对比中不同方法按各自论文的划分与扰动范围评估，且使用作者发布的预训练权重。PandaSet零样本平移误差上升说明平移对未见传感器配置泛化差；Waymo重投影误差的95%置信区间包含零（[-0.4,8.2]%），nuScenes按会话重采样时也包含零。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持联合网络相对数据集专用网络的误差降低幅度、全部窗口均值，以及PandaSet零样本与微调结果。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "Coherence精修",
+              "setup": "联合网络，12,469个四帧窗口，比较精修开关",
+              "result": "三个数据集上三个欧拉角MAE均下降，除nuScenes的rx；Waymo ry从0.3249°降到0.2459°；未见传感器配置的Waymo段ry从0.4722°降到0.2280°",
+              "conclusion": "coherence精修对yaw最有效，尤其对未见传感器配置；对rx/rz影响很小",
+              "status": "reported"
+            },
+            {
+              "name": "四帧聚合 vs 单帧",
+              "setup": "同一网络权重，同一12,469窗口，分别按1、2、4帧估计",
+              "result": "全部窗口旋转MAE从0.231°降到0.169°，平移MAE从1.58 cm降到1.15 cm，均降27%；从2帧到4帧的降幅小于1帧到2帧",
+              "conclusion": "多帧聚合有效但收益递减；未评估超过4帧",
+              "status": "reported"
+            },
+            {
+              "name": "辅助损失（grounding）",
+              "setup": "10%训练帧训练30轮，有/无L_auxiliary；校准输入上评估2,494窗口",
+              "result": "校准输入的平均旋转MAE从0.218°降到0.078°；扰动范围2%、5%、10%时均有改善，100%范围时相当",
+              "conclusion": "辅助损失防止对已校准输入的过度修正，对小扰动尤其重要",
+              "status": "reported"
+            },
+            {
+              "name": "注意力损失",
+              "setup": "10%训练帧，有/无L_attention，在24帧上按对应判据评估",
+              "result": "正确匹配的相机patch比例从80%降到不足1%",
+              "conclusion": "相机-LiDAR对应关系主要由注意力监督产生",
+              "status": "reported"
+            },
+            {
+              "name": "下线标定先验用于cx与yaw精修",
+              "setup": "11,949窗口，cx^0-cx=±5 px，比较网络估计cx与融合后cx~",
+              "result": "Waymo yaw MAE从0.2453°降到0.1606°；KITTI与nuScenes变化为-0.003°与-0.005°，置信区间包含零",
+              "conclusion": "下线先验在Waymo上显著改善yaw，在KITTI/nuScenes上影响不显著",
+              "status": "reported"
+            },
+            {
+              "name": "patch掩码验证归因",
+              "setup": "每数据集48个额外窗口（576帧），对14个参数分别掩码相机与LiDAR中5%最相关patch",
+              "result": "16,128次比较中74.2%掩码最相关patch比随机掩码引起更大预测变化；例外是掩码相机patch时的平移（nuScenes 49.1%、Waymo 40.5%）",
+              "conclusion": "归因图大体反映预测依赖，但平移主要依赖LiDAR输入，相机归因对平移的整体影响小",
+              "status": "reported"
+            },
+            {
+              "name": "未见传感器配置的泛化",
+              "setup": "Waymo 202个验证段中6段（294窗口）对应训练中未见的LiDAR光束仰角模式",
+              "result": "coherence精修使未见配置yaw MAE从0.4722°降到0.2280°，已见配置从0.3204°降到0.2465°；两组差距从0.152°缩小到0.019°",
+              "conclusion": "coherence精修缩小了未见配置与已见配置的yaw差距，但作者指出未见配置数量少、段间差异大",
+              "status": "reported"
+            },
+            {
+              "name": "LiDAR测距误差对内参/平移的影响",
+              "setup": "论文明确将LiDAR测距误差对平移精度的影响留作未来工作",
+              "result": "未报告",
+              "conclusion": "材料未提供该实验",
+              "status": "not_reported"
+            },
+            {
+              "name": "超过四帧的窗口长度",
+              "setup": "论文只评估1、2、4帧",
+              "result": "未报告",
+              "conclusion": "材料未提供超过四帧的结果",
+              "status": "not_reported"
+            },
+            {
+              "name": "低光/恶劣天气下的归因变化",
+              "setup": "论文在结论中列为未来工作",
+              "result": "未报告",
+              "conclusion": "材料未提供该实验",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融显示三个设计各自对应一个明确问题——coherence精修主要压yaw（尤其未见传感器配置），四帧聚合提供时间冗余但收益递减，辅助损失防止过度修正，注意力损失是相机-LiDAR对应关系的来源。归因分析还给出一个值得注意的观察：在全部24帧中，参考投影下没有LiDAR点的patch在内参标定的相机相关性中占比高于旋转与平移，这与外参标定依赖跨模态对应、内参标定可利用图像自身特征（如畸变导致的直线弯曲）一致；图像边缘patch对k1、k2的相关性更高（最大r的25% patch分别占45.6%与61.9%，旋转为24.8%），与径向畸变位移随r^3、r^5增长一致。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "未见传感器配置的结论受限于样本量小（6段）、段间yaw MAE差异大以及两组场景内容不同。",
+            "平移估计对未见传感器配置泛化差，因为训练数据集中相机-LiDAR平移仅变化几厘米，网络可能记住了传感器位置。",
+            "内参自校准只针对相机，LiDAR测距误差对平移精度的影响留作未来工作。",
+            "归因图按模态分别归一化，只显示模态内相关性分布，不表示预测置信度或两模态的相对贡献。",
+            "仅外参对比中，KITTI上五阶段LCCNet的平移MAE（0.63 cm）低于本文（0.86 cm），作者说明两者都低于LiDAR单点2 cm测距精度，且本文把可解释性作为设计目标。",
+            "在线但非实时：每四帧窗口1.25±0.47 s，超像素与法向计算占57%到67%时间。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "一个在KITTI、Waymo、nuScenes上联合训练的端到端网络，在相同每数据集样本数下比数据集专用网络降低旋转与平移误差，并在全部窗口上达到与三个完全训练网络可比的精度（0.169°与1.15 cm对0.164°与1.09 cm）。",
+            "显式监督相机-LiDAR patch对应关系使注意力具有几何含义，参数级归因图能指出每个预测依赖的相机与LiDAR区域，掩码实验在74.2%的比较中支持这一点。",
+            "coherence精修利用四帧一致性显著降低yaw误差，在未见传感器配置的Waymo段上从0.4722°降到0.2280°。",
+            "在未见数据集PandaSet上零样本旋转MAE降到0.886°，十轮微调后旋转与平移MAE降到0.088°与1.49 cm。",
+            "仅外参标定在KITTI与nuScenes上取得比BEVCalib更低的重投影误差，在nuScenes上旋转均值0.069°对0.158°。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "扰动在训练范围内：旋转±5°、平移±0.25 m、内参±10%名义值；超出范围的表现材料未报告。",
+            "标定缓慢漂移，允许每四帧窗口一次在线（非实时）估计。",
+            "平移精度依赖训练中见过的传感器配置；未见配置需要微调。",
+            "对比数字依赖各自协议（LCCNet、BEVCalib、官方nuScenes划分）与作者发布的预训练权重；数据集专用网络按固定样本数选检查点。",
+            "归因与对应关系结论基于每数据集8帧（归因）或24帧（对应）的样本，以及576帧的掩码实验。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "低光、雨等恶劣天气下归因图变化是否与更大标定误差对应，论文列为未来工作。",
+            "LiDAR测距误差对平移精度的影响未评估。",
+            "超过四帧的窗口长度、更大扰动范围、更多未见传感器配置的泛化未评估。",
+            "与同方向其他工作的相对位置需与其他篇的证据对照后再比较；本篇材料不足以做统一排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "CaLiCaNet-T把跨域联合训练、内参外参联合估计、显式对应监督与多帧coherence精修组合起来，在给定扰动范围内用单一网络达到接近数据集专用网络的精度，并让每个标定预测可追溯到具体相机与LiDAR区域；但平移对未见传感器配置的泛化与恶劣天气下的可解释性仍需后续验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第4句",
+      "quote": "Compared to dataset-specific networks trained on the same number of samples per dataset, the combined network reduces mean rotation error by 7.6% to 35.0% and mean translation error by 12.8% to 31.1%.",
+      "supports": "联合网络相对数据集专用网络的旋转与平移误差降低幅度。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第3句",
+      "quote": "Over 12,469 validation windows (KITTI, Waymo, nuScenes), we obtain mean absolute errors of $0.169^\\circ$ and 1.15 cm per axis and a mean LiDAR reprojection error of 20.99 px.",
+      "supports": "全部验证窗口上的旋转、平移与重投影误差均值。"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要第6-7句",
+      "quote": "On PandaSet, zero-shot calibration achieves sub-degree rotation accuracy ($0.886^\\circ$). After ten epochs of fine-tuning, we obtain $0.088^\\circ$ and 1.49 cm per axis.",
+      "supports": "PandaSet零样本与微调后的旋转与平移精度。"
+    },
+    {
+      "id": "S4",
+      "locator": "§IV-D 第1段",
+      "quote": "The largest reduction is in $r_{y}$ on Waymo, from $0.3249^\\circ$ to $0.2459^\\circ$.",
+      "supports": "coherence精修在Waymo上对yaw的最大降幅。"
+    },
+    {
+      "id": "S5",
+      "locator": "§IV-D 第1段",
+      "quote": "Furthermore, using four frames instead of one reduces the average rotation and translation MAEs by 27%.",
+      "supports": "四帧聚合相对单帧的误差降低。"
+    },
+    {
+      "id": "S6",
+      "locator": "§IV-D 第1段",
+      "quote": "Without the auxiliary loss, the average rotation MAE for a calibrated input increases from $0.078^\\circ$ to $0.218^\\circ$ over 2,494 windows.",
+      "supports": "辅助损失防止对已校准输入的过度修正。"
+    },
+    {
+      "id": "S7",
+      "locator": "§IV-D 第1段",
+      "quote": "On the 24 frames used for attribution analysis, the average percentage of correctly matched camera patches decreases from 80% to less than 1%",
+      "supports": "注意力损失是相机-LiDAR对应关系的来源。"
+    },
+    {
+      "id": "S8",
+      "locator": "§IV-D 第2段",
+      "quote": "Thresholding and inverse-variance weighting reduce the yaw MAE from $0.2453^\\circ$ to $0.1606^\\circ$ on Waymo.",
+      "supports": "下线标定先验用于cx与yaw精修在Waymo上的效果。"
+    },
+    {
+      "id": "S9",
+      "locator": "§IV-D 第3段",
+      "quote": "For the unseen sensor rigs, coherence refinement reduces the yaw MAE of the combined network from $0.4722^\\circ$ to $0.2280^\\circ$",
+      "supports": "coherence精修在未见传感器配置上的yaw改善。"
+    },
+    {
+      "id": "S10",
+      "locator": "§IV-B 第1段",
+      "quote": "However, the average translation MAE increases from 12.57 to 21.79 cm, mainly due to a bias of $-33.12$ cm in $t_{y}$.",
+      "supports": "PandaSet零样本平移误差上升及其原因。"
+    },
+    {
+      "id": "S11",
+      "locator": "§III-C3",
+      "quote": "Under our setup, this takes $1.25\\pm 0.47$ s per window ( $n=600$",
+      "supports": "每四帧窗口的推理时间与在线非实时定位。"
+    },
+    {
+      "id": "S12",
+      "locator": "§III-D 第2段",
+      "quote": "In 74% of the comparisons over 576 additional frames, masking the 5% most relevant patches changed the prediction more than masking the same number of randomly selected patches",
+      "supports": "掩码实验对归因图有效性的支持。"
+    },
+    {
+      "id": "S13",
+      "locator": "§IV-A 第3段",
+      "quote": "On nuScenes, our extrinsic-only model obtains $0.069^\\circ$ compared with $0.158^\\circ$ for BEVCalib.",
+      "supports": "仅外参标定在nuScenes上相对BEVCalib的旋转精度。"
+    },
+    {
+      "id": "S14",
+      "locator": "§IV-A 第2段",
+      "quote": "Trained to the end of their schedules, the dataset-specific networks achieve average rotation and translation MAEs of $0.164^\\circ$ and 1.09 cm, compared to $0.169^\\circ$ and 1.15 cm for the combined network.",
+      "supports": "联合网络与完全训练的数据集专用网络精度可比。"
+    },
+    {
+      "id": "S15",
+      "locator": "§IV-D 第3段",
+      "quote": "However, this observation is limited by the small number of unseen sensor rigs, the variation in yaw MAE across the six segments, and the differences in scene content between the two groups.",
+      "supports": "未见传感器配置结论的自述局限。"
+    },
+    {
+      "id": "S16",
+      "locator": "§IV-B 第1段",
+      "quote": "Within each training dataset, the translation between camera and LiDAR varies by only a few centimeters. Therefore, the network can memorize these sensor positions, which limits the generalization of the translation estimate to unseen sensor setups.",
+      "supports": "平移对未见传感器配置泛化差的原因。"
+    },
+    {
+      "id": "S17",
+      "locator": "§III-A 第4段",
+      "quote": "We therefore limit intrinsic self-calibration to the camera and leave the effect of LiDAR range errors on translation accuracy for future work.",
+      "supports": "LiDAR测距误差影响留作未来工作。"
+    },
+    {
+      "id": "S18",
+      "locator": "§III-D 第2段",
+      "quote": "The exception is translation when masking camera patches on nuScenes and Waymo. This can be explained by the fact that the translation estimate depends mainly on the LiDAR input, which provides the depth that the RGB image lacks.",
+      "supports": "平移主要依赖LiDAR输入，相机归因对平移整体影响小。"
+    },
+    {
+      "id": "S19",
+      "locator": "§IV-A 第1段",
+      "quote": "For the extrinsic-only comparison in Table III, we follow the LCCNet and BEVCalib protocols on KITTI and use the official nuScenes validation split",
+      "supports": "仅外参对比的协议条件。"
+    },
+    {
+      "id": "S20",
+      "locator": "§IV-A 第2段",
+      "quote": "Under the LCCNet protocol, the rotation MAEs averaged over the three axes are $0.351^\\circ$ after one LCCNet stage, $0.076^\\circ$ after five stages, and $0.061^\\circ$ for our extrinsic-only model.",
+      "supports": "KITTI LCCNet协议下旋转均值对比。"
+    },
+    {
+      "id": "S21",
+      "locator": "§IV-A 第2段",
+      "quote": "Compared to BEVCalib on its KITTI validation split, we obtain a lower average translation MAE and a lower reprojection error, but a higher average rotation MAE.",
+      "supports": "KITTI BEVCalib协议下平移与重投影更低但旋转更高。"
+    },
+    {
+      "id": "S22",
+      "locator": "§IV-A 第2段",
+      "quote": "while LCCNet after five stages gives the lowest translation MAE (0.63 cm).",
+      "supports": "五阶段LCCNet在KITTI上平移MAE最低。"
+    },
+    {
+      "id": "S23",
+      "locator": "§IV-A 第2段",
+      "quote": "CMRNext achieves $0.058^\\circ$ using the released three-stage weights with OpenCV solvePnPRansac",
+      "supports": "CMRNext在KITTI LCCNet协议下的旋转均值。"
+    },
+    {
+      "id": "S24",
+      "locator": "§IV-A 第2段",
+      "quote": "Across all validation windows, the combined network also reduces the average MAE of the focal lengths and the principal point from 0.67% to 0.64%, and the MAEs of the distortion coefficients by 26% to 36%.",
+      "supports": "内参与畸变系数的整体改善。"
+    },
+    {
+      "id": "S25",
+      "locator": "§IV-A 第2段",
+      "quote": "Only the MAE of $f_{y}$ is higher, mainly due to nuScenes (see Table II).",
+      "supports": "fy误差更高的例外。"
+    },
+    {
+      "id": "S26",
+      "locator": "§IV-B 第1段",
+      "quote": "Without any training on PandaSet, we reduce the rotation MAE by more than 40% in each of the 103 scenes. Over all 716 windows, the average rotation MAE decreases by 64.2%, from $2.472^\\circ$ to $0.886^\\circ$.",
+      "supports": "PandaSet零样本旋转误差降低。"
+    },
+    {
+      "id": "S27",
+      "locator": "§IV-B 第2段",
+      "quote": "For the same validation windows and perturbations, the average rotation and translation MAEs decrease to $0.088^\\circ$ and 1.49 cm, respectively",
+      "supports": "PandaSet微调后的旋转与平移精度。"
+    },
+    {
+      "id": "S28",
+      "locator": "§IV-C 第2段",
+      "quote": "In all 24 frames, patches without LiDAR points in the reference projection account for a larger share of the camera relevance for intrinsic calibration than for rotation and translation.",
+      "supports": "内参标定可利用无LiDAR对应patch的图像特征。"
+    },
+    {
+      "id": "S29",
+      "locator": "§IV-C 第2段",
+      "quote": "For the eight frames per dataset used for attribution analysis, the three branches correctly match on average 96% of the camera patches with a valid projection on KITTI and nuScenes, compared to 83% on Waymo.",
+      "supports": "三个分支的相机-LiDAR对应正确率。"
+    },
+    {
+      "id": "S30",
+      "locator": "§IV-D 第2段",
+      "quote": "On KITTI and nuScenes, the changes are $-0.003^\\circ$ (95% CI $[-0.008^\\circ,+0.001^\\circ]$ ) and $-0.005^\\circ$ (95% CI $[-0.015^\\circ,+0.003^\\circ]$ ), respectively",
+      "supports": "下线先验在KITTI与nuScenes上影响不显著。"
+    },
+    {
+      "id": "S31",
+      "locator": "§IV-D 第3段",
+      "quote": "Out of 202 Waymo validation segments, 196 (9,590 windows) have beam elevation angles present in the training dataset, while the remaining six (294 windows) correspond to five unseen patterns.",
+      "supports": "未见传感器配置的样本构成。"
+    },
+    {
+      "id": "S32",
+      "locator": "§IV-D 第3段",
+      "quote": "Overall, the difference in yaw MAE between the two groups decreases from $0.152^\\circ$ to $0.019^\\circ$.",
+      "supports": "coherence精修缩小已见与未见配置的yaw差距。"
+    },
+    {
+      "id": "S33",
+      "locator": "§IV-D 第1段",
+      "quote": "To isolate the effect of coherence refinement, we use the combined network and the same 12,469 four-frame validation windows as in Table II.",
+      "supports": "coherence消融的实验设置。"
+    },
+    {
+      "id": "S34",
+      "locator": "§IV-D 第1段",
+      "quote": "To isolate the effect of the auxiliary loss, we train the network with and without this loss on 10% of the training frames.",
+      "supports": "辅助损失消融的训练设置。"
+    },
+    {
+      "id": "S35",
+      "locator": "§IV-D 第1段",
+      "quote": "To isolate the effect of the attention loss, we repeat this training without it and evaluate the camera–LiDAR correspondences as in Fig. 6(a).",
+      "supports": "注意力损失消融的设置。"
+    },
+    {
+      "id": "S36",
+      "locator": "§IV-D 第2段",
+      "quote": "We select every 24th validation window from each dataset, yielding a total of 520 windows to determine $T$ and $\\sigma_{n}$.",
+      "supports": "下线先验消融中阈值与方差的确定方式。"
+    },
+    {
+      "id": "S37",
+      "locator": "§IV-D 第2段",
+      "quote": "In both experiments, we evaluate the combined network on all remaining 11,949 windows.",
+      "supports": "下线先验消融的评估窗口数。"
+    },
+    {
+      "id": "S38",
+      "locator": "§IV-D 第3段",
+      "quote": "Coherence refinement reduces the yaw MAE in five of the six segments recorded with unseen sensor rigs.",
+      "supports": "未见配置六段中五段yaw改善。"
+    },
+    {
+      "id": "S39",
+      "locator": "§III-C3",
+      "quote": "We assume that the calibration drifts slowly during vehicle operation. Therefore, we design CaLiCaNet-T for online, but not real-time calibration, with one estimate per four-frame window.",
+      "supports": "在线非实时的设计假设。"
+    },
+    {
+      "id": "S40",
+      "locator": "§III-C1 第2段",
+      "quote": "Note that an error in the horizontal coordinate of the principal point $c_{x}$ also results in a lateral shift of the projected LiDAR points. Consequently, the yaw refinement may partially compensate for an error in $c_{x}$.",
+      "supports": "cx误差与yaw精修可能相互补偿。"
+    },
+    {
+      "id": "S41",
+      "locator": "§III-C1 第2段",
+      "quote": "To prevent outliers from shifting the peak of the yaw coherence curve, we discard the network estimate of $c_{x}$ and retain the end-of-line calibration value if the two differ by more than $T$ pixels.",
+      "supports": "cx阈值与下线值保留规则。"
+    },
+    {
+      "id": "S42",
+      "locator": "§III-C1 第3段",
+      "quote": "We vary the yaw offset around the initial window estimate from $-5^\\circ$ to $5^\\circ$ in steps of $0.1^\\circ$.",
+      "supports": "yaw扫描范围与步长。"
+    },
+    {
+      "id": "S43",
+      "locator": "§III-C2 第1段",
+      "quote": "where $\\alpha=4.1$ , $\\beta=3$ , and $\\gamma=10$ are the weights for the intrinsic, rotation, and translation losses, respectively.",
+      "supports": "总损失中内参、旋转、平移的权重。"
+    },
+    {
+      "id": "S44",
+      "locator": "§III-C2 第3段",
+      "quote": "For cross-modal grounding, we feed a calibrated camera–LiDAR pair and a miscalibrated pair into the network in the same forward pass.",
+      "supports": "辅助损失（grounding）的机制。"
+    },
+    {
+      "id": "S45",
+      "locator": "§III-C2 第4段",
+      "quote": "For a camera patch with a valid LiDAR match, we use a Gaussian target centered at the projected correspondence, with a standard deviation of $0.7$ patches.",
+      "supports": "注意力监督的高斯目标设置。"
+    },
+    {
+      "id": "S46",
+      "locator": "§III-E 第1段",
+      "quote": "The resulting dataset is a large-scale (228,817 training and 50,545 validation frames) cross-domain dataset specifically tailored for the camera–LiDAR sensor calibration learning task.",
+      "supports": "联合数据集的规模。"
+    },
+    {
+      "id": "S47",
+      "locator": "§III-E 第2段",
+      "quote": "To address the dataset imbalance caused by Waymo’s significantly larger number of frames relative to KITTI and nuScenes, equal-weighted sampling is applied during training.",
+      "supports": "数据集不均衡的处理方式。"
+    },
+    {
+      "id": "S48",
+      "locator": "§IV-A 第1段",
+      "quote": "We evaluate 12,469 four-frame windows in total, with 1,100 from KITTI, 1,485 from nuScenes, and 9,884 from Waymo.",
+      "supports": "验证窗口的构成。"
+    },
+    {
+      "id": "S49",
+      "locator": "§IV-A 第1段",
+      "quote": "For the dataset-specific networks, we select the checkpoints closest to 3.36 million training samples per dataset, the expected count for combined training.",
+      "supports": "数据集专用网络的检查点选择条件。"
+    },
+    {
+      "id": "S50",
+      "locator": "§IV-A 第2段",
+      "quote": "Therefore, a single network is comparable to three fully trained networks, with 10.1 instead of 13.7 million training samples in total.",
+      "supports": "联合网络与三个完全训练网络的可比性及训练样本数。"
+    },
+    {
+      "id": "S51",
+      "locator": "§IV-A 第2段",
+      "quote": "Compared to the dataset-specific networks, the combined network reduces the mean rotation and translation errors by 35.0% and 31.1% on KITTI, by 7.6% and 12.8% on nuScenes, and by 10.5% and 18.9% on Waymo.",
+      "supports": "各数据集上的旋转与平移误差降低幅度。"
+    },
+    {
+      "id": "S52",
+      "locator": "§IV-A 第2段",
+      "quote": "We use the extrinsic-only networks trained separately on KITTI and nuScenes and the end-to-end network trained on Waymo.",
+      "supports": "定性对比所用网络。"
+    },
+    {
+      "id": "S53",
+      "locator": "§IV-B 第2段",
+      "quote": "We then fine-tune the network on earlier frames of the same scenes for ten epochs (2 h 20 min excluding validation).",
+      "supports": "PandaSet微调的轮数与耗时。"
+    },
+    {
+      "id": "S54",
+      "locator": "§IV-C 第1段",
+      "quote": "We use two validation windows (eight frames) from each of the three datasets for attribution analysis.",
+      "supports": "归因分析的样本量。"
+    },
+    {
+      "id": "S55",
+      "locator": "§IV-D 第1段",
+      "quote": "Table IV shows a reduction in the MAE of all three Euler angles on each dataset, except for $r_{x}$ on nuScenes.",
+      "supports": "coherence精修对三个欧拉角的影响。"
+    },
+    {
+      "id": "S56",
+      "locator": "§IV-D 第2段",
+      "quote": "We first compute the coherence curve using the network estimate of $c_{x}$ directly. We then incorporate the end-of-line calibration value of $c_{x}$ as a prior through thresholding and inverse-variance weighting.",
+      "supports": "下线先验消融的两个设置。"
+    },
+    {
+      "id": "S57",
+      "locator": "§IV-D 第3段",
+      "quote": "Only the Waymo fleet allows this comparison, since the KITTI and nuScenes vehicles are already represented in the training data.",
+      "supports": "未见传感器配置比较只在Waymo上可行。"
+    },
+    {
+      "id": "S58",
+      "locator": "§IV-D 第3段",
+      "quote": "For the unseen sensor rigs, coherence refinement reduces the yaw MAE of the combined network from $0.4722^\\circ$ to $0.2280^\\circ$ , compared to a reduction from $0.3204^\\circ$ to $0.2465^\\circ$ for the previously seen sensor rigs.",
+      "supports": "未见与已见配置的yaw降幅对比。"
+    },
+    {
+      "id": "S59",
+      "locator": "§V 第2段",
+      "quote": "On the combined validation set, a single network trained on KITTI, Waymo, and nuScenes achieves lower average MAEs for rotation, translation, focal lengths, and principal point than the dataset-specific networks trained on the same number of samples per dataset.",
+      "supports": "结论中对联合网络优势的总结。"
+    },
+    {
+      "id": "S60",
+      "locator": "§V 第3段",
+      "quote": "In future work, we plan to put the explainable design of CaLiCaNet-T into use by investigating whether changes in the attribution maps in low light or bad weather (e.g., rain) coincide with larger calibration errors.",
+      "supports": "低光与恶劣天气归因分析列为未来工作。"
+    },
+    {
+      "id": "S61",
+      "locator": "§III-A 第3段",
+      "quote": "The calibration problem can then be formulated as finding the extrinsic and intrinsic parameters that minimize the reprojection error between the projected 3D points and the corresponding points observed in the image.",
+      "supports": "标定问题的重投影误差形式化。"
+    },
+    {
+      "id": "S62",
+      "locator": "§III-A 第5段",
+      "quote": "Note that we explicitly chose Brown–Conrady’s model to rectify lens distortion for the intrinsic camera calibration",
+      "supports": "内参模型选择Brown-Conrady。"
+    },
+    {
+      "id": "S63",
+      "locator": "§III-B 第1段",
+      "quote": "We consider domain shift as a mismatch between the distribution of the sensor measurements in the training dataset and that within the vehicle’s operational design domain.",
+      "supports": "域偏移的定义。"
+    },
+    {
+      "id": "S64",
+      "locator": "§III-C 第1段",
+      "quote": "In this work, we present CaLiCaNet-T (Camera LiDAR Calibration Network with Transformers), a successor of CaLiCaNet[Rachman2023CaLiCa], to address the following gaps: (1) domain shift",
+      "supports": "CaLiCaNet-T的定位与要解决的缺口。"
+    },
+    {
+      "id": "S65",
+      "locator": "§III-C 第2段",
+      "quote": "The camera image and the projected LiDAR scan are processed by a shared ViT-B/16 [Dosovitskiy2021]",
+      "supports": "共享ViT-B/16骨干。"
+    },
+    {
+      "id": "S66",
+      "locator": "§III-C 第3段",
+      "quote": "We upgraded CaLiCaNet by replacing its correlation module with three cross-attention branches to learn the correspondence between the two modalities.",
+      "supports": "三个交叉注意力分支的设计。"
+    },
+    {
+      "id": "S67",
+      "locator": "§III-C 第4段",
+      "quote": "where the queries $Q$ are obtained from the camera features, the keys $K$ and values $V$ are obtained from the LiDAR features, and $d_{k}$ is the dimension of each attention head.",
+      "supports": "交叉注意力的query/key/value来源。"
+    },
+    {
+      "id": "S68",
+      "locator": "§III-C 第5段",
+      "quote": "To account for camera features without a corresponding LiDAR feature, each prediction branch uses a learned null gate.",
+      "supports": "null gate的作用。"
+    },
+    {
+      "id": "S69",
+      "locator": "§III-C1 第1段",
+      "quote": "We define a window as a set of four camera–LiDAR frame pairs from the same recording session.",
+      "supports": "四帧窗口的定义。"
+    },
+    {
+      "id": "S70",
+      "locator": "§III-C1 第1段",
+      "quote": "For rotation, the network predicts the quaternion representing $R\\bar{R}^{\\top}$ , where $\\bar{R}$ is the nominal rotation common to all three datasets.",
+      "supports": "旋转预测的表示方式。"
+    },
+    {
+      "id": "S71",
+      "locator": "§III-C1 第1段",
+      "quote": "We align the quaternion signs with respect to the first frame, take the component-wise median, and normalize the result to unit length.",
+      "supports": "四帧旋转聚合方式。"
+    },
+    {
+      "id": "S72",
+      "locator": "§III-C1 第2段",
+      "quote": "A small yaw error shifts projected LiDAR returns laterally across superpixel boundaries, which motivates using the consistency of returns within each superpixel to refine yaw.",
+      "supports": "coherence精修yaw的动机。"
+    },
+    {
+      "id": "S73",
+      "locator": "§III-C1 第3段",
+      "quote": "We segment each image into superpixels using the method of Felzenszwalb and Huttenlocher [Felzenszwalb2004].",
+      "supports": "超像素分割方法。"
+    },
+    {
+      "id": "S74",
+      "locator": "§III-C1 第3段",
+      "quote": "Following Calib-Anything [Luo2023a], we score each superpixel using the consistency of its LiDAR returns.",
+      "supports": "超像素一致性打分的来源。"
+    },
+    {
+      "id": "S75",
+      "locator": "§III-C1 第4段",
+      "quote": "We refine the peak of the pooled curve by quadratic interpolation and use its location as the yaw correction.",
+      "supports": "yaw修正的峰值提取方式。"
+    },
+    {
+      "id": "S76",
+      "locator": "§III-C1 第5段",
+      "quote": "For the camera $X$ and $Z$ axes, we compute a separate coherence curve for each scan around the same initial window estimate.",
+      "supports": "X/Z轴旋转精修方式。"
+    },
+    {
+      "id": "S77",
+      "locator": "§III-C2 第2段",
+      "quote": "$L_{\\text{intrinsic}}$ supervises the prediction of camera intrinsic parameters, covering focal lengths, principal point, and distortion coefficients.",
+      "supports": "内参损失覆盖的参数。"
+    },
+    {
+      "id": "S78",
+      "locator": "§III-C2 第2段",
+      "quote": "$L_{\\text{rotation}}$ combines the geodesic distance between the predicted and target rotations with a Huber penalty on the Euler-angle errors, weighted by $(3,5,0)$ for the camera $X$ , $Y$ , and $Z$ axes.",
+      "supports": "旋转损失的构成。"
+    },
+    {
+      "id": "S79",
+      "locator": "§III-C2 第3段",
+      "quote": "In self-calibration, a network that only learns to correct miscalibration may over-correct even a well-calibrated input. We refer to the prevention of such over-correction as grounding.",
+      "supports": "grounding的定义与动机。"
+    },
+    {
+      "id": "S80",
+      "locator": "§III-C2 第4段",
+      "quote": "$L_{\\text{attention}}$ supervises camera–LiDAR patch correspondences in all three branches and the null gate for camera patches without LiDAR support.",
+      "supports": "注意力损失监督的内容。"
+    },
+    {
+      "id": "S81",
+      "locator": "§III-D 第1段",
+      "quote": "To visualize the regions relevant to each prediction, we adapt the transformer attribution method proposed by Chefer et al.[Chefer2021MM].",
+      "supports": "归因方法来源。"
+    },
+    {
+      "id": "S82",
+      "locator": "§III-D 第2段",
+      "quote": "To obtain a separate relevance map for each calibration parameter $j$ , we backpropagate the gradient of a single scalar, $|\\hat{\\theta}_{j}|$.",
+      "supports": "参数级归因的计算方式。"
+    },
+    {
+      "id": "S83",
+      "locator": "§III-D 第3段",
+      "quote": "The maps are normalized separately for each modality and predicted parameter.",
+      "supports": "归因图按模态分别归一化。"
+    },
+    {
+      "id": "S84",
+      "locator": "§III-E 第2段",
+      "quote": "For the end-to-end experiments, we perturb both the intrinsic and extrinsic parameters. For the extrinsic-only experiments, we perturb only the extrinsic parameters and keep the intrinsic parameters fixed throughout calibration",
+      "supports": "端到端与仅外参实验的扰动设置。"
+    },
+    {
+      "id": "S85",
+      "locator": "§IV-A 第1段",
+      "quote": "We report the rotation errors after coherence refinement.",
+      "supports": "表II报告的是coherence精修后的旋转误差。"
+    },
+    {
+      "id": "S86",
+      "locator": "§IV-A 第1段",
+      "quote": "We apply the same calibration perturbation to all four frame pairs in each window.",
+      "supports": "窗口内四帧施加相同扰动。"
+    },
+    {
+      "id": "S87",
+      "locator": "§IV-A 第1段",
+      "quote": "The reprojection error quantifies the residual camera–LiDAR misalignment in pixels (see Fig. 1).",
+      "supports": "重投影误差的含义。"
+    },
+    {
+      "id": "S88",
+      "locator": "§IV-A 第1段",
+      "quote": "For $f_{x}$ , $f_{y}$ , $c_{x}$ , and $c_{y}$ , the error is expressed as a percentage of the nominal dataset value.",
+      "supports": "内参误差的百分比表示方式。"
+    },
+    {
+      "id": "S89",
+      "locator": "§IV-A 第1段",
+      "quote": "For the distortion coefficients $k_{1}$ , $k_{2}$ , $p_{1}$ , and $p_{2}$ , the error is reported in coefficient units, since their nominal values can be zero (e.g., on nuScenes).",
+      "supports": "畸变系数误差的单位。"
+    },
+    {
+      "id": "S90",
+      "locator": "§IV-A 第1段",
+      "quote": "For extrinsic calibration, we decompose both the predicted and target rotations as $R\\bar{R}^{\\top}=R_{z}(r_{z})R_{y}(r_{y})R_{x}(r_{x})$ and report the MAE of each Euler angle and the average of the three MAEs, both in degrees.",
+      "supports": "旋转误差的欧拉角分解与报告方式。"
+    },
+    {
+      "id": "S91",
+      "locator": "§IV-A 第2段",
+      "quote": "Within each comparison, the methods use the same frame IDs and synthetic perturbations.",
+      "supports": "仅外参对比中相同帧与扰动。"
+    },
+    {
+      "id": "S92",
+      "locator": "§IV-A 第2段",
+      "quote": "We also use the pretrained networks as published by their authors.",
+      "supports": "对比方法使用作者发布的预训练权重。"
+    },
+    {
+      "id": "S93",
+      "locator": "§IV-B 第1段",
+      "quote": "To investigate how well the network generalizes to an unseen sensor setup and environment, we use the combined network at epoch 43 for zero-shot evaluation on 716 PandaSet validation windows.",
+      "supports": "PandaSet零样本评估设置。"
+    },
+    {
+      "id": "S94",
+      "locator": "§IV-B 第1段",
+      "quote": "This shows that the combined network can be adapted to an unseen sensor setup, with an accuracy comparable to that on the training datasets.",
+      "supports": "微调后精度与训练数据集可比。"
+    },
+    {
+      "id": "S95",
+      "locator": "§IV-C 第2段",
+      "quote": "For each example in Fig. 6(a), the combined network obtains similar camera–LiDAR correspondences for all three branches.",
+      "supports": "三个分支的对应关系相似。"
+    },
+    {
+      "id": "S96",
+      "locator": "§IV-C 第2段",
+      "quote": "This observation is consistent with the fact that extrinsic calibration relies on camera–LiDAR correspondences, whereas intrinsic calibration can also exploit image features alone (e.g., the apparent curvature of straight lines due to lens distortion).",
+      "supports": "内参与外参标定依赖信息不同的解释。"
+    },
+    {
+      "id": "S97",
+      "locator": "§IV-D 第1段",
+      "quote": "To isolate the effect of coherence refinement, we use the combined network and the same 12,469 four-frame validation windows as in Table II. Table IV shows a reduction in the MAE of all three Euler angles on each dataset, except for $r_{x}$ on nuScenes.",
+      "supports": "coherence精修消融的结果概述。"
+    },
+    {
+      "id": "S98",
+      "locator": "§IV-D 第2段",
+      "quote": "We perturb $f_{x}$ , $f_{y}$ , $c_{x}$ , and $c_{y}$ within $\\pm 10\\%$ of their nominal values and use the same network estimates in both experiments.",
+      "supports": "下线先验消融的内参扰动范围。"
+    },
+    {
+      "id": "S99",
+      "locator": "§IV-D 第2段",
+      "quote": "For this ablation, we obtain $c_{x}^{0}$ by adding an offset $\\Delta c_{x}=\\pm 5$ px to the dataset value $c_{x}$.",
+      "supports": "下线先验消融的cx偏移设置。"
+    },
+    {
+      "id": "S100",
+      "locator": "§IV-D 第3段",
+      "quote": "However, this observation is limited by the small number of unseen sensor rigs, the variation in yaw MAE across the six segments, and the differences in scene content between the two groups.",
+      "supports": "未见传感器配置结论的局限。"
+    }
+  ],
+  "limits": [
+    "未见传感器配置的结论受限于样本量小（6段）、段间yaw MAE差异大以及两组场景内容不同。",
+    "平移估计对未见传感器配置泛化差，因为训练数据集中相机-LiDAR平移仅变化几厘米，网络可能记住了传感器位置。",
+    "内参自校准只针对相机，LiDAR测距误差对平移精度的影响留作未来工作。",
+    "归因图按模态分别归一化，只显示模态内相关性分布，不表示预测置信度或两模态的相对贡献。",
+    "仅外参对比中，KITTI上五阶段LCCNet的平移MAE（0.63 cm）低于本文（0.86 cm），作者说明两者都低于LiDAR单点2 cm测距精度，且本文把可解释性作为设计目标。",
+    "在线但非实时：每四帧窗口1.25±0.47 s，超像素与法向计算占57%到67%时间。"
+  ],
+  "suggestedValidation": [
+    "在低光、雨等恶劣天气下检验归因图变化是否与更大的标定误差对应（论文列为未来工作）。",
+    "在更多未见传感器配置与更大扰动范围（超出旋转±5°、平移±0.25 m、内参±10%）上验证泛化能力。",
+    "评估LiDAR测距误差对平移精度的影响，以及超过四帧的窗口长度是否继续带来收益。",
+    "在真实运行中的标定漂移数据（而非合成扰动）上验证coherence精修与下线先验融合的效果。",
+    "与同方向其他自校准工作在同一协议下对照后再比较相对位置；本篇材料不足以做统一排名。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49116.txt",
+    "materialChars": 102597,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 29138,
+      "completion_tokens": 14739,
+      "total_tokens": 43877
+    },
+    "generatedAt": "2026-12-31T07:13:36.942Z"
+  }
+}

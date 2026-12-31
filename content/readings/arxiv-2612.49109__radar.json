@@ -1,0 +1,635 @@
+{
+  "paperId": "arxiv-2612.49109",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T06:56:53.925Z",
+  "deck": "这项工作改了什么：让每个查询在读取时自行决定衰减强度，在长上下文中兼顾外推与召回。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Transformer 语言模型被常规用于长文档、大型代码库和长对话，这要求模型同时具备三项能力：良好的语言建模、超出训练长度的外推，以及从上下文任意位置召回相关信息。论文指出，这三项能力都强烈依赖位置编码——即让注意力区分近邻与远距离 token 的组件。"
+        },
+        {
+          "type": "p",
+          "text": "现有位置编码在这三项能力之间做权衡。RoPE 是事实标准，在训练长度内表现好，但缺乏额外干预时难以外推；ALiBi、FoX 等基于衰减的编码通过压低远距离 token 的权重来外推，却会让模型“忘记”仅仅因为距离远而仍然相关的信息；完全去掉位置编码（NoPE）保留长程召回，但缺少近因偏置会损害语言建模。问题签名正是：基于衰减的位置编码（如 ALiBi 和 FoX）通过压低远距离 token 来偏好近邻 token。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把“衰减强度”从写时（write-time）决策改成读时（read-time）决策：既然注意力缓存已经保留了所有过去 token，每个查询就可以在读取时自行决定对过去施加多强的衰减。作者提出 Query-Dependent Decay（QDecay），并把它实例化在 ALiBi 上，在 250M 和 800M 规模上系统评估了外推、召回、短上下文和长文档任务。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文的核心缺口是：现有基于衰减的位置编码都在写时固定衰减，每个后续查询看到相同的衰减，无论它需要局部上下文还是远距离 key。ALiBi 用固定斜率，FoX 用 token 预测的非负 γ_t，Wall 和 PaTH 用乘性变换，但它们的每步项只依赖中间 token，一旦累积就无法被后续查询撤销。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "RoPE：旋转位置编码，训练长度内好，但常过拟合到预训练见过的相对距离，外推差。",
+            "ALiBi：固定线性衰减 b_ij = -γ(i-j)，能外推但会永久忘记远距离 token。",
+            "FoX：数据依赖的加性衰减，γ_t 严格为正，只能趋近零，无法完全恢复 NoPE。",
+            "Wall / PaTH：乘性衰减，把 logit 收缩向 0 而非 -∞，旧 key 不会被丢弃但会趋同，导致召回和建模崩溃。",
+            "NoPE：无位置编码，保留长程召回但缺少近因偏置，语言建模受损。",
+            "CABLE：也让查询重缩放加性衰减，但 softplus 权重严格为正，无法完全关闭衰减。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有衰减编码把“忘不忘”的决定放在写时，且参数化无法让查询完全关闭衰减，因此无法在需要时恢复 NoPE 来召回远距离信息。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是：在任意加性衰减之上加一个查询相关的控制器 δ_i，让每个查询在读取时缩放自己那一行的衰减。δ_i → 0 时完全去掉衰减、恢复 NoPE；δ_i = 1 保持原编码；δ_i > 1 加强衰减。因为 δ_i 只依赖当前查询 token，不依赖每个 query–key 对，所以每个 key 块可以独立应用，保持与 FlashAttention 类算法的兼容性。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "注意力缓存已经保留了所有过去 key，写时衰减是“信息还在但被永久压掉”的浪费。把衰减强度改成读时由查询决定，就能让同一个模型在不同查询上分别表现为 ALiBi 式近因偏置或 NoPE 式无衰减读取，相当于学出一个逐查询的混合体，而不是手工固定哪些层用 NoPE。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "QDecay 只作用于加性衰减，且控制器只条件于查询、不条件于 key；它不能表达乘性编码那种逐通道/逐方向的数据依赖变换。论文的乘性扩展（QDecay-Wall）用 sigmoid 参数化，δ_i 严格在 0 和 1 之间，无法完全关闭衰减，只是初步实验。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "QDecay 是一个放在任意基于加性衰减的位置编码之上的查询相关控制器。它让每个查询在读取时设置底层衰减的强度。论文主要实例化在 ALiBi 上，称为 QDecay-ALiBi，后文简称 QDecay。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "当前查询 token 的隐藏状态 x_i（严格说 δ_i 依赖隐藏状态而非 q_i 本身）"
+            ],
+            [
+              "控制器输出",
+              "每个查询、每个头一个标量 δ_i = ReLU(w^T x_i + c)，w 和 c 每头独立学习"
+            ],
+            [
+              "修改后的注意力 logit",
+              "s_ij = q_i^T k_j + b̃_ij，其中 b̃_ij = b_ij · δ_i"
+            ],
+            [
+              "QDecay-ALiBi 特化",
+              "b̃_ij = -(i-j)γ · δ_i = -(i-j)α_i，α_i = γδ_i"
+            ],
+            [
+              "额外参数",
+              "每层一个线性投影加每头一个标量，O(D)，≤0.1% 参数"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "选择底层加性衰减",
+              "text": "取任意加性衰减 b_ij（本文用 ALiBi 的 b_ij = -(i-j)γ，γ>0）。"
+            },
+            {
+              "title": "预测每查询控制器",
+              "text": "对当前 token 隐藏状态 x_i 做线性投影加 ReLU：δ_i = ReLU(w^T x_i + c)，w、c 每头独立学习。"
+            },
+            {
+              "title": "缩放该查询行的衰减",
+              "text": "计算 b̃_ij = b_ij · δ_i，加到注意力 logit 上：s_ij = q_i^T k_j + b̃_ij。δ_i=0 恢复 NoPE，δ_i=1 不变，δ_i>1 加强。"
+            },
+            {
+              "title": "初始化与训练",
+              "text": "γ = e^A，A 可学习，γ 按几何间隔从 1/2 到 1/128 跨头初始化（受 Mamba-2 启发）；w=0、c=1 使初始 δ_i=1。用 FlexAttention score modifier 逐 tile 计算，避免物化 N×N 偏置矩阵。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "s_{ij}={\\bm{q}}_{i}^{\\top}{\\bm{k}}_{j}+\\widetilde{b}_{ij},\\qquad\\widetilde{b}_{ij}=\\underbrace{b_{ij}}_{\\text{any decay}}\\cdot\\underbrace{\\delta_{i}}_{\\text{``controller''}},\\qquad\\delta_{i}\\geq 0",
+          "plain": "白话解释：s_ij 是查询 i 对 key j 的注意力 logit；q_i^T k_j 是内容匹配分；b_ij 是任意加性衰减（越负越压制远距离 key）；δ_i 是当前查询预测的非负控制器，乘在整行衰减上。δ_i=0 时 b̃_ij=0，该查询完全恢复 NoPE；δ_i=1 保持原衰减；δ_i>1 加强衰减。"
+        },
+        {
+          "type": "formula",
+          "expression": "\\widetilde{b}_{ij}=-(i-j)\\alpha_{i},\\qquad\\alpha_{i}=\\gamma\\delta_{i},\\qquad\\delta_{i}=\\operatorname{ReLU}\\!\\left({\\bm{w}}^{\\top}{\\bm{x}}_{i}+c\\right)",
+          "plain": "白话解释：QDecay-ALiBi 把 ALiBi 斜率 γ 和控制器 δ_i 合并成有效衰减 α_i。α_i 大则偏好近邻 key，α_i=0 则对查询 i 去掉 ALiBi 衰减、恢复 NoPE。ReLU 让 α_i 可以精确等于 0，这是能完全恢复 NoPE 的关键。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：十二 token 序列上的“?”查询",
+          "text": "附录 B 的 Figure 9 走了一个十二 token 序列：原始 QK^T logits、ALiBi 偏置、每查询控制器 δ_i 和最终 logits。行 δ_i>0 把远距离 key 压低、保留近因偏置；行 δ_i=0（如“sky”、第二个“key”和“?”）去掉衰减、恢复 NoPE，其 logits 就是原始 QK^T 行。于是最后的“?”即使前面各行都在衰减，仍能强匹配到远处的 needle“73”。因为 δ_i 逐查询选择，衰减一行不影响下一行。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：除非特别说明，预训练两个规模的 Transformer：250M 参数、10B token（24L12H768D）和 800M 参数、30B token（24L16H1536D），在 FineWeb-Edu 上用 Llama-2 tokenizer、4K 上下文训练。对比加性编码（FoX、ALiBi）和乘性编码（RoPE、Wall、PaTH），以及 NoPE。评估包括 MQAR 合成召回、短上下文语言建模、RULER 长上下文召回、pg19 外推、LongBench 长文档任务，以及作为 RoPE 替代、128K 扩展和与乘性编码混合三种实用设定。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1：短上下文语言建模与召回（材料 Table 1）",
+          "headers": [
+            "模型",
+            "LM ppl. ↓",
+            "LM eval. ↑",
+            "Recall ↑"
+          ],
+          "rows": [
+            [
+              "250M/10B RoPE",
+              "36.7",
+              "42.0",
+              "32.8"
+            ],
+            [
+              "250M/10B ALiBi",
+              "29.2",
+              "42.9",
+              "40.5"
+            ],
+            [
+              "250M/10B FoX",
+              "30.8",
+              "43.0",
+              "35.0"
+            ],
+            [
+              "250M/10B Wall",
+              "33.6",
+              "42.2",
+              "42.9"
+            ],
+            [
+              "250M/10B PaTH",
+              "29.6",
+              "42.3",
+              "42.2"
+            ],
+            [
+              "250M/10B NoPE",
+              "59.5",
+              "39.2",
+              "22.5"
+            ],
+            [
+              "250M/10B QDecay",
+              "29.1",
+              "43.2",
+              "42.8"
+            ],
+            [
+              "800M/30B RoPE",
+              "18.0",
+              "49.5",
+              "54.1"
+            ],
+            [
+              "800M/30B ALiBi",
+              "16.4",
+              "50.8",
+              "57.5"
+            ],
+            [
+              "800M/30B FoX",
+              "16.2",
+              "51.1",
+              "51.3"
+            ],
+            [
+              "800M/30B Wall",
+              "17.2",
+              "49.4",
+              "55.6"
+            ],
+            [
+              "800M/30B PaTH",
+              "16.6",
+              "50.6",
+              "56.3"
+            ],
+            [
+              "800M/30B NoPE",
+              "19.6",
+              "48.1",
+              "55.1"
+            ],
+            [
+              "800M/30B QDecay",
+              "16.2",
+              "50.5",
+              "56.6"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：短上下文上 QDecay 与最佳编码持平或更好，并优于 RoPE；NoPE 在三项聚合上都更差。长上下文方面，摘要报告 QDecay 在 RULER 32K 和 64K 上比所有基线至少高 17 个绝对点，在 128K 扩展后召回超过最强基线的两倍；pg19 困惑度在 64K（16 倍训练长度）保持稳定，而其他编码退化。LongBench 上，超出 4K 的 9 个设定中 QDecay 在 8 个最好。"
+        },
+        {
+          "type": "table",
+          "caption": "表 2：128K 扩展后的 pg19 与 RULER S-NIAH（材料 Table 4）",
+          "headers": [
+            "模型",
+            "pg19 PPL ↓",
+            "S-NIAH ↑"
+          ],
+          "rows": [
+            [
+              "RoPE (θ=1M)",
+              "12.9",
+              "14.7"
+            ],
+            [
+              "RoPE (YaRN)",
+              "12.9",
+              "20.0"
+            ],
+            [
+              "ALiBi",
+              "13.4",
+              "2.7"
+            ],
+            [
+              "FoX",
+              "12.0",
+              "21.3"
+            ],
+            [
+              "Wall",
+              "20.9",
+              "10.7"
+            ],
+            [
+              "PaTH",
+              "12.5",
+              "10.7"
+            ],
+            [
+              "QDecay",
+              "11.9",
+              "52.0"
+            ]
+          ]
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持短上下文无代价且优于 RoPE；S2 支持 128K 扩展后 QDecay 召回远超最强基线；S3 支持 pg19 外推到 64K 时 QDecay 是唯一保持稳定的编码。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字来自 250M/10B 和 800M/30B 两个规模、4K 预训练、FineWeb-Edu 数据；128K 扩展只微调了 100 步（约 105M token），且 128K RULER 每任务只有 25 个样本，一个样本值 4 分，基线间小差异在噪声内。QDecay 与最强基线的差距（52.0 vs 21.3）远超噪声，但绝对分数不能直接外推到更大模型或更长训练。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "查询依赖 vs 查询无关（Learned ALiBi）",
+              "setup": "250M 规模，把 QDecay 换成每头一个固定学习斜率，其余相同。",
+              "result": "Learned ALiBi 的 RULER 8K/16K 为 2.7/1.1，QDecay 为 49.4/33.6；LM ppl. 30.7 vs 29.1，Recall 39.6 vs 42.8。",
+              "conclusion": "查询依赖是长上下文召回的关键，查询无关变体在长上下文崩溃。",
+              "status": "reported"
+            },
+            {
+              "name": "ReLU vs Softplus 控制器参数化",
+              "setup": "250M 规模，比较 δ_i = ReLU(...) 与 δ_i = softplus(...)。",
+              "result": "ReLU 在 RULER 4K/8K/16K 上分别高 8.1、14.2、18.3 个点；短上下文召回两者相近。",
+              "conclusion": "能精确输出 0 以恢复纯 NoPE 是长上下文召回的主要驱动。",
+              "status": "reported"
+            },
+            {
+              "name": "阻止头到达 NoPE（加下限 ε）",
+              "setup": "250M 规模，α_i = γδ_i + ε，ε>0 时查询无法完全关闭衰减。",
+              "result": "平均 RULER 召回随 ε 增大而下降（Figure 6）。",
+              "conclusion": "完全关闭衰减的能力对召回至关重要。",
+              "status": "reported"
+            },
+            {
+              "name": "FoX 改用 ReLU 参数化",
+              "setup": "比较 FoX 原 softplus 与可精确置零的 ReLU 参数化，在 RULER S-NIAH 上评估。",
+              "result": "4K 内两者相近，超出后 ReLU 提升平均准确率。",
+              "conclusion": "允许精确零衰减改善 FoX 的长度外推，佐证“能完全恢复 NoPE”的重要性。",
+              "status": "reported"
+            },
+            {
+              "name": "QDecay 初始化（几何 vs 均匀）",
+              "setup": "250M 规模，e^A 按 1/2 到 1/128 几何初始化 vs 每头 1/16 均匀初始化。",
+              "result": "验证困惑度 11.29 vs 11.39，均匀初始化未改善。",
+              "conclusion": "几何初始化是默认选择，但差异不大。",
+              "status": "reported"
+            },
+            {
+              "name": "QDecay 加在 FoX 上（QDecay-FoX）",
+              "setup": "800M/30B，控制器作用于 FoX 累积偏置，FoX 遗忘门初始化为每步 γ_t=1。",
+              "result": "QDecay-FoX 的 LM ppl. 15.9、LM eval. 51.8、Recall 57.4，优于 QDecay-ALiBi 的 16.2/50.5/56.6。",
+              "conclusion": "控制器可迁移到其他加性衰减，且与 FoX 互补。",
+              "status": "reported"
+            },
+            {
+              "name": "与手工混合体对比（ALiBi+NoPE、RoPE+NoPE、NAPE）",
+              "setup": "250M/10B，对比 1:1 层交错、3:1 滑窗 RoPE+全注意力 NoPE、NAPE（SSMax）。",
+              "result": "QDecay 在 1K–16K 所有长度上 RULER 最高（16K 为 33.6，次高 NAPE 15.3），LM ppl. 最低 29.1。",
+              "conclusion": "学习逐查询混合优于手工固定层/头分配。",
+              "status": "reported"
+            },
+            {
+              "name": "与 CABLE 对比",
+              "setup": "250M/10B，CABLE 用 softplus 权重缩放学习累积偏置。",
+              "result": "QDecay 在 RULER 2K–16K 上优于 CABLE（16K 33.6 vs 26.4），但 CABLE 验证困惑度更低（11.09 vs 11.29）。",
+              "conclusion": "严格正权重留下累积衰减，长上下文召回受损；CABLE 的困惑度优势主要来自其 FoX 式学习衰减。",
+              "status": "reported"
+            },
+            {
+              "name": "QDecay 与乘性编码混合（Wall+QDecay、PaTH+QDecay）",
+              "setup": "800M/30B，逐层交错乘性编码层与 QDecay 层。",
+              "result": "Wall+QDecay 的 LM ppl. 15.4、Recall 58.8；PaTH+QDecay 为 15.9、59.7，均优于各自单独版本，且 pg19 到 64K 更稳定。",
+              "conclusion": "加性 QDecay 可补足乘性编码的长上下文外推。",
+              "status": "reported"
+            },
+            {
+              "name": "QDecay 控制器作用于乘性衰减（QDecay-Wall，标量版）",
+              "setup": "250M/10B，标量 Wall 加 sigmoid 控制器，pg19 困惑度到 16K。",
+              "result": "4K 内两者相近，16K 时标量 Wall 困惑度上升而 QDecay-Wall 保持平坦。",
+              "conclusion": "控制器可扩展到乘性衰减，但 sigmoid 无法完全关闭衰减，只是初步实验。",
+              "status": "reported"
+            },
+            {
+              "name": "训练与推理效率分析",
+              "setup": "800M 规模端到端训练时间；H100 上 FA3+RoPE 与 QDecay 核的前向+反向时间。",
+              "result": "FlexAttention 版 QDecay 训练时间为 RoPE 的 1.34 倍；FA3 核在头维 96/128 时与 RoPE 持平，头维 64 时约 1.10 倍；推理内存增加小于 1%。",
+              "conclusion": "QDecay 参数开销可忽略，快速核与 RoPE 相当，但简单 FlexAttention 实现有约 34% 训练时间开销。",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的主线很清楚——长上下文召回的主要驱动是“能完全关闭衰减、恢复纯 NoPE”。ReLU 相对 softplus 在 16K 上高 18.3 个点，加下限 ε 会单调损害召回，FoX 改用 ReLU 也能提升外推，三条证据互相印证。查询依赖本身也必要：查询无关的 Learned ALiBi 在 8K/16K 崩溃。与手工混合体和 CABLE 的对比说明，逐查询学习“何时忘”优于固定层/头分配或严格正权重。效率方面，参数开销可忽略，快速核与 RoPE 相当，但简单 FlexAttention 实现有约 34% 训练时间开销。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "QDecay 主要实例化在加性衰减（ALiBi）上；扩展到乘性编码（PaTH、Wall）被列为未来工作，QDecay-Wall 只是标量版初步实验。",
+            "QDecay-Wall 的 sigmoid 参数化使 δ_i 严格在 0 和 1 之间，无法完全关闭衰减、精确恢复 NoPE。",
+            "128K 扩展只微调 100 步（约 105M token），且 128K RULER 每任务仅 25 个样本，小差异在噪声内。",
+            "实验规模限于 250M/10B 和 800M/30B，未报告更大模型或更长训练的结果。",
+            "QDecay 只条件于查询、不条件于 key，无法表达乘性编码那种逐通道/逐方向的数据依赖变换。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "QDecay 让每个查询在读取时缩放加性衰减，δ_i=0 恢复 NoPE，δ_i=1 保持原编码，δ_i>1 加强衰减。",
+            "QDecay-ALiBi 在 250M/10B 和 800M/30B 上短上下文与最佳编码持平或更好，并优于 RoPE。",
+            "在 RULER 32K 和 64K 上比所有基线至少高 17 个绝对点；128K 扩展后召回超过最强基线两倍（52.0 vs 21.3）。",
+            "pg19 困惑度在 64K（16 倍训练长度）保持稳定，是唯一不外推退化的测试编码。",
+            "LongBench 超出 4K 的 9 个设定中 8 个最好；参数增加小于 0.1%，与 FlashAttention 类算法兼容。",
+            "消融表明完全关闭衰减（ReLU、无下限）是长上下文召回的主要驱动。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型规模 250M/10B 和 800M/30B，4K 预训练，FineWeb-Edu 数据，Llama-2 tokenizer。",
+            "QDecay 实例化在 ALiBi 加性衰减上；乘性扩展只是初步实验。",
+            "128K 结论基于 100 步微调和每任务 25 个样本的 RULER S-NIAH。",
+            "效率结论依赖 FA3 快速核；简单 FlexAttention 实现有约 34% 训练时间开销。",
+            "短上下文结论限于约 2K token 的 SWDE、FDA、SQuAD 和标准 LM 基准。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "更大模型规模（如数十亿参数）和更长训练 token 下的表现未报告。",
+            "QDecay 与乘性编码的完整逐通道控制器扩展未做，QDecay-Wall 只是标量版。",
+            "128K 扩展的绝对分数受小样本和短微调限制，不能直接外推到生产级长上下文训练。",
+            "QDecay 只条件于查询、不条件于 key，是否足以覆盖所有需要 key 相关位置编码的场景未验证。",
+            "与 YaRN 等推理时 RoPE 扩展方法的对比只在 800M 上做了部分评估。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在注意力缓存已经保留全部过去 token 的前提下，把衰减强度从写时改成读时由查询决定，并用 ReLU 允许精确关闭，就能在 4K 预训练下同时保住短上下文语言建模和 16 倍长度的召回与外推。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.2 表 1 后段落",
+      "quote": "QDecay is competitive with existing encodings on standard short-context language modeling and real-world recall tasks up to 2K tokens, even outperforming the popular RoPE in these settings.",
+      "supports": "短上下文上 QDecay 与现有编码持平或更好，并优于 RoPE。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.7 表 4 后段落",
+      "quote": "QDecay more than doubles the average RULER accuracy of the best RoPE configuration (Table 4).",
+      "supports": "128K 扩展后 QDecay 的 RULER 召回超过最强 RoPE 配置两倍。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.4 第 2 段",
+      "quote": "The perplexity of QDecay remains stable through 64K, while every other encoding degrades, RoPE immediately beyond 4K and FoX, Wall, and PaTH at longer lengths.",
+      "supports": "pg19 外推到 64K 时 QDecay 是唯一保持稳定的编码。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.1 公式 (4) 后段落",
+      "quote": "When $\\delta_{i}\\to 0$ , the underlying encoding is removed and the query recovers NoPE; $\\delta_{i}=1$ leaves the encoding unchanged; and $\\delta_{i}>1$ increases the intensity of its decay.",
+      "supports": "QDecay 控制器的三种行为：关闭衰减恢复 NoPE、保持原编码、加强衰减。"
+    },
+    {
+      "id": "S5",
+      "locator": "§6 第 1 段",
+      "quote": "Average RULER recall drops as the floor $\\epsilon$ increases, i.e., as the ability to reach pure NoPE is restricted (Section A.4).",
+      "supports": "阻止查询完全关闭衰减会单调损害长上下文召回。"
+    },
+    {
+      "id": "S6",
+      "locator": "§6 第 2 段",
+      "quote": "A softplus only approaches zero, and performs worse, especially on recall beyond the 4K pretraining length (Section A.3).",
+      "supports": "ReLU 能精确输出零，比 softplus 在长上下文召回上更好。"
+    },
+    {
+      "id": "S7",
+      "locator": "§6 第 3 段",
+      "quote": "In the vast majority of heads of the 250M model (265 of 288), $\\alpha_{i}$ is exactly zero for some tokens and positive for others.",
+      "supports": "训练后的 QDecay 确实逐 token 动态改变衰减，而非退化为固定编码。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.5 第 2 段",
+      "quote": "Beyond 4K, QDecay outperforms all encodings in 8 of the 9 settings.",
+      "supports": "LongBench 超出 4K 的 9 个设定中 QDecay 在 8 个最好。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.6 表 3 后段落",
+      "quote": "The all-QDecay hybrid outperforms the RoPE–NoPE hybrid on standard language modeling, real-world recall, and long-context RULER (Table 4).",
+      "supports": "QDecay 可直接替换滑窗+全注意力混合体中的 RoPE/NoPE 配方并取得更好结果。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.2 Training 段",
+      "quote": "QDecay-ALiBi adds minimal parameters per layer: a linear projection and one learned scalar per head, requiring just $O(D)$ additional parameters ( $\\leq 0.1\\%$ ).",
+      "supports": "QDecay 参数开销可忽略（≤0.1%）。"
+    },
+    {
+      "id": "S11",
+      "locator": "附录 A.1 表 5 后段落",
+      "quote": "The two models are comparable on RULER at 4K, but the query-independent variant collapses at longer contexts.",
+      "supports": "查询依赖是长上下文召回的必要条件，查询无关变体在长上下文崩溃。"
+    },
+    {
+      "id": "S12",
+      "locator": "附录 A.3 表 7 后段落",
+      "quote": "In contrast, ReLU improves average RULER accuracy by $8.1$ , $14.2$ , and $18.3$ points at 4K, 8K, and 16K, respectively.",
+      "supports": "ReLU 相对 softplus 在长上下文 RULER 上大幅提升。"
+    },
+    {
+      "id": "S13",
+      "locator": "附录 F 表 10 后段落",
+      "quote": "QDecay has the lowest perplexity and the highest RULER accuracy at every context length (Table 10).",
+      "supports": "QDecay 优于手工设计的 ALiBi+NoPE、RoPE+NoPE、NAPE 混合体。"
+    },
+    {
+      "id": "S14",
+      "locator": "附录 G 表 11 后段落",
+      "quote": "QDecay outperforms CABLE on RULER from 2K through 16K (Table 11), with the largest gap at and beyond the 4K pretraining length.",
+      "supports": "QDecay 在长上下文召回上优于 CABLE，差距在 4K 及以后最大。"
+    },
+    {
+      "id": "S15",
+      "locator": "附录 J.1 表 12 后段落",
+      "quote": "At the larger head dimensions of 96 and 128, which are used when models are scaled up, QDecay matches FA3 + RoPE.",
+      "supports": "快速 QDecay 训练核在较大头维下与 FA3+RoPE 持平。"
+    },
+    {
+      "id": "S16",
+      "locator": "附录 C 表 9 后段落",
+      "quote": "Adding QDecay to Wall as a hybrid improves perplexity and recall. Adding QDecay to PaTH as a hybrid improves the same metrics.",
+      "supports": "加性 QDecay 与乘性编码混合可同时改善困惑度和召回。"
+    },
+    {
+      "id": "S17",
+      "locator": "附录 A.5 第 2 段",
+      "quote": "Allowing exact zero decay therefore improves FoX’s length extrapolation.",
+      "supports": "允许精确零衰减改善 FoX 的长度外推，佐证完全恢复 NoPE 的重要性。"
+    },
+    {
+      "id": "S18",
+      "locator": "附录 A.6 表 8 后段落",
+      "quote": "QDecay-FoX | 15.9 | 51.8 | 57.4",
+      "supports": "控制器可迁移到 FoX 加性衰减，QDecay-FoX 在 800M 上优于 QDecay-ALiBi。"
+    }
+  ],
+  "limits": [
+    "QDecay 主要实例化在加性衰减（ALiBi）上；扩展到乘性编码（PaTH、Wall）被列为未来工作，QDecay-Wall 只是标量版初步实验。",
+    "QDecay-Wall 的 sigmoid 参数化使 δ_i 严格在 0 和 1 之间，无法完全关闭衰减、精确恢复 NoPE。",
+    "128K 扩展只微调 100 步（约 105M token），且 128K RULER 每任务仅 25 个样本，小差异在噪声内。",
+    "实验规模限于 250M/10B 和 800M/30B，未报告更大模型或更长训练的结果。",
+    "QDecay 只条件于查询、不条件于 key，无法表达乘性编码那种逐通道/逐方向的数据依赖变换。"
+  ],
+  "suggestedValidation": [
+    "在更大模型规模（如数十亿参数）和更长训练 token 上验证 QDecay 的外推与召回优势是否保持。",
+    "在更长、更充分的 128K 微调（而非 100 步）和更大评估样本下复核 128K RULER 的绝对分数。",
+    "实现并评估 QDecay 对乘性编码（PaTH、Wall）的完整逐通道控制器，检验能否在不牺牲外推的前提下提升召回。",
+    "在更多真实长文档任务和不同数据分布上验证 LongBench 结论的泛化性。",
+    "验证 QDecay 与 YaRN 等推理时 RoPE 扩展方法在更大规模上的对比，以及 QDecay 与 logit scaling 等互补技术的组合效果。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49109.txt",
+    "materialChars": 92961,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 30927,
+      "completion_tokens": 8242,
+      "total_tokens": 39169
+    },
+    "generatedAt": "2026-12-31T06:56:53.925Z"
+  }
+}

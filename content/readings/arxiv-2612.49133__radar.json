@@ -1,0 +1,544 @@
+{
+  "paperId": "arxiv-2612.49133",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T06:37:41.646Z",
+  "deck": "这项工作改了什么：把在线规划智能体编译成离线策略图，部署时零调用仍能自适应导航",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "视觉语言导航（VLN）要求机器人在陌生环境中按自然语言指令行动。近两年 LLM/VLM 的进展催生了“智能体式导航”：一个规划智能体在运行时解读观测与执行历史，决定调用哪个技能、何时推进子目标、如何从偏离中恢复。问题在于，每次调用智能体都会给控制回路增加计算与延迟。已有缓解手段是降低调用频率或让推理与运动重叠，但两者都保留了部署时的规划智能体。"
+        },
+        {
+          "type": "p",
+          "text": "论文的问题签名是：自适应导航是否真的需要在测试时保留一个规划智能体？作者的出发点是观察到一个区分：导航任务千差万别，但大量决策逻辑是共享的——连续前进却位移很小意味着堵塞，重复访问同一位置可能意味着绕圈，预测停止需要任务完成的证据。观测随回合变化，但解读观测的规则可以跨指令、跨环境复用。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把“智能体”从部署时的在线决策者，改成了离线构造策略的协作者：用约 5% 的 R2R-CE 训练集离线编译出一张冻结的策略图，部署时零在线规划智能体调用，却在单目 R2R-CE Val-Unseen 上报告 82.1% 成功率。它直接挑战了“自适应必须靠在线推理”这一默认假设，并给出了可核对的延迟与 token 账本。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作把规划智能体留在在线控制回路里，等待其响应来决定技能选择、状态转移或恢复。论文在相关工作里把这类系统归为“高层语义编排 + 低层技能执行”的趋势，并指出即便降低调用频率或异步执行，仍要付出延迟、API 开销与部署成本。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（据材料相关工作与引言）",
+          "items": [
+            "在线智能体式 VLN（如 AgenticNav、HarnessVLN、AgentVLN-3B、NavHarness、NavGPT-3）：运行时查询规划智能体，材料表 3 显示 NavGPT-3 规划器配置每回合 10.7 次调用、191k token、6,200 ms 决策延迟。",
+            "降频或异步方案（Xiong et al. 2026；Shi et al. 2026；Wei et al. 2026a；Huang et al. 2026）：减少调用次数或让推理与运动重叠，但材料明确指出“Both strategies retain the planning agent at deployment”。",
+            "端到端训练导航模型（如 SimpleVLN、OmniNav、DualVLN）：材料称其“lack structured multi-skill orchestration, sub-goal verification, and deviation recovery”，在未见布局下漂移会累积。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法都默认自适应导航必须在测试时调用规划智能体，只是想办法少调、异步调；没有人回答“能不能一次都不调，同时保留自适应”。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是 A2G（Agents to Graphs）：把智能体推理从在线决策搬到离线策略构造。离线阶段，多个智能体协作把导航经验编译成一张可复用、可执行的策略图，图里写明调用哪些技能、收集什么证据、在什么条件下继续/推进/恢复；所有底层技能模型权重冻结。部署阶段图保持冻结，但执行路径随实时观测与技能输出动态选择，因此仍是闭环自适应，只是没有在线智能体调用。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "作者认为失败往往不是底层模型能力不足，而是缺少一个纪律化的执行框架：监控不确定性、触发有界恢复、在不可逆停止前验证完成。这些规则跨任务共享，所以可以离线蒸馏一次，而不是每次 rollout 都花 token 和延迟重新发现。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文自己指出，涉及开放式人类对话、动态目标重协商或新颖工具组合的场景，仍可能需要测试时推理；作者提出“compile-and-escalate”作为方向，即常规逻辑离线编译、真正新颖的语义例外才升级到在线智能体。材料未报告这类场景的实测。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分两段：离线编译与在线执行。离线时，协调者、子图、检查点三类智能体在冻结技能库之上反复执行、诊断、修订策略图；在线时，一个轻量本地执行器沿冻结图遍历，只评估技能输出与边映射。底层运动由冻结的 SimpleVLN 模型承担，材料明确“neither an online planning agent nor an external VLM critic resides in S”。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（据 §3.1 问题形式化与 §3.2）",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "在线每步",
+              "指令 I、当前 RGB 观测 O_t、历史观测 O_{t-n}、状态 S_t、局部相对里程计 P_t",
+              "离散动作 a_t ∈ {Stop, Forward, Left, Right}，步数预算 Step_max 内到达目标区域"
+            ],
+            [
+              "离线编译",
+              "训练回合轨迹 T_r、冻结技能库 S 的 API 签名、开发集 D_dev 上的配对评估",
+              "冻结策略图 G*（根节点、子图、检查点、条件边）"
+            ],
+            [
+              "在线执行",
+              "冻结图 G*、实时观测与技能输出、类型化运行时状态缓冲 b",
+              "路由标签 l 与下一节点 v'，零在线智能体调用"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "离线编译与在线执行的操作步骤",
+          "items": [
+            {
+              "title": "初始化零先验图",
+              "text": "第 0 轮仅用技能库 S 的中性 API 签名合成初始策略图 G_0，不依赖任何导航经验。"
+            },
+            {
+              "title": "失败感知上下文路由",
+              "text": "在训练批次 B_r 上 rollout 当前图，得到失败丰富的轨迹 T_r；按图的静态依赖把轨迹投影成三个角色视图：协调者看跨回合失败模式统计与节点级归因，子图智能体只看触及自己子图的执行片段，检查点智能体看每个出口的成功/失败边界观测分布 D+ 与 D-。"
+            },
+            {
+              "title": "双向契约协商",
+              "text": "协调者每轮只选一个未解决的失败焦点，向下委托 1–2 个直接相关子图；子图智能体与检查点智能体可向上提出三类反提案：新增导出观测、请求上游进度输入、新增出口标签与根级恢复转移；协调者裁决并做静态验证（模式合法性、类型化数据流闭合、Stop 前安全门、防坍缩守卫）。"
+            },
+            {
+              "title": "配对筛选与帕累托晋升",
+              "text": "每轮产生 K 个候选图，在 B_r 上与当前图做配对锦标赛，只有通过严格训练非退化门的最佳候选才进入验证；在 D_dev 上按 (SR, SPL, -NE, -WallTime) 的帕累托准则晋升，失败则保留原图。所有智能体只消费训练轨迹，开发集与测试集轨迹从不暴露给智能体。"
+            },
+            {
+              "title": "在线无智能体执行",
+              "text": "部署时 G* 冻结，本地执行器维护当前节点 v 与状态缓冲 b，调用节点绑定的本地技能，更新 b，产生离散路由标签 l，按确定性转移函数跳到下一节点；执行路径随实时观测在巡航、探测、恢复、停止确认之间切换。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "G = (V_root, E_start, E_cond, {G_m}_{m=1}^{M}, C)；G_m = (V_m, E_m^stat, E_m^cond, I_m, O_m, X_m)；v' = δ(v, l; E_stat, E_cond)",
+          "plain": "白话解释：策略图 G 由根节点集合 V_root（含检查点 C 与物理停止节点）、无条件静态边 E_start、条件边 E_cond 和 M 个模块化子图组成。每个子图 G_m 有自己的节点、静态边、条件边、类型化输入 I_m、导出证据输出 O_m 和合法出口标签集合 X_m（如 continue、blocked、arrived、retry、candidate_stop）。在线执行时，当前节点 v 执行技能后产生路由标签 l，转移函数 δ 按静态边与条件边确定性地给出下一节点 v'——图不变，路径随观测变。"
+        },
+        {
+          "type": "formula",
+          "expression": "D_{m,e}^{+} = {φ(τ,t) | (τ,t) ∈ E_{m,e}, y(τ)=1}；D_{m,e}^{-} = {φ(τ,t) | (τ,t) ∈ E_{m,e}, y(τ)=0}",
+          "plain": "白话解释：对子图 G_m 的每个出口 e，E_{m,e} 是所有经 e 离开该子图的轨迹事件，φ(τ,t) 是边界处导出的可观测向量（路径长度、位移路径比、动作边际、停止候选标志、恢复次数等），y(τ) 是回合是否成功。检查点智能体对比成功分布 D+ 与失败分布 D-，判断现有出口后置条件能否区分成功与失败路线，或子图是否缺少可判别观测。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：门口卡住与走廊岔口",
+          "text": "材料图 4 给出同一冻结图 G* 在两个未见 R2R-CE 回合上的不同激活路径。Ep.982 中，独立 VLN 在门口卡住（474 次碰撞，NE 6.95 m）；G* 的里程计停滞检测两次触发“III·RECOVER”循环（第 33 与 41 步），而共识探测分支保持休眠，最终 NE 1.15 m、100% SPL。Ep.1209 中，独立 VLN 拐进错误走廊（NE 11.53 m）；G* 在第 21 步因动作概率边际 m=0.06 触发“II·Consensus”探测，全程未调用恢复分支，到达 NE 0.50 m。两例说明图拓扑不变，但执行路径按实时证据选择性激活。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：在 Habitat 模拟器的 R2R-CE 与 RxR-CE 基准上评估，全部在完整 Val-Unseen 划分上报告。指标为 SR、SPL、NE、OSR，成功定义为 500 步内距目标 3 m 内触发 STOP。离线图学习用 GPT-6 Astra 高推理强度作为协调者、子图、检查点智能体的骨干；部署时零在线智能体调用，底层运动用冻结的 SimpleVLN（默认 9B，A2G-4B 用 4B）。真实世界在 Unitree G1 人形机器人上部署，推理与图执行在 RTX 5090 服务器上完成。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1 节选：R2R-CE 与 RxR-CE Val-Unseen 对比（数字均来自材料表 1）",
+          "headers": [
+            "方法",
+            "观测",
+            "R2R NE↓",
+            "R2R OSR↑",
+            "R2R SR↑",
+            "R2R SPL↑",
+            "RxR NE↓",
+            "RxR SR↑",
+            "RxR SPL↑",
+            "RxR nDTW↑"
+          ],
+          "rows": [
+            [
+              "SimpleVLN (arXiv 2026)",
+              "S.RGB",
+              "3.29",
+              "84.1",
+              "76.7",
+              "72.6",
+              "2.51",
+              "80.1",
+              "69.9",
+              "79.8"
+            ],
+            [
+              "NavHarness (arXiv 2026)",
+              "S.RGB",
+              "3.27",
+              "81.5",
+              "79.0",
+              "66.6",
+              "2.42",
+              "82.5",
+              "64.7",
+              "73.8"
+            ],
+            [
+              "AgentVLN-3B (ECCV 2026)",
+              "S.RGB+Odo.",
+              "3.88",
+              "73.5",
+              "67.2",
+              "64.7",
+              "3.92",
+              "69.5",
+              "61.3",
+              "74.6"
+            ],
+            [
+              "A2G",
+              "S.RGB+Odo.",
+              "2.31",
+              "88.2",
+              "82.1",
+              "73.9",
+              "2.19",
+              "84.2",
+              "71.7",
+              "73.8"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：A2G 在 R2R-CE Val-Unseen 上报告 82.1% SR、73.9% SPL、2.31 m NE、88.2% OSR，且推理时零在线智能体调用。与端到端训练模型相比，它在不额外训练策略权重的情况下取得更高 SR 与 SPL；与在线智能体式 VLN 相比，它报告了所有智能体方法中最好的单目表现，同时把在线智能体 deliberation 完全移出控制回路。RxR-CE 上，冻结图从 R2R-CE 直接迁移、不使用任何 RxR 数据或图修订，报告 84.2% SR、71.7% SPL、2.19 m NE、73.8% nDTW。"
+        },
+        {
+          "type": "table",
+          "caption": "表 3 节选：R2R-CE Val-Unseen 部署效率（数字均来自材料表 3）",
+          "headers": [
+            "方法",
+            "在线调用次数↓",
+            "每回合 token↓",
+            "编排延迟 (ms)↓",
+            "墙钟时间 (s) / 相对比↓"
+          ],
+          "rows": [
+            [
+              "NavHarness",
+              "–",
+              "581k",
+              "–",
+              "–"
+            ],
+            [
+              "Online Agentic (Sync)",
+              "10.7",
+              "191k",
+              "6,200",
+              "66.8 (1.51×)"
+            ],
+            [
+              "Online Agentic (Async)",
+              "3.9",
+              "155k",
+              "–",
+              "79.1 (1.79×)"
+            ],
+            [
+              "VLN Only",
+              "0",
+              "0",
+              "9.0",
+              "69.7 (1.00×)"
+            ],
+            [
+              "A2G",
+              "0",
+              "0 (2.6k 摊销)",
+              "9.6",
+              "83.2 (1.19×)"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "效率解读：在线智能体式系统在部署时付出可观开销——NavGPT-3 规划器配置每回合 10.7 次调用、6,200 ms 决策延迟、191k token，墙钟时间为独立基线的 1.51 倍；即便配 8B VLA 仍调用 3.9 次、155k token、1.79 倍。NavHarness 每 R2R-CE 回合消耗 581k token。A2G 在线调用与在线 token 均为 0，控制面延迟 9.6 ms，与独立 VLN 的 9.0 ms 本地开销相当，总墙钟时间为 9B 基线的 1.19 倍。整个离线图演化一次性消耗 4.79M token，摊销到 R2R-CE Val-Unseen 每回合 2.6k token。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 1 中 A2G 的观测列勾选了 S.RGB 与 Odo.，图注说明“A2G receives monocular S.RGB only; local odometry is used exclusively by the graph’s stall/progress detector”，即里程计只用于停滞/进度检测，不是全景或深度。RxR 结果是零样本迁移，未用 RxR 数据。表 3 的 2.6k 是 4.79M 离线 token 摊销到 Val-Unseen 每回合的值，不是在线消耗；NavHarness 的 581k 是材料引用的已发表数字。真实世界部分材料只给出两个任务的定性描述，未报告定量成功率。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持主结果数字与零在线调用；S2 支持 RxR 零样本迁移；S3 支持效率对比与摊销 token 的说法。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "独立冻结 VLN 基线（VLN Only）",
+              "setup": "冻结 SimpleVLN，无路由、无协商、无多智能体，零在线调用",
+              "result": "NE 3.29，OSR 84.1，SR 76.7，SPL 72.6",
+              "conclusion": "作为对照下限，说明仅靠底层技能达不到 A2G 的 82.1% SR",
+              "status": "reported"
+            },
+            {
+              "name": "单智能体修订（Single-Agent）",
+              "setup": "无失败感知路由、无契约协商，由单一智能体修订图",
+              "result": "NE 3.51，OSR 73.1，SR 69.1，SPL 62.5",
+              "conclusion": "材料称移除依赖感知的信用分配使 SR 下降 11.4–13.0 点，全局失败摘要混淆了运动错误、过早退出与停止阈值",
+              "status": "reported"
+            },
+            {
+              "name": "初始策略图（Initial graph）",
+              "setup": "仅用技能 API 签名合成的零先验图，无路由、无协商",
+              "result": "NE 3.41，OSR 73.5，SR 69.4，SPL 63.1",
+              "conclusion": "未精炼的初始图低于独立 VLN 基线，说明图本身需要离线演化才有价值",
+              "status": "reported"
+            },
+            {
+              "name": "仅协商（Negotiation）",
+              "setup": "有双向契约协商，无失败感知上下文路由",
+              "result": "NE 3.35，OSR 75.1，SR 70.7，SPL 64.0",
+              "conclusion": "材料称禁用向上反提案使 SR 下降 2.5 点，检查点智能体无法请求缺失的进度观测或恢复分支",
+              "status": "reported"
+            },
+            {
+              "name": "仅路由（Routing）",
+              "setup": "有失败感知上下文路由，无契约协商",
+              "result": "NE 2.63，OSR 84.7，SR 79.6，SPL 72.3",
+              "conclusion": "路由是主要贡献来源，但缺少协商时仍低于完整 A2G",
+              "status": "reported"
+            },
+            {
+              "name": "A2G-4B 与 A2G-9B",
+              "setup": "完整框架分别配冻结 SimpleVLN-4B 与 9B",
+              "result": "4B：NE 2.51，OSR 83.4，SR 80.6，SPL 73.9；9B：NE 2.31，OSR 88.2，SR 82.1，SPL 73.9",
+              "conclusion": "材料称 4B 上编译的冻结图零样本迁移到 9B 无需重新演化，直接达到 82.1% SR，说明图捕获的是骨干无关的决策逻辑",
+              "status": "reported"
+            },
+            {
+              "name": "离线演化轮次与晋升门（R0–R8）",
+              "setup": "在冻结 SimpleVLN-4B 上从零先验种子 R0 演化到收敛 R8，开发集上配对评估",
+              "result": "R1 引入不确定性门控共识（67.3% → 76.8% SR），R2 晋升门拒绝一个错误候选，R3–R7 校准恢复与停止至 80.9% SR / 73.4% SPL，R8 收敛",
+              "conclusion": "材料报告了逐轮演化轨迹与晋升门的拒绝行为，支持离线筛选机制有效",
+              "status": "reported"
+            },
+            {
+              "name": "真实世界定量消融",
+              "setup": "Unitree G1 上部署冻结图，无真实世界图重协商",
+              "result": "材料只给出两个任务的定性描述（客厅到阳台、走廊到厨房），未报告定量成功率或与基线的数值对比",
+              "conclusion": "真实世界迁移的定量证据不足，只能确认定性可行性",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：表 2 的分解显示，失败感知上下文路由是主要增益来源——仅路由就把 SR 从独立 VLN 的 76.7% 提到 79.6%，而单智能体修订反而降到 69.1%，说明把整段轨迹日志喂给单一修订者会造成无差别、退化的编辑。双向契约协商在路由之上再贡献约 2.5 点 SR（79.6% → 82.1%），其作用是让检查点智能体能向上请求缺失的进度观测或恢复分支。初始图低于独立 VLN 这一点值得注意：它说明“有图”不等于“有好图”，离线演化与晋升门是必要的。跨骨干迁移（4B 编译、9B 执行）是材料给出的较强证据，表明图捕获的是与骨干无关的决策逻辑。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（据材料讨论部分）",
+          "items": [
+            "材料未明确列出独立的“局限”小节；讨论部分指出，涉及开放式人类对话、动态目标重协商或新颖工具组合的场景，仍可能需要测试时推理。",
+            "作者提出“compile-and-escalate”范式作为方向，即常规逻辑离线编译、真正新颖的语义例外才升级到在线智能体，但材料未报告该范式的实测结果。",
+            "材料未报告真实世界部署的定量成功率，只给出两个任务的定性描述。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "自适应导航不一定需要测试时的规划智能体：把共享决策逻辑离线编译成冻结策略图，部署时零在线智能体调用仍能保持闭环自适应。",
+            "在仅用约 5% R2R-CE 训练集离线优化、底层 SimpleVLN 权重冻结的条件下，A2G 在单目 R2R-CE Val-Unseen 上报告 82.1% SR、73.9% SPL、2.31 m NE、88.2% OSR。",
+            "冻结图从 R2R-CE 零样本迁移到 RxR-CE Val-Unseen 报告 84.2% SR、71.7% SPL、2.19 m NE、73.8% nDTW，未使用任何 RxR 数据。",
+            "失败感知上下文路由与双向契约协商是主要增益来源：单智能体修订 SR 69.1%，仅路由 79.6%，完整 A2G 82.1%。",
+            "部署效率上，在线调用与在线 token 均为 0，控制面延迟 9.6 ms，总墙钟时间为 9B 基线的 1.19 倍；离线演化一次性 4.79M token，摊销每回合 2.6k。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "观测条件：单目 S.RGB，局部里程计仅用于图的停滞/进度检测，不是全景或深度。",
+            "训练条件：离线图优化只用约 5% 的 R2R-CE 训练划分；所有智能体只消费训练轨迹，开发集与测试集轨迹不暴露给智能体。",
+            "部署条件：图冻结、底层技能权重冻结、零在线规划智能体调用；离线编译使用 GPT-6 Astra 高推理强度。",
+            "任务条件：导航指令与室内环境；材料未覆盖开放式对话、动态目标重协商或新颖工具组合。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "真实世界部署只有两个任务的定性描述，材料未报告定量成功率或与基线的数值对比。",
+            "材料未报告“compile-and-escalate”混合范式的实测，即何时该升级到在线智能体的判据未经验证。",
+            "材料未报告离线编译对 GPT-6 Astra 的依赖程度，例如换用更弱或开源模型作为离线智能体时图质量如何变化。",
+            "材料未报告图在训练分布之外的极端布局或长时程任务上的退化边界。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在单目室内 VLN 且底层模型冻结的条件下，把跨任务共享的决策逻辑离线编译成冻结策略图，可以在零在线规划智能体调用的同时报告 82.1% 的 R2R-CE Val-Unseen 成功率——自适应来自图的执行路径选择，而不是测试时的智能体推理。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 4 句",
+      "quote": "Using only 5\\% of the R2R-CE training split, A2G achieves a success rate of \\textbf{82.1\\%} on monocular R2R-CE Val-Unseen, surpassing all prior methods with \\textbf{zero online planning-agent calls}.",
+      "supports": "主结果：5% 训练数据、82.1% SR、零在线规划智能体调用"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.3 Main Results 第 3 段",
+      "quote": "Without any task-specific adaptation, A2G attains 84.2% SR, 71.7% SPL, 2.19 m NE, and 73.8% nDTW, surpassing all prior monocular VLN methods",
+      "supports": "RxR-CE 零样本迁移结果"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.4 Q3 第 2 段",
+      "quote": "By shifting multi-agent reasoning offline into a frozen policy graph, A2G eliminates online agent calls (0 calls, 0 online tokens) and cuts control-plane decision latency by over 600 $\\times$ to 9.6–9.9 ms",
+      "supports": "部署效率：零在线调用、零在线 token、控制面延迟 9.6–9.9 ms"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.4 Q2 第 2 段",
+      "quote": "Removing dependency-aware credit assignment—via either w/o Context Routing or Single-Agent revision—degrades SR by 11.4–13.0 points",
+      "supports": "消融：失败感知路由与多智能体修订对 SR 的贡献"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.4 Q2 第 2 段",
+      "quote": "Likewise, disabling upward counter-proposals (w/o Contract Negotiation) drops SR by 2.5 points",
+      "supports": "消融：双向契约协商的向上反提案贡献 2.5 点 SR"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 Offline Evolution and Cross-Backbone Transfer 段",
+      "quote": "transferring this frozen 4B-compiled graph zero-shot to SimpleVLN-9B requires no re-evolution and directly attains 82.1% SR on R2R-CE.",
+      "supports": "跨骨干零样本迁移：4B 编译图直接用于 9B"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.2 Navigation as Policy Graph Execution 第 1 段",
+      "quote": "At deployment, a lightweight local executor traverses ${G}$ from Start to End purely by evaluating skill outputs and edge mappings, yielding zero online agent calls.",
+      "supports": "方法机制：部署时本地执行器沿冻结图遍历，零在线智能体调用"
+    },
+    {
+      "id": "S8",
+      "locator": "§3.4 Multi-Agent Contract Negotiation 第 3 段",
+      "quote": "both $A_{m}$ and $A_{\\text{chk}}$ can emit structured upward change requests $\\Delta k_{m}$ of three typed forms",
+      "supports": "方法机制：子图与检查点智能体可向上提出三类结构化反提案"
+    },
+    {
+      "id": "S9",
+      "locator": "§5 Conclusion and Discussion 第 2 段",
+      "quote": "scenarios involving open-ended human dialogue, dynamic goal renegotiation, or novel tool composition will likely still benefit from test-time deliberation.",
+      "supports": "论文自述边界：开放式对话、动态目标重协商、新颖工具组合仍可能需要测试时推理"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.4 Q3 第 2 段",
+      "quote": "the entire offline graph evolution to obtain $G^{\\star}$ consumes only 4.79M tokens once",
+      "supports": "离线演化一次性 token 成本 4.79M"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.5 Real-World Experiments 第 1 段",
+      "quote": "it transfers directly to unseen physical indoor rooms with distinct lighting, textures, cluttered furniture layouts, and real humanoid locomotion dynamics.",
+      "supports": "真实世界定性迁移：冻结图直接用于 Unitree G1"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.4 Q2 第 2 段",
+      "quote": "outperforming both the standalone VLN baseline (76.7% / 72.6%) and the initial policy graph (69.4% / 63.1%).",
+      "supports": "消融对照：独立 VLN 与初始图的 SR/SPL"
+    }
+  ],
+  "limits": [
+    "材料未明确列出独立的“局限”小节；讨论部分指出，涉及开放式人类对话、动态目标重协商或新颖工具组合的场景，仍可能需要测试时推理。",
+    "作者提出“compile-and-escalate”范式作为方向，但材料未报告该范式的实测结果。",
+    "真实世界部署只给出两个任务的定性描述，材料未报告定量成功率或与基线的数值对比。"
+  ],
+  "suggestedValidation": [
+    "在真实世界部署中报告定量成功率、导航误差与延迟，并与独立 VLN 基线做同条件对比。",
+    "验证“compile-and-escalate”混合范式：设计需要在线升级的语义例外场景，测量升级判据的准确率与成本。",
+    "更换离线智能体骨干（如更弱或开源模型）重复图演化，检验图质量对 GPT-6 Astra 的依赖程度。",
+    "在训练分布之外的极端布局、长时程任务与动态目标重协商场景上测试冻结图的退化边界。",
+    "复现表 2 消融时补充多次随机种子的方差报告，确认 2.5 点 SR 差异的统计稳定性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49133.txt",
+    "materialChars": 62647,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 18973,
+      "completion_tokens": 7476,
+      "total_tokens": 26449
+    },
+    "generatedAt": "2026-12-31T06:37:41.646Z"
+  }
+}

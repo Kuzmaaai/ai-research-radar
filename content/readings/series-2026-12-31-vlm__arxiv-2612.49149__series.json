@@ -1,0 +1,620 @@
+{
+  "paperId": "arxiv-2612.49149",
+  "mode": "series",
+  "seriesId": "series-2026-12-31-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T07:12:03.286Z",
+  "deck": "本篇主线：从真实场景Tri-MipRF权重直接读出3D框：快而粗，渲染检测慢而紧。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文问的是一个很具体的问题：一个已经拟合好的NeRF，其参数θ本身是否已经编码了足够的三维结构，以至于我们可以不渲染、不采样，直接从θ里“读”出一个物体的3D包围盒？作者把这个问题放到真实场景（Objectron手机视频）上，用12,491个Tri-MipRF模型做了大规模检验。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：传统做法要么渲染多视角再跑2D检测器，要么把场函数稠密采样成点云/体素再跑3D网络，两者都要额外决定“渲染几视角、从哪采、采多密”等一堆超参，且计算开销大。如果权重本身就能直接回归3D框，推理只需一次前向，代价是精度可能更粗。论文把这条“快而粗 vs 慢而紧”的权衡量化了出来。"
+        },
+        {
+          "type": "p",
+          "text": "背景上还有一个表示层面的动机：显式表示（点云、体素、网格）的数据量随分辨率增长（体素立方增长），而INR用固定数量的参数θ编码场景，且θ可视为整个3D信号的“码”。NeRF能合成新视角，说明θ已含3D结构；那么能否直接解码物体位置、尺寸、朝向？"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于“weight-space learning on INRs”这条线，但把任务从“物体是什么”（分类/分割，且多在孤立物体上）推进到“物体在哪里”（真实场景中的3D几何回归）。具体设定：输入是一个已拟合的Tri-MipRF检查点（三张128×128×16特征平面 + 小MLP）以及一个给定的物体类别；输出是一个有向3D包围盒（中心、尺寸、旋转）。"
+        },
+        {
+          "type": "table",
+          "caption": "任务输入输出与成功标准",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "Tri-MipRF参数θ（平面+MLP权重）+ 8类one-hot类别查询"
+            ],
+            [
+              "输出",
+              "12维向量：中心3 + 尺寸3 + 6D旋转表示"
+            ],
+            [
+              "成功标准",
+              "mean 3D IoU；Success@0.25 / Success@0.50（IoU严格大于阈值）"
+            ],
+            [
+              "数据规模",
+              "12,491个拟合场：8,727训练 / 1,250验证 / 2,514测试"
+            ],
+            [
+              "对比基线",
+              "类别先验、相机路径先验、密度采样PointNet/PointNet++、渲染检测MediaPipe"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "任务约束很明确：每个视频只有一个静态目标物体，类别作为输入给定；所有场用同一Tri-MipRF架构和同一初始化种子拟合；框由Objectron多视角2D标注三角化得到。这些约束是为了先隔离“几何能否从拟合参数中读出”这个问题。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在“表示选择”和“信息聚合”两个环节。给定一个拟合好的NeRF，最直接的是渲染视角再跑图像检测器，或者稠密查询场函数构造点云/体素再跑3D网络。但渲染要决定视角数、位置、分辨率；采样要决定网格密度；之后还要靠CNN/PointNet/ViT在像素或采样点之间逐步聚合邻域信息。而拟合NeRF时，多视角观测已经被整合进同一组参数θ了——再渲染再聚合，等于把已经做过的整合重做一遍。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "Render-and-detect：渲染多视角+MediaPipe Objectron检测。精度高（4视角0.351 IoU）但慢（450ms，是读平面的39倍），且2视角有25%场景检测失败。",
+            "Query-and-detect：稠密采样密度+PointNet/PointNet++。PointNet 0.229 IoU、13.3ms；PointNet++更慢更差（0.217、29.0ms）。",
+            "Weight-space分类/分割（inr2vec、nf2vec、Cardace等）：多在孤立物体上做“是什么”，不是真实场景中的“在哪里”。",
+            "MLP权重编码器（DWSNet、NFT、SANE、GMN、inr2vec）：能读MLP权重，但单独用精度有限（DWSNet 0.207），与平面编码器拼接几乎无增益。",
+            "Tri-MipRF等三平面NeRF：训练快、保留空间局部性，但此前未被用于直接权重空间定位。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "已有工作要么在孤立物体上做权重空间分类，要么在真实场景上靠渲染/采样再检测；没有人验证过“真实场景NeRF的权重本身能否直接回归3D框”，以及这样做与渲染/采样路线在精度和延迟上的定量权衡。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "作者的改动点很集中：不改NeRF拟合，不改检测器，而是改“读取”环节——把Tri-MipRF的三张特征平面当作类似RGB图像的空间网格，用适配的图像编码器（ResNet-50，输入卷积从3通道扩到16通道）直接编码，再拼接类别查询，用一个回归头输出3D框。推理时完全不渲染、不查询场函数。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "Tri-MipRF的特征平面是轴对齐的规则空间网格，每个位置16个学习通道，保留了空间局部性——这正是CNN擅长的输入形态。既然拟合时多视角信息已整合进平面，那么用CNN读平面就是“一次前向完成聚合”，省掉了渲染和采样。选Tri-MipRF而非Instant-NGP，是因为哈希编码会把3D位置映射到随机索引，破坏空间局部性。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：ImageNet预训练的ResNet权重可迁移到16通道特征平面（ImageNet初始化使mean IoU提升约0.015）；类别作为one-hot查询输入，帮助模型利用类别先验。代价：精度上限低于渲染检测（0.301 vs 0.351），高IoU阈值下差距更大（Success@0.50 14.4% vs 35.9%）；且依赖“场已拟合好”这一前提，不含172秒中位拟合时间和位姿估计。适用边界：单目标、类别已知、同架构同种子同分辨率拟合的场；跨种子/分辨率/表示的迁移未验证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法主线：给定拟合好的Tri-MipRF参数θ={θ_planes, θ_MLP}，用平面编码器（或MLP编码器，或两者拼接）得到场景嵌入，拼接8维类别one-hot，经5层256维MLP回归头输出12维框参数。训练用中心/尺寸smooth L1、旋转测地距离、软IoU四项损失加权。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键组件",
+          "headers": [
+            "组件",
+            "规格"
+          ],
+          "rows": [
+            [
+              "特征平面",
+              "3张128×128×16，共786,432个平面参数"
+            ],
+            [
+              "MLP",
+              "约80K参数（密度MLP 48→128→128→16；颜色MLP 32→128×4→3）"
+            ],
+            [
+              "平面编码器",
+              "ResNet-50/18，输入卷积3→16通道；每平面独立或共享backbone；每平面投影到256维，拼接成768维"
+            ],
+            [
+              "MLP编码器",
+              "inr2vec/SANE/NFT/DWSNet/GMN，各输出256维"
+            ],
+            [
+              "预测头",
+              "768（或256/1024）+8维类别 → 5层256维ReLU MLP → 12维输出"
+            ],
+            [
+              "输出",
+              "中心3 + softplus尺寸3 + 6D旋转（Gram-Schmidt转旋转矩阵）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "读取并标准化平面",
+              "text": "取三张128×128×16特征平面，对每个通道用该通道在128×128网格上的均值和标准差做标准化。"
+            },
+            {
+              "title": "逐平面编码",
+              "text": "每张平面送入一个ResNet-50（输入卷积扩为16通道，ImageNet初始化），全局平均池化后投影到256维；三平面拼接成768维场景嵌入。"
+            },
+            {
+              "title": "拼接类别查询",
+              "text": "将8维one-hot类别向量拼到场景嵌入后，形成776维向量（768+8）。"
+            },
+            {
+              "title": "回归3D框",
+              "text": "经5层256维ReLU MLP，输出中心（无激活）、尺寸（softplus保证正）、6D旋转；6D旋转经Gram-Schmidt正交化并叉乘补全为SO(3)旋转矩阵。"
+            },
+            {
+              "title": "训练",
+              "text": "端到端150轮，损失为25×中心smooth L1 + 10×尺寸smooth L1 + 1×旋转测地距离 + 2×软IoU（1024点蒙特卡洛近似）。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}_{\\text{supervised}}=\\lambda_{c}\\mathcal{L}_{\\text{center}}+\\lambda_{s}\\mathcal{L}_{\\text{size}}+\\lambda_{r}\\mathcal{L}_{\\text{rot}}+\\lambda_{\\text{IoU}}\\mathcal{L}_{\\text{IoU}}$，权重 $\\lambda_{c}=25$ , $\\lambda_{s}=10$ , $\\lambda_{r}=1$ , $\\lambda_{\\text{IoU}}=2$",
+          "plain": "四项损失加权求和：中心和平移尺寸在归一化场景单位下数值很小，所以给更大权重（25和10）让四项在训练早期量级接近；旋转用测地距离（最小对齐角），IoU用软占用函数蒙特卡洛近似，提供可微的重叠梯度。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一本书的3D框怎么被读出来",
+          "text": "取一个Objectron书本场景：拟合好的Tri-MipRF有三张128×128×16平面。每张平面先按通道标准化，分别送入三个ResNet-50（ImageNet初始化），各得256维向量，拼成768维；再拼上书本类别的8维one-hot，得到776维。经5层MLP输出12维：中心(cx,cy,cz)、尺寸(h,w,d)、6D旋转。旋转经Gram-Schmidt变成3×3旋转矩阵。整个推理11.5ms，不渲染任何视角。论文图1展示的正是这个读者在seed 42下对书本场景预测的框，3D IoU 0.770，是该读者在346个书本测试场景中最高的。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：在2,514个测试场景（8类）上评估mean 3D IoU和Success@0.25/0.50；与渲染检测对比时限定在MediaPipe支持的4类（camera、chair、cup、shoe）共1,288个场景；计时在128个场景、同一RTX 4500 Ada上，单场景批大小1。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果（2,514测试场景；渲染检测为1,288场景4类）",
+          "headers": [
+            "方法",
+            "Mean IoU",
+            "Success@0.25",
+            "Success@0.50",
+            "时间(ms)"
+          ],
+          "rows": [
+            [
+              "类别先验",
+              "0.143",
+              "18.8%",
+              "0.6%",
+              "–"
+            ],
+            [
+              "相机路径先验",
+              "0.168",
+              "25.5%",
+              "3.7%",
+              "–"
+            ],
+            [
+              "PointNet（64³密度）",
+              "0.229±0.003",
+              "43.3±0.8%",
+              "6.2±0.3%",
+              "13.3"
+            ],
+            [
+              "PointNet++",
+              "0.217±0.004",
+              "40.5±0.8%",
+              "5.1±0.4%",
+              "29.0"
+            ],
+            [
+              "DWSNet（仅MLP）",
+              "0.207±0.002",
+              "36.4±0.6%",
+              "4.9±0.3%",
+              "30.1"
+            ],
+            [
+              "ResNet-50独立（最佳）",
+              "0.301±0.002",
+              "60.2±0.7%",
+              "14.4±0.6%",
+              "11.5"
+            ],
+            [
+              "ResNet-18独立",
+              "0.295±0.001",
+              "58.6±1.0%",
+              "14.2±0.6%",
+              "7.3"
+            ],
+            [
+              "ResNet-50共享+DWSNet",
+              "0.289±0.004",
+              "57.9±1.3%",
+              "12.7±0.2%",
+              "34.3"
+            ],
+            [
+              "渲染检测4视角（4类）",
+              "0.351",
+              "53.2%",
+              "35.9%",
+              "449.7"
+            ],
+            [
+              "渲染检测32视角（4类）",
+              "0.366",
+              "54.7%",
+              "38.0%",
+              "3,021.9"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：最佳权重空间读者（每平面独立ResNet-50）在全部2,514场景上mean IoU 0.301，三个种子标准差仅0.002，远高于相机路径先验0.168。在4类1,288场景上，4视角渲染检测mean IoU更高（0.351 vs 0.301），但耗时450ms，是读平面11.5ms的39倍；32视角约3秒。然而在每一个视角预算下，读平面把更多框放在0.25 IoU以上（32视角时58.5% vs 54.7%），只是0.50以上更少（14.5% vs 35.9%）。4视角检测有130个场景没返回框，而读者在其中56个仍定位到0.25以上。PointNet与读者速度相近（13.3 vs 11.5ms），但读者在所有精度指标上更好（0.301 vs 0.234）。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "1）渲染检测的0.351/0.366只在4类1,288场景上算，与全8类2,514场景的0.301不是同一测试集；2）所有场用同一Tri-MipRF架构、同一种子、128×128平面拟合，跨种子/分辨率/表示的泛化未测；3）延迟假设场已拟合好，不含位姿估计和172秒中位拟合时间；4）框标签由多视角2D标注三角化得到，不是独立物理真值；5）失败检测记0 IoU（2视角25%、4视角10%、32视角3%）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持主结果：最佳读者0.301±0.002、60.2%/14.4%；4视角渲染检测0.351但450ms是39倍；读者在0.25阈值上每个视角预算都更多。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "平面编码器架构（ResNet-18/50共享vs独立、ViT、GMN）",
+              "setup": "同一训练配方，2,514测试场景",
+              "result": "ResNet-50独立0.301 > 共享0.290 > ResNet-18独立0.295 > GMN 0.235 > ViT 0.181",
+              "conclusion": "CNN迁移到三平面特征有效；独立backbone在三个匹配种子上都优于共享（0.301 vs 0.290），但参数从24.5M增至71.6M",
+              "status": "reported"
+            },
+            {
+              "name": "MLP权重编码器（inr2vec/SANE/NFT/DWSNet/GMN/Theta）",
+              "setup": "仅MLP权重+类别，2,514测试场景",
+              "result": "DWSNet最佳0.207±0.002，均高于类别先验0.143；Theta-200M 0.192（冻结）",
+              "conclusion": "MLP权重确实携带位置信息，但单独用精度有限",
+              "status": "reported"
+            },
+            {
+              "name": "平面+MLP联合编码",
+              "setup": "共享ResNet-18/50拼接DWSNet等",
+              "result": "ResNet-18共享0.284→0.284；ResNet-50共享0.290→0.289（三种子）",
+              "conclusion": "简单拼接MLP嵌入几乎无增益；如何有效融合仍是开放问题",
+              "status": "reported"
+            },
+            {
+              "name": "ImageNet初始化vs随机初始化",
+              "setup": "ResNet-50独立、ResNet-18共享，三种子匹配比较",
+              "result": "ResNet-50 +0.0146，ResNet-18 +0.0161，每个种子均为正",
+              "conclusion": "ImageNet特征可迁移到学习到的场景特征平面",
+              "status": "reported"
+            },
+            {
+              "name": "类别输入消融",
+              "setup": "ResNet-50独立去掉one-hot类别",
+              "result": "mean IoU 0.301→0.282，Success@0.50 14.4%→9.9%",
+              "conclusion": "类别查询帮助模型利用类别先验",
+              "status": "reported"
+            },
+            {
+              "name": "场景特异性对照（换平面）",
+              "setup": "1,250验证场景，换成同类别的其他场景平面",
+              "result": "原平面0.300；相似相机视角0.175；随机0.088",
+              "conclusion": "读者确实使用场景特定信息，不只是类别先验",
+              "status": "reported"
+            },
+            {
+              "name": "自监督场蒸馏预训练",
+              "setup": "50轮蒸馏后冻结迁移或微调，对比直接监督",
+              "result": "冻结ViT +0.0324；冻结ResNet反而变差（0.220→0.206）；微调后ResNet与直接监督持平（0.303 vs 0.304）",
+              "conclusion": "蒸馏对ViT有益，对ResNet无增益",
+              "status": "reported"
+            },
+            {
+              "name": "平面分辨率（GMN 32/64/128）",
+              "setup": "GMN在三种分辨率，seed 42",
+              "result": "0.216→0.220→0.235；ResNet-18 64→128从0.247到0.287",
+              "conclusion": "分辨率提升有帮助，但GMN仍落后ResNet",
+              "status": "reported"
+            },
+            {
+              "name": "中心损失权重调整",
+              "setup": "中心损失权重×2/×4/×8",
+              "result": "mean IoU 0.298–0.301 vs 原0.304",
+              "conclusion": "简单加大中心损失权重未改善；中心预测是瓶颈但需更好方法",
+              "status": "reported"
+            },
+            {
+              "name": "组件替换误差分析",
+              "setup": "逐项用真值替换中心/尺寸/旋转",
+              "result": "换中心：0.304→0.465（+53.2%），Success@0.50 15.1%→47.7%；换尺寸+10.0%；换旋转+5.7%",
+              "conclusion": "中心预测是提升重叠的首要目标",
+              "status": "reported"
+            },
+            {
+              "name": "跨种子/跨分辨率/跨表示的泛化",
+              "setup": "未做",
+              "result": "论文自述为开放问题",
+              "conclusion": "未报告",
+              "status": "not_reported"
+            },
+            {
+              "name": "多目标场景",
+              "setup": "论文限定单目标，bike类因多目标被排除",
+              "result": "未做",
+              "conclusion": "该设定下不适用",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析结论：最有效的设计是“每平面独立ResNet-50 + ImageNet初始化 + 类别查询”，三者分别贡献约+0.011、+0.015、+0.019的mean IoU。MLP权重单独能读但联合无增益，说明可读几何主要在空间平面里。场蒸馏对ViT有效、对ResNet无效，提示“每场景只有一个框标注”的监督稀疏性可能是瓶颈。误差分析明确指向中心预测：换真值中心使Success@0.50从15.1%跳到47.7%，但简单加权中心损失无效。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "只定位Objectron场景中一个给定类别的物体；所有场共享Tri-MipRF架构、初始化种子和128×128平面分辨率。",
+            "迁移到其他种子、平面分辨率或表示仍未验证。",
+            "框由多视角标注重建，留出视角一致性不等于独立物理真值。",
+            "延迟假设场已存在，不含位姿估计和172秒中位拟合时间。",
+            "MLP权重如何与三平面嵌入有效融合仍是开放问题。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "真实场景Tri-MipRF的三张特征平面可直接回归3D框，最佳读者mean 3D IoU 0.301±0.002（2,514测试场景，三种子）。",
+            "读平面11.5ms，4视角渲染检测450ms（39倍）但mean IoU更高（0.351 vs 0.301）；读者在0.25阈值上每个视角预算都更多，0.50阈值上更少。",
+            "读者优于密度采样PointNet（0.301 vs 0.234，速度相近）。",
+            "MLP权重携带位置信息（DWSNet 0.207 > 类别先验0.143），但与平面拼接几乎无增益。",
+            "中心预测是重叠瓶颈：换真值中心使Success@0.50从15.1%升至47.7%。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "单目标、类别已知、类别作为输入。",
+            "所有场用同一Tri-MipRF架构、同一种子、128×128×16平面拟合。",
+            "框标签来自Objectron多视角2D标注三角化，非独立物理真值。",
+            "延迟不含场拟合（中位172秒）和位姿估计。",
+            "渲染检测对比仅在MediaPipe支持的4类1,288场景上。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "跨初始化种子、平面分辨率、其他NeRF表示的迁移性未测。",
+            "多目标场景、无类别查询的定位未做。",
+            "平面与MLP流如何有效融合（在池化前交互）仍是开放问题。",
+            "如何从每场景一个框标注中更有效地学习（场蒸馏对ResNet无效）未解决。",
+            "与同方向其他工作的比较需与其他篇的证据对照后再比较。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "真实场景NeRF的三平面权重可以直接读出粗定位的3D框，速度比渲染检测快一个量级以上，但紧框仍要靠渲染；瓶颈在中心预测，而MLP权重与平面的融合尚未解决。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第4句",
+      "quote": "Across three seeds it reaches $0.301\\pm0.002$ mean 3D IoU on 2,514 test scenes, with 60.2% of predictions above 0.25 IoU and 14.4% above 0.50.",
+      "supports": "最佳读者在2,514测试场景上的mean IoU和两个阈值成功率"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第6句",
+      "quote": "At four views, render-and-detect achieves higher mean 3D IoU (0.351 versus 0.301) but takes 450 ms, 39 times as long as reading the planes.",
+      "supports": "4视角渲染检测精度更高但慢39倍"
+    },
+    {
+      "id": "S3",
+      "locator": "§6.2第1段",
+      "quote": "The ResNet-50 places more boxes above 0.25 IoU than render-and-detect at any view count we test, including 32 views (58.5% versus 54.7%).",
+      "supports": "读者在0.25阈值上每个视角预算都更多"
+    },
+    {
+      "id": "S4",
+      "locator": "§6.1第1段",
+      "quote": "Separate backbones outperform a shared ResNet-50 at each of three matched seeds, averaging 0.301 versus 0.290 mean 3D IoU.",
+      "supports": "独立backbone优于共享"
+    },
+    {
+      "id": "S5",
+      "locator": "§6.1第2段",
+      "quote": "DWSNet performs best, reaching 0.207 mean IoU compared with 0.143 for the class prior.",
+      "supports": "MLP权重单独可读但精度有限"
+    },
+    {
+      "id": "S6",
+      "locator": "§6.1第2段",
+      "quote": "With the shared ResNet-50, mean IoU goes from 0.290 to 0.289 over three seeds (Appendix Table 12). DWSNet does not provide a gain.",
+      "supports": "平面+MLP拼接无增益"
+    },
+    {
+      "id": "S7",
+      "locator": "§6.1第3段",
+      "quote": "When we choose the other scene at random, mean IoU falls to 0.088. Choosing scenes with similar camera positions, viewing directions, frame counts and focal lengths gives 0.175 mean IoU.",
+      "supports": "读者使用场景特定信息"
+    },
+    {
+      "id": "S8",
+      "locator": "§6.3第1段",
+      "quote": "Correcting the center alone raises the fraction of boxes above 0.50 IoU from 15.1% to 47.7%, with the model’s own side lengths and rotation still in place.",
+      "supports": "中心预测是重叠瓶颈"
+    },
+    {
+      "id": "S9",
+      "locator": "§6.4第1段",
+      "quote": "Over seeds 42, 43 and 44, ImageNet initialization raises its mean 3D IoU by 0.015 on average, and the gain is positive at every seed.",
+      "supports": "ImageNet初始化有效"
+    },
+    {
+      "id": "S10",
+      "locator": "§6.4第2段",
+      "quote": "The frozen ViT gives better boxes after distillation, while the frozen ResNets give better boxes with their initial features.",
+      "supports": "场蒸馏对ViT有益对ResNet无益"
+    },
+    {
+      "id": "S11",
+      "locator": "§7 Limitations",
+      "quote": "We localize one supplied category in Objectron scenes. All fields share the Tri-MipRF architecture, initialization seed and $128\\times 128$ plane resolution.",
+      "supports": "论文自述局限：单类别、同架构同种子同分辨率"
+    },
+    {
+      "id": "S12",
+      "locator": "§7 Limitations",
+      "quote": "Our latency assumes the field already exists. It excludes pose estimation and the median 172 s needed to fit a field on prepared inputs.",
+      "supports": "延迟不含拟合和位姿估计"
+    },
+    {
+      "id": "S13",
+      "locator": "§6.2第2段",
+      "quote": "The ResNet-50 and PointNet take 11.5 and 13.3 ms per box, but encoding the planes gives higher mean 3D IoU than encoding the sampled point cloud (0.301 versus 0.234).",
+      "supports": "读者优于密度采样PointNet"
+    },
+    {
+      "id": "S14",
+      "locator": "§6.3第1段",
+      "quote": "At seed 42, however, increasing the center loss weight to $2\\times$ , $4\\times$ or $8\\times$ its original value did not improve mean 3D IoU (0.298–0.301 versus 0.304).",
+      "supports": "简单加大中心损失权重无效"
+    },
+    {
+      "id": "S15",
+      "locator": "§6.1第3段",
+      "quote": "Across three seeds, training and evaluating the separate ResNet-50 without the one-hot category input reduces mean test IoU from 0.301 to 0.282 and Success@0.50 from 14.4% to 9.9%.",
+      "supports": "类别查询有效"
+    }
+  ],
+  "limits": [
+    "只定位Objectron场景中一个给定类别的物体；所有场共享Tri-MipRF架构、初始化种子和128×128平面分辨率。",
+    "迁移到其他种子、平面分辨率或表示仍未验证。",
+    "框由多视角标注重建，留出视角一致性不等于独立物理真值。",
+    "延迟假设场已存在，不含位姿估计和172秒中位拟合时间。",
+    "MLP权重如何与三平面嵌入有效融合仍是开放问题。"
+  ],
+  "suggestedValidation": [
+    "在跨初始化种子、不同平面分辨率（如64×64、256×256）和其他NeRF表示（如K-Planes、Instant-NGP）上验证权重空间读者的泛化性。",
+    "在含多目标或类别未知的场景中测试读者，验证是否需要类别查询以及多目标扩展。",
+    "设计平面与MLP流在池化前交互的融合结构（如交叉注意力），验证能否突破简单拼接无增益的现状。",
+    "用独立3D测量（如LiDAR或标定多视角重建）替代三角化标注，检验框标签的物理准确性。",
+    "在端到端流水线中计入场拟合时间与位姿估计，评估实际部署延迟。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49149.txt",
+    "materialChars": 92094,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 26702,
+      "completion_tokens": 7085,
+      "total_tokens": 33787
+    },
+    "generatedAt": "2026-12-31T07:12:03.286Z"
+  }
+}

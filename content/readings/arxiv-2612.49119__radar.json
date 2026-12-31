@@ -1,0 +1,505 @@
+{
+  "paperId": "arxiv-2612.49119",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T06:51:48.625Z",
+  "deck": "这项工作改了什么：GraphSim把三种GNN刚体物理模拟器统一到一条可替换图构建与解码的流水线，并补上物理合理性探针与机器人应用接口。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "GNN刚体物理模拟器的共同套路是：把场景编码成由网格节点或物体节点组成的图，用消息传递处理，再解码出下一时刻状态。论文指出，这条encode-process-decode（EPD）流水线被多个已发表方法共享，但每个方法各自一套代码库，甚至未必公开，导致直接比较和基准测试很困难。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文的定位不是提出一个新GNN模型，而是提供一个PyTorch库GraphSim：让MeshGraphNet、FIGNet、Act-FIGNet共享同一条流水线，图构建方法和解码规格可互换，从而能直接比较、也能作为新方法的基线。它同时面向两类场景：重力下刚体碰撞（rigid-fall）和机器人接触丰富操作（contact-rich manipulation）。"
+        },
+        {
+          "type": "p",
+          "text": "值得读的地方在于它补了两块常被忽略的工程与评测缺口：一是为rigid-fall场景适配Kubric MOVi数据生成器，并开发物理合理性探针套件，把评测从轨迹级精度扩展到守恒律、输入敏感性、稳定性等维度；二是把预测流水线接入采样式MPC和粒子滤波，在peg insertion任务上演示控制与状态估计。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文对前作的判断是：GNN模拟器虽然应用域不同（从落体碰撞到机器人末端执行器运动与力扭矩预测），但依赖同一套操作栈——场景解析、接触检测、图构建、EPD网络前向、输出解码。问题在于每个方法各自实现这套栈，复现基线成本高，比较不公平也不方便。"
+        },
+        {
+          "type": "list",
+          "title": "论文点名的前作及其局限",
+          "items": [
+            "MeshGraphNet（Pfaff et al., 2021）：基于网格节点和边的图学习网格仿真，接触在节点级建模。",
+            "FIGNet（Allen et al., 2023）：把碰撞建模为网格面之间的交互，而非网格节点之间。",
+            "Act-FIGNet（Yi et al., 2025; 2026）：沿用FIGNet的接触表示，加入动作条件，预测末端执行器运动与腕部力扭矩。",
+            "共同局限：各自独立代码库，比较新方法需要重实现基线；论文摘要明确说“only as separate codebases, if publicly available at all”。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "共享的EPD流水线没有共享的实现与评测协议，导致GNN物理模拟器之间难以直接比较、难以作为基线复用。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是把“共同栈”显式抽成一条流水线：模型之间只在图构建和解码规格上不同，其余（场景解析、接触检测、消息传递、批处理、接口）统一。这样新方法只需实现对应的graph builder和decoding specification，就能接入同一套训练、评测和应用接口。借力点包括：沿用Graph Network Simulator的流水线思想，基础设施部分改编自MuJoCo和Brax；消息传递用PyTorch Geometric的异构图卷积；碰撞检测提供coal（CPU优化）和collision-warp（GPU加速）两个后端。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文没有去改消息传递网络本身，而是把“模型差异”收敛到图构建与解码两个可替换接口。这样比较不同方法时，数据、接触检测、批处理和评测协议都保持一致，差异更容易归因到图结构或解码方式。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文自述：目前只实现MeshGraphNet、FIGNet、Act-FIGNet，且都依赖同一种消息传递方案（同一种图卷积），更复杂的图卷积（如向量化消息）尚未支持；场景限于重力下刚体落体和UR10e机械臂与静态物体交互；关节链接触未考虑，因为图只编码接触约束而不编码关节约束。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "GraphSim的核心是一条可配置的EPD流水线：场景用MuJoCo XML（MJCF）定义，运行时编译为mjModel；GNN后端进一步解析成TensorContainer做批量张量操作。一批世界被拼成一个“不相交并集”的大世界，网格顶点、面、体索引相应偏移，并记录每个世界的计数，从而支持同一场景序列和不同物体数量的场景混合批处理。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（按论文描述整理）",
+          "headers": [
+            "环节",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "场景几何（网格）、物体状态（3-D位置与4-D四元数，最大坐标表示）、可选动作（如6-D任务空间力扭矩指令）"
+            ],
+            [
+              "接触检测",
+              "coal或collision-warp根据几何与当前构型检测接触，返回最近点及预定义margin内的网格面对"
+            ],
+            [
+              "图构建",
+              "方法特定的builder把几何、接触、物体状态解析为带类型节点和类型边的异构图；一批世界生成一个图，每个世界一个不连通子图"
+            ],
+            [
+              "网络",
+              "PyTorch Geometric异构图卷积做消息传递，同时更新边属性"
+            ],
+            [
+              "解码",
+              "把输出图转成物体级运动：Act-FIGNet从物体节点读出6-D（线/角）加速度；FIGNet、MGN用SVD拟合逐顶点预测；动作条件模型可选预测力扭矩"
+            ],
+            [
+              "输出",
+              "下一状态（位置/姿态/速度）以及可选的力扭矩观测"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "场景解析与批处理",
+              "text": "读取MJCF场景，编译为mjModel；GNN后端解析为TensorContainer，保存几何、运动链、质量、摩擦系数等静态信息。多个世界拼成一个不相交并集，索引偏移并记录每世界计数，支持批量前向。"
+            },
+            {
+              "title": "接触检测",
+              "text": "碰撞引擎根据几何与当前构型检测接触。coal为CPU优化，collision-warp用NVIDIA Warp做GPU加速，窄相遵循Ericson (2004)。除最近点外，还返回预定义margin内的网格面对。"
+            },
+            {
+              "title": "图构建",
+              "text": "方法特定的graph builder把几何、接触和物体状态解析为异构图。例如FIGNet用面-面边表示接触，并加物体-顶点边提升消息传递效率；MGN用顶点-顶点边同时表示网格拓扑和接触。builder只用PyTorch张量操作，可在GPU上高效运行。"
+            },
+            {
+              "title": "消息传递",
+              "text": "用PyTorch Geometric的异构图卷积做消息传递，同时更新边属性。网络细节见各自原论文。"
+            },
+            {
+              "title": "解码与后处理",
+              "text": "把解码后的图转成物体级运动与（如适用）力扭矩预测。运动可从物体节点读出6-D加速度（Act-FIGNet），或用SVD拟合逐顶点预测（FIGNet、MGN）。动作条件模型可选预测力扭矩，从顶点节点（MGN+、FIGNet+）或动作条件边（Act-FIGNet）解码。"
+            },
+            {
+              "title": "训练与推理",
+              "text": "训练前预计算并存储接触和变换后的网格顶点；数据加载器把全部episode载入内存，像推理时一样调用graph builder。训练时网络输出直接与目标比较而不解码，因为数据加载器已把下一状态转成网络目标。训练用PyTorch Lightning。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "f(Tx) = Tf(x)",
+          "plain": "白话解释：这是论文在transform-equivariance探针中检验的等变性条件。f是rollout预测函数，T是对输入施加的全局刚体变换（绕竖直轴旋转或平移）或物体顺序置换。意思是：先变换输入再预测，应当等于先预测再对轨迹施加同样变换。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个立方体落在支撑盒上",
+          "text": "场景里一个立方体位于支撑盒上方，间隙为δ。图构建时，碰撞引擎检测接触：若δ在预定义margin内，图中已有碰撞边，但几何尚未真正接触。MGN用顶点-顶点边，FIGNet用面-面接触边并加物体-顶点边。网络前向做消息传递后，解码出下一时刻位置与姿态。探针会扫δ穿过碰撞半径r，检查预测的竖直加速度是否在δ>0时保持不变——理想情况下直到几何真正接触才减速。论文报告两个模型都在接触前预测了虚假减速，但FIGNet的曲线在碰撞半径内保持平坦直到δ接近零，说明它更多利用距离而非“接触边是否存在”；MGN则似乎从碰撞边是否存在走了捷径。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置分两块。rigid-fall：在Kubric MOVi数据集上训练和评测，模型在1500个MOVi-A episode上训练300 epochs（约350k优化步），而Allen et al. (2023)用同样数据量训练超过900 epochs（1M优化步）；每个模型只报告一个训练种子的结果，因此与原论文数字不完全相同。论文中FIGNet指省略mesh-mesh边的版本（即Rubanova et al. (2024)的FIGNet*），FIGNet-Full是Allen et al. (2023)的原始版本。机器人操作：用Act-FIGNet预测末端执行器运动与力扭矩，定量结果及与基线的比较报告在Yi et al. (2025)。"
+        },
+        {
+          "type": "table",
+          "caption": "表3：50步rollout姿态RMSE（所有GNN在MOVi-A上训练；MOVi-B/C为OOD几何；真值由PyBullet给出，MuJoCo未做系统辨识仅作参考）",
+          "headers": [
+            "模型",
+            "MOVi-A Pos.(m)",
+            "MOVi-A Ori.(deg)",
+            "MOVi-B Pos.(m)",
+            "MOVi-B Ori.(deg)",
+            "MOVi-C Pos.(m)",
+            "MOVi-C Ori.(deg)"
+          ],
+          "rows": [
+            [
+              "小模型（latent 64，6步消息传递）MGN",
+              "0.267",
+              "29.82",
+              "0.356",
+              "34.96",
+              "0.642",
+              "40.85"
+            ],
+            [
+              "小模型 FIGNet",
+              "0.198",
+              "24.55",
+              "0.259",
+              "30.32",
+              "0.555",
+              "38.92"
+            ],
+            [
+              "小模型 FIGNet-Full",
+              "0.186",
+              "22.76",
+              "0.277",
+              "29.35",
+              "0.686",
+              "37.71"
+            ],
+            [
+              "全尺寸（latent 128，10步消息传递）MGN",
+              "0.227",
+              "25.72",
+              "0.398",
+              "38.22",
+              "0.686",
+              "45.50"
+            ],
+            [
+              "全尺寸 FIGNet",
+              "0.166",
+              "22.02",
+              "0.254",
+              "29.91",
+              "0.590",
+              "37.97"
+            ],
+            [
+              "全尺寸 FIGNet-Full",
+              "0.155",
+              "20.58",
+              "0.350",
+              "35.30",
+              "0.697",
+              "43.73"
+            ],
+            [
+              "MuJoCo（参考）",
+              "0.392",
+              "34.20",
+              "0.363",
+              "32.48",
+              "0.473",
+              "29.51"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在MOVi-A上，全尺寸FIGNet-Full的Pos. RMSE最低（0.155 m），FIGNet为0.166 m，MGN为0.227 m；但到OOD的MOVi-B/C，FIGNet在Pos.上优于FIGNet-Full（MOVi-B：0.254 vs 0.350；MOVi-C：0.590 vs 0.697），论文正文也说省略mesh-mesh边“visibly improves OOD generalization, and significantly reduces training and inference cost”。MuJoCo在MOVi-A上比所有GNN差（0.392 m），但在MOVi-C上Pos.最好（0.473 m），说明轨迹RMSE高度依赖真值生成器和场景分布。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "S1支持“FIGNet省略mesh-mesh边后OOD泛化更好且训练/推理成本显著降低”的正文判断；S2给出表3中FIGNet与FIGNet-Full在MOVi-B/C上的具体数字对比。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表3的RMSE是50步rollout、单训练种子、真值为PyBullet的结果；MuJoCo未做系统辨识，仅作参考。论文明确说“The reported results are from a single training seed per model and are therefore not identical to the original ones”，且训练步数（约350k）少于Allen et al. (2023)的1M步。因此这些数字适合在同一流水线内做相对比较，不宜直接当作各方法原论文的最优成绩。"
+        },
+        {
+          "type": "p",
+          "text": "物理合理性探针结果（表4）显示：在守恒律探针中，FIGNet和MGN都有轻微的动量与能量守恒违反；在跷跷板场景中，FIGNet的角动量传递比ρ_L为0.50，MGN仅0.08（参考值1，PyBullet 1.06，MuJoCo 1.09）。在配置探针的δ扫描中，FIGNet的Δa_z/g为8.3%，MGN为55.7%（参考0）。稳定性探针中，在动态盒子上，FIGNet位置漂移111.4 mm、MGN 96.6 mm（参考0）；在静态地板上，FIGNet为7.1 mm、MGN为35.1 mm。论文解释：GNN模型难以预测静态状态，不断输出小运动，噪声在动态物体堆叠时被放大，可能部分解释跷跷板场景的视觉伪影；静态场景噪声可能源于MOVi训练数据缺少静止帧。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "FIGNet省略mesh-mesh边（FIGNet vs FIGNet-Full）",
+              "setup": "同一流水线、同一训练数据（1500 MOVi-A episodes，300 epochs），比较省略物体内顶点连接的FIGNet与原始FIGNet-Full，在MOVi-A/B/C上测50步rollout RMSE。",
+              "result": "全尺寸：MOVi-A Pos. 0.166 vs 0.155；MOVi-B 0.254 vs 0.350；MOVi-C 0.590 vs 0.697。小模型：MOVi-B 0.259 vs 0.277；MOVi-C 0.555 vs 0.686。",
+              "conclusion": "省略mesh-mesh边在ID精度上略逊，但OOD泛化明显更好，且论文称显著降低训练和推理成本；因此作为FIGNet的可配置选项。",
+              "status": "reported"
+            },
+            {
+              "name": "MGN最近顶点搜索替代大半径变体",
+              "setup": "MGN的builder在碰撞引擎已提供的接触见证点附近搜索最近顶点，与Allen et al. (2023)、Rubanova et al. (2024)的MGN重实现比较。",
+              "result": "论文称该搜索更高效，行为与它们的大半径变体相似；表3给出MGN的RMSE数字，但未单独报告搜索策略的消融数字。",
+              "conclusion": "属于实现效率改进，行为相似性为论文陈述，缺少独立消融数字。",
+              "status": "reported"
+            },
+            {
+              "name": "大静态网格位移特征钳制",
+              "setup": "FIGNet把地板表示为两个远大于动态物体的三角形；builder钳制静态顶点的大位移特征，MGN同样应用，避免地板被细分为密集网格。",
+              "result": "论文说明该处理防止静态顶点主导归一化统计量，但未报告单独的精度对比数字。",
+              "conclusion": "工程性改进，论文未给出量化消融。",
+              "status": "reported"
+            },
+            {
+              "name": "深穿透接触检测（collision-warp额外检测体积内三角形对）",
+              "setup": "coal只检测margin内的三角形对，会漏掉更深的穿透；collision-warp额外检测位于另一物体体积内的三角形对。",
+              "result": "论文称即使有该信息，一些模型仍产生深穿透，训练良好的模型很少；深接触检测提供从无效状态恢复所需的信息，对采样式滤波有用。",
+              "conclusion": "定性观察，未报告量化消融。",
+              "status": "reported"
+            },
+            {
+              "name": "CUDA graph加速推理",
+              "setup": "把从图构建到解码的整个step记录为CUDA graph并单次启动重放；可变张量（接触、碰撞边）填充到固定容量。",
+              "result": "对小型机器人操作场景减少kernel启动开销；对较大的MOVi场景“barely helps”，但单批运行时间约20 ms（FIGNet和MGN在MOVi-A/B/C上），快于Allen et al. (2023)报告的MOVi-A约100 ms、MOVi-B约350 ms。",
+              "conclusion": "加速效果依赖场景规模；小场景受益，大场景受网络前向主导。",
+              "status": "reported"
+            },
+            {
+              "name": "物理合理性探针套件（守恒律、输入敏感性、稳定性）",
+              "setup": "在rigid-fall场景上用立方体和杆设置探针，无需外部真值，指标由物理定律从模型自身rollout计算；Δt=1 s用于稳定性探针。",
+              "result": "表4给出FIGNet与MGN在各类探针上的指标，并与PyBullet、MuJoCo参考对比；例如跷跷板ρ_L：FIGNet 0.50、MGN 0.08、PyBullet 1.06、MuJoCo 1.09。",
+              "conclusion": "探针揭示了轨迹RMSE之外的物理合理性差异，且两个模型各有短板。",
+              "status": "reported"
+            },
+            {
+              "name": "网格分辨率/结构对预测的影响",
+              "setup": "论文在“not reported here”的实验中观察到GNN模型高度依赖网格结构，同一形状（如立方体）不同网格分辨率导致输出差异很大。",
+              "result": "论文称似乎不是分辨率本身，而是与训练集网格的差异程度在起作用；影响需进一步研究，或许应纳入输入敏感性探针。",
+              "conclusion": "论文明确说该实验未在本文报告，只有定性观察。",
+              "status": "not_reported"
+            },
+            {
+              "name": "物理合理性与任务性能的关系",
+              "setup": "探针套件目前只在rigid-fall场景运行；论文引用Yi et al. (2025; 2026)的结果讨论预测精度与任务性能的相关性。",
+              "result": "论文称预测精度与模型控制/状态估计任务性能相关，而探针得分完美的MuJoCo在这些任务上表现差，提示物理合理性本身可能不充分。",
+              "conclusion": "论文未在本文报告探针与机器人任务性能的直接联合实验，属于开放问题。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：论文的“消融”更多是工程选项与评测维度的分析，而非严格的组件逐项消融。最接近传统消融的是FIGNet省略mesh-mesh边的对比：它显示ID精度与OOD泛化之间存在取舍，省略边在OOD上更好且成本更低。其余改进（最近顶点搜索、静态网格钳制、深穿透检测、CUDA graph）多为定性或效率层面的报告，缺少独立精度消融数字。探针套件则提供了轨迹RMSE之外的诊断视角：两个模型在守恒律、输入敏感性、稳定性上各有短板，且静态场景噪声可能源于训练数据缺少静止帧。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（§7 Limitations）",
+          "items": [
+            "模型实现：目前只提供MeshGraphNet、FIGNet、Act-FIGNet，且都依赖同一种消息传递方案（同一种图卷积）；更复杂的图卷积（如向量化消息）尚未支持。",
+            "场景：限于重力下刚体落体和UR10e机械臂与静态物体交互；迁移到其他机器人结构按设计支持但尚未测试；关节链接触未考虑，因为图只编码接触约束而不编码关节约束。",
+            "运行时：受网络规模（latent维度大小和消息传递步数）限制；较大场景中网络前向主导，实现层面加速空间有限。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "GraphSim把MeshGraphNet、FIGNet、Act-FIGNet统一到一条EPD流水线，图构建与解码规格可互换，使模型可直接比较并作为基线。",
+            "在MOVi-A上训练的50步rollout RMSE中，全尺寸FIGNet-Full的Pos. RMSE为0.155 m，FIGNet为0.166 m，MGN为0.227 m；OOD的MOVi-B/C上FIGNet优于FIGNet-Full。",
+            "物理合理性探针套件能在无外部真值的情况下揭示守恒律、输入敏感性和稳定性方面的缺陷；例如跷跷板角动量传递比FIGNet 0.50、MGN 0.08。",
+            "流水线可接入采样式MPC和粒子滤波，在peg insertion任务上演示控制与状态估计；定量结果报告在Yi et al. (2025; 2026)。",
+            "单批运行时间在MOVi-A/B/C上约20 ms（FIGNet和MGN），快于Allen et al. (2023)报告的MOVi-A约100 ms、MOVi-B约350 ms。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "表3数字来自单训练种子、1500个MOVi-A episode、300 epochs（约350k步），真值为PyBullet；MuJoCo未做系统辨识仅作参考。",
+            "FIGNet指省略mesh-mesh边的版本（FIGNet*），与Allen et al. (2023)的FIGNet-Full不同。",
+            "探针套件目前只在rigid-fall场景运行，稳定性探针使用Δt=1 s。",
+            "机器人操作场景限于UR10e机械臂与静态物体交互，关节链接触未建模。",
+            "运行时数字依赖硬件和场景规模；CUDA graph对小场景有效，对较大MOVi场景帮助有限。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "网格分辨率/结构对预测的影响只在“not reported here”的实验中定性观察，未量化，也未纳入探针。",
+            "物理合理性与模型控制/状态估计任务性能的关系仍是开放问题；探针尚未系统扩展到机器人操作场景。",
+            "更复杂的图卷积（如向量化消息）未支持，扩展留待未来版本。",
+            "迁移到其他机器人结构按设计支持但尚未测试。",
+            "论文未报告各工程改进（最近顶点搜索、静态网格钳制、深穿透检测、CUDA graph）的独立精度消融数字。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "GraphSim的价值不在刷新某个RMSE，而在于把GNN刚体模拟器的共同流水线、可替换接口和物理合理性探针固定下来，让比较和复用成为可能——但它的结论目前限定在rigid-fall和UR10e peg insertion两类场景、单种子训练和同一种消息传递方案内。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.1 Colliding object motion prediction 第2段",
+      "quote": "because we found that omitting them visibly improves OOD generalization, and significantly reduces training and inference cost.",
+      "supports": "FIGNet省略mesh-mesh边后OOD泛化更好且训练/推理成本显著降低。"
+    },
+    {
+      "id": "S2",
+      "locator": "表3 Full-scale models 行",
+      "quote": "FIGNet | 0.166 | 22.02 | 0.254 | 29.91 | 0.590 | 37.97",
+      "supports": "全尺寸FIGNet在MOVi-A/B/C上的50步rollout RMSE数字，用于与FIGNet-Full和MGN对比。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.1 Colliding object motion prediction 第1段",
+      "quote": "The reported results are from a single training seed per model and are therefore not identical to the original ones.",
+      "supports": "表3结果来自单训练种子，与原论文数字不完全相同，读数字需看条件。"
+    },
+    {
+      "id": "S4",
+      "locator": "表4 Pivot exchange seesaw 行",
+      "quote": "seesaw | $\\rho_{L}$ | 1 | 1.06 | 1.09 | 0.50 | 0.08",
+      "supports": "跷跷板场景角动量传递比：FIGNet 0.50、MGN 0.08，均远低于参考值1。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.2 Physical plausibility probe suite 第1段",
+      "quote": "To compliment the trajectory accuracy measurement, we develop a probe suite based on the rigid fall scene.",
+      "supports": "探针套件是为补充轨迹精度而开发的，基于rigid-fall场景。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.3 Improvements 第4段",
+      "quote": "For the larger MOVi scenes, CUDA graph capture barely helps, but the pipeline’s runtime for a single batch stays around 20 ms for both FIGNet and MGN across MOVi-A/B/C.",
+      "supports": "CUDA graph对较大MOVi场景帮助有限，但单批运行时间约20 ms。"
+    },
+    {
+      "id": "S7",
+      "locator": "§7 Limitations Model implementations",
+      "quote": "GraphSim currently only offers the implementations of MeshGraphNet, FIGNet and Act-FIGNet, which all rely on the same message-passing scheme, i.e., the same graph convolution.",
+      "supports": "论文自述模型实现局限：只支持三种模型且共享同一种图卷积。"
+    },
+    {
+      "id": "S8",
+      "locator": "§8 Discussion Mesh dependence",
+      "quote": "In experiments not reported here, we also found that the GNN models depend heavily on the mesh structure, and more so for the larger models.",
+      "supports": "网格依赖性的实验未在本文报告，只有定性观察。"
+    },
+    {
+      "id": "S9",
+      "locator": "§8 Discussion Physical plausibility and task performance",
+      "quote": "This suggests that physical plausibility alone might not be sufficient.",
+      "supports": "物理合理性本身可能不足以保证任务性能，是开放问题。"
+    },
+    {
+      "id": "S10",
+      "locator": "摘要第2句",
+      "quote": "This encode-process-decode pipeline is shared by several published methods, but only as separate codebases, if publicly available at all, which makes them hard to compare and benchmark.",
+      "supports": "问题签名：共享EPD流水线但各自独立代码库，难以比较和基准测试。"
+    }
+  ],
+  "limits": [
+    "模型实现：目前只提供MeshGraphNet、FIGNet、Act-FIGNet，且都依赖同一种消息传递方案（同一种图卷积）；更复杂的图卷积（如向量化消息）尚未支持。",
+    "场景：限于重力下刚体落体和UR10e机械臂与静态物体交互；迁移到其他机器人结构按设计支持但尚未测试；关节链接触未考虑，因为图只编码接触约束而不编码关节约束。",
+    "运行时：受网络规模（latent维度大小和消息传递步数）限制；较大场景中网络前向主导，实现层面加速空间有限。"
+  ],
+  "suggestedValidation": [
+    "在多种子训练下重复表3的MOVi-A/B/C对比，确认FIGNet省略mesh-mesh边的OOD优势是否稳定。",
+    "把物理合理性探针系统扩展到机器人操作场景，并检验探针指标与MPC/滤波端到端任务性能的相关性。",
+    "量化网格分辨率/结构对预测的影响，并把网格敏感性纳入输入敏感性探针。",
+    "在更多机器人结构和关节链接触场景上测试GraphSim的迁移能力。",
+    "对最近顶点搜索、静态网格钳制、深穿透检测、CUDA graph等工程改进做独立精度消融。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49119.txt",
+    "materialChars": 52605,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 14387,
+      "completion_tokens": 6879,
+      "total_tokens": 21266
+    },
+    "generatedAt": "2026-12-31T06:51:48.625Z"
+  }
+}

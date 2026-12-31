@@ -1,0 +1,2925 @@
+{
+  "paperId": "arxiv-2612.49145",
+  "mode": "series",
+  "seriesId": "series-2026-12-31-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T07:09:23.006Z",
+  "deck": "本篇主线：Loocas用循环复用少量权重，以9.9M参数做出超越IFS的全球天气预报与集合。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "数值天气预报的经典做法是反复求解同一组方程：ECMWF的IFS把大气向前推进几分钟一步，十天预报需要一千多步，但每一步解的是同一套方程，计算长度并不增加方程数量。近年学到的Transformer天气模型走了另一条路：它们也反复调用网络向前推进时间，但在每次调用内部，状态要穿过一个深层的、每层权重各不相同的堆叠，于是“更深”就意味着“更多参数”。论文指出，与Loocas比较的学到的模型持有2400万到36亿个参数，其中不少比最好的物理预报更准。"
+        },
+        {
+          "type": "p",
+          "text": "于是留下一个不清楚的问题：预报到底需要多少参数，其中又有多少是“一步之内从不重复使用同一个权重”所付出的代价？循环模型让这个问题变得可检验——它把状态多次送过同样的少数几个块，深度来自重复，就像数值求解器那样。作者也提醒这个类比有边界：一次循环是在精炼内部状态，并不把天气推进固定时长，但“一个算子用很多次”的原则相同。循环在语言建模里最近受到关注，但在物理预报上表现如何、该怎么训练、需要几次循环，都还知之甚少。"
+        },
+        {
+          "type": "p",
+          "text": "复用还有实际理由。今天分析场里的小误差会增长到主导预报，所以预报中心不跑单个预报而跑集合，每个成员都要花一次完整预报的代价。学到的集合模型现在能匹敌甚至超过业务集合IFS-ENS，但通常代价很高：扩散模型每步要多次调用大网络，只需单次调用的模型也可能有数亿参数。循环提供了一个紧凑的替代方案，因为循环内部一个小噪声源会在每一次循环中起作用。这篇论文值得读，正是因为它把“深度靠复用”这个假设放到全球多变量、多步链式、并扩展到集合的完整预报任务上做了受控检验。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于“学到的全球天气模型”这条线，具体落在“用循环/权重共享压缩模型规模”的分支上。它要完成的任务是：给定当前大气状态及其过去12小时的变化，预测未来12或24小时的归一化变化，再把结果反馈为下一步输入，链式滚动到十天；同时把确定性预报扩展为50成员集合。成功标准是WeatherBench 2协议下的RMSE（对IFS-HRES）和CRPS（对IFS-ENS），以及规模、速度与技巧的帕累托前沿。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与评价",
+          "headers": [
+            "项目",
+            "材料中的设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "69个变量在128×256网格（1.4°）上的状态及其上一步变化；另加步长δ、日照、地形、海陆掩膜"
+            ],
+            [
+              "输出",
+              "下一步的归一化变化，加回当前状态得到新状态；无噪声时为确定性预报，每次抽ε为一个集合成员"
+            ],
+            [
+              "滚动方式",
+              "12小时步长到第4天，之后24小时步长；十天预报共14步"
+            ],
+            [
+              "数据",
+              "ERA5/WeatherBench 2：1979–2018训练，2019做所有选择，2020留作最终评估"
+            ],
+            [
+              "成功标准",
+              "2020年732个起报的RMSE与CRPS；19个变量对IFS的逐变量逐日比较；规模/速度/技巧的帕累托前沿"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "需要强调任务的一个约束：模型只有9.9百万参数，网格是1.4°，比图1中若干模型粗五倍以上。作者在讨论里明确说，这个网格上一个格点约150公里宽，所以模型能预测飓风往哪走，但预测不了它有多强，也会漏掉热浪的局地峰值。因此“成功”是在这个分辨率与规模约束下定义的，不是在所有尺度上都与高分辨率模型可比。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有学到的天气模型主要靠堆叠更多各有权重的层来获得技巧，参数从数亿增长到数十亿。论文把问题拆成两个：一是规模里有多少是预报真正需要的，多少是“一步之内从不重复使用权重”的代价；二是循环在物理预报上该怎么训练、需要几次循环，材料说“little is known”。此外，集合预报的代价问题也未被解决：扩散式集合每步多次调用大网络，单次调用的集合模型也可能有数亿参数。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限（据材料§1–§2）",
+          "items": [
+            "深层堆叠的确定性模型（Pangu-Weather、GraphCast、FuXi、Stormer）：技巧强，但每层权重独立，参数达数亿至数十亿；材料称与Loocas比较的模型持有24M到3.6B参数。",
+            "扩散/流式集合（GenCast、ArchesWeatherGen）：每步多次调用网络采样，材料给出GenCast 57.0M参数、50个十天预报需96,343.3秒，ArchesWeatherGen 383.8M参数、744.8秒。",
+            "单次调用的CRPS训练集合（U-Cast等）：每步只需一次网络调用，但U-Cast四个网络共3,580.0M参数，是Loocas的360倍。",
+            "循环Transformer的先例（Universal Transformer、Huginn等）：Huginn在语言模型里每次训练批次随机抽循环次数；材料指出循环在物理预报上的行为、训练方式和所需次数都知之甚少。",
+            "噪声注入的既有做法（FGN、SDL、Hyan）：SDL在每个格点独立抽噪声，Hyan用状态门控但噪声投影占14.3M参数（100M中的）；材料称Hyan是Loocas噪声层最接近的亲属。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "学到的天气模型把“深度”等同于“更多独立权重”，于是规模与集合代价居高不下；循环能否在物理预报上既省参数又不丢技巧、该怎么训练、噪声该放在哪里，材料认为此前没有答案。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "作者的改动逻辑是：既然数值模式靠反复用同一组方程获得长时程，那么学到的模型也可以让深度来自“复用”而不是“堆叠”。具体做法是在每个预报步内，把大气状态四次送过同一组块——两个连接全球的Transformer块和两个精修细节的卷积块——只存两套块权重。这样参数按“存几套”计，计算按“调用几次”计，论文用公式明确写出：参数=P_io+2P_T+2P_C，计算≈C_io+(2K+2)C_T+6K C_C。也就是说，循环省参数但不省计算，一个循环模型与同深度同宽度的普通模型跑得一样久。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改“复用”而不是“加宽”或“加层”",
+          "text": "受控实验显示：在同等规模下共享权重比不共享好约2%；但把同样参数花在宽度上收益更大——20.1M的循环模型（1.138）几乎追平27.9M的不共享模型（1.134）。所以复用是“小参数预算下的好花法”，不是参数的替代品。作者随后把额外计算投向“循环在哪里工作”：让循环同时在全分辨率上维护第二个状态，同参数下再降约6%误差，这比多跑几次循环更值。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：循环给噪声提供了天然位置——一个小噪声层在每次循环都起作用，0.07M参数（占0.7%）就把确定性预报变成集合。代价：循环不省计算，速度还来自粗网格和窄块；固定K训练后模型对K敏感（多一次循环误差升约45%，少一次升约70%），只适合K不变的业务场景。边界：1.4°网格约150公里，能报路径不能报强度；训练与评分都用ERA5，对IFS的优势在头几天最大。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Loocas的一个预报步由三部分组成：输入编码、四次循环精炼、解码输出。输入是69个变量在128×256网格上的状态及其上一步变化，加上日照、地形、海陆掩膜，共147个通道。循环同时维护两个状态：z是8,192个token（每个2×2格点一个，448维），在其上做全局注意力；u是每个格点192通道的全分辨率状态，用卷积处理，因为对所有格点做注意力会贵16倍。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键尺寸（据§3与附录A、表8）",
+          "headers": [
+            "项目",
+            "设定"
+          ],
+          "rows": [
+            [
+              "网格/变量",
+              "128×256（1.4°），69个变量；输入147通道（状态+变化+4常量+5日照）"
+            ],
+            [
+              "token状态z",
+              "8,192个token，d=448，14头注意力，FFN隐藏1,088"
+            ],
+            [
+              "全分辨率状态u",
+              "每格点192通道；ConvNeXt块2个，每块每循环跑3次，隐藏768"
+            ],
+            [
+              "循环次数K",
+              "4；每步调用Transformer块2K+2=10次，ConvNeXt块6K=24次"
+            ],
+            [
+              "参数",
+              "9,919,507；共享块A、B占48.6%，噪声层66,796（0.7%）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "编码两个初始状态",
+              "text": "全分辨率路径用3×3卷积和残差块得到u_0（192通道）；另一路把147通道按2×2 patch嵌入并混合成z_0（448维token），加球面位置编码。入口块复用Transformer块A的权重。"
+            },
+            {
+              "title": "循环K=4次：先全分辨率，再token",
+              "text": "每次循环先在全分辨率上更新u：u_{r+1}=norm(Ψ_r(u_r+P_↑z_r))，其中P_↑把每个token摊到4个格点，Ψ_r把两个ConvNeXt块跑三遍；再把u_{r+1}聚回token：ẑ_r=z_r+P_↓u_{r+1}。随后token过Transformer：z_{r+1}=norm(Φ_r(ẑ_r+g_r⊙e)+η_r)，Φ_r含块A、块B和一个3×3卷积，e是输入特征，g_r是门控，η_r是噪声（确定性预报时为0）。"
+            },
+            {
+              "title": "每次循环微调共享权重",
+              "text": "循环深度τ_r=1-e^{-(r+1)/6}，用四个固定中心的高斯权重w_m(τ)插值出每循环的权重修正W_r=W+(1/√ρ)U(τ_r)V(τ_r)，秩ρ=8；U_m从零开始，所以训练初期各循环相同。门控g_r、条件向量和注意力键值也按同样方式插值；后几次循环的键值还与第一次循环混合，份额由sigmoid学出。"
+            },
+            {
+              "title": "出口与解码",
+              "text": "循环后一个小注意力层让输出取用各次循环的token，出口块复用块B的权重；解码器同时接收最终全分辨率状态u_K，两条路径相加得到69个变量的变化，加回当前状态即为下一步输入。"
+            },
+            {
+              "title": "噪声层把确定性预报变成集合",
+              "text": "每次循环加η_r=α√(δ/24h)·LQ_r⊙S(ζ)⊙M(τ_r,δ)⊙(1+tanh G(ẑ_r))：球面相关随机场（相关半衰480公里）、成员风格向量、随循环和步长变化的强度、以及依赖当前状态的门。解码器输入处还有一层更细的同类噪声。每次抽ε得到一个成员。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "u_{r+1}=norm(Ψ_r(u_r+P_↑z_r)),  ẑ_r=z_r+P_↓u_{r+1},  z_{r+1}=norm(Φ_r(ẑ_r+g_r⊙e)+η_r)",
+          "plain": "白话：每次循环先把token摊到全分辨率格点上（P_↑），用卷积块精修细节（Ψ_r），再把格点聚回token（P_↓）加到token状态上；然后token过Transformer块（Φ_r），同时把输入特征e经门控g_r加回来，并加上噪声η_r。norm是逐token或逐格点除以均方根，防止状态爆炸或消失。"
+        },
+        {
+          "type": "formula",
+          "expression": "parameters=P_io+2P_T+2P_C,  computation≈C_io+(2K+2)C_T+6K C_C",
+          "plain": "白话：参数只按“存了几套块”算——两套Transformer块加两套卷积块，与循环次数K无关；计算按“调用几次”算——Transformer块调用2K+2次，卷积块调用6K次。所以循环省参数不省计算。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一次12小时步的循环",
+          "text": "取2021年6月25日00 UTC的起报（图2c用的就是这一步）。输入是700 hPa湿度及其过去12小时变化。第一次循环：u_0经两个ConvNeXt块各跑三遍，z_0经块A、块B和3×3卷积；此时门控g_r把输入特征加回，噪声层按球面相关场扰动状态。第二次到第四次循环重复同样的块，但权重被低秩修正略微改变（训练后查询、键、值矩阵在第一次循环改变7–9%，最后一次12–14%），键值还保留2–14%来自第一次循环。四次循环后，出口块汇总各次变化，解码器结合u_4输出69个变量的变化，加回当前状态得到12小时后的状态。图2c显示训练后的模型把大部分噪声加在第一次循环，最后一次只加12%——作者说模型似乎先扰动状态、再用剩余循环推演后果，但只检查了一个预报步，不能断言普遍成立。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "评估遵循WeatherBench 2协议：2020年每天00和12 UTC起报（732个起报），插值到1.5°网格与ERA5比较；集合50成员，不做校准；评分19个变量（2米温度、10米风、海平面气压，以及500、700、850 hPa的地势、温度、湿度、两个风分量）。12小时到24小时步长的切换日选在2019年，最终用第4天。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果：2020年对IFS的技巧、规模与速度（据§6.1、表13）",
+          "headers": [
+            "模型",
+            "参数(M)",
+            "50个十天预报时间(s)",
+            "技巧(%)"
+          ],
+          "rows": [
+            [
+              "Loocas确定性（对IFS-HRES）",
+              "9.9",
+              "22.5（自研引擎11.9）",
+              "+13.0"
+            ],
+            [
+              "Pangu-Weather",
+              "64.0",
+              "381.6",
+              "+7.4"
+            ],
+            [
+              "Sonny",
+              "23.6",
+              "30.0",
+              "+5.4"
+            ],
+            [
+              "ArchesWeather-Mx4",
+              "338.6",
+              "83.6",
+              "+13.6"
+            ],
+            [
+              "Stormer",
+              "468.8",
+              "2,446.9",
+              "+14.9"
+            ],
+            [
+              "GraphCast",
+              "36.7",
+              "813.3",
+              "+15.2"
+            ],
+            [
+              "FuXi",
+              "3,130.0",
+              "1,393.9",
+              "+18.6"
+            ],
+            [
+              "Loocas集合（对IFS-ENS）",
+              "9.9",
+              "23.3（自研引擎12.1）",
+              "+6.5"
+            ],
+            [
+              "GenCast",
+              "57.0",
+              "96,343.3",
+              "+10.7"
+            ],
+            [
+              "ArchesWeatherGen",
+              "383.8",
+              "357.7",
+              "+8.7"
+            ],
+            [
+              "U-Cast",
+              "3,580.0",
+              "36.4",
+              "+10.1"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "读数字：确定性预报在1到10天平均比IFS-HRES好13.0%，超过Pangu-Weather（7.4%）和Sonny（5.4%），但低于ArchesWeather-Mx4（13.6%）、Stormer（14.9%）、GraphCast（15.2%）和FuXi（18.6%）；Loocas的优势在各天较均匀（12–15%），而Pangu在第1天略领先（15.3%对14.7%）、第10天落后很多（3.1%对12.7%）。集合的CRPS在八个变量上比IFS-ENS好6.5%，ArchesWeatherGen（8.7%）和GenCast（10.7%）更好但参数多39倍和6倍、时间多得多；U-Cast好10.1%但参数是360倍，且领先从第1天的10个百分点缩到第10天的1个百分点。逐变量看：确定性预报在全部19个变量、每一天都胜过IFS-HRES，最小优势3.7%（第1天500 hPa经向风）；集合在190个变量-日组合中96%胜出，平均优势5.0%（第1天7.0%到第10天3.0%），只有头两天500 hPa的风、温度、湿度上IFS-ENS更好，最多好4.8%。"
+        },
+        {
+          "type": "p",
+          "text": "集合质量与极端事件：从第3天起，八个变量的无偏离散度-技巧比在0.90到1.02之间，第1天多数变量偏自信（2米温度最低0.84）；成员在数百公里尺度保留ERA5功率的89–98%，不是靠模糊成员换离散度。2021年6月太平洋西北热浪（训练和测试年份之外）中，提前6天Loocas集合平均偏冷0.7°C、IFS-ENS偏冷1.9°C，78%的Loocas成员在观测均值1°C内或以上，IFS-ENS为14%；但提前一天起报时两者都偏冷1.7–1.8°C，且最热格点上IFS-ENS更接近。2020年大西洋飓风路径：主测试中Loocas的路径误差在1到5天比IFS-ENS小17–32%，但第3天后只剩4个风暴；全部00 UTC起报的测试中头三天小16–32%，重采样后90%区间不含零，第4天小14%但区间刚过零，第5天8%在随机范围内。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，Loocas和其他学到的模型都用ERA5训练并对ERA5评分，这给它们相对IFS的优势，头几天最大，也可能贡献了热带地区的领先。第二，运行时间取决于软件和数值精度，尽管都在同类GPU上按各自发布代码的精度计时。第三，飓风比较有保留：两个弱风暴Marco和Nana因几乎没有Loocas成员有闭合低压而缺席主测试；Loocas从ERA5起报，其00 UTC分析用了09 UTC的观测，业务预报当时没有；只评位置，1.5°网格太粗评不了强度。第四，热浪只是单个事件，不能据此断定哪个系统对热浪普遍更好。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持确定性预报对IFS-HRES的13.0%平均优势及逐变量全胜；S2支持集合CRPS对IFS-ENS的5.0%平均优势与96%组合胜出；S3支持飓风路径误差头三天小16–32%及第5天落入随机范围的条件。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "固定K vs 随机K训练",
+              "setup": "注意力版9.9M参数，相同数据顺序两轮（3,650次更新），比较固定K、均匀抽2–10、泊松抽（均值5.8）",
+              "result": "固定K=4两次运行平均分1.215；泊松在4次循环差4.8%，在其最佳循环数差4.4%；均匀比泊松差0.3–0.9%；种子间差最多0.7%",
+              "conclusion": "固定K训练更准，优势超出种子波动；但随机K模型可在3–10次循环间任选，固定K模型多一次循环误差升约45%、少一次升约70%",
+              "status": "reported"
+            },
+            {
+              "name": "循环次数K的收益",
+              "setup": "随机K模型在测试时扫K=2到10；固定K模型比较2、4、8次",
+              "result": "随机K模型最佳K为4或5，任何K的最低分比K=4最多低0.7%；固定K从2到4降2.5%，从4到8再降0.9%但块调用从10增到18；各提前期额外循环改善不超过约1%",
+              "conclusion": "超过四五次循环收益很小；作者把K=4视为成本与技巧的平衡而非已证明的最优",
+              "status": "reported"
+            },
+            {
+              "name": "共享权重 vs 不共享",
+              "setup": "同样十次块调用，比较循环模型与不共享权重的网络（同宽度27.9M、同规模9.7M）",
+              "result": "同规模下不共享差2.1%；同宽度不共享好6.7%但参数27.9M；20.1M循环模型距其0.4%",
+              "conclusion": "共享权重是小参数预算下的好花法，但不替代参数，宽度比额外循环更有用",
+              "status": "reported"
+            },
+            {
+              "name": "循环中放卷积（全分辨率状态）",
+              "setup": "K=4、少于10M参数，比较注意力版、用卷积替换块B、加全分辨率状态、两者都做",
+              "result": "注意力版1.215；替换块B为1.184（-2.6%）；加全分辨率状态为1.144（-5.8%）；两者都做为1.156（-4.9%）",
+              "conclusion": "循环在哪里工作比跑多少次更重要；全分辨率状态单独最好，增益不相加",
+              "status": "reported"
+            },
+            {
+              "name": "噪声层：平滑随机场",
+              "setup": "注意力版集合，16成员、64个2019年起报；把球面相关场换成每格点独立噪声",
+              "result": "去掉后CRPS变差+1.1±0.2%（1–5天）、+1.5±0.3%（6–10天）；离散度/误差从1.11降到0.75",
+              "conclusion": "保留；独立格点噪声在注意力与卷积平均下大多抵消，成员差异太小",
+              "status": "reported"
+            },
+            {
+              "name": "噪声层：状态门控",
+              "setup": "同上，把1+tanh G(ẑ_r)换成1",
+              "result": "去掉后CRPS变差+0.6±0.1%（1–5天）、+0.7±0.3%（6–10天）",
+              "conclusion": "保留；帮助较小但一致，在更长测试中才显现",
+              "status": "reported"
+            },
+            {
+              "name": "噪声层：记忆（跨步持续）",
+              "setup": "同上，把带相关ρ的持续随机场换成每步全新",
+              "result": "去掉后CRPS变化-0.1±0.1%（1–5天）、+0.2±0.2%（6–10天）",
+              "conclusion": "移除；无可测差异，作者推测预报本身已把扰动带下去，但未单独检验",
+              "status": "reported"
+            },
+            {
+              "name": "噪声层：三个空间尺度",
+              "setup": "同上，把1,740/480/280公里三组场换成全为480公里",
+              "result": "去掉后CRPS变化-0.3±0.1%（1–5天）、-0.6±0.2%（6–10天）",
+              "conclusion": "移除；单一尺度略好，作者推测网络能在循环内构造其他尺度，但未单独检验",
+              "status": "reported"
+            },
+            {
+              "name": "训练长度",
+              "setup": "阶段1再做一轮50,000次更新",
+              "result": "验证分再降0.8%后变平，作者未采用",
+              "conclusion": "更长训练可能略好，但未调优",
+              "status": "reported"
+            },
+            {
+              "name": "自研推理引擎的数值影响",
+              "setup": "比较引擎与普通16位模型对32位计算的偏差，以及2020年183个起报的CRPS/RMSE",
+              "result": "四天后引擎与32位的差小于普通16位模型；19变量平均CRPS和RMSE每天差最多0.2%",
+              "conclusion": "引擎只改变舍入，不改变预报；论文分数来自普通模型",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的主线是“循环怎么训练、循环在哪里工作、噪声怎么加”。固定K优于随机K，但作者自己指出一个保留：随机K训练的模型必须在3次和10次循环后给出同样答案，它可能只是学会提前收工；只有用更大固定K训练的模型才能区分这是真极限还是训练策略的产物，而八次固定循环比四次好0.9%却要1.8倍块调用。噪声消融里，平滑场和状态门控被保留，记忆和三尺度被移除，最终层比初版更简单且至少一样好；作者对移除项的解释（预报本身携带扰动、网络能在循环内构造尺度）明确说没有单独检验。所有消融大多只跑一次训练，作者提醒几十分之一个百分点的差异可能是偶然；受控循环实验只跑了基础阶段约2%的更新量。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（据§7、§4.1、§6.4、附录D）",
+          "items": [
+            "复用不让预报步比同深度同宽度的普通网络更便宜，速度还来自粗网格和窄块；1.4°网格约150公里，能报飓风路径不能报强度，会漏掉热浪局地峰值。",
+            "Loocas和其他学到的模型都用ERA5训练并对ERA5评分，相对IFS的优势头几天最大，也可能贡献热带领先。",
+            "运行时间取决于软件和数值精度，尽管都在同类GPU上按发布代码精度计时。",
+            "消融大多是单次训练，几十分之一个百分点的差异可能是偶然；受控循环实验只跑了基础阶段约2%的更新量，更大模型通常也需要更多更新才达到全部精度。",
+            "K=4是成本与技巧的平衡而非已证明的最优；随机K训练的模型可能只是学会提前收工。",
+            "飓风比较：两个弱风暴缺席主测试；Loocas从ERA5起报，其00 UTC分析用了09 UTC观测；只评位置不评强度。",
+            "热浪只是单个事件，不能据此断定哪个系统对热浪普遍更好；且ERA5作真值，IFS-ENS提前一天就偏冷约1°C。",
+            "集合在对流层校准良好但50 hPa不好，位势离散度小最多19%、温度29%、湿度84–87%，因为训练给平流层很少权重。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "一个9.9M参数的循环模型在2020年WeatherBench 2上，确定性预报对IFS-HRES的RMSE在19个变量、1到10天全部更好，平均好13.0%。",
+            "50成员集合的CRPS在190个变量-日组合中96%低于IFS-ENS，平均低5.0%；八个变量上低6.5%。",
+            "受控实验中固定K训练比随机K好3–5%；同规模下共享权重好约2%；全分辨率状态同参数下再降约6%。",
+            "一个0.07M参数的噪声层在每次循环起作用，把确定性预报变成集合，离散度-技巧比从第3天起在0.90–1.02。",
+            "在规模、速度、技巧的帕累托前沿上，比较中更准的模型都更大更慢；50个十天预报在A100上23.3秒，自研引擎12.1秒。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "1.4°网格、69变量、12/24小时步长、十天预报；训练与评分都用ERA5，2020年732个起报，不做校准。",
+            "K固定为4的业务式使用；若需要可变循环次数，固定K模型会明显变差。",
+            "比较对象是IFS-HRES/IFS-ENS的官方分数，以及按各自发布代码精度在同一类GPU上计时的模型。",
+            "飓风路径优势主要在头三天（16–32%），第5天差异在随机范围内；热浪优势只在提前6天那一次起报出现。",
+            "集合校准在对流层成立，平流层不成立。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "K=4是否接近最优：只有八次固定循环比四次好0.9%的证据，且只跑了一次。",
+            "随机K模型是否只是学会提前收工，材料说只有更大固定K训练才能区分。",
+            "移除记忆和三尺度噪声的解释（预报本身携带扰动、网络构造尺度）未单独检验。",
+            "消融多为单次训练，几十分之一个百分点的差异可能是偶然；受控循环实验只跑了基础阶段约2%的更新量。",
+            "更高分辨率、更强风暴、更广极端事件样本上的表现未覆盖；1.5°网格评不了飓风强度。",
+            "与其他循环或集合路线的系统比较，需与其他篇的证据对照后再比较。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在参数预算很紧时，让深度来自复用、把额外计算花在“循环在哪里工作”而不是“循环多少次”，并用一个小噪声层把循环变成集合，是这篇论文给出的、有受控证据支持的一条路线；但它的速度优势部分来自粗网格，技巧优势部分来自ERA5训练与评分，且K=4只是平衡而非已证明的最优。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§6.1 第2段",
+      "quote": "The deterministic forecast is 13.0% better than IFS-HRES on average over days 1 to 10.",
+      "supports": "确定性预报对IFS-HRES的13.0%平均优势"
+    },
+    {
+      "id": "S2",
+      "locator": "§6.1 第3段",
+      "quote": "Its mean margin over all 19 variables is 5.0% and falls from 7.0% at day 1 to 3.0% at day 10.",
+      "supports": "集合CRPS对IFS-ENS的5.0%平均优势及随提前期下降"
+    },
+    {
+      "id": "S3",
+      "locator": "§6.4 第3段",
+      "quote": "The second test confirms the advantage for the first three days, with errors that are 16 to 32% smaller",
+      "supports": "飓风路径误差头三天小16–32%"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.1 固定或随机K段",
+      "quote": "At 9.9 million parameters, the two runs trained at $K=4$ have a mean score of 1.215 (table 1).",
+      "supports": "固定K=4两次运行的平均分1.215"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.1 固定或随机K段",
+      "quote": "Models trained with the Poisson rule are 4.8% worse at four passes and still 4.4% worse at the number of passes that suits them best.",
+      "supports": "泊松随机K在4次循环差4.8%、最佳循环数差4.4%"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.1 共享或独立权重段",
+      "quote": "At about the same size and with the same ten block calls, the network without shared weights is 2.1% worse than the looped model",
+      "supports": "同规模下共享权重好2.1%"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.2 表2后段落",
+      "quote": "With a score of 1.144 it nearly matches the attention-only model with 20.1 million parameters (1.138), at half the size",
+      "supports": "全分辨率状态变体1.144几乎追平20.1M注意力版1.138"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.2 表4",
+      "quote": "Smooth field | nearby cells similar | cells independent† | $+1.1\\pm 0.2$ | $+1.5\\pm 0.3$ | keep",
+      "supports": "平滑随机场消融：去掉后CRPS变差+1.1±0.2%与+1.5±0.3%，保留"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.2 表4",
+      "quote": "Memory | noise persists between steps | new noise at every step | $-0.1\\pm 0.1$ | $+0.2\\pm 0.2$ | remove",
+      "supports": "记忆消融：无可测差异，移除"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.2 表4",
+      "quote": "Three scales | 1,740, 480 and 280 km | 480 km only | $-0.3\\pm 0.1$ | $-0.6\\pm 0.2$ | remove",
+      "supports": "三尺度消融：单一尺度略好，移除"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.2 表4",
+      "quote": "State gate | size depends on the state | same size in all weather | $+0.6\\pm 0.1$ | $+0.7\\pm 0.3$ | keep",
+      "supports": "状态门控消融：去掉后CRPS变差+0.6±0.1%与+0.7±0.3%，保留"
+    },
+    {
+      "id": "S12",
+      "locator": "§3.2 公式(4)后",
+      "quote": "Looping thus saves parameters but not computation, and a looped model takes as long to run as an ordinary model with the same number of blocks of the same width.",
+      "supports": "循环省参数不省计算"
+    },
+    {
+      "id": "S13",
+      "locator": "§6.1 第1段",
+      "quote": "Loocas is the smallest model shown and computes fifty ten-day forecasts in 23.3 s as an ensemble and in 22.5 s as deterministic forecasts",
+      "supports": "50个十天预报23.3秒（集合）与22.5秒（确定性）"
+    },
+    {
+      "id": "S14",
+      "locator": "§6.1 第3段",
+      "quote": "The ensemble beats IFS-ENS for 15 of them at day 1, for 16 at day 2 and for all from day 3, which amounts to 96% of the 190 combinations of variable and day.",
+      "supports": "集合在190个变量-日组合中96%胜出"
+    },
+    {
+      "id": "S15",
+      "locator": "§6.2 第1段",
+      "quote": "From day 3, the ratio lies between 0.90 and 1.02 for Loocas for all eight variables.",
+      "supports": "第3天起八个变量的离散度-技巧比在0.90–1.02"
+    },
+    {
+      "id": "S16",
+      "locator": "§6.3 第2段",
+      "quote": "Six days ahead, the mean of Loocas was 0.7 ∘C too cold and that of IFS-ENS 1.9 ∘C, and 78% of the Loocas members came within 1 ∘C of the observed mean or exceeded it, against 14% for IFS-ENS.",
+      "supports": "热浪提前6天Loocas偏冷0.7°C、IFS-ENS偏冷1.9°C，78%对14%"
+    },
+    {
+      "id": "S17",
+      "locator": "§6.4 第3段",
+      "quote": "At day 4 the error is 14% smaller and the range only just excludes zero, and at day 5 the difference of 8% is within the range of chance.",
+      "supports": "飓风第4天小14%区间刚过零、第5天8%在随机范围内"
+    },
+    {
+      "id": "S18",
+      "locator": "§7 第2段",
+      "quote": "Loocas is trained on ERA5 and scored against it, as are the other learned models, which gives all of them an advantage over IFS that is largest during the first days.",
+      "supports": "ERA5训练与评分给学到的模型相对IFS的优势，头几天最大"
+    },
+    {
+      "id": "S19",
+      "locator": "§7 第2段",
+      "quote": "Our ablations are mostly single training runs, so differences of a few tenths of a percent may be chance.",
+      "supports": "消融多为单次训练，几十分之一个百分点可能是偶然"
+    },
+    {
+      "id": "S20",
+      "locator": "§4.1 第4段",
+      "quote": "We regard $K=4$ as a balance between cost and skill and not as a proven optimum.",
+      "supports": "K=4是成本与技巧的平衡而非已证明的最优"
+    },
+    {
+      "id": "S21",
+      "locator": "§7 第1段",
+      "quote": "At 1.4∘, a grid cell is about 150 km wide, so the model can predict where a hurricane goes but not how strong it becomes, and it misses the local peak of a heatwave.",
+      "supports": "1.4°网格约150公里，能报路径不能报强度，漏掉热浪局地峰值"
+    },
+    {
+      "id": "S22",
+      "locator": "§5.4 第2段",
+      "quote": "On current data-center GPUs, a 50-member ensemble for 14 days takes 8.8 s on an H100 and 16.1 s on an A100, a little more than three times faster than plain PyTorch.",
+      "supports": "自研引擎在H100上8.8秒、A100上16.1秒，比普通PyTorch快三倍多"
+    },
+    {
+      "id": "S23",
+      "locator": "§6.1 第2段",
+      "quote": "The deterministic forecast is 13.0% better than IFS-HRES on average over days 1 to 10. This is more than Pangu-Weather (7.4%) and Sonny (5.4%) achieve, but less than ArchesWeather-Mx4 (13.6%), Stormer (14.9%), GraphCast (15.2%) and FuXi (18.6%).",
+      "supports": "确定性预报13.0%超过Pangu与Sonny但低于ArchesWeather-Mx4、Stormer、GraphCast、FuXi"
+    },
+    {
+      "id": "S24",
+      "locator": "§6.1 第3段",
+      "quote": "The only cases in which IFS-ENS is better are wind, temperature and humidity at 500 hPa during the first two days, by up to 4.8%.",
+      "supports": "IFS-ENS仅在头两天500 hPa风、温度、湿度上更好，最多好4.8%"
+    },
+    {
+      "id": "S25",
+      "locator": "§6.1 第3段",
+      "quote": "The deterministic forecast beats IFS-HRES for all of them on every day from 1 to 10. The smallest margin is 3.7%, for the meridional wind at 500 hPa on day 1.",
+      "supports": "确定性预报19变量每天全胜，最小优势3.7%"
+    },
+    {
+      "id": "S26",
+      "locator": "§4.1 第4段",
+      "quote": "Only models trained at a larger fixed $K$ can tell this apart from a real limit, and in our study eight fixed passes were 0.9% better than four at 1.8 times the number of block calls.",
+      "supports": "八次固定循环比四次好0.9%但块调用1.8倍；随机K模型可能只是学会提前收工"
+    },
+    {
+      "id": "S27",
+      "locator": "§4.1 第3段",
+      "quote": "The best $K$ is 4 or 5 for every size from 2.7 to 20 million parameters, and even the lowest score at any $K$ is at most 0.7% below the score at $K=4$.",
+      "supports": "随机K模型最佳K为4或5，任何K的最低分比K=4最多低0.7%"
+    },
+    {
+      "id": "S28",
+      "locator": "§4.1 第3段",
+      "quote": "Going from two to four passes lowers the score by 2.5%, and going from four to eight lowers it by another 0.9% while the number of block calls grows from 10 to 18.",
+      "supports": "固定K从2到4降2.5%，从4到8再降0.9%但块调用从10增到18"
+    },
+    {
+      "id": "S29",
+      "locator": "§4.1 共享或独立权重段",
+      "quote": "If the blocks keep their full width, separate weights are 6.7% better, but the network then has 27.9 million parameters. A looped model with 20.1 million parameters comes within 0.4% of it.",
+      "supports": "同宽度不共享好6.7%但27.9M参数；20.1M循环模型距其0.4%"
+    },
+    {
+      "id": "S30",
+      "locator": "§5.2 结果段",
+      "quote": "With independent numbers in every cell, the ratio of spread to error falls from 1.11 to 0.75 on days 1 to 5, so the members differ too little.",
+      "supports": "独立格点噪声使离散度/误差从1.11降到0.75"
+    },
+    {
+      "id": "S31",
+      "locator": "§5.2 结果段",
+      "quote": "We did not test these explanations separately. The final layer is therefore simpler than our first design and at least as good.",
+      "supports": "移除记忆与三尺度的解释未单独检验，最终层更简单且至少一样好"
+    },
+    {
+      "id": "S32",
+      "locator": "§5.3 训练长度段",
+      "quote": "A second cycle of 50,000 updates in stage 1 lowered the validation score by a further 0.8% before it became flat, and we left it out.",
+      "supports": "阶段1再做50,000次更新验证分再降0.8%后变平，未采用"
+    },
+    {
+      "id": "S33",
+      "locator": "§5.4 第3段",
+      "quote": "over 183 starts of 2020 the CRPS and RMSE of the 50-member ensemble, averaged over 19 variables, differ by at most 0.2% between the two on every day.",
+      "supports": "引擎与普通模型在183个起报上CRPS/RMSE每天差最多0.2%"
+    },
+    {
+      "id": "S34",
+      "locator": "§6.4 第4段",
+      "quote": "First, two weak storms, Marco and Nana, are missing from the main test because almost no Loocas member had a closed low for them, while some IFS members did.",
+      "supports": "两个弱风暴缺席主测试"
+    },
+    {
+      "id": "S35",
+      "locator": "§6.4 第4段",
+      "quote": "Second, Loocas starts from ERA5, whose analysis at 00 UTC uses observations up to 09 UTC that were not available to the operational forecast.",
+      "supports": "Loocas从ERA5起报，其00 UTC分析用了09 UTC观测"
+    },
+    {
+      "id": "S36",
+      "locator": "§6.3 第2段",
+      "quote": "This lead did not last, and the forecasts started a day later no longer show it. Both means were then 1.7 to 1.8 ∘C too cold, and 14 to 18% of the members came that close.",
+      "supports": "热浪优势未持续，提前一天起报两者都偏冷1.7–1.8°C"
+    },
+    {
+      "id": "S37",
+      "locator": "§6.3 第2段",
+      "quote": "A single event cannot establish which system is better for heatwaves in general.",
+      "supports": "单个热浪事件不能断定哪个系统普遍更好"
+    },
+    {
+      "id": "S38",
+      "locator": "附录D.3 表16前段落",
+      "quote": "The ensemble is well calibrated in the troposphere but not at 50 hPa, where the spread is up to 19% too small for geopotential and 29% for temperature, and 84 to 87% too small for humidity, which hardly varies there.",
+      "supports": "50 hPa校准不好：位势离散度小最多19%、温度29%、湿度84–87%"
+    },
+    {
+      "id": "S39",
+      "locator": "§6.1 第2段",
+      "quote": "U-Cast, which like Loocas needs only one network call per step, is 10.1% better than IFS-ENS and takes 36 s, but its four networks hold 3.6 billion parameters, 360 times as many as Loocas.",
+      "supports": "U-Cast好10.1%但参数是360倍"
+    },
+    {
+      "id": "S40",
+      "locator": "§6.1 第2段",
+      "quote": "ArchesWeatherGen (8.7%) and GenCast (10.7%) are better still, with 39 and 6 times as many parameters.",
+      "supports": "ArchesWeatherGen与GenCast更好但参数多39倍和6倍"
+    },
+    {
+      "id": "S41",
+      "locator": "§6.2 第2段",
+      "quote": "For five variables at days 1, 5 and 10, the members keep between 89 and 98% of the power of ERA5 at zonal wavenumbers 31 to 60.",
+      "supports": "成员在数百公里尺度保留ERA5功率的89–98%"
+    },
+    {
+      "id": "S42",
+      "locator": "§7 第2段",
+      "quote": "Running times depend on software and numerical precision as well as on the model, even though we timed all models on the same type of GPU and with the precision of their released code.",
+      "supports": "运行时间取决于软件和数值精度"
+    },
+    {
+      "id": "S43",
+      "locator": "§7 第2段",
+      "quote": "The controlled loop runs are also short, at about 2% of the updates of the base stage.",
+      "supports": "受控循环实验只跑了基础阶段约2%的更新量"
+    },
+    {
+      "id": "S44",
+      "locator": "§4.1 第4段",
+      "quote": "A model trained in this way must give the same answer after 3 passes as after 10, so it may simply learn to finish early.",
+      "supports": "随机K模型可能只是学会提前收工"
+    },
+    {
+      "id": "S45",
+      "locator": "§6.1 第2段",
+      "quote": "Part of the advantage at long lead times may come from smoother fields, which RMSE rewards.",
+      "supports": "长提前期优势部分可能来自更平滑的场，RMSE奖励平滑"
+    },
+    {
+      "id": "S46",
+      "locator": "§6.1 第3段",
+      "quote": "The ensemble gains most in the tropics, where its CRPS is 8 to 14% lower than that of IFS-ENS. In the extratropics of both hemispheres the margin is smaller, between 1 and 4%",
+      "supports": "集合在热带增益最大8–14%，温带1–4%"
+    },
+    {
+      "id": "S47",
+      "locator": "§6.1 第3段",
+      "quote": "IFS-ENS is better over Europe and in the Arctic during the first four days, by up to 4%.",
+      "supports": "IFS-ENS在欧洲和北极头四天更好，最多好4%"
+    },
+    {
+      "id": "S48",
+      "locator": "§5.1 噪声按循环段",
+      "quote": "In the forecast of fig. 2c, the trained model adds most of it in the first pass and only 12% as much in the last.",
+      "supports": "训练后模型把大部分噪声加在第一次循环，最后一次只加12%"
+    },
+    {
+      "id": "S49",
+      "locator": "§5.1 噪声按循环段",
+      "quote": "The model appears to perturb the state early and to use the remaining passes to work out the consequences, although we examined only one forecast step and cannot claim that this holds in general.",
+      "supports": "模型似乎先扰动再推演后果，但只检查了一个预报步"
+    },
+    {
+      "id": "S50",
+      "locator": "§3.3 第2段",
+      "quote": "The corrections account for 0.4 of the 9.9 million parameters.",
+      "supports": "每循环低秩修正占9.9M中的0.4M"
+    },
+    {
+      "id": "S51",
+      "locator": "§3.3 第2段",
+      "quote": "In the trained model, they change the matrices that produce queries, keys and values by 7 to 9% in the first pass and by 12 to 14% in the last, measured by the Frobenius norm.",
+      "supports": "训练后查询、键、值矩阵在第一次循环改变7–9%，最后一次12–14%"
+    },
+    {
+      "id": "S52",
+      "locator": "§3.3 第3段",
+      "quote": "In the trained model, these shares are 5 to 14% for the keys and 2 to 3% for the values.",
+      "supports": "后几次循环键值保留第一次循环的份额：键5–14%，值2–3%"
+    },
+    {
+      "id": "S53",
+      "locator": "§5.1 第1段",
+      "quote": "Their only structure is that nearby points receive similar values: the correlation between two points falls to one half at a distance of 480 km, which is about three grid cells at the equator, and to 0.2 at 890 km.",
+      "supports": "球面随机场相关半衰480公里、890公里处0.2"
+    },
+    {
+      "id": "S54",
+      "locator": "§5.1 第1段",
+      "quote": "The random numbers $\\varepsilon$ of a step are thus the fields and style vectors of both layers, which together have 66,800 parameters.",
+      "supports": "两层噪声共66,800参数"
+    },
+    {
+      "id": "S55",
+      "locator": "§5.3 集合段",
+      "quote": "We train with $N=4$ members in two pairs, where the members of a pair receive opposite noise fields.",
+      "supports": "集合训练用4成员两对，同对成员接收相反噪声场"
+    },
+    {
+      "id": "S56",
+      "locator": "§5.3 集合段",
+      "quote": "Because paired members lie further apart than independent ones, it would reward too much spread, and we therefore leave pairs out of the spread term",
+      "supports": "配对成员更分散，公平CRPS会把配对排除在离散项外"
+    },
+    {
+      "id": "S57",
+      "locator": "§6.1 第1段",
+      "quote": "Our own inference engine (section 5.4) reduces this to 12.1 and 11.9 s.",
+      "supports": "自研引擎把50个十天预报降到12.1秒（集合）与11.9秒（确定性）"
+    },
+    {
+      "id": "S58",
+      "locator": "§6.1 第2段",
+      "quote": "The CRPS of the ensemble is 6.5% better than that of IFS-ENS for the eight variables of fig. 1.",
+      "supports": "八个变量上集合CRPS比IFS-ENS好6.5%"
+    },
+    {
+      "id": "S59",
+      "locator": "§6.1 第2段",
+      "quote": "Pangu-Weather, for example, is slightly ahead at day 1 (15.3% against 14.7%) and far behind at day 10 (3.1% against 12.7%), and GraphCast is ahead up to day 6.",
+      "supports": "Pangu第1天略领先、第10天落后；GraphCast到第6天领先"
+    },
+    {
+      "id": "S60",
+      "locator": "§6.1 第2段",
+      "quote": "The margin of Loocas is similar on all days, between 12 and 15%, whereas those of the other models change with lead time.",
+      "supports": "Loocas优势在各天较均匀12–15%"
+    },
+    {
+      "id": "S61",
+      "locator": "§6.4 第3段",
+      "quote": "In the main test, the track errors of Loocas are 17 to 32% smaller than those of IFS-ENS at lead times of one to five days (tables 7 and 8), although only four storms remain after day 3.",
+      "supports": "主测试1到5天路径误差小17–32%，但第3天后只剩4个风暴"
+    },
+    {
+      "id": "S62",
+      "locator": "§6.4 第4段",
+      "quote": "Finally, only the position is scored, since the 1.5∘ grid is far too coarse for the intensity of a hurricane.",
+      "supports": "只评位置，1.5°网格太粗评不了飓风强度"
+    },
+    {
+      "id": "S63",
+      "locator": "§6.3 第2段",
+      "quote": "The local maximum shows the opposite picture: in the hottest grid cell, where ERA5 reaches 45.5 ∘C, the five-day mean of IFS-ENS was 43.4 ∘C and that of Loocas only 40.9 ∘C.",
+      "supports": "最热格点上IFS-ENS更接近（43.4对40.9，ERA5 45.5）"
+    },
+    {
+      "id": "S64",
+      "locator": "§6.3 第2段",
+      "quote": "The comparison also favors Loocas because ERA5 serves as truth, and IFS-ENS is about 1 ∘C too cold even one day ahead.",
+      "supports": "ERA5作真值，IFS-ENS提前一天就偏冷约1°C"
+    },
+    {
+      "id": "S65",
+      "locator": "§4.1 训练成本段",
+      "quote": "A fixed $K=4$ needs 10 block calls per update, against 13.6 on average for the Poisson rule, and thus saves about 26% of the block computation.",
+      "supports": "固定K=4每次更新10次块调用，比泊松规则省约26%块计算"
+    },
+    {
+      "id": "S66",
+      "locator": "§4.1 固定或随机K段",
+      "quote": "Two runs that differ only in their random seed are up to 0.7% apart, so the advantage of a fixed $K$ is well beyond this variation.",
+      "supports": "种子间差最多0.7%，固定K优势超出种子波动"
+    },
+    {
+      "id": "S67",
+      "locator": "§4.1 固定或随机K段",
+      "quote": "The two random rules are much closer to each other, as the uniform rule is 0.3 to 0.9% worse than the Poisson rule in all five pairs of runs.",
+      "supports": "均匀规则比泊松规则差0.3–0.9%"
+    },
+    {
+      "id": "S68",
+      "locator": "§4.1 固定或随机K段",
+      "quote": "It also holds at the other sizes, where it lies between 2.7 and 3.7%.",
+      "supports": "固定K优势在其他规模为2.7–3.7%"
+    },
+    {
+      "id": "S69",
+      "locator": "§4.1 固定或随机K段",
+      "quote": "In return, a random rule produces a model that can be run with any $K$ from 3 to 10, whereas a model trained at four passes is about 45% worse with one pass more and about 70% worse with one pass less (fig. 3a).",
+      "supports": "随机K模型可在3–10次循环间任选；固定K=4模型多一次循环差约45%、少一次差约70%"
+    },
+    {
+      "id": "S70",
+      "locator": "§4.1 第3段",
+      "quote": "Lead time does not change this picture, since extra passes improve the error by no more than about 1% at any lead time from 1 to 10 days.",
+      "supports": "额外循环在任何提前期改善不超过约1%"
+    },
+    {
+      "id": "S71",
+      "locator": "§4.1 第3段",
+      "quote": "As there is only one run with eight passes, this last gain is hardly larger than the difference between two seeds.",
+      "supports": "八次循环只跑了一次，增益几乎不大于种子差"
+    },
+    {
+      "id": "S72",
+      "locator": "§4.2 表2",
+      "quote": "Attention only | 9.9 | 816 | 1.215",
+      "supports": "注意力版9.9M、816 GMAC、分数1.215"
+    },
+    {
+      "id": "S73",
+      "locator": "§4.2 表2",
+      "quote": "Convolutions in place of Transformer block B | 9.3 | 742 | 1.184 | $-2.6\\%$",
+      "supports": "用卷积替换块B：9.3M、742 GMAC、1.184、-2.6%"
+    },
+    {
+      "id": "S74",
+      "locator": "§4.2 表2",
+      "quote": "Convolutions at full resolution in addition (Loocas) | 9.9 | 1,078 | 1.144 | $\\mathbf{-5.8\\%}$",
+      "supports": "加全分辨率状态（Loocas）：9.9M、1,078 GMAC、1.144、-5.8%"
+    },
+    {
+      "id": "S75",
+      "locator": "§4.2 表2",
+      "quote": "Both changes | 9.8 | 1,005 | 1.156 | $-4.9\\%$",
+      "supports": "两者都做：9.8M、1,005 GMAC、1.156、-4.9%"
+    },
+    {
+      "id": "S76",
+      "locator": "§4.2 表2后段落",
+      "quote": "All three beat the attention-only version by more than the 1.5% that we had required in advance, but the gains do not add up, and the second variant alone is best.",
+      "supports": "三种变体都超过预先要求的1.5%，但增益不相加，第二种单独最好"
+    },
+    {
+      "id": "S77",
+      "locator": "§4.2 表2后段落",
+      "quote": "The place where the loop works thus mattered more than how often it runs.",
+      "supports": "循环在哪里工作比跑多少次更重要"
+    },
+    {
+      "id": "S78",
+      "locator": "§4.2 表2后段落",
+      "quote": "The advantage remained in longer training, where its validation score after 80,000 updates was 4.8% lower than that of the attention-only version after 150,000.",
+      "supports": "更长训练中优势保持：80,000次更新后验证分比注意力版150,000次低4.8%"
+    },
+    {
+      "id": "S79",
+      "locator": "§4.2 表2后段落",
+      "quote": "Part of this gain comes from the fixed $K$, since the attention-only version was trained with random $K$ at this stage.",
+      "supports": "部分增益来自固定K，因注意力版此阶段用随机K训练"
+    },
+    {
+      "id": "S80",
+      "locator": "§5.2 结果段",
+      "quote": "We kept a part only if replacing it made the CRPS or RMSE more than 0.3% worse or clearly harmed the spread.",
+      "supports": "保留标准：替换后CRPS或RMSE变差超过0.3%或明显损害离散度"
+    },
+    {
+      "id": "S81",
+      "locator": "§5.2 结果段",
+      "quote": "These decisions were made on seven headline variables, and the 19 variables in table 4 lead to the same ones.",
+      "supports": "决定在七个头条变量上做出，19变量得出相同结论"
+    },
+    {
+      "id": "S82",
+      "locator": "§5.2 结果段",
+      "quote": "One explanation is that the forecast itself carries the disturbance forward, because each step starts from the disturbed state of the previous one, so additional persistence in the noise is redundant.",
+      "supports": "记忆无用的解释：预报本身把扰动带下去，但未单独检验"
+    },
+    {
+      "id": "S83",
+      "locator": "§5.2 结果段",
+      "quote": "A single scale was slightly better than three, possibly because the network can build other scales from it within the loop.",
+      "supports": "单一尺度略好的解释：网络能在循环内构造其他尺度，但未单独检验"
+    },
+    {
+      "id": "S84",
+      "locator": "§5.2 结果段",
+      "quote": "A likely reason is that disturbances of single cells largely cancel when attention and convolutions average over many tokens, whereas a disturbance of several hundred kilometers survives and grows with the flow.",
+      "supports": "平滑场重要的可能原因：单格点扰动在平均下抵消，数百公里扰动存活并随流增长"
+    },
+    {
+      "id": "S85",
+      "locator": "§5.3 确定性预报段",
+      "quote": "Since a squared error also rewards blurry forecasts [31], stage 3 adds a penalty when the strength of waves between 400 and 4,000 km differs from that in ERA5.",
+      "supports": "阶段3加400–4000公里波段强度惩罚，因平方误差奖励模糊预报"
+    },
+    {
+      "id": "S86",
+      "locator": "§5.3 确定性预报段",
+      "quote": "The longer stage 3 runs, the lower the error at long lead times and the smoother the forecast. We therefore ended it early, at a point that we chose on 2019 as a balance between the two.",
+      "supports": "阶段3越长长提前期误差越低但预报越平滑，故提前结束"
+    },
+    {
+      "id": "S87",
+      "locator": "§5.3 集合段",
+      "quote": "We add an energy score of $3\\times 3$ patches, which keeps neighboring cells consistent, and a CRPS on wave amplitudes, which keeps members as sharp as ERA5.",
+      "supports": "集合损失加3×3 patch能量分与波幅CRPS"
+    },
+    {
+      "id": "S88",
+      "locator": "§5.3 集合段",
+      "quote": "In the test, all members are independent.",
+      "supports": "测试时所有成员独立"
+    },
+    {
+      "id": "S89",
+      "locator": "§5.4 第3段",
+      "quote": "The engine does not change the forecast beyond rounding.",
+      "supports": "引擎只改变舍入，不改变预报"
+    },
+    {
+      "id": "S90",
+      "locator": "§5.4 第3段",
+      "quote": "The scores in this paper come from the plain model.",
+      "supports": "论文分数来自普通模型"
+    },
+    {
+      "id": "S91",
+      "locator": "§6 第1段",
+      "quote": "Forecasts start at 00 and 12 UTC on every day of 2020 (732 starts), are interpolated to the 1.5∘ grid with cubic splines and are compared with ERA5.",
+      "supports": "2020年732个起报，插值到1.5°网格与ERA5比较"
+    },
+    {
+      "id": "S92",
+      "locator": "§6 第1段",
+      "quote": "The ensemble has 50 members, and no calibration is applied.",
+      "supports": "集合50成员，不做校准"
+    },
+    {
+      "id": "S93",
+      "locator": "§6 第1段",
+      "quote": "We score 19 variables: 2 m temperature, 10 m wind components, sea-level pressure, and geopotential, temperature, humidity and both wind components at 500, 700 and 850 hPa.",
+      "supports": "评分19个变量"
+    },
+    {
+      "id": "S94",
+      "locator": "§6 第1段",
+      "quote": "The day on which the step changes from 12 to 24 hours was chosen on 2019.",
+      "supports": "12到24小时步长切换日在2019年选定"
+    },
+    {
+      "id": "S95",
+      "locator": "§6.2 第1段",
+      "quote": "On day 1 the ensemble is too confident for most of them, with a minimum of 0.84 for 2 m temperature.",
+      "supports": "第1天多数变量偏自信，2米温度最低0.84"
+    },
+    {
+      "id": "S96",
+      "locator": "§6.2 第1段",
+      "quote": "IFS-ENS is further from the ideal value of 1 for 2 m temperature and humidity.",
+      "supports": "IFS-ENS在2米温度和湿度上离理想值1更远"
+    },
+    {
+      "id": "S97",
+      "locator": "§6.3 第1段",
+      "quote": "The case, the box and the dates were taken from ExtremeWeatherBench [33] before we ran any forecast.",
+      "supports": "热浪案例、区域和日期在跑预报前取自ExtremeWeatherBench"
+    },
+    {
+      "id": "S98",
+      "locator": "§6.3 第1段",
+      "quote": "Ten days ahead, both ensembles missed the event by about 7 ∘C, and a signal appeared only seven to eight days ahead.",
+      "supports": "提前十天两者都漏掉事件约7°C，信号只在提前七八天出现"
+    },
+    {
+      "id": "S99",
+      "locator": "§6.4 第2段",
+      "quote": "We use all 14 Atlantic storms of 2020 that reached hurricane strength and compare the 50 members of both ensembles with the best tracks of IBTrACS [34].",
+      "supports": "用2020年全部14个达到飓风强度的大西洋风暴，与IBTrACS最佳路径比较"
+    },
+    {
+      "id": "S100",
+      "locator": "§6.4 第2段",
+      "quote": "We set its limits on ERA5 for the storms of 2019 and fixed all rules before scoring any forecast.",
+      "supports": "追踪器限值在2019年风暴上设定，评分前固定所有规则"
+    },
+    {
+      "id": "S101",
+      "locator": "§6.4 第3段",
+      "quote": "For Epsilon, the members of Loocas are on average 281 km from the observed position after 120 hours and those of IFS-ENS 461 km.",
+      "supports": "Epsilon 120小时后Loocas平均281公里、IFS-ENS 461公里"
+    },
+    {
+      "id": "S102",
+      "locator": "§6.4 第3段",
+      "quote": "For Delta, Loocas is closer at days 1 to 3 but farther away at days 4 and 5 (478 against 417 km after 120 hours).",
+      "supports": "Delta第1到3天Loocas更近，第4、5天更远（120小时478对417公里）"
+    },
+    {
+      "id": "S103",
+      "locator": "§6.4 第3段",
+      "quote": "when the storms are resampled, the 90% range of this difference excludes zero.",
+      "supports": "重采样后头三天差异的90%区间不含零"
+    },
+    {
+      "id": "S104",
+      "locator": "§6.4 第3段",
+      "quote": "Stricter limits of the tracker lead to the same picture.",
+      "supports": "更严格的追踪器限值得到相同图景"
+    },
+    {
+      "id": "S105",
+      "locator": "§7 第1段",
+      "quote": "Reuse does not make a forecast step cheaper than in an ordinary network of the same depth and width, and the speed of Loocas also comes from its coarse grid and narrow blocks.",
+      "supports": "复用不让预报步更便宜，速度还来自粗网格和窄块"
+    },
+    {
+      "id": "S106",
+      "locator": "§7 第1段",
+      "quote": "Several models in fig. 1 run on a grid that is more than five times finer, which explains part of their size and running time.",
+      "supports": "图1中若干模型网格细五倍以上，解释部分规模与运行时间"
+    },
+    {
+      "id": "S107",
+      "locator": "§7 第2段",
+      "quote": "This may also contribute to the lead over IFS-ENS in the tropics.",
+      "supports": "ERA5训练与评分也可能贡献热带领先"
+    },
+    {
+      "id": "S108",
+      "locator": "§7 第2段",
+      "quote": "Although larger models score better in them at every size we tried (fig. 3b), they usually also need more updates to reach their full accuracy.",
+      "supports": "受控实验中更大模型分数更好，但通常需要更多更新才达全部精度"
+    },
+    {
+      "id": "S109",
+      "locator": "§8 结论",
+      "quote": "Most larger learned models are still more accurate, above all in the first days, but they need between 4 and 360 times as many parameters",
+      "supports": "多数更大模型仍更准，尤其头几天，但参数多4到360倍"
+    },
+    {
+      "id": "S110",
+      "locator": "§8 结论",
+      "quote": "Adding a state at full resolution to the loop brought about 6% more at the same size, so where a loop works matters more than how often it runs.",
+      "supports": "同规模下加全分辨率状态带来约6%，循环在哪里工作比跑多少次更重要"
+    },
+    {
+      "id": "S111",
+      "locator": "§8 结论",
+      "quote": "In our loop study, training with a fixed number of passes was 3 to 5% better than training with a random one, more than four passes brought little, and at equal size the looped model was about 2% better than a network without shared weights.",
+      "supports": "固定K好3–5%、超过四次循环收益小、同规模共享权重好约2%"
+    },
+    {
+      "id": "S112",
+      "locator": "§8 结论",
+      "quote": "One small noise layer inside the loop turns it into an ensemble whose CRPS is on average 5% lower than that of IFS-ENS and that computes fifty ten-day forecasts in 23 seconds on one GPU, or in 12 with our engine.",
+      "supports": "小噪声层把循环变成集合，CRPS平均低5%，50个十天预报23秒或引擎12秒"
+    },
+    {
+      "id": "S113",
+      "locator": "§1 贡献第1条",
+      "quote": "Averaged over the globe and 19 variables, the CRPS of its ensemble is 3 to 7% lower than that of IFS-ENS at every lead time from 1 to 10 days",
+      "supports": "19变量全球平均集合CRPS在1到10天每个提前期低3–7%"
+    },
+    {
+      "id": "S114",
+      "locator": "§1 贡献第1条",
+      "quote": "its deterministic forecast is more accurate than IFS-HRES for all 19 evaluated variables on each of these days.",
+      "supports": "确定性预报在19变量每一天都胜过IFS-HRES"
+    },
+    {
+      "id": "S115",
+      "locator": "§1 贡献第2条",
+      "quote": "More than four or five passes bring little at any model size or lead time that we tested, and at equal size sharing weights is about 2% better than not sharing them.",
+      "supports": "超过四五次循环收益小，同规模共享权重好约2%"
+    },
+    {
+      "id": "S116",
+      "locator": "§1 贡献第2条",
+      "quote": "What helps more is where the loop works: a second state at full resolution lowers the error by about 6% at the same number of parameters (section 4).",
+      "supports": "同参数下全分辨率第二状态降误差约6%"
+    },
+    {
+      "id": "S117",
+      "locator": "§1 贡献第3条",
+      "quote": "It adds only 0.07 million parameters, while the ensemble keeps a realistic spread and sharp members (section 5).",
+      "supports": "噪声层只加0.07M参数，集合保持真实离散度与锐利成员"
+    },
+    {
+      "id": "S118",
+      "locator": "§1 第2段",
+      "quote": "The learned models that we compare with Loocas hold between 24 million and 3.6 billion of them (fig. 1), and many are more accurate than the best physics-based forecasts [2, 3, 4].",
+      "supports": "比较的学到的模型持有24M到3.6B参数，许多比最好的物理预报更准"
+    },
+    {
+      "id": "S119",
+      "locator": "§1 第1段",
+      "quote": "The ECMWF Integrated Forecasting System (IFS) [1], for example, moves the atmosphere forward by a few minutes at a time, so a ten-day forecast needs more than a thousand steps.",
+      "supports": "IFS十天预报需要一千多步，每步解同一套方程"
+    },
+    {
+      "id": "S120",
+      "locator": "§1 第1段",
+      "quote": "Every step solves the same governing equations at every point of the globe, so the length of the computation does not add to the number of equations.",
+      "supports": "每步解同一套方程，计算长度不增加方程数量"
+    },
+    {
+      "id": "S121",
+      "locator": "§1 第2段",
+      "quote": "The analogy has limits, since a pass of the loop refines an internal state and does not advance the weather by a fixed time.",
+      "supports": "循环与数值求解器的类比有边界：一次循环精炼内部状态，不推进固定时长"
+    },
+    {
+      "id": "S122",
+      "locator": "§1 第2段",
+      "quote": "Loops have recently attracted attention in language modeling [6, 7, 8], but little is known about how they behave on physical forecasts, how they should be trained, or how many passes they need.",
+      "supports": "循环在物理预报上的行为、训练方式和所需次数知之甚少"
+    },
+    {
+      "id": "S123",
+      "locator": "§1 第3段",
+      "quote": "Learned ensembles now match or beat the leading physics-based one, IFS-ENS, but usually at a high price: diffusion models call a large network many times per step [9, 10], and models that need only a single call can have hundreds of millions of parameters [11].",
+      "supports": "学到的集合匹敌或超过IFS-ENS但代价高：扩散多次调用，单次调用模型数亿参数"
+    },
+    {
+      "id": "S124",
+      "locator": "§2 噪声注入段",
+      "quote": "Hyan [19] mixes noise on the sphere into its layers through a gate that depends on the current state, which makes it the closest relative of our noise layer.",
+      "supports": "Hyan是Loocas噪声层最接近的亲属"
+    },
+    {
+      "id": "S125",
+      "locator": "§2 循环Transformer段",
+      "quote": "Its number of repetitions is drawn at random for every training batch, so that a user can later choose how much computation to spend on an answer.",
+      "supports": "Huginn每次训练批次随机抽循环次数，用户可后选计算量"
+    },
+    {
+      "id": "S126",
+      "locator": "§2 循环Transformer段",
+      "quote": "Looped ConvNeXt [24] repeats convolutional blocks [25] for image recognition and is more accurate than looped Transformers of the same size. We combine both kinds of blocks in one loop.",
+      "supports": "Looped ConvNeXt在图像识别上比同规模循环Transformer更准，Loocas把两类块合在一个循环里"
+    },
+    {
+      "id": "S127",
+      "locator": "§3.1 任务与数据",
+      "quote": "Let $x_{t}$ be the state of the atmosphere at time $t$ , given by 69 variables on a $128\\times 256$ grid (1.4∘).",
+      "supports": "69变量、128×256网格（1.4°）"
+    },
+    {
+      "id": "S128",
+      "locator": "§3.1 任务与数据",
+      "quote": "We use 12-hour steps up to day 4, where short steps are more accurate, and 24-hour steps after that, which limits how often the model is applied to its own output. A ten-day forecast thus takes 14 steps.",
+      "supports": "12小时步长到第4天，之后24小时；十天预报14步"
+    },
+    {
+      "id": "S129",
+      "locator": "§3.1 任务与数据",
+      "quote": "The years 1979–2018 serve for training and 2019 for all choices, while 2020 is reserved for the final evaluation and no choice was based on it.",
+      "supports": "1979–2018训练，2019做选择，2020留作最终评估"
+    },
+    {
+      "id": "S130",
+      "locator": "§3.2 循环结构",
+      "quote": "The first state, $z$ , consists of 8,192 tokens, one for each patch of $2\\times 2$ grid cells and each a vector of $d=448$ numbers.",
+      "supports": "token状态8,192个token，每个2×2格点，448维"
+    },
+    {
+      "id": "S131",
+      "locator": "§3.2 循环结构",
+      "quote": "The second state, $u$ , holds 192 channels in every cell of the $128\\times 256$ grid, so that detail between neighboring cells is not lost in the patches.",
+      "supports": "全分辨率状态每格点192通道"
+    },
+    {
+      "id": "S132",
+      "locator": "§3.2 循环结构",
+      "quote": "Attention over all of these cells would be 16 times as expensive, and we use convolutions there instead.",
+      "supports": "对所有格点做注意力贵16倍，故用卷积"
+    },
+    {
+      "id": "S133",
+      "locator": "§3.2 循环结构",
+      "quote": "The operator $\\Psi_{r}$ runs two ConvNeXt blocks [25] three times in turn.",
+      "supports": "Ψ_r把两个ConvNeXt块跑三遍"
+    },
+    {
+      "id": "S134",
+      "locator": "§3.2 循环结构",
+      "quote": "The operator $\\Phi_{r}$ consists of two Transformer blocks with global attention, A and B, followed by a light $3\\times 3$ convolution through which neighboring tokens exchange information.",
+      "supports": "Φ_r含块A、块B和一个3×3卷积"
+    },
+    {
+      "id": "S135",
+      "locator": "§3.2 循环结构",
+      "quote": "The entry block uses the weights of block A and the exit block those of block B. One step therefore makes $2K+2=10$ calls of Transformer blocks and $6K=24$ calls of ConvNeXt blocks, but stores only two blocks of each kind",
+      "supports": "入口复用块A、出口复用块B；每步10次Transformer调用、24次ConvNeXt调用，只存各两套"
+    },
+    {
+      "id": "S136",
+      "locator": "§3.3 第1段",
+      "quote": "The depth $\\tau_{r}$ of pass $r$ and four interpolation weights $w_{m}$ are",
+      "supports": "循环深度τ_r与四个插值权重w_m的定义"
+    },
+    {
+      "id": "S137",
+      "locator": "§3.3 第1段",
+      "quote": "The $U_{m}$ start at zero, so that all passes are equal at the beginning of training.",
+      "supports": "U_m从零开始，训练初期各循环相同"
+    },
+    {
+      "id": "S138",
+      "locator": "§3.3 第1段",
+      "quote": "The ConvNeXt blocks need no such correction. Their channel mixing is shared by all passes, and each pass has its own $7\\times 7$ filters, which cost only 9,408 parameters per block and pass.",
+      "supports": "ConvNeXt块无需低秩修正，每循环有自己的7×7滤波器，每块每循环9,408参数"
+    },
+    {
+      "id": "S139",
+      "locator": "§3.3 第3段",
+      "quote": "Neither $\\tau_{r}$ nor $w_{m}$ depends on the total number of passes $K$ , so the Transformer part can be run for any number of passes. The complete model always uses $K=4$, because it has one set of filters for each pass.",
+      "supports": "Transformer部分可跑任意循环数，完整模型固定K=4因每循环一套滤波器"
+    },
+    {
+      "id": "S140",
+      "locator": "§4 开头",
+      "quote": "We ran these experiments with our first version of Loocas, which has the token state only and therefore contains no ConvNeXt blocks. It has 9.9 million parameters as well, and we call it the attention-only version.",
+      "supports": "循环实验用只有token状态的注意力版，也是9.9M参数"
+    },
+    {
+      "id": "S141",
+      "locator": "§4.1 设置段",
+      "quote": "Every run uses the same data in the same order for two epochs (3,650 updates, one-step forecasts), and only the tested choice changes.",
+      "supports": "受控实验：相同数据顺序两轮（3,650次更新），只改被测选择"
+    },
+    {
+      "id": "S142",
+      "locator": "§4.1 设置段",
+      "quote": "The third is similar to Huginn and draws $K=\\min(10,\\max(2,1+n))$ , where $n$ is a Poisson random number whose rate is itself random with mean 5. This Poisson rule favors middle values over extremes and uses 5.8 passes on average.",
+      "supports": "泊松规则类似Huginn，平均5.8次循环"
+    },
+    {
+      "id": "S143",
+      "locator": "§4.1 设置段",
+      "quote": "We vary the width to obtain models with 2.7, 5.3, 9.9 and 20 million parameters.",
+      "supports": "宽度变化得到2.7、5.3、9.9、20M参数模型"
+    },
+    {
+      "id": "S144",
+      "locator": "§4.1 设置段",
+      "quote": "For comparison, we also train two networks that make the same ten block calls without sharing weights, one with the same width (27.9 million parameters) and one with about the same size (9.7 million).",
+      "supports": "不共享权重对照：同宽度27.9M、同规模9.7M"
+    },
+    {
+      "id": "S145",
+      "locator": "§4.1 设置段",
+      "quote": "We define the best $K$ of a run as the smallest one within 0.5% of its lowest score, a rule that we fixed before scoring any run.",
+      "supports": "最佳K定义为最低分0.5%内的最小K，评分前固定"
+    },
+    {
+      "id": "S146",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | fixed 4 | 42 | 4 | 10 | 1.219",
+      "supports": "9.9M固定K=4种子42：最佳K=4、10次块调用、分数1.219"
+    },
+    {
+      "id": "S147",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | fixed 4 | 43 | 4 | 10 | 1.211",
+      "supports": "9.9M固定K=4种子43：分数1.211"
+    },
+    {
+      "id": "S148",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | Poisson | 42 | 5 | 13.6 | 1.273",
+      "supports": "9.9M泊松种子42：最佳K=5、13.6次块调用、分数1.273"
+    },
+    {
+      "id": "S149",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | Uniform | 42 | 4 | 14.0 | 1.276",
+      "supports": "9.9M均匀种子42：最佳K=4、14.0次块调用、分数1.276"
+    },
+    {
+      "id": "S150",
+      "locator": "§4.1 表1",
+      "quote": "20.1 | fixed 4 | 42 | 4 | 10 | 1.138",
+      "supports": "20.1M固定K=4：分数1.138"
+    },
+    {
+      "id": "S151",
+      "locator": "§4.1 表1",
+      "quote": "27.9 | none (10 blocks) | 42 | – | 10 | 1.134",
+      "supports": "27.9M不共享10块：分数1.134"
+    },
+    {
+      "id": "S152",
+      "locator": "§4.1 表1",
+      "quote": "9.7 | none (10 blocks) | 42 | – | 10 | 1.241",
+      "supports": "9.7M不共享10块：分数1.241"
+    },
+    {
+      "id": "S153",
+      "locator": "§4.1 表1",
+      "quote": "2.7 | fixed 5 | 42 | 5 | 12 | 1.514",
+      "supports": "2.7M固定K=5：分数1.514"
+    },
+    {
+      "id": "S154",
+      "locator": "§4.1 表1",
+      "quote": "5.3 | fixed 4 | 42 | 4 | 10 | 1.331",
+      "supports": "5.3M固定K=4：分数1.331"
+    },
+    {
+      "id": "S155",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | fixed 8 | 42 | 8 | 18 | 1.204",
+      "supports": "9.9M固定K=8：18次块调用、分数1.204"
+    },
+    {
+      "id": "S156",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | fixed 2 | 42 | 2 | 6 | 1.247",
+      "supports": "9.9M固定K=2：6次块调用、分数1.247"
+    },
+    {
+      "id": "S157",
+      "locator": "§4.1 第4段",
+      "quote": "After further training at $K=4$ , the score at four passes improved from 0.983 to 0.915, partly because this training also included forecasts of several days, but one additional pass now raises the error by 74%.",
+      "supports": "完整训练后K=4分数从0.983到0.915，多一次循环误差升74%"
+    },
+    {
+      "id": "S158",
+      "locator": "§4.1 第4段",
+      "quote": "The model trained with random $K$ works with any $K$ from 3 to 10, and all values from 5 to 10 change the RMSE by at most 0.4% at lead times of 1 to 10 days.",
+      "supports": "随机K完整训练后可在3–10次循环间任选，5到10次RMSE变化最多0.4%"
+    },
+    {
+      "id": "S159",
+      "locator": "§5.1 第1段",
+      "quote": "The constant $\\alpha=0.235$ is taken from SDL.",
+      "supports": "常数α=0.235取自SDL"
+    },
+    {
+      "id": "S160",
+      "locator": "§5.1 第1段",
+      "quote": "In SDL, by contrast, every grid cell receives its own independent number.",
+      "supports": "SDL每个格点独立抽噪声"
+    },
+    {
+      "id": "S161",
+      "locator": "§5.1 第1段",
+      "quote": "A second layer of the same form, with a finer random field (correlation one half at 135 km, about one grid cell), acts once per step on the full-resolution input of the decoder.",
+      "supports": "解码器输入处第二层噪声，相关半衰135公里，每步一次"
+    },
+    {
+      "id": "S162",
+      "locator": "§5.1 第1段",
+      "quote": "The member style $S(\\zeta)$ makes the members differ in which channels are disturbed most: $\\zeta$ is a Gaussian random vector of 64 numbers, drawn for each member and step",
+      "supports": "成员风格向量ζ为64维高斯，每成员每步抽取"
+    },
+    {
+      "id": "S163",
+      "locator": "§5.1 第1段",
+      "quote": "These vectors start at zero, so that ensemble training begins exactly at the trained deterministic forecast.",
+      "supports": "强度向量从零开始，集合训练从确定性预报出发"
+    },
+    {
+      "id": "S164",
+      "locator": "§5.1 第1段",
+      "quote": "A small network $G$ with 16 hidden units reads the state just before the noise is added",
+      "supports": "状态门控网络G有16个隐藏单元"
+    },
+    {
+      "id": "S165",
+      "locator": "§5.1 表3",
+      "quote": "Random field | independent in each cell | on the sphere, flat spectrum | on the sphere, correlated over 480 km",
+      "supports": "表3比较SDL、Hyan、Loocas的随机场：Loocas球面相关480公里"
+    },
+    {
+      "id": "S166",
+      "locator": "§5.1 表3",
+      "quote": "Added parameters | – | 14.3M of 100M | 0.07M of 9.9M",
+      "supports": "Hyan噪声投影14.3M/100M，Loocas 0.07M/9.9M"
+    },
+    {
+      "id": "S167",
+      "locator": "§5.2 开头",
+      "quote": "The first version of the layer contained four ideas, and we tested each of them by training the ensemble with and without it. These tests used the attention-only version, and the final model takes over the result unchanged.",
+      "supports": "噪声消融用注意力版，最终模型沿用结果"
+    },
+    {
+      "id": "S168",
+      "locator": "§5.2 表4",
+      "quote": "Mean of 19 variables, 64 forecasts in 2019, 16 members. $\\pm$ is the standard error over forecasts; there is one training run per row, so differences near 0.3% may be chance.",
+      "supports": "噪声消融设置：19变量、64个2019年起报、16成员，每行一次训练"
+    },
+    {
+      "id": "S169",
+      "locator": "§5.3 表5",
+      "quote": "The deterministic forecast model is the result of stage 3. The ensemble starts from a slightly earlier point of the same stage.",
+      "supports": "确定性预报模型是阶段3的结果，集合从阶段3稍早的点开始"
+    },
+    {
+      "id": "S170",
+      "locator": "§5.3 第1段",
+      "quote": "We use Muon [30] for the matrices inside the Transformer and AdamW for all other weights, on four A100 GPUs.",
+      "supports": "Transformer内矩阵用Muon，其余用AdamW，四块A100"
+    },
+    {
+      "id": "S171",
+      "locator": "§5.3 确定性预报段",
+      "quote": "In stages 2 and 3 we therefore divide the RMSE of each variable at each lead time by its value at the start of the stage, so that a gain of 1% counts the same everywhere.",
+      "supports": "阶段2、3按阶段起点误差归一化，使1%增益处处等权"
+    },
+    {
+      "id": "S172",
+      "locator": "§5.3 确定性预报段",
+      "quote": "The first two days and the wind and temperature at 500 hPa receive extra weight, because the attention-only version was weakest there.",
+      "supports": "头两天和500 hPa风温加权，因注意力版最弱"
+    },
+    {
+      "id": "S173",
+      "locator": "§5.4 第1段",
+      "quote": "First, everything that depends only on the pass and the step length is computed once, before the forecast starts, and merged into the weights, so that a pass consists of plain matrix products.",
+      "supports": "引擎把只依赖循环和步长的量预先算好并入权重"
+    },
+    {
+      "id": "S174",
+      "locator": "§5.4 第1段",
+      "quote": "Second, neighboring small operations are joined into single GPU kernels, and the two most expensive parts, attention and the convolutions at full resolution, have kernels of their own.",
+      "supports": "相邻小操作合并为单个GPU核，注意力与全分辨率卷积有专用核"
+    },
+    {
+      "id": "S175",
+      "locator": "§5.4 第1段",
+      "quote": "Third, a complete forecast step is recorded once and then replayed on the GPU without the overhead of Python.",
+      "supports": "完整预报步录成CUDA图后重放，去掉Python开销"
+    },
+    {
+      "id": "S176",
+      "locator": "§5.4 表6",
+      "quote": "H100 (80 GB) | 2.47 | 0.68 | 3.6 $\\times$ | 28.7 | 8.8 | 3.3 $\\times$",
+      "supports": "H100：单成员60步2.47→0.68秒，50成员14天28.7→8.8秒"
+    },
+    {
+      "id": "S177",
+      "locator": "§5.4 表6",
+      "quote": "A100 (40 GB) | 4.06 | 1.28 | 3.2 $\\times$ | 50.8 | 16.1 | 3.2 $\\times$",
+      "supports": "A100：50成员14天50.8→16.1秒"
+    },
+    {
+      "id": "S178",
+      "locator": "§5.4 表6",
+      "quote": "V100 (32 GB) | 43.5† | 4.6 | 9.5 $\\times$ | out of memory | 62.9 | –",
+      "supports": "V100：普通模型内存不足，引擎62.9秒完成"
+    },
+    {
+      "id": "S179",
+      "locator": "§5.4 第2段",
+      "quote": "On the V100, which was released in 2017, the plain model lacks hardware support for its 16-bit format and runs out of memory when it computes the ensemble. The engine uses an attention kernel written for this GPU and less than 11 GB of memory, so the full ensemble finishes in 63 s, or 1.3 s per member.",
+      "supports": "V100上引擎用不到11GB内存，63秒完成，每成员1.3秒"
+    },
+    {
+      "id": "S180",
+      "locator": "§6.1 第1段",
+      "quote": "Loocas is the smallest model shown and computes fifty ten-day forecasts in 23.3 s as an ensemble and in 22.5 s as deterministic forecasts, less than any other model in the comparison.",
+      "supports": "Loocas是最小模型，50个十天预报23.3秒（集合）与22.5秒（确定性），比比较中任何模型都快"
+    },
+    {
+      "id": "S181",
+      "locator": "§6.1 第2段",
+      "quote": "The margin of Loocas is similar on all days, between 12 and 15%, whereas those of the other models change with lead time.",
+      "supports": "Loocas优势在各天12–15%较均匀"
+    },
+    {
+      "id": "S182",
+      "locator": "§6.1 第3段",
+      "quote": "The global mean hides regional differences (fig. 11). The ensemble gains most in the tropics, where its CRPS is 8 to 14% lower than that of IFS-ENS.",
+      "supports": "集合在热带CRPS低8–14%"
+    },
+    {
+      "id": "S183",
+      "locator": "§6.1 第3段",
+      "quote": "In the extratropics of both hemispheres the margin is smaller, between 1 and 4%, but it is positive on all ten days.",
+      "supports": "温带优势1–4%，十天都为正"
+    },
+    {
+      "id": "S184",
+      "locator": "§6.1 第3段",
+      "quote": "IFS-ENS is better over Europe and in the Arctic during the first four days, by up to 4%.",
+      "supports": "IFS-ENS在欧洲和北极头四天更好，最多好4%"
+    },
+    {
+      "id": "S185",
+      "locator": "§6.1 第3段",
+      "quote": "The deterministic forecast is better than IFS-HRES in both hemispheres and in the tropics on all ten days.",
+      "supports": "确定性预报在两半球和热带十天都胜过IFS-HRES"
+    },
+    {
+      "id": "S186",
+      "locator": "§6.2 第1段",
+      "quote": "An ensemble is useful only if its spread matches its error.",
+      "supports": "集合有用需离散度匹配误差"
+    },
+    {
+      "id": "S187",
+      "locator": "§6.2 第1段",
+      "quote": "The term $s^{2}/N$ removes the part of the error that comes from the finite size of the ensemble.",
+      "supports": "s²/N项去掉有限成员数带来的误差部分"
+    },
+    {
+      "id": "S188",
+      "locator": "§6.2 第1段",
+      "quote": "For IFS-ENS we use the official scores, which store the inverse of this ratio, and invert them.",
+      "supports": "IFS-ENS用官方分数（存的是倒数）并取倒数"
+    },
+    {
+      "id": "S189",
+      "locator": "§6.2 第2段",
+      "quote": "Good spread could also be reached with noisy or blurred members. Figure 15 shows that this is not the case at scales of several hundred kilometers.",
+      "supports": "成员不是靠噪声或模糊换离散度"
+    },
+    {
+      "id": "S190",
+      "locator": "§6.3 第1段",
+      "quote": "Average scores say little about extremes. We therefore examine one well-known case, the heatwave of June 2021 in western North America, which lies outside the training and test years.",
+      "supports": "平均分对极端事件说明有限，故看2021年6月热浪案例"
+    },
+    {
+      "id": "S191",
+      "locator": "§6.3 第1段",
+      "quote": "At the peak, the mean temperature over land in the box was 30.5 ∘C (fig. 7).",
+      "supports": "热浪峰值时区域陆地平均温度30.5°C"
+    },
+    {
+      "id": "S192",
+      "locator": "§6.4 第1段",
+      "quote": "We also test whether Loocas can predict where a hurricane goes, with a protocol close to that of Hyan [19].",
+      "supports": "飓风路径测试协议接近Hyan"
+    },
+    {
+      "id": "S193",
+      "locator": "§6.4 第2段",
+      "quote": "The main test has one start per storm, at the first 00 or 12 UTC time within the 48 hours before peak wind.",
+      "supports": "主测试每风暴一次起报，在峰值风前48小时内第一个00或12 UTC"
+    },
+    {
+      "id": "S194",
+      "locator": "§6.4 第2段",
+      "quote": "Because this gives few cases, a second test uses every 00 UTC time at which the storm had winds of at least 34 kt.",
+      "supports": "第二测试用所有风速至少34节的00 UTC起报"
+    },
+    {
+      "id": "S195",
+      "locator": "§6.4 第2段",
+      "quote": "Both models are evaluated on the 1.5∘ grid with the same tracker, which follows each member separately from the observed center.",
+      "supports": "两模型在1.5°网格用同一追踪器，从观测中心分别跟踪每个成员"
+    },
+    {
+      "id": "S196",
+      "locator": "§6.4 表7",
+      "quote": "Loocas | $\\mathbf{63\\pm 18}$ | $\\mathbf{124\\pm 53}$ | $\\mathbf{226\\pm 150}$ | $\\mathbf{245\\pm 105}$ | $\\mathbf{359\\pm 129}$",
+      "supports": "主测试Loocas路径误差：24小时63±18公里到120小时359±129公里"
+    },
+    {
+      "id": "S197",
+      "locator": "§6.4 表7",
+      "quote": "IFS-ENS | $75\\pm 16$ | $156\\pm 68$ | $330\\pm 258$ | $348\\pm 200$ | $430\\pm 158$",
+      "supports": "主测试IFS-ENS路径误差：24小时75±16公里到120小时430±158公里"
+    },
+    {
+      "id": "S198",
+      "locator": "§6.4 表7",
+      "quote": "Storms (starts) | 12 (12) | 12 (12) | 10 (10) | 4 (4) | 4 (4)",
+      "supports": "主测试风暴数随提前期下降，第4、5天只剩4个"
+    },
+    {
+      "id": "S199",
+      "locator": "§6.4 表7",
+      "quote": "Loocas | $\\mathbf{75\\pm 19}$ | $\\mathbf{123\\pm 37}$ | $\\mathbf{216\\pm 93}$ | $\\mathbf{392\\pm 251}$ | $\\mathbf{716\\pm 360}$",
+      "supports": "全部00 UTC起报Loocas路径误差：24小时75±19公里到120小时716±360公里"
+    },
+    {
+      "id": "S200",
+      "locator": "§6.4 表7",
+      "quote": "IFS-ENS | $90\\pm 26$ | $179\\pm 68$ | $280\\pm 120$ | $458\\pm 219$ | $783\\pm 310$",
+      "supports": "全部00 UTC起报IFS-ENS路径误差：24小时90±26公里到120小时783±310公里"
+    },
+    {
+      "id": "S201",
+      "locator": "§6.4 表7",
+      "quote": "Storms (starts) | 13 (75) | 13 (62) | 10 (47) | 10 (35) | 7 (23)",
+      "supports": "全部00 UTC起报风暴数与起报数"
+    },
+    {
+      "id": "S202",
+      "locator": "§6.4 图8",
+      "quote": "Epsilon is the storm with the largest difference between the models after 120 hours; table 7 gives the average over all storms.",
+      "supports": "Epsilon是120小时后两模型差异最大的风暴"
+    },
+    {
+      "id": "S203",
+      "locator": "§7 第1段",
+      "quote": "The results show that a model with few parameters can be more accurate than the operational ensemble when it uses them several times.",
+      "supports": "少参数模型多次使用可超过业务集合"
+    },
+    {
+      "id": "S204",
+      "locator": "§7 第2段",
+      "quote": "Some of the comparisons should be read with care.",
+      "supports": "部分比较需谨慎解读"
+    },
+    {
+      "id": "S205",
+      "locator": "§8 结论",
+      "quote": "Numerical models repeat one set of equations, and our results show that a learned model can profit from repetition as well.",
+      "supports": "数值模型重复一套方程，学到的模型也能从重复中获益"
+    },
+    {
+      "id": "S206",
+      "locator": "§8 结论",
+      "quote": "Loocas repeats two Transformer blocks and two convolutional blocks in each of four passes per forecast step and stores only 9.9 million parameters.",
+      "supports": "每步四次循环重复两个Transformer块和两个卷积块，只存9.9M参数"
+    },
+    {
+      "id": "S207",
+      "locator": "§8 结论",
+      "quote": "Most larger learned models are still more accurate, above all in the first days, but they need between 4 and 360 times as many parameters, and a model this small is easy to share, run and study.",
+      "supports": "多数更大模型仍更准尤其头几天，但参数多4到360倍；小模型易分享运行研究"
+    },
+    {
+      "id": "S208",
+      "locator": "§8 结论",
+      "quote": "Adding a state at full resolution to the loop brought about 6% more at the same size, so where a loop works matters more than how often it runs.",
+      "supports": "同规模加全分辨率状态带来约6%，循环在哪里工作比跑多少次更重要"
+    },
+    {
+      "id": "S209",
+      "locator": "§8 结论",
+      "quote": "In our loop study, training with a fixed number of passes was 3 to 5% better than training with a random one, more than four passes brought little, and at equal size the looped model was about 2% better than a network without shared weights.",
+      "supports": "固定K好3–5%、超过四次循环收益小、同规模共享权重好约2%"
+    },
+    {
+      "id": "S210",
+      "locator": "§8 结论",
+      "quote": "One small noise layer inside the loop turns it into an ensemble whose CRPS is on average 5% lower than that of IFS-ENS and that computes fifty ten-day forecasts in 23 seconds on one GPU, or in 12 with our engine.",
+      "supports": "小噪声层把循环变成集合，CRPS平均低5%，50个十天预报23秒或引擎12秒"
+    },
+    {
+      "id": "S211",
+      "locator": "§1 贡献第1条",
+      "quote": "Averaged over the globe and 19 variables, the CRPS of its ensemble is 3 to 7% lower than that of IFS-ENS at every lead time from 1 to 10 days",
+      "supports": "19变量全球平均集合CRPS在1到10天每个提前期低3–7%"
+    },
+    {
+      "id": "S212",
+      "locator": "§1 贡献第1条",
+      "quote": "its deterministic forecast is more accurate than IFS-HRES for all 19 evaluated variables on each of these days.",
+      "supports": "确定性预报在19变量每一天都胜过IFS-HRES"
+    },
+    {
+      "id": "S213",
+      "locator": "§1 贡献第2条",
+      "quote": "More than four or five passes bring little at any model size or lead time that we tested, and at equal size sharing weights is about 2% better than not sharing them.",
+      "supports": "超过四五次循环收益小，同规模共享权重好约2%"
+    },
+    {
+      "id": "S214",
+      "locator": "§1 贡献第2条",
+      "quote": "What helps more is where the loop works: a second state at full resolution lowers the error by about 6% at the same number of parameters (section 4).",
+      "supports": "同参数下全分辨率第二状态降误差约6%"
+    },
+    {
+      "id": "S215",
+      "locator": "§1 贡献第3条",
+      "quote": "It adds only 0.07 million parameters, while the ensemble keeps a realistic spread and sharp members (section 5).",
+      "supports": "噪声层只加0.07M参数，集合保持真实离散度与锐利成员"
+    },
+    {
+      "id": "S216",
+      "locator": "§1 第2段",
+      "quote": "The learned models that we compare with Loocas hold between 24 million and 3.6 billion of them (fig. 1), and many are more accurate than the best physics-based forecasts [2, 3, 4].",
+      "supports": "比较的学到的模型持有24M到3.6B参数，许多比最好的物理预报更准"
+    },
+    {
+      "id": "S217",
+      "locator": "§1 第1段",
+      "quote": "The ECMWF Integrated Forecasting System (IFS) [1], for example, moves the atmosphere forward by a few minutes at a time, so a ten-day forecast needs more than a thousand steps.",
+      "supports": "IFS十天预报需要一千多步，每步解同一套方程"
+    },
+    {
+      "id": "S218",
+      "locator": "§1 第1段",
+      "quote": "Every step solves the same governing equations at every point of the globe, so the length of the computation does not add to the number of equations.",
+      "supports": "每步解同一套方程，计算长度不增加方程数量"
+    },
+    {
+      "id": "S219",
+      "locator": "§1 第2段",
+      "quote": "The analogy has limits, since a pass of the loop refines an internal state and does not advance the weather by a fixed time.",
+      "supports": "循环与数值求解器的类比有边界：一次循环精炼内部状态，不推进固定时长"
+    },
+    {
+      "id": "S220",
+      "locator": "§1 第2段",
+      "quote": "Loops have recently attracted attention in language modeling [6, 7, 8], but little is known about how they behave on physical forecasts, how they should be trained, or how many passes they need.",
+      "supports": "循环在物理预报上的行为、训练方式和所需次数知之甚少"
+    },
+    {
+      "id": "S221",
+      "locator": "§1 第3段",
+      "quote": "Learned ensembles now match or beat the leading physics-based one, IFS-ENS, but usually at a high price: diffusion models call a large network many times per step [9, 10], and models that need only a single call can have hundreds of millions of parameters [11].",
+      "supports": "学到的集合匹敌或超过IFS-ENS但代价高：扩散多次调用，单次调用模型数亿参数"
+    },
+    {
+      "id": "S222",
+      "locator": "§2 噪声注入段",
+      "quote": "Hyan [19] mixes noise on the sphere into its layers through a gate that depends on the current state, which makes it the closest relative of our noise layer.",
+      "supports": "Hyan是Loocas噪声层最接近的亲属"
+    },
+    {
+      "id": "S223",
+      "locator": "§2 循环Transformer段",
+      "quote": "Its number of repetitions is drawn at random for every training batch, so that a user can later choose how much computation to spend on an answer.",
+      "supports": "Huginn每次训练批次随机抽循环次数，用户可后选计算量"
+    },
+    {
+      "id": "S224",
+      "locator": "§2 循环Transformer段",
+      "quote": "Looped ConvNeXt [24] repeats convolutional blocks [25] for image recognition and is more accurate than looped Transformers of the same size. We combine both kinds of blocks in one loop.",
+      "supports": "Looped ConvNeXt在图像识别上比同规模循环Transformer更准，Loocas把两类块合在一个循环里"
+    },
+    {
+      "id": "S225",
+      "locator": "§3.1 任务与数据",
+      "quote": "Let $x_{t}$ be the state of the atmosphere at time $t$ , given by 69 variables on a $128\\times 256$ grid (1.4∘).",
+      "supports": "69变量、128×256网格（1.4°）"
+    },
+    {
+      "id": "S226",
+      "locator": "§3.1 任务与数据",
+      "quote": "We use 12-hour steps up to day 4, where short steps are more accurate, and 24-hour steps after that, which limits how often the model is applied to its own output. A ten-day forecast thus takes 14 steps.",
+      "supports": "12小时步长到第4天，之后24小时；十天预报14步"
+    },
+    {
+      "id": "S227",
+      "locator": "§3.1 任务与数据",
+      "quote": "The years 1979–2018 serve for training and 2019 for all choices, while 2020 is reserved for the final evaluation and no choice was based on it.",
+      "supports": "1979–2018训练，2019做选择，2020留作最终评估"
+    },
+    {
+      "id": "S228",
+      "locator": "§3.2 循环结构",
+      "quote": "The first state, $z$ , consists of 8,192 tokens, one for each patch of $2\\times 2$ grid cells and each a vector of $d=448$ numbers.",
+      "supports": "token状态8,192个token，每个2×2格点，448维"
+    },
+    {
+      "id": "S229",
+      "locator": "§3.2 循环结构",
+      "quote": "The second state, $u$ , holds 192 channels in every cell of the $128\\times 256$ grid, so that detail between neighboring cells is not lost in the patches.",
+      "supports": "全分辨率状态每格点192通道"
+    },
+    {
+      "id": "S230",
+      "locator": "§3.2 循环结构",
+      "quote": "Attention over all of these cells would be 16 times as expensive, and we use convolutions there instead.",
+      "supports": "对所有格点做注意力贵16倍，故用卷积"
+    },
+    {
+      "id": "S231",
+      "locator": "§3.2 循环结构",
+      "quote": "The operator $\\Psi_{r}$ runs two ConvNeXt blocks [25] three times in turn.",
+      "supports": "Ψ_r把两个ConvNeXt块跑三遍"
+    },
+    {
+      "id": "S232",
+      "locator": "§3.2 循环结构",
+      "quote": "The operator $\\Phi_{r}$ consists of two Transformer blocks with global attention, A and B, followed by a light $3\\times 3$ convolution through which neighboring tokens exchange information.",
+      "supports": "Φ_r含块A、块B和一个3×3卷积"
+    },
+    {
+      "id": "S233",
+      "locator": "§3.2 循环结构",
+      "quote": "The entry block uses the weights of block A and the exit block those of block B. One step therefore makes $2K+2=10$ calls of Transformer blocks and $6K=24$ calls of ConvNeXt blocks, but stores only two blocks of each kind",
+      "supports": "入口复用块A、出口复用块B；每步10次Transformer调用、24次ConvNeXt调用，只存各两套"
+    },
+    {
+      "id": "S234",
+      "locator": "§3.3 第1段",
+      "quote": "The depth $\\tau_{r}$ of pass $r$ and four interpolation weights $w_{m}$ are",
+      "supports": "循环深度τ_r与四个插值权重w_m的定义"
+    },
+    {
+      "id": "S235",
+      "locator": "§3.3 第1段",
+      "quote": "The $U_{m}$ start at zero, so that all passes are equal at the beginning of training.",
+      "supports": "U_m从零开始，训练初期各循环相同"
+    },
+    {
+      "id": "S236",
+      "locator": "§3.3 第1段",
+      "quote": "The ConvNeXt blocks need no such correction. Their channel mixing is shared by all passes, and each pass has its own $7\\times 7$ filters, which cost only 9,408 parameters per block and pass.",
+      "supports": "ConvNeXt块无需低秩修正，每循环有自己的7×7滤波器，每块每循环9,408参数"
+    },
+    {
+      "id": "S237",
+      "locator": "§3.3 第3段",
+      "quote": "Neither $\\tau_{r}$ nor $w_{m}$ depends on the total number of passes $K$ , so the Transformer part can be run for any number of passes. The complete model always uses $K=4$, because it has one set of filters for each pass.",
+      "supports": "Transformer部分可跑任意循环数，完整模型固定K=4因每循环一套滤波器"
+    },
+    {
+      "id": "S238",
+      "locator": "§4 开头",
+      "quote": "We ran these experiments with our first version of Loocas, which has the token state only and therefore contains no ConvNeXt blocks. It has 9.9 million parameters as well, and we call it the attention-only version.",
+      "supports": "循环实验用只有token状态的注意力版，也是9.9M参数"
+    },
+    {
+      "id": "S239",
+      "locator": "§4.1 设置段",
+      "quote": "Every run uses the same data in the same order for two epochs (3,650 updates, one-step forecasts), and only the tested choice changes.",
+      "supports": "受控实验：相同数据顺序两轮（3,650次更新），只改被测选择"
+    },
+    {
+      "id": "S240",
+      "locator": "§4.1 设置段",
+      "quote": "The third is similar to Huginn and draws $K=\\min(10,\\max(2,1+n))$ , where $n$ is a Poisson random number whose rate is itself random with mean 5. This Poisson rule favors middle values over extremes and uses 5.8 passes on average.",
+      "supports": "泊松规则类似Huginn，平均5.8次循环"
+    },
+    {
+      "id": "S241",
+      "locator": "§4.1 设置段",
+      "quote": "We vary the width to obtain models with 2.7, 5.3, 9.9 and 20 million parameters.",
+      "supports": "宽度变化得到2.7、5.3、9.9、20M参数模型"
+    },
+    {
+      "id": "S242",
+      "locator": "§4.1 设置段",
+      "quote": "For comparison, we also train two networks that make the same ten block calls without sharing weights, one with the same width (27.9 million parameters) and one with about the same size (9.7 million).",
+      "supports": "不共享权重对照：同宽度27.9M、同规模9.7M"
+    },
+    {
+      "id": "S243",
+      "locator": "§4.1 设置段",
+      "quote": "We define the best $K$ of a run as the smallest one within 0.5% of its lowest score, a rule that we fixed before scoring any run.",
+      "supports": "最佳K定义为最低分0.5%内的最小K，评分前固定"
+    },
+    {
+      "id": "S244",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | fixed 4 | 42 | 4 | 10 | 1.219",
+      "supports": "9.9M固定K=4种子42：最佳K=4、10次块调用、分数1.219"
+    },
+    {
+      "id": "S245",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | fixed 4 | 43 | 4 | 10 | 1.211",
+      "supports": "9.9M固定K=4种子43：分数1.211"
+    },
+    {
+      "id": "S246",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | Poisson | 42 | 5 | 13.6 | 1.273",
+      "supports": "9.9M泊松种子42：最佳K=5、13.6次块调用、分数1.273"
+    },
+    {
+      "id": "S247",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | Uniform | 42 | 4 | 14.0 | 1.276",
+      "supports": "9.9M均匀种子42：最佳K=4、14.0次块调用、分数1.276"
+    },
+    {
+      "id": "S248",
+      "locator": "§4.1 表1",
+      "quote": "20.1 | fixed 4 | 42 | 4 | 10 | 1.138",
+      "supports": "20.1M固定K=4：分数1.138"
+    },
+    {
+      "id": "S249",
+      "locator": "§4.1 表1",
+      "quote": "27.9 | none (10 blocks) | 42 | – | 10 | 1.134",
+      "supports": "27.9M不共享10块：分数1.134"
+    },
+    {
+      "id": "S250",
+      "locator": "§4.1 表1",
+      "quote": "9.7 | none (10 blocks) | 42 | – | 10 | 1.241",
+      "supports": "9.7M不共享10块：分数1.241"
+    },
+    {
+      "id": "S251",
+      "locator": "§4.1 表1",
+      "quote": "2.7 | fixed 5 | 42 | 5 | 12 | 1.514",
+      "supports": "2.7M固定K=5：分数1.514"
+    },
+    {
+      "id": "S252",
+      "locator": "§4.1 表1",
+      "quote": "5.3 | fixed 4 | 42 | 4 | 10 | 1.331",
+      "supports": "5.3M固定K=4：分数1.331"
+    },
+    {
+      "id": "S253",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | fixed 8 | 42 | 8 | 18 | 1.204",
+      "supports": "9.9M固定K=8：18次块调用、分数1.204"
+    },
+    {
+      "id": "S254",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | fixed 2 | 42 | 2 | 6 | 1.247",
+      "supports": "9.9M固定K=2：6次块调用、分数1.247"
+    },
+    {
+      "id": "S255",
+      "locator": "§4.1 第4段",
+      "quote": "After further training at $K=4$ , the score at four passes improved from 0.983 to 0.915, partly because this training also included forecasts of several days, but one additional pass now raises the error by 74%.",
+      "supports": "完整训练后K=4分数从0.983到0.915，多一次循环误差升74%"
+    },
+    {
+      "id": "S256",
+      "locator": "§4.1 第4段",
+      "quote": "The model trained with random $K$ works with any $K$ from 3 to 10, and all values from 5 to 10 change the RMSE by at most 0.4% at lead times of 1 to 10 days.",
+      "supports": "随机K完整训练后可在3–10次循环间任选，5到10次RMSE变化最多0.4%"
+    },
+    {
+      "id": "S257",
+      "locator": "§5.1 第1段",
+      "quote": "The constant $\\alpha=0.235$ is taken from SDL.",
+      "supports": "常数α=0.235取自SDL"
+    },
+    {
+      "id": "S258",
+      "locator": "§5.1 第1段",
+      "quote": "In SDL, by contrast, every grid cell receives its own independent number.",
+      "supports": "SDL每个格点独立抽噪声"
+    },
+    {
+      "id": "S259",
+      "locator": "§5.1 第1段",
+      "quote": "A second layer of the same form, with a finer random field (correlation one half at 135 km, about one grid cell), acts once per step on the full-resolution input of the decoder.",
+      "supports": "解码器输入处第二层噪声，相关半衰135公里，每步一次"
+    },
+    {
+      "id": "S260",
+      "locator": "§5.1 第1段",
+      "quote": "The member style $S(\\zeta)$ makes the members differ in which channels are disturbed most: $\\zeta$ is a Gaussian random vector of 64 numbers, drawn for each member and step",
+      "supports": "成员风格向量ζ为64维高斯，每成员每步抽取"
+    },
+    {
+      "id": "S261",
+      "locator": "§5.1 第1段",
+      "quote": "These vectors start at zero, so that ensemble training begins exactly at the trained deterministic forecast.",
+      "supports": "强度向量从零开始，集合训练从确定性预报出发"
+    },
+    {
+      "id": "S262",
+      "locator": "§5.1 第1段",
+      "quote": "A small network $G$ with 16 hidden units reads the state just before the noise is added",
+      "supports": "状态门控网络G有16个隐藏单元"
+    },
+    {
+      "id": "S263",
+      "locator": "§5.1 表3",
+      "quote": "Random field | independent in each cell | on the sphere, flat spectrum | on the sphere, correlated over 480 km",
+      "supports": "表3比较SDL、Hyan、Loocas的随机场：Loocas球面相关480公里"
+    },
+    {
+      "id": "S264",
+      "locator": "§5.1 表3",
+      "quote": "Added parameters | – | 14.3M of 100M | 0.07M of 9.9M",
+      "supports": "Hyan噪声投影14.3M/100M，Loocas 0.07M/9.9M"
+    },
+    {
+      "id": "S265",
+      "locator": "§5.2 开头",
+      "quote": "The first version of the layer contained four ideas, and we tested each of them by training the ensemble with and without it. These tests used the attention-only version, and the final model takes over the result unchanged.",
+      "supports": "噪声消融用注意力版，最终模型沿用结果"
+    },
+    {
+      "id": "S266",
+      "locator": "§5.2 表4",
+      "quote": "Mean of 19 variables, 64 forecasts in 2019, 16 members. $\\pm$ is the standard error over forecasts; there is one training run per row, so differences near 0.3% may be chance.",
+      "supports": "噪声消融设置：19变量、64个2019年起报、16成员，每行一次训练"
+    },
+    {
+      "id": "S267",
+      "locator": "§5.3 表5",
+      "quote": "The deterministic forecast model is the result of stage 3. The ensemble starts from a slightly earlier point of the same stage.",
+      "supports": "确定性预报模型是阶段3的结果，集合从阶段3稍早的点开始"
+    },
+    {
+      "id": "S268",
+      "locator": "§5.3 第1段",
+      "quote": "We use Muon [30] for the matrices inside the Transformer and AdamW for all other weights, on four A100 GPUs.",
+      "supports": "Transformer内矩阵用Muon，其余用AdamW，四块A100"
+    },
+    {
+      "id": "S269",
+      "locator": "§5.3 确定性预报段",
+      "quote": "In stages 2 and 3 we therefore divide the RMSE of each variable at each lead time by its value at the start of the stage, so that a gain of 1% counts the same everywhere.",
+      "supports": "阶段2、3按阶段起点误差归一化，使1%增益处处等权"
+    },
+    {
+      "id": "S270",
+      "locator": "§5.3 确定性预报段",
+      "quote": "The first two days and the wind and temperature at 500 hPa receive extra weight, because the attention-only version was weakest there.",
+      "supports": "头两天和500 hPa风温加权，因注意力版最弱"
+    },
+    {
+      "id": "S271",
+      "locator": "§5.4 第1段",
+      "quote": "First, everything that depends only on the pass and the step length is computed once, before the forecast starts, and merged into the weights, so that a pass consists of plain matrix products.",
+      "supports": "引擎把只依赖循环和步长的量预先算好并入权重"
+    },
+    {
+      "id": "S272",
+      "locator": "§5.4 第1段",
+      "quote": "Second, neighboring small operations are joined into single GPU kernels, and the two most expensive parts, attention and the convolutions at full resolution, have kernels of their own.",
+      "supports": "相邻小操作合并为单个GPU核，注意力与全分辨率卷积有专用核"
+    },
+    {
+      "id": "S273",
+      "locator": "§5.4 第1段",
+      "quote": "Third, a complete forecast step is recorded once and then replayed on the GPU without the overhead of Python.",
+      "supports": "完整预报步录成CUDA图后重放，去掉Python开销"
+    },
+    {
+      "id": "S274",
+      "locator": "§5.4 表6",
+      "quote": "H100 (80 GB) | 2.47 | 0.68 | 3.6 $\\times$ | 28.7 | 8.8 | 3.3 $\\times$",
+      "supports": "H100：单成员60步2.47→0.68秒，50成员14天28.7→8.8秒"
+    },
+    {
+      "id": "S275",
+      "locator": "§5.4 表6",
+      "quote": "A100 (40 GB) | 4.06 | 1.28 | 3.2 $\\times$ | 50.8 | 16.1 | 3.2 $\\times$",
+      "supports": "A100：50成员14天50.8→16.1秒"
+    },
+    {
+      "id": "S276",
+      "locator": "§5.4 表6",
+      "quote": "V100 (32 GB) | 43.5† | 4.6 | 9.5 $\\times$ | out of memory | 62.9 | –",
+      "supports": "V100：普通模型内存不足，引擎62.9秒完成"
+    },
+    {
+      "id": "S277",
+      "locator": "§5.4 第2段",
+      "quote": "On the V100, which was released in 2017, the plain model lacks hardware support for its 16-bit format and runs out of memory when it computes the ensemble. The engine uses an attention kernel written for this GPU and less than 11 GB of memory, so the full ensemble finishes in 63 s, or 1.3 s per member.",
+      "supports": "V100上引擎用不到11GB内存，63秒完成，每成员1.3秒"
+    },
+    {
+      "id": "S278",
+      "locator": "§6.1 第1段",
+      "quote": "Loocas is the smallest model shown and computes fifty ten-day forecasts in 23.3 s as an ensemble and in 22.5 s as deterministic forecasts, less than any other model in the comparison.",
+      "supports": "Loocas是最小模型，50个十天预报23.3秒（集合）与22.5秒（确定性），比比较中任何模型都快"
+    },
+    {
+      "id": "S279",
+      "locator": "§6.1 第2段",
+      "quote": "The margin of Loocas is similar on all days, between 12 and 15%, whereas those of the other models change with lead time.",
+      "supports": "Loocas优势在各天12–15%较均匀"
+    },
+    {
+      "id": "S280",
+      "locator": "§6.1 第3段",
+      "quote": "The global mean hides regional differences (fig. 11). The ensemble gains most in the tropics, where its CRPS is 8 to 14% lower than that of IFS-ENS.",
+      "supports": "集合在热带CRPS低8–14%"
+    },
+    {
+      "id": "S281",
+      "locator": "§6.1 第3段",
+      "quote": "In the extratropics of both hemispheres the margin is smaller, between 1 and 4%, but it is positive on all ten days.",
+      "supports": "温带优势1–4%，十天都为正"
+    },
+    {
+      "id": "S282",
+      "locator": "§6.1 第3段",
+      "quote": "IFS-ENS is better over Europe and in the Arctic during the first four days, by up to 4%.",
+      "supports": "IFS-ENS在欧洲和北极头四天更好，最多好4%"
+    },
+    {
+      "id": "S283",
+      "locator": "§6.1 第3段",
+      "quote": "The deterministic forecast is better than IFS-HRES in both hemispheres and in the tropics on all ten days.",
+      "supports": "确定性预报在两半球和热带十天都胜过IFS-HRES"
+    },
+    {
+      "id": "S284",
+      "locator": "§6.2 第1段",
+      "quote": "An ensemble is useful only if its spread matches its error.",
+      "supports": "集合有用需离散度匹配误差"
+    },
+    {
+      "id": "S285",
+      "locator": "§6.2 第1段",
+      "quote": "The term $s^{2}/N$ removes the part of the error that comes from the finite size of the ensemble.",
+      "supports": "s²/N项去掉有限成员数带来的误差部分"
+    },
+    {
+      "id": "S286",
+      "locator": "§6.2 第1段",
+      "quote": "For IFS-ENS we use the official scores, which store the inverse of this ratio, and invert them.",
+      "supports": "IFS-ENS用官方分数（存的是倒数）并取倒数"
+    },
+    {
+      "id": "S287",
+      "locator": "§6.2 第2段",
+      "quote": "Good spread could also be reached with noisy or blurred members. Figure 15 shows that this is not the case at scales of several hundred kilometers.",
+      "supports": "成员不是靠噪声或模糊换离散度"
+    },
+    {
+      "id": "S288",
+      "locator": "§6.3 第1段",
+      "quote": "Average scores say little about extremes. We therefore examine one well-known case, the heatwave of June 2021 in western North America, which lies outside the training and test years.",
+      "supports": "平均分对极端事件说明有限，故看2021年6月热浪案例"
+    },
+    {
+      "id": "S289",
+      "locator": "§6.3 第1段",
+      "quote": "At the peak, the mean temperature over land in the box was 30.5 ∘C (fig. 7).",
+      "supports": "热浪峰值时区域陆地平均温度30.5°C"
+    },
+    {
+      "id": "S290",
+      "locator": "§6.4 第1段",
+      "quote": "We also test whether Loocas can predict where a hurricane goes, with a protocol close to that of Hyan [19].",
+      "supports": "飓风路径测试协议接近Hyan"
+    },
+    {
+      "id": "S291",
+      "locator": "§6.4 第2段",
+      "quote": "The main test has one start per storm, at the first 00 or 12 UTC time within the 48 hours before peak wind.",
+      "supports": "主测试每风暴一次起报，在峰值风前48小时内第一个00或12 UTC"
+    },
+    {
+      "id": "S292",
+      "locator": "§6.4 第2段",
+      "quote": "Because this gives few cases, a second test uses every 00 UTC time at which the storm had winds of at least 34 kt.",
+      "supports": "第二测试用所有风速至少34节的00 UTC起报"
+    },
+    {
+      "id": "S293",
+      "locator": "§6.4 第2段",
+      "quote": "Both models are evaluated on the 1.5∘ grid with the same tracker, which follows each member separately from the observed center.",
+      "supports": "两模型在1.5°网格用同一追踪器，从观测中心分别跟踪每个成员"
+    },
+    {
+      "id": "S294",
+      "locator": "§6.4 表7",
+      "quote": "Loocas | $\\mathbf{63\\pm 18}$ | $\\mathbf{124\\pm 53}$ | $\\mathbf{226\\pm 150}$ | $\\mathbf{245\\pm 105}$ | $\\mathbf{359\\pm 129}$",
+      "supports": "主测试Loocas路径误差：24小时63±18公里到120小时359±129公里"
+    },
+    {
+      "id": "S295",
+      "locator": "§6.4 表7",
+      "quote": "IFS-ENS | $75\\pm 16$ | $156\\pm 68$ | $330\\pm 258$ | $348\\pm 200$ | $430\\pm 158$",
+      "supports": "主测试IFS-ENS路径误差：24小时75±16公里到120小时430±158公里"
+    },
+    {
+      "id": "S296",
+      "locator": "§6.4 表7",
+      "quote": "Storms (starts) | 12 (12) | 12 (12) | 10 (10) | 4 (4) | 4 (4)",
+      "supports": "主测试风暴数随提前期下降，第4、5天只剩4个"
+    },
+    {
+      "id": "S297",
+      "locator": "§6.4 表7",
+      "quote": "Loocas | $\\mathbf{75\\pm 19}$ | $\\mathbf{123\\pm 37}$ | $\\mathbf{216\\pm 93}$ | $\\mathbf{392\\pm 251}$ | $\\mathbf{716\\pm 360}$",
+      "supports": "全部00 UTC起报Loocas路径误差：24小时75±19公里到120小时716±360公里"
+    },
+    {
+      "id": "S298",
+      "locator": "§6.4 表7",
+      "quote": "IFS-ENS | $90\\pm 26$ | $179\\pm 68$ | $280\\pm 120$ | $458\\pm 219$ | $783\\pm 310$",
+      "supports": "全部00 UTC起报IFS-ENS路径误差：24小时90±26公里到120小时783±310公里"
+    },
+    {
+      "id": "S299",
+      "locator": "§6.4 表7",
+      "quote": "Storms (starts) | 13 (75) | 13 (62) | 10 (47) | 10 (35) | 7 (23)",
+      "supports": "全部00 UTC起报风暴数与起报数"
+    },
+    {
+      "id": "S300",
+      "locator": "§6.4 图8",
+      "quote": "Epsilon is the storm with the largest difference between the models after 120 hours; table 7 gives the average over all storms.",
+      "supports": "Epsilon是120小时后两模型差异最大的风暴"
+    },
+    {
+      "id": "S301",
+      "locator": "§7 第1段",
+      "quote": "The results show that a model with few parameters can be more accurate than the operational ensemble when it uses them several times.",
+      "supports": "少参数模型多次使用可超过业务集合"
+    },
+    {
+      "id": "S302",
+      "locator": "§7 第2段",
+      "quote": "Some of the comparisons should be read with care.",
+      "supports": "部分比较需谨慎解读"
+    },
+    {
+      "id": "S303",
+      "locator": "§8 结论",
+      "quote": "Numerical models repeat one set of equations, and our results show that a learned model can profit from repetition as well.",
+      "supports": "数值模型重复一套方程，学到的模型也能从重复中获益"
+    },
+    {
+      "id": "S304",
+      "locator": "§8 结论",
+      "quote": "Loocas repeats two Transformer blocks and two convolutional blocks in each of four passes per forecast step and stores only 9.9 million parameters.",
+      "supports": "每步四次循环重复两个Transformer块和两个卷积块，只存9.9M参数"
+    },
+    {
+      "id": "S305",
+      "locator": "§8 结论",
+      "quote": "Most larger learned models are still more accurate, above all in the first days, but they need between 4 and 360 times as many parameters, and a model this small is easy to share, run and study.",
+      "supports": "多数更大模型仍更准尤其头几天，但参数多4到360倍；小模型易分享运行研究"
+    },
+    {
+      "id": "S306",
+      "locator": "§8 结论",
+      "quote": "Adding a state at full resolution to the loop brought about 6% more at the same size, so where a loop works matters more than how often it runs.",
+      "supports": "同规模加全分辨率状态带来约6%，循环在哪里工作比跑多少次更重要"
+    },
+    {
+      "id": "S307",
+      "locator": "§8 结论",
+      "quote": "In our loop study, training with a fixed number of passes was 3 to 5% better than training with a random one, more than four passes brought little, and at equal size the looped model was about 2% better than a network without shared weights.",
+      "supports": "固定K好3–5%、超过四次循环收益小、同规模共享权重好约2%"
+    },
+    {
+      "id": "S308",
+      "locator": "§8 结论",
+      "quote": "One small noise layer inside the loop turns it into an ensemble whose CRPS is on average 5% lower than that of IFS-ENS and that computes fifty ten-day forecasts in 23 seconds on one GPU, or in 12 with our engine.",
+      "supports": "小噪声层把循环变成集合，CRPS平均低5%，50个十天预报23秒或引擎12秒"
+    },
+    {
+      "id": "S309",
+      "locator": "§1 贡献第1条",
+      "quote": "Averaged over the globe and 19 variables, the CRPS of its ensemble is 3 to 7% lower than that of IFS-ENS at every lead time from 1 to 10 days",
+      "supports": "19变量全球平均集合CRPS在1到10天每个提前期低3–7%"
+    },
+    {
+      "id": "S310",
+      "locator": "§1 贡献第1条",
+      "quote": "its deterministic forecast is more accurate than IFS-HRES for all 19 evaluated variables on each of these days.",
+      "supports": "确定性预报在19变量每一天都胜过IFS-HRES"
+    },
+    {
+      "id": "S311",
+      "locator": "§1 贡献第2条",
+      "quote": "More than four or five passes bring little at any model size or lead time that we tested, and at equal size sharing weights is about 2% better than not sharing them.",
+      "supports": "超过四五次循环收益小，同规模共享权重好约2%"
+    },
+    {
+      "id": "S312",
+      "locator": "§1 贡献第2条",
+      "quote": "What helps more is where the loop works: a second state at full resolution lowers the error by about 6% at the same number of parameters (section 4).",
+      "supports": "同参数下全分辨率第二状态降误差约6%"
+    },
+    {
+      "id": "S313",
+      "locator": "§1 贡献第3条",
+      "quote": "It adds only 0.07 million parameters, while the ensemble keeps a realistic spread and sharp members (section 5).",
+      "supports": "噪声层只加0.07M参数，集合保持真实离散度与锐利成员"
+    },
+    {
+      "id": "S314",
+      "locator": "§1 第2段",
+      "quote": "The learned models that we compare with Loocas hold between 24 million and 3.6 billion of them (fig. 1), and many are more accurate than the best physics-based forecasts [2, 3, 4].",
+      "supports": "比较的学到的模型持有24M到3.6B参数，许多比最好的物理预报更准"
+    },
+    {
+      "id": "S315",
+      "locator": "§1 第1段",
+      "quote": "The ECMWF Integrated Forecasting System (IFS) [1], for example, moves the atmosphere forward by a few minutes at a time, so a ten-day forecast needs more than a thousand steps.",
+      "supports": "IFS十天预报需要一千多步，每步解同一套方程"
+    },
+    {
+      "id": "S316",
+      "locator": "§1 第1段",
+      "quote": "Every step solves the same governing equations at every point of the globe, so the length of the computation does not add to the number of equations.",
+      "supports": "每步解同一套方程，计算长度不增加方程数量"
+    },
+    {
+      "id": "S317",
+      "locator": "§1 第2段",
+      "quote": "The analogy has limits, since a pass of the loop refines an internal state and does not advance the weather by a fixed time.",
+      "supports": "循环与数值求解器的类比有边界：一次循环精炼内部状态，不推进固定时长"
+    },
+    {
+      "id": "S318",
+      "locator": "§1 第2段",
+      "quote": "Loops have recently attracted attention in language modeling [6, 7, 8], but little is known about how they behave on physical forecasts, how they should be trained, or how many passes they need.",
+      "supports": "循环在物理预报上的行为、训练方式和所需次数知之甚少"
+    },
+    {
+      "id": "S319",
+      "locator": "§1 第3段",
+      "quote": "Learned ensembles now match or beat the leading physics-based one, IFS-ENS, but usually at a high price: diffusion models call a large network many times per step [9, 10], and models that need only a single call can have hundreds of millions of parameters [11].",
+      "supports": "学到的集合匹敌或超过IFS-ENS但代价高：扩散多次调用，单次调用模型数亿参数"
+    },
+    {
+      "id": "S320",
+      "locator": "§2 噪声注入段",
+      "quote": "Hyan [19] mixes noise on the sphere into its layers through a gate that depends on the current state, which makes it the closest relative of our noise layer.",
+      "supports": "Hyan是Loocas噪声层最接近的亲属"
+    },
+    {
+      "id": "S321",
+      "locator": "§2 循环Transformer段",
+      "quote": "Its number of repetitions is drawn at random for every training batch, so that a user can later choose how much computation to spend on an answer.",
+      "supports": "Huginn每次训练批次随机抽循环次数，用户可后选计算量"
+    },
+    {
+      "id": "S322",
+      "locator": "§2 循环Transformer段",
+      "quote": "Looped ConvNeXt [24] repeats convolutional blocks [25] for image recognition and is more accurate than looped Transformers of the same size. We combine both kinds of blocks in one loop.",
+      "supports": "Looped ConvNeXt在图像识别上比同规模循环Transformer更准，Loocas把两类块合在一个循环里"
+    },
+    {
+      "id": "S323",
+      "locator": "§3.1 任务与数据",
+      "quote": "Let $x_{t}$ be the state of the atmosphere at time $t$ , given by 69 variables on a $128\\times 256$ grid (1.4∘).",
+      "supports": "69变量、128×256网格（1.4°）"
+    },
+    {
+      "id": "S324",
+      "locator": "§3.1 任务与数据",
+      "quote": "We use 12-hour steps up to day 4, where short steps are more accurate, and 24-hour steps after that, which limits how often the model is applied to its own output. A ten-day forecast thus takes 14 steps.",
+      "supports": "12小时步长到第4天，之后24小时；十天预报14步"
+    },
+    {
+      "id": "S325",
+      "locator": "§3.1 任务与数据",
+      "quote": "The years 1979–2018 serve for training and 2019 for all choices, while 2020 is reserved for the final evaluation and no choice was based on it.",
+      "supports": "1979–2018训练，2019做选择，2020留作最终评估"
+    },
+    {
+      "id": "S326",
+      "locator": "§3.2 循环结构",
+      "quote": "The first state, $z$ , consists of 8,192 tokens, one for each patch of $2\\times 2$ grid cells and each a vector of $d=448$ numbers.",
+      "supports": "token状态8,192个token，每个2×2格点，448维"
+    },
+    {
+      "id": "S327",
+      "locator": "§3.2 循环结构",
+      "quote": "The second state, $u$ , holds 192 channels in every cell of the $128\\times 256$ grid, so that detail between neighboring cells is not lost in the patches.",
+      "supports": "全分辨率状态每格点192通道"
+    },
+    {
+      "id": "S328",
+      "locator": "§3.2 循环结构",
+      "quote": "Attention over all of these cells would be 16 times as expensive, and we use convolutions there instead.",
+      "supports": "对所有格点做注意力贵16倍，故用卷积"
+    },
+    {
+      "id": "S329",
+      "locator": "§3.2 循环结构",
+      "quote": "The operator $\\Psi_{r}$ runs two ConvNeXt blocks [25] three times in turn.",
+      "supports": "Ψ_r把两个ConvNeXt块跑三遍"
+    },
+    {
+      "id": "S330",
+      "locator": "§3.2 循环结构",
+      "quote": "The operator $\\Phi_{r}$ consists of two Transformer blocks with global attention, A and B, followed by a light $3\\times 3$ convolution through which neighboring tokens exchange information.",
+      "supports": "Φ_r含块A、块B和一个3×3卷积"
+    },
+    {
+      "id": "S331",
+      "locator": "§3.2 循环结构",
+      "quote": "The entry block uses the weights of block A and the exit block those of block B. One step therefore makes $2K+2=10$ calls of Transformer blocks and $6K=24$ calls of ConvNeXt blocks, but stores only two blocks of each kind",
+      "supports": "入口复用块A、出口复用块B；每步10次Transformer调用、24次ConvNeXt调用，只存各两套"
+    },
+    {
+      "id": "S332",
+      "locator": "§3.3 第1段",
+      "quote": "The depth $\\tau_{r}$ of pass $r$ and four interpolation weights $w_{m}$ are",
+      "supports": "循环深度τ_r与四个插值权重w_m的定义"
+    },
+    {
+      "id": "S333",
+      "locator": "§3.3 第1段",
+      "quote": "The $U_{m}$ start at zero, so that all passes are equal at the beginning of training.",
+      "supports": "U_m从零开始，训练初期各循环相同"
+    },
+    {
+      "id": "S334",
+      "locator": "§3.3 第1段",
+      "quote": "The ConvNeXt blocks need no such correction. Their channel mixing is shared by all passes, and each pass has its own $7\\times 7$ filters, which cost only 9,408 parameters per block and pass.",
+      "supports": "ConvNeXt块无需低秩修正，每循环有自己的7×7滤波器，每块每循环9,408参数"
+    },
+    {
+      "id": "S335",
+      "locator": "§3.3 第3段",
+      "quote": "Neither $\\tau_{r}$ nor $w_{m}$ depends on the total number of passes $K$ , so the Transformer part can be run for any number of passes. The complete model always uses $K=4$, because it has one set of filters for each pass.",
+      "supports": "Transformer部分可跑任意循环数，完整模型固定K=4因每循环一套滤波器"
+    },
+    {
+      "id": "S336",
+      "locator": "§4 开头",
+      "quote": "We ran these experiments with our first version of Loocas, which has the token state only and therefore contains no ConvNeXt blocks. It has 9.9 million parameters as well, and we call it the attention-only version.",
+      "supports": "循环实验用只有token状态的注意力版，也是9.9M参数"
+    },
+    {
+      "id": "S337",
+      "locator": "§4.1 设置段",
+      "quote": "Every run uses the same data in the same order for two epochs (3,650 updates, one-step forecasts), and only the tested choice changes.",
+      "supports": "受控实验：相同数据顺序两轮（3,650次更新），只改被测选择"
+    },
+    {
+      "id": "S338",
+      "locator": "§4.1 设置段",
+      "quote": "The third is similar to Huginn and draws $K=\\min(10,\\max(2,1+n))$ , where $n$ is a Poisson random number whose rate is itself random with mean 5. This Poisson rule favors middle values over extremes and uses 5.8 passes on average.",
+      "supports": "泊松规则类似Huginn，平均5.8次循环"
+    },
+    {
+      "id": "S339",
+      "locator": "§4.1 设置段",
+      "quote": "We vary the width to obtain models with 2.7, 5.3, 9.9 and 20 million parameters.",
+      "supports": "宽度变化得到2.7、5.3、9.9、20M参数模型"
+    },
+    {
+      "id": "S340",
+      "locator": "§4.1 设置段",
+      "quote": "For comparison, we also train two networks that make the same ten block calls without sharing weights, one with the same width (27.9 million parameters) and one with about the same size (9.7 million).",
+      "supports": "不共享权重对照：同宽度27.9M、同规模9.7M"
+    },
+    {
+      "id": "S341",
+      "locator": "§4.1 设置段",
+      "quote": "We define the best $K$ of a run as the smallest one within 0.5% of its lowest score, a rule that we fixed before scoring any run.",
+      "supports": "最佳K定义为最低分0.5%内的最小K，评分前固定"
+    },
+    {
+      "id": "S342",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | fixed 4 | 42 | 4 | 10 | 1.219",
+      "supports": "9.9M固定K=4种子42：最佳K=4、10次块调用、分数1.219"
+    },
+    {
+      "id": "S343",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | fixed 4 | 43 | 4 | 10 | 1.211",
+      "supports": "9.9M固定K=4种子43：分数1.211"
+    },
+    {
+      "id": "S344",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | Poisson | 42 | 5 | 13.6 | 1.273",
+      "supports": "9.9M泊松种子42：最佳K=5、13.6次块调用、分数1.273"
+    },
+    {
+      "id": "S345",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | Uniform | 42 | 4 | 14.0 | 1.276",
+      "supports": "9.9M均匀种子42：最佳K=4、14.0次块调用、分数1.276"
+    },
+    {
+      "id": "S346",
+      "locator": "§4.1 表1",
+      "quote": "20.1 | fixed 4 | 42 | 4 | 10 | 1.138",
+      "supports": "20.1M固定K=4：分数1.138"
+    },
+    {
+      "id": "S347",
+      "locator": "§4.1 表1",
+      "quote": "27.9 | none (10 blocks) | 42 | – | 10 | 1.134",
+      "supports": "27.9M不共享10块：分数1.134"
+    },
+    {
+      "id": "S348",
+      "locator": "§4.1 表1",
+      "quote": "9.7 | none (10 blocks) | 42 | – | 10 | 1.241",
+      "supports": "9.7M不共享10块：分数1.241"
+    },
+    {
+      "id": "S349",
+      "locator": "§4.1 表1",
+      "quote": "2.7 | fixed 5 | 42 | 5 | 12 | 1.514",
+      "supports": "2.7M固定K=5：分数1.514"
+    },
+    {
+      "id": "S350",
+      "locator": "§4.1 表1",
+      "quote": "5.3 | fixed 4 | 42 | 4 | 10 | 1.331",
+      "supports": "5.3M固定K=4：分数1.331"
+    },
+    {
+      "id": "S351",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | fixed 8 | 42 | 8 | 18 | 1.204",
+      "supports": "9.9M固定K=8：18次块调用、分数1.204"
+    },
+    {
+      "id": "S352",
+      "locator": "§4.1 表1",
+      "quote": "9.9 | fixed 2 | 42 | 2 | 6 | 1.247",
+      "supports": "9.9M固定K=2：6次块调用、分数1.247"
+    },
+    {
+      "id": "S353",
+      "locator": "§4.1 第4段",
+      "quote": "After further training at $K=4$ , the score at four passes improved from 0.983 to 0.915, partly because this training also included forecasts of several days, but one additional pass now raises the error by 74%.",
+      "supports": "完整训练后K=4分数从0.983到0.915，多一次循环误差升74%"
+    },
+    {
+      "id": "S354",
+      "locator": "§4.1 第4段",
+      "quote": "The model trained with random $K$ works with any $K$ from 3 to 10, and all values from 5 to 10 change the RMSE by at most 0.4% at lead times of 1 to 10 days.",
+      "supports": "随机K完整训练后可在3–10次循环间任选，5到10次RMSE变化最多0.4%"
+    },
+    {
+      "id": "S355",
+      "locator": "§5.1 第1段",
+      "quote": "The constant $\\alpha=0.235$ is taken from SDL.",
+      "supports": "常数α=0.235取自SDL"
+    },
+    {
+      "id": "S356",
+      "locator": "§5.1 第1段",
+      "quote": "In SDL, by contrast, every grid cell receives its own independent number.",
+      "supports": "SDL每个格点独立抽噪声"
+    },
+    {
+      "id": "S357",
+      "locator": "§5.1 第1段",
+      "quote": "A second layer of the same form, with a finer random field (correlation one half at 135 km, about one grid cell), acts once per step on the full-resolution input of the decoder.",
+      "supports": "解码器输入处第二层噪声，相关半衰135公里，每步一次"
+    },
+    {
+      "id": "S358",
+      "locator": "§5.1 第1段",
+      "quote": "The member style $S(\\zeta)$ makes the members differ in which channels are disturbed most: $\\zeta$ is a Gaussian random vector of 64 numbers, drawn for each member and step",
+      "supports": "成员风格向量ζ为64维高斯，每成员每步抽取"
+    },
+    {
+      "id": "S359",
+      "locator": "§5.1 第1段",
+      "quote": "These vectors start at zero, so that ensemble training begins exactly at the trained deterministic forecast.",
+      "supports": "强度向量从零开始，集合训练从确定性预报出发"
+    },
+    {
+      "id": "S360",
+      "locator": "§5.1 第1段",
+      "quote": "A small network $G$ with 16 hidden units reads the state just before the noise is added",
+      "supports": "状态门控网络G有16个隐藏单元"
+    },
+    {
+      "id": "S361",
+      "locator": "§5.1 表3",
+      "quote": "Random field | independent in each cell | on the sphere, flat spectrum | on the sphere, correlated over 480 km",
+      "supports": "表3比较SDL、Hyan、Loocas的随机场：Loocas球面相关480公里"
+    },
+    {
+      "id": "S362",
+      "locator": "§5.1 表3",
+      "quote": "Added parameters | – | 14.3M of 100M | 0.07M of 9.9M",
+      "supports": "Hyan噪声投影14.3M/100M，Loocas 0.07M/9.9M"
+    },
+    {
+      "id": "S363",
+      "locator": "§5.2 开头",
+      "quote": "The first version of the layer contained four ideas, and we tested each of them by training the ensemble with and without it. These tests used the attention-only version, and the final model takes over the result unchanged.",
+      "supports": "噪声消融用注意力版，最终模型沿用结果"
+    },
+    {
+      "id": "S364",
+      "locator": "§5.2 表4",
+      "quote": "Mean of 19 variables, 64 forecasts in 2019, 16 members. $\\pm$ is the standard error over forecasts; there is one training run per row, so differences near 0.3% may be chance.",
+      "supports": "噪声消融设置：19变量、64个2019年起报、16成员，每行一次训练"
+    },
+    {
+      "id": "S365",
+      "locator": "§5.3 表5",
+      "quote": "The deterministic forecast model is the result of stage 3. The ensemble starts from a slightly earlier point of the same stage.",
+      "supports": "确定性预报模型是阶段3的结果，集合从阶段3稍早的点开始"
+    },
+    {
+      "id": "S366",
+      "locator": "§5.3 第1段",
+      "quote": "We use Muon [30] for the matrices inside the Transformer and AdamW for all other weights, on four A100 GPUs.",
+      "supports": "Transformer内矩阵用Muon，其余用AdamW，四块A100"
+    },
+    {
+      "id": "S367",
+      "locator": "§5.3 确定性预报段",
+      "quote": "In stages 2 and 3 we therefore divide the RMSE of each variable at each lead time by its value at the start of the stage, so that a gain of 1% counts the same everywhere.",
+      "supports": "阶段2、3按阶段起点误差归一化，使1%增益处处等权"
+    },
+    {
+      "id": "S368",
+      "locator": "§5.3 确定性预报段",
+      "quote": "The first two days and the wind and temperature at 500 hPa receive extra weight, because the attention-only version was weakest there.",
+      "supports": "头两天和500 hPa风温加权，因注意力版最弱"
+    },
+    {
+      "id": "S369",
+      "locator": "§5.4 第1段",
+      "quote": "First, everything that depends only on the pass and the step length is computed once, before the forecast starts, and merged into the weights, so that a pass consists of plain matrix products.",
+      "supports": "引擎把只依赖循环和步长的量预先算好并入权重"
+    },
+    {
+      "id": "S370",
+      "locator": "§5.4 第1段",
+      "quote": "Second, neighboring small operations are joined into single GPU kernels, and the two most expensive parts, attention and the convolutions at full resolution, have kernels of their own.",
+      "supports": "相邻小操作合并为单个GPU核，注意力与全分辨率卷积有专用核"
+    },
+    {
+      "id": "S371",
+      "locator": "§5.4 第1段",
+      "quote": "Third, a complete forecast step is recorded once and then replayed on the GPU without the overhead of Python.",
+      "supports": "完整预报步录成CUDA图后重放，去掉Python开销"
+    },
+    {
+      "id": "S372",
+      "locator": "§5.4 表6",
+      "quote": "H100 (80 GB) | 2.47 | 0.68 | 3.6 $\\times$ | 28.7 | 8.8 | 3.3 $\\times$",
+      "supports": "H100：单成员60步2.47→0.68秒，50成员14天28.7→8.8秒"
+    },
+    {
+      "id": "S373",
+      "locator": "§5.4 表6",
+      "quote": "A100 (40 GB) | 4.06 | 1.28 | 3.2 $\\times$ | 50.8 | 16.1 | 3.2 $\\times$",
+      "supports": "A100：50成员14天50.8→16.1秒"
+    },
+    {
+      "id": "S374",
+      "locator": "§5.4 表6",
+      "quote": "V100 (32 GB) | 43.5† | 4.6 | 9.5 $\\times$ | out of memory | 62.9 | –",
+      "supports": "V100：普通模型内存不足，引擎62.9秒完成"
+    },
+    {
+      "id": "S375",
+      "locator": "§5.4 第2段",
+      "quote": "On the V100, which was released in 2017, the plain model lacks hardware support for its 16-bit format and runs out of memory when it computes the ensemble. The engine uses an attention kernel written for this GPU and less than 11 GB of memory, so the full ensemble finishes in 63 s, or 1.3 s per member.",
+      "supports": "V100上引擎用不到11GB内存，63秒完成，每成员1.3秒"
+    },
+    {
+      "id": "S376",
+      "locator": "§6.1 第1段",
+      "quote": "Loocas is the smallest model shown and computes fifty ten-day forecasts in 23.3 s as an ensemble and in 22.5 s as deterministic forecasts, less than any other model in the comparison.",
+      "supports": "Loocas是最小模型，50个十天预报23.3秒（集合）与22.5秒（确定性），比比较中任何模型都快"
+    },
+    {
+      "id": "S377",
+      "locator": "§6.1 第2段",
+      "quote": "The margin of Loocas is similar on all days, between 12 and 15%, whereas those of the other models change with lead time.",
+      "supports": "Loocas优势在各天12–15%较均匀"
+    },
+    {
+      "id": "S378",
+      "locator": "§6.1 第3段",
+      "quote": "The global mean hides regional differences (fig. 11). The ensemble gains most in the tropics, where its CRPS is 8 to 14% lower than that of IFS-ENS.",
+      "supports": "集合在热带CRPS低8–14%"
+    },
+    {
+      "id": "S379",
+      "locator": "§6.1 第3段",
+      "quote": "In the extratropics of both hemispheres the margin is smaller, between 1 and 4%, but it is positive on all ten days.",
+      "supports": "温带优势1–4%，十天都为正"
+    },
+    {
+      "id": "S380",
+      "locator": "§6.1 第3段",
+      "quote": "IFS-ENS is better over Europe and in the Arctic during the first four days, by up to 4%.",
+      "supports": "IFS-ENS在欧洲和北极头四天更好，最多好4%"
+    },
+    {
+      "id": "S381",
+      "locator": "§6.1 第3段",
+      "quote": "The deterministic forecast is better than IFS-HRES in both hemispheres and in the tropics on all ten days.",
+      "supports": "确定性预报在两半球和热带十天都胜过IFS-HRES"
+    },
+    {
+      "id": "S382",
+      "locator": "§6.2 第1段",
+      "quote": "An ensemble is useful only if its spread matches its error.",
+      "supports": "集合有用需离散度匹配误差"
+    },
+    {
+      "id": "S383",
+      "locator": "§6.2 第1段",
+      "quote": "The term $s^{2}/N$ removes the part of the error that comes from the finite size of the ensemble.",
+      "supports": "s²/N项去掉有限成员数带来的误差部分"
+    },
+    {
+      "id": "S384",
+      "locator": "§6.2 第1段",
+      "quote": "For IFS-ENS we use the official scores, which store the inverse of this ratio, and invert them.",
+      "supports": "IFS-ENS用官方分数（存的是倒数）并取倒数"
+    },
+    {
+      "id": "S385",
+      "locator": "§6.2 第2段",
+      "quote": "Good spread could also be reached with noisy or blurred members. Figure 15 shows that this is not the case at scales of several hundred kilometers.",
+      "supports": "成员不是靠噪声或模糊换离散度"
+    },
+    {
+      "id": "S386",
+      "locator": "§6.3 第1段",
+      "quote": "Average scores say little about extremes. We therefore examine one well-known case, the heatwave of June 2021 in western North America, which lies outside the training and test years.",
+      "supports": "平均分对极端事件说明有限，故看2021年6月热浪案例"
+    },
+    {
+      "id": "S387",
+      "locator": "§6.3 第1段",
+      "quote": "At the peak, the mean temperature over land in the box was 30.5 ∘C (fig. 7).",
+      "supports": "热浪峰值时区域陆地平均温度30.5°C"
+    },
+    {
+      "id": "S388",
+      "locator": "§6.4 第1段",
+      "quote": "We also test whether Loocas can predict where a hurricane goes, with a protocol close to that of Hyan [19].",
+      "supports": "飓风路径测试协议接近Hyan"
+    },
+    {
+      "id": "S389",
+      "locator": "§6.4 第2段",
+      "quote": "The main test has one start per storm, at the first 00 or 12 UTC time within the 48 hours before peak wind.",
+      "supports": "主测试每风暴一次起报，在峰值风前48小时内第一个00或12 UTC"
+    },
+    {
+      "id": "S390",
+      "locator": "§6.4 第2段",
+      "quote": "Because this gives few cases, a second test uses every 00 UTC time at which the storm had winds of at least 34 kt.",
+      "supports": "第二测试用所有风速至少34节的00 UTC起报"
+    },
+    {
+      "id": "S391",
+      "locator": "§6.4 第2段",
+      "quote": "Both models are evaluated on the 1.5∘ grid with the same tracker, which follows each member separately from the observed center.",
+      "supports": "两模型在1.5°网格用同一追踪器，从观测中心分别跟踪每个成员"
+    },
+    {
+      "id": "S392",
+      "locator": "§6.4 表7",
+      "quote": "Loocas | $\\mathbf{63\\pm 18}$ | $\\mathbf{124\\pm 53}$ | $\\mathbf{226\\pm 150}$ | $\\mathbf{245\\pm 105}$ | $\\mathbf{359\\pm 129}$",
+      "supports": "主测试Loocas路径误差：24小时63±18公里到120小时359±129公里"
+    },
+    {
+      "id": "S393",
+      "locator": "§6.4 表7",
+      "quote": "IFS-ENS | $75\\pm 16$ | $156\\pm 68$ | $330\\pm 258$ | $348\\pm 200$ | $430\\pm 158$",
+      "supports": "主测试IFS-ENS路径误差：24小时75±16公里到120小时430±158公里"
+    },
+    {
+      "id": "S394",
+      "locator": "§6.4 表7",
+      "quote": "Storms (starts) | 12 (12) | 12 (12) | 10 (10) | 4 (4) | 4 (4)",
+      "supports": "主测试风暴数随提前期下降，第4、5天只剩4个"
+    },
+    {
+      "id": "S395",
+      "locator": "§6.4 表7",
+      "quote": "Loocas | $\\mathbf{75\\pm 19}$ | $\\mathbf{123\\pm 37}$ | $\\mathbf{216\\pm 93}$ | $\\mathbf{392\\pm 251}$ | $\\mathbf{716\\pm 360}$",
+      "supports": "全部00 UTC起报Loocas路径误差：24小时75±19公里到120小时716±360公里"
+    },
+    {
+      "id": "S396",
+      "locator": "§6.4 表7",
+      "quote": "IFS-ENS | $90\\pm 26$ | $179\\pm 68$ | $280\\pm 120$ | $458\\pm 219$ | $783\\pm 310$",
+      "supports": "全部00 UTC起报IFS-ENS路径误差：24小时90±26公里到120小时783±310公里"
+    },
+    {
+      "id": "S397",
+      "locator": "§6.4 表7",
+      "quote": "Storms (starts) | 13 (75) | 13 (62) | 10 (47) | 10 (35) | 7 (23)",
+      "supports": "全部00 UTC起报风暴数与起报数"
+    },
+    {
+      "id": "S398",
+      "locator": "§6.4 图8",
+      "quote": "Epsilon is the storm with the largest difference between the models after 120 hours; table 7 gives the average over all storms.",
+      "supports": "Epsilon是120小时后两模型差异最大的风暴"
+    },
+    {
+      "id": "S399",
+      "locator": "§7 第1段",
+      "quote": "The results show that a model with few parameters can be more accurate than the operational ensemble when it uses them several times.",
+      "supports": "少参数模型多次使用可超过业务集合"
+    },
+    {
+      "id": "S400",
+      "locator": "§7 第2段",
+      "quote": "Some of the comparisons should be read with care.",
+      "supports": "部分比较需谨慎解读"
+    }
+  ],
+  "limits": [
+    "复用不让预报步比同深度同宽度的普通网络更便宜，速度还来自粗网格和窄块；1.4°网格约150公里，能报飓风路径不能报强度，会漏掉热浪局地峰值。",
+    "Loocas和其他学到的模型都用ERA5训练并对ERA5评分，相对IFS的优势头几天最大，也可能贡献热带领先。",
+    "运行时间取决于软件和数值精度，尽管都在同类GPU上按发布代码精度计时。",
+    "消融大多是单次训练，几十分之一个百分点的差异可能是偶然；受控循环实验只跑了基础阶段约2%的更新量，更大模型通常也需要更多更新才达到全部精度。",
+    "K=4是成本与技巧的平衡而非已证明的最优；随机K训练的模型可能只是学会提前收工。",
+    "飓风比较：两个弱风暴缺席主测试；Loocas从ERA5起报，其00 UTC分析用了09 UTC观测；只评位置不评强度。",
+    "热浪只是单个事件，不能据此断定哪个系统对热浪普遍更好；且ERA5作真值，IFS-ENS提前一天就偏冷约1°C。",
+    "集合在对流层校准良好但50 hPa不好，位势离散度小最多19%、温度29%、湿度84–87%，因为训练给平流层很少权重。"
+  ],
+  "suggestedValidation": [
+    "在更高分辨率（如0.25°）和更多年份上复现，检验循环复用与全分辨率状态的收益是否随分辨率变化。",
+    "用独立于ERA5的观测或再分析（如不同再分析产品）评分，量化ERA5训练与评分带来的优势。",
+    "对K=4的最优性做多随机种子、更长训练的重复实验，并检验随机K模型是否只是学会提前收工。",
+    "对移除记忆和三尺度噪声的解释做单独检验，例如在循环内显式构造多尺度噪声。",
+    "在更多极端事件（热浪、飓风强度、强降水）上评估，并报告强度而非仅路径。",
+    "在平流层变量上增加训练权重后重新评估校准。",
+    "与其他循环或集合路线在相同网格、相同训练数据与相同计时条件下做系统比较（需与其他篇的证据对照后再比较）。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49145.txt",
+    "materialChars": 107115,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 36139,
+      "completion_tokens": 43617,
+      "total_tokens": 79756
+    },
+    "generatedAt": "2026-12-31T07:09:23.006Z"
+  }
+}

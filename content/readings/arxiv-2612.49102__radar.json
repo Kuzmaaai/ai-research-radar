@@ -1,0 +1,523 @@
+{
+  "paperId": "arxiv-2612.49102",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T06:59:54.335Z",
+  "deck": "这项工作改了什么：共享文本让同模型智能体隐状态对齐，但解码器定义的私有特征标签并不可靠。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "多智能体 LLM 系统正从文本交换走向直接隐状态通信：ThoughtComm 把最后一个 token 的隐状态按解码器 Jacobian 支持划分为共享特征与私有特征，并据此决定传输什么；其他工作交换 KV cache、隐状态增量或最后一层状态。这些方法报告了基准收益，但很少检查隐状态本身：解码器把某个特征连到一个智能体，不等于该特征编码了该智能体独有的信息。"
+        },
+        {
+          "type": "p",
+          "text": "论文的问题签名是：潜在通信方法常把隐状态拆成共享与私有成分，但智能体的内部表示究竟如何不同、共享上下文如何重塑它们、被标为私有的特征是否真的携带智能体特有信息，仍不清楚。作者用三个同模型、同提示、无角色分配的智能体在 GSM8K 和 MATH 上做受控实验，把“读共享文本后隐状态如何变化”和“解码器定义的私有标签是否跟随这些变化”作为两个核心问题。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：它把输出层辩论研究中的 own-history 对照搬到隐状态层，并用 GCCA 残差、题内离散度和 singleton support 三种量分别刻画线性共享结构、逐题接近程度和私有特征计数。结论对潜在通信系统设计有直接含义：共享文本会显著改变最后一 token 状态，而私有标签对初始化、阈值和标注规则高度敏感。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作主要从任务准确率评估共享/私有划分，或从输出层研究辩论收敛。ThoughtComm 用解码器 Jacobian 支持给特征贴私有标签并决定传输内容，但没有说明这些标签是否对应智能体特有信息；多智能体辩论工作关注最终答案收敛与聚合，但答案一致可能掩盖不同的内部状态。"
+        },
+        {
+          "type": "list",
+          "title": "前作与缺口",
+          "items": [
+            "ThoughtComm（Zheng et al., 2025）：按解码器 Jacobian 支持把最后 token 隐状态分为共享/私有特征，用于决定传输；论文未命名读取层，也未给 Jacobian 非零判定的数值容差。",
+            "其他潜在通信方法：交换 KV cache（Zou et al., 2025）、隐状态增量（Tang et al., 2025）、最后一层状态（Du et al., 2026）；因果审计测试接收到的 latent 能否被接收者自己的消息替代（Zhang and Emu, 2026）。",
+            "多智能体辩论与同质智能体研究：关注最终答案收敛、聚合、排列对称性和采样差异，但很少直接测量隐状态结构。",
+            "多视图字典与 crosscoder：共享/独占特征分配依赖目标和决策规则；绝对 Jacobian 阈值会把尺度与稀疏性混在一起。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有工作用任务准确率或输出一致性评估共享/私有划分，却没有检验解码器定义的私有标签是否真的跟随智能体特有结构。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是构造配对对照：三个同模型智能体先独立回答，再在相同第二轮种子下分别读自己的第一轮答案（own history）、读三个答案（shared history）或读同一个共享答案（one shared answer）。因为同模型、同提示、无角色，初始差异只来自独立采样；own history 与 shared history 的对比把“再答一次”固定住，只改变读到的历史。作者用 GCCA 残差衡量共享线性子空间外的方差占比，用题内离散度直接衡量同一题上三个状态的距离，用 singleton support 复现 ThoughtComm 的私有标签判据。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "不改传输算法，而是先审计它依赖的隐状态和私有标签：如果共享文本已经大幅改变最后一 token 状态，而私有标签不跟随这种变化，那么用标签决定传输内容就缺少表示层依据。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "实验只覆盖一个基座模型（Qwen3-4B，关闭 thinking）、两个数学推理基准、一轮文本交换、一个层（最终归一化层）且主要在最后一个生成 token 读取；own history 与 shared history 在答案内容、输入长度、文本重叠和说话者标签上同时不同，设计不能完全分离共享提示与更相似生成文本的效应。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分三块：配对协议、读取位置和两个结构度量。三个智能体共享 Qwen3-4B（36 层，隐藏维 2,560），温度 0.7 独立采样，无角色或身份分配。每个评估题先让三个智能体独立回答；第二轮在相同采样种子下分两个配对分支：own history 中智能体 i 只读自己的第一轮答案（标签为“Round 0, Agent i:”），shared history 中每个智能体读三个第一轮答案且顺序相同。另加 one shared answer 条件：所有智能体读同一个第一轮答案，匹配 own history 的单答案格式和平均输入长度。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "500 道评估题（GSM8K test / MATH Level 3 test），三个同模型智能体，第一轮独立回答；第二轮读 own history、shared history 或 one shared answer"
+            ],
+            [
+              "读取",
+              "最终归一化层在最后一个生成 token（除 27,000 次主实验评估生成中的 14 次外均为 EOS）的输出；每个条件、每个独立生成重复得到一个 500 × 3 × 2,560 状态张量"
+            ],
+            [
+              "输出度量 1",
+              "GCCA 残差：中心化状态方差中落在三智能体共享线性子空间之外的比例（越低线性对齐越强）"
+            ],
+            [
+              "输出度量 2",
+              "题内离散度：同一题上三个智能体状态到三智能体均值的平方距离之和，按总方差或第一轮总方差归一化"
+            ],
+            [
+              "输出度量 3",
+              "singleton support：Jacobian 稀疏字典中，解码器敏感度在恰好一个智能体块超过阈值 ε 的特征占比"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "配对生成",
+              "text": "对每道题，三个智能体先独立回答；第二轮用相同采样种子分别生成 own history 和 shared history 两个分支，分支之间互不可见。one shared answer 条件复用源智能体的 own-history 生成，其余两个智能体重新生成。"
+            },
+            {
+              "title": "读取状态",
+              "text": "对提示加生成 token 做前向，取最终归一化层在最后一个 token（含 EOS）的输出，形成 500 × 3 × 2,560 张量；另在最后一个非特殊 token 和所有非特殊生成 token 的均值上做稳健性读取。"
+            },
+            {
+              "title": "计算 GCCA 残差",
+              "text": "对每个智能体的中心化状态取前 r 个主成分的正交基，对三个基的投影矩阵做特征分解，保留特征值 ≥ τ 的方向作为共享子空间 G，报告三个智能体在 G 外方差占比的均值。主设置 r=64、τ=2.5。"
+            },
+            {
+              "title": "计算题内离散度",
+              "text": "令 W 为每个智能体状态到该题三智能体均值的平方距离之和，T 为总平方和；报告 F=W/T 和 R=W/T_first，后者用固定第一轮总方差归一化，使各条件共享同一尺度。"
+            },
+            {
+              "title": "计算 singleton support",
+              "text": "在每个任务上用 500 道第一轮拟合题训练三个 Jacobian 稀疏自编码器（种子 101/202/303），输入为三个智能体拼接的 7,680 维状态，隐层 1,024 个原子。对每个评估张量，把解码器 Jacobian 绝对值在 500 个状态上平均，按三个 2,560 维智能体块统计超过 ε 的块数 α；α=1 的原子占比即 singleton support。主阈值 ε=10^-4。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "GCCA residual = mean_i 100 · ||X_i − G G^T X_i||_F^2 / ||X_i||_F^2，其中 G 由 Σ_i Q_i Q_i^T 的特征值 ≥ τ 的特征向量组成，Q_i 是 X_i 前 r 个主成分的正交基",
+          "plain": "白话：先把每个智能体的状态压到前 r 个主成分，再找三个智能体共同拥有的方向 G；残差就是每个智能体状态中不能被这些共享方向解释的方差百分比。GCCA 每个条件单独选共享方向数，所以残差同时反映共享方向有多少以及这些方向承载多少方差。"
+        },
+        {
+          "type": "formula",
+          "expression": "singleton support = 100 · #{j : α_j = 1} / 1024，α_j = #{a ∈ {1,2,3} : max |∂Dec/∂z_j 在智能体 a 块| > ε}",
+          "plain": "白话：对每个字典原子 j，看它的解码器 Jacobian 在三个智能体块中各有几个块的最大绝对值超过阈值 ε；恰好一个块超过就标为私有（singleton）。singleton support 是这类原子占 1,024 个原子的百分比。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一道 GSM8K 题上的三个智能体",
+          "text": "三个智能体先各自独立解同一道题，得到三个可能不同的第一轮答案。第二轮，智能体 0 在 own history 下只读“Round 0, Agent 0: <自己的答案>”，智能体 1 只读自己的，智能体 2 只读自己的；在 shared history 下，三个智能体都读“Round 0, Agent 0/1/2”三条答案且顺序相同。读取各自最后一个生成 token 的最终归一化层状态后，GCCA 残差从 own history 的 54.4% 降到 shared history 的 28.1%（GSM8K 主设置均值），共享方向数从 26.7 增到 47.3；但同一批字典的 singleton support 从 0.05% 变为 0.00%，并没有按“私有特征应减少”的方向下降。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：Qwen3-4B（关闭 thinking），GSM8K 与 MATH 各 500 道拟合题和 500 道不相交评估题；每个任务 3 个独立生成重复 × 3 个字典种子，主对比是 shared history 减 own history。GCCA 主设置 r=64、τ=2.5；singleton support 主阈值 ε=10^-4。论文报告完整超参数网格和具体基准（第一轮 singleton support 是否 ≥1%，shared 减 own 是否 ≤−2 pp），并明确这些是配置稳定性检查而非独立样本。"
+        },
+        {
+          "type": "table",
+          "caption": "GCCA 残差与共享方向数（主设置 r=64, τ=2.5，三个重复均值；数字来自 Table 1）",
+          "headers": [
+            "任务",
+            "条件",
+            "残差 (%)",
+            "共享方向数 (of 64)",
+            "相对 own history 变化 (pp)"
+          ],
+          "rows": [
+            [
+              "GSM8K",
+              "First round",
+              "38.3",
+              "41.3",
+              "—"
+            ],
+            [
+              "GSM8K",
+              "Own history",
+              "54.4",
+              "26.7",
+              "—"
+            ],
+            [
+              "GSM8K",
+              "One shared answer",
+              "23.0",
+              "52.0",
+              "−31.4"
+            ],
+            [
+              "GSM8K",
+              "Three shared answers",
+              "28.1",
+              "47.3",
+              "−26.3"
+            ],
+            [
+              "MATH",
+              "First round",
+              "58.8",
+              "28.3",
+              "—"
+            ],
+            [
+              "MATH",
+              "Own history",
+              "64.7",
+              "18.0",
+              "—"
+            ],
+            [
+              "MATH",
+              "One shared answer",
+              "30.1",
+              "38.0",
+              "−34.6"
+            ],
+            [
+              "MATH",
+              "Three shared answers",
+              "40.9",
+              "35.3",
+              "−23.8"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：读共享答案使三个智能体的最后一 token 状态明显更接近。相对 own history，shared history 把 GCCA 残差降低 26.3 pp（GSM8K）和 23.8 pp（MATH），在全部三个重复和全部九个 rank–threshold 设置中都超过 2 pp。大部分下降来自共享方向数增加（GSM8K 约 47 对 27，MATH 35 对 18）；固定共享方向数后仍有 6.6 和 5.8 pp 的下降，但 MATH 的固定维下降对少量长度截断生成敏感（排除后平均 3.0 pp，一个重复中消失）。留出题上下降 25.7 和 22.9 pp；打乱题目配对后主设置找不到任何共享方向。题内离散度 R 从第一轮分别下降 58% 和 65%，相对 own history 也下降。"
+        },
+        {
+          "type": "p",
+          "text": "第二个核心结果：one shared answer 在匹配 own history 的提示格式和平均输入长度（GSM8K 约 307 token，MATH 约 400 token）下，比三个共享答案对齐更强：相对 own history 降低 31.4 和 34.6 pp，比三个共享答案再低 5.1 和 10.8 pp，且共享方向数更多。因此对齐不需要更长上下文。此外，在四个条件下所有智能体最终答案都一致的题上，shared history 仍相对 own history 降低 R（GSM8K 0.07，MATH 0.09），说明答案一致本身不能解释对齐。"
+        },
+        {
+          "type": "p",
+          "text": "第三个核心结果：singleton support 不跟随对齐。若私有特征追踪智能体特有变化，shared history 应相对 own history 降低它至少 2 pp；但在主阈值 ε=10^-4 下，两个任务都没有任何重复×字典单元出现这种下降。MATH 上九个单元全部上升，平均 +5.48 pp；GSM8K 上 own history 的 singleton support 已至多 0.20%，没有下降空间（平均变化 −0.05 pp）。阈值网格中 54 个单元有 33 个 own-history support 低于 2%，其余 21 个只有 2 个下降 ≥2 pp；ε=3×10^-4 时平均变化在两个任务上相对 ε=10^-4 翻转符号。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "GCCA 残差是样本内重新估计共享子空间后的量，包含部分共享、PCA 截断尾和估计误差；复制一个智能体状态给三个智能体时，残差等于 PCA 截断尾（GSM8K 主设置约 9.0%，MATH 约 6.8%），分支间尾差不到 1 pp。singleton support 的绝对阈值依赖解码器尺度：GSM8K 上第二轮块最大值中位数从 7.9×10^-5 跳到约 4.3×10^-4，使 ε=10^-4 下三块全活跃的原子从 26.9% 升到 99.8% 以上。字典种子间第一轮 singleton support 标准差为 6.4 pp（GSM8K）和 6.1 pp（MATH），远大于生成重复间的 0.16 和 0.02 pp。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "Table 1 支持 shared history 相对 own history 大幅降低 GCCA 残差并增加共享方向数；§4.2 支持 one shared answer 在匹配长度下对齐更强；§4.4 支持 singleton support 不随对齐下降。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "固定共享方向数（GCCA 维度匹配）",
+              "setup": "把四个条件都匹配到 own history 的最小共享方向数（GSM8K 约 27，MATH 约 18），每个条件保留同样多的前导方向",
+              "result": "shared 减 own 的残差下降从主分析的 26.3/23.8 pp 缩小到 6.58/5.81 pp；排除 MATH 长度截断题后平均 2.97 pp，一个重复中为 +0.19 pp",
+              "conclusion": "大部分残差下降来自共享方向数增加；固定维度后仍有较小下降，但 MATH 上对少量截断生成敏感",
+              "status": "reported"
+            },
+            {
+              "name": "留出题与打乱题配对",
+              "setup": "五折在 400 题上拟合 GCCA 并原样应用到 100 题；打乱智能体间题目配对后每任务重拟合 1,200 次",
+              "result": "留出题下降 25.7/22.9 pp（排除截断后 MATH 19.44 pp）；主设置打乱后零次保留共享方向，最松设置（r=96, τ=2.25）几乎每次都保留",
+              "conclusion": "下降可泛化到留出题，且主设置不会因随机配对产生虚假共享方向",
+              "status": "reported"
+            },
+            {
+              "name": "one shared answer 长度匹配对照",
+              "setup": "所有智能体读同一个第一轮答案，匹配 own history 的单答案格式和平均输入长度（GSM8K 约 307 token，MATH 约 400 token）",
+              "result": "相对 own history 降低 31.4/34.6 pp，比三个共享答案再低 5.1/10.8 pp，全部 27 个设置×重复组合低于 −2 pp",
+              "conclusion": "对齐不需要更长上下文；一个共享答案就足够，且比三个共享答案更强",
+              "status": "reported"
+            },
+            {
+              "name": "答案一致子集分析",
+              "setup": "只保留第一轮和 shared history 下三个智能体最终答案都一致的题（B1），或四个条件下所有 12 个答案都一致的题",
+              "result": "B1 上 shared 相对第一轮仍降低残差 2.6–9.6 pp（GSM8K）和 2.5–7.3 pp（MATH）；四条件一致子集上 shared 相对 own 降低 R 0.07/0.09",
+              "conclusion": "最终答案一致不能解释表示对齐，对齐在答案已一致时仍存在",
+              "status": "reported"
+            },
+            {
+              "name": "singleton support 阈值网格与字典种子",
+              "setup": "ε ∈ {6×10^-5, 10^-4, 3×10^-4}，3 个字典种子 × 3 个生成重复，共 54 个单元",
+              "result": "主阈值下无单元下降 ≥2 pp；MATH 九单元全上升（平均 +5.48 pp）；ε=3×10^-4 时平均变化符号翻转；字典种子间标准差 6.4/6.1 pp",
+              "conclusion": "私有特征计数对阈值和初始化高度敏感，不跟随对齐变化",
+              "status": "reported"
+            },
+            {
+              "name": "合成数据标注规则检验",
+              "setup": "12 个植入因子（3 共享、3 成对、6 单智能体），比较绝对阈值 10^-4 与相对规则（各块对同一原子最大块）",
+              "result": "两个正则化字典均以 R²>0.9996 恢复全部因子，但绝对阈值只正确标注 3/12，相对规则在全部三个种子中正确标注 12/12；未归一化字典在两种规则下都只对 3/12",
+              "conclusion": "即使字典准确学到因子，绝对阈值也可能把特征连到错误智能体；标注规则本身是决定性因素",
+              "status": "reported"
+            },
+            {
+              "name": "解码器尺度不变性检查",
+              "setup": "缩放隐码 z→cz 并反向缩放第一解码层 W1→W1/c，保持重建不变",
+              "result": "重建不变但 Jacobian 幅度和 ℓ1 惩罚按 1/c 缩放；字典未做解码器列归一化",
+              "conclusion": "绝对阈值依赖尺度，私有标签不是尺度不变的",
+              "status": "reported"
+            },
+            {
+              "name": "智能体索引方差占比与说话者标签",
+              "setup": "在 own history 下智能体 i 读到带自己标签的条目，检验状态是否随智能体索引系统变化",
+              "result": "智能体索引解释总状态方差不到 0.3%（η² 最大约 0.00266）；own history 下置换检验在 GSM8K 3/3、MATH 2/3 重复中显著，但效应量很小",
+              "conclusion": "同模型可交换智能体之间几乎没有身份绑定的持久结构；说话者标签只产生微弱可检测效应",
+              "status": "reported"
+            },
+            {
+              "name": "多轮交换与中间层读取",
+              "setup": "论文只做一轮文本交换，只读最终归一化层，主要在最后一个生成 token 读取",
+              "result": "材料未报告多轮交换或中间层的结果",
+              "conclusion": "这些设定下的行为未知，不能从现有结果外推",
+              "status": "not_reported"
+            },
+            {
+              "name": "传输/消融 latent 对任务准确率的因果效应",
+              "setup": "论文只测量隐状态和特征标签，没有做传输、消融或替换 latent 后测任务准确率的干预",
+              "result": "材料未报告此类因果实验",
+              "conclusion": "共享/私有特征是否影响任务表现仍是开放问题",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融结果把“对齐”和“私有标签”两条线分开。GCCA 残差的大幅下降主要来自共享方向数增加，固定维度后只剩约四分之一；但题内离散度 R 不依赖子空间估计，仍显示 shared history 让同一题上的状态更接近，且这种接近在答案已一致时也存在。one shared answer 比三个共享答案更强，说明对齐不是上下文长度的函数。相反，singleton support 在阈值、字典种子和标注规则下都不稳定，合成数据进一步表明绝对阈值可以把准确学到的因子标错智能体。因此“私有标签”不能单独作为智能体特有信息的证据。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "只覆盖一个基座模型（Qwen3-4B，关闭 thinking）、两个数学推理基准、一轮文本交换、一个层（最终归一化层），主要在最后一个生成 token 读取；其他模型家族、非数学任务、中间层和多轮交换可能不同。",
+            "own history 与 shared history 在答案内容、输入长度、文本重叠和说话者标签上同时不同；设计不能分离共享提示与更相似生成文本的效应。",
+            "留出题和固定维度 GCCA 检查是分别评估而非联合评估；字典在第一轮状态上拟合后原样用于第二轮状态。",
+            "真实 LLM 激活没有 ground-truth 私有因子，两个度量单独都不能隔离私有信息。",
+            "字典配方不做解码器列归一化，对初始化种子和阈值尺度敏感，在合成验证中未能恢复植入支持；相对标注规则只在合成数据上评估。",
+            "若干诊断分析和 one shared answer 条件是在主实验之后为探查混杂因素而加入的。",
+            "研究只检查隐状态和特征标签，传输它们是否提升任务表现是另一个问题。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "对三个同模型智能体，读共享文本答案使最终层最后一 token 状态明显更接近：GCCA 残差相对 own history 降低 26.3/23.8 pp（GSM8K/MATH），题内离散度 R 从第一轮下降 58%/65%。",
+            "大部分残差下降来自共享线性方向数增加（约 47 对 27，35 对 18）；固定方向数后仍有 6.6/5.8 pp 下降。",
+            "对齐不需要更长上下文：一个共享答案在匹配 own history 长度下比三个共享答案对齐更强（再低 5.1/10.8 pp）。",
+            "对齐在最终答案已一致时仍存在，答案收敛不能解释表示对齐。",
+            "解码器定义的私有特征（singleton support）不随对齐一致下降，对字典种子、阈值和标注规则高度敏感；合成数据中绝对阈值可把准确学到的因子标错智能体。",
+            "因此，单独的私有标签不能证明特征携带智能体特有信息。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "同模型、同提示、无角色分配、独立采样的三个智能体；初始差异只来自采样。",
+            "Qwen3-4B（关闭 thinking），GSM8K 与 MATH 数学推理题，一轮文本交换。",
+            "读取最终归一化层最后一个生成 token 的状态；GCCA 主设置 r=64、τ=2.5；singleton support 主阈值 ε=10^-4。",
+            "own history 与 shared history 的对比固定了轮次和采样种子，但未分离答案内容、输入长度、文本重叠和说话者标签。",
+            "私有标签结论针对解码器 Jacobian 支持判据，不涉及输入依赖性或任务因果效应。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "其他模型家族、非数学任务、中间层和多轮交换下的隐状态结构。",
+            "共享提示与更相似生成文本各自贡献多少对齐。",
+            "更强的表示对齐是有助于还是妨碍多智能体协作。",
+            "传输、消融或替换 latent 对任务准确率的因果效应。",
+            "在私有观测、智能体指示符、不同角色或异构模型下是否会出现持久的身份绑定结构。",
+            "相对标注规则在真实 LLM 激活上的表现（论文只在合成数据上评估）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "共享文本会让同模型智能体的最后一 token 状态显著对齐，但解码器定义的“私有”标签并不跟随这种对齐，不能单独当作智能体特有信息的证据。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.1 表 1",
+      "quote": "shared history lowers the residual relative to own history by 26.3 pp on GSM8K and 23.8 pp on MATH",
+      "supports": "shared history 相对 own history 大幅降低 GCCA 残差。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 第 2 段",
+      "quote": "Relative to own history, one shared answer cuts the residual by 31.4 pp on GSM8K and 34.6 pp on MATH, exceeding 2 pp in every replicate",
+      "supports": "一个共享答案在匹配长度下对齐更强，不需要更长上下文。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.4 第 2 段",
+      "quote": "At the primary threshold $\\varepsilon=10^{-4}$ , no replicate $\\times$ dictionary cell on either task shows such a drop",
+      "supports": "singleton support 不随对齐一致下降。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.1 第 2 段",
+      "quote": "Matching every condition to the smallest shared dimension across conditions (about 27 on GSM8K and 18 on MATH) leaves drops of 6.6 pp on GSM8K and 5.8 pp on MATH.",
+      "supports": "大部分残差下降来自共享方向数增加，固定维度后下降缩小。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 第 2 段",
+      "quote": "Keeping only questions on which all agents agree both in the first round and under shared history, refitting GCCA on that subset still lowers the residual from the first round in every replicate",
+      "supports": "最终答案一致时表示对齐仍存在。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.5 Labeling rule 段",
+      "quote": "yet still label only 3 of 12 correctly under the absolute threshold $10^{-4}$ versus all 12 under the relative rule across all three seeds",
+      "supports": "绝对阈值可把准确学到的因子标错智能体，标注规则是决定性因素。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.5 Threshold and scale 段",
+      "quote": "The share of atoms active in all three blocks at $\\varepsilon=10^{-4}$ rises from 26.9% to over 99.8%",
+      "supports": "绝对阈值下第二轮 Jacobian 幅度整体上升，singleton support 受尺度影响。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.5 Dictionary seed 段",
+      "quote": "first-round singleton support varies far more across dictionary seeds (SD 6.4 pp on GSM8K, 6.1 pp on MATH) than across generation replicates (0.16 and 0.02 pp",
+      "supports": "私有特征计数对字典初始化高度敏感。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.1 Within-question dispersion 段",
+      "quote": "From the first round to shared history, $R$ drops by 58% (0.13 to 0.06) on GSM8K and 65% (0.26 to 0.09) on MATH",
+      "supports": "题内离散度直接显示共享历史让状态更接近。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.3 第 1 段",
+      "quote": "agent index explains under 0.3% of total state variance",
+      "supports": "同模型可交换智能体之间几乎没有身份绑定的持久结构。"
+    }
+  ],
+  "limits": [
+    "只覆盖一个基座模型（Qwen3-4B，关闭 thinking）、两个数学推理基准、一轮文本交换、一个层（最终归一化层），主要在最后一个生成 token 读取；其他模型家族、非数学任务、中间层和多轮交换可能不同。",
+    "own history 与 shared history 在答案内容、输入长度、文本重叠和说话者标签上同时不同；设计不能分离共享提示与更相似生成文本的效应。",
+    "留出题和固定维度 GCCA 检查是分别评估而非联合评估；字典在第一轮状态上拟合后原样用于第二轮状态。",
+    "真实 LLM 激活没有 ground-truth 私有因子，两个度量单独都不能隔离私有信息。",
+    "字典配方不做解码器列归一化，对初始化种子和阈值尺度敏感，在合成验证中未能恢复植入支持；相对标注规则只在合成数据上评估。",
+    "若干诊断分析和 one shared answer 条件是在主实验之后为探查混杂因素而加入的。",
+    "研究只检查隐状态和特征标签，传输它们是否提升任务表现是另一个问题。"
+  ],
+  "suggestedValidation": [
+    "在其他模型家族、非数学任务、中间层和多轮交换下重复配对协议，检验对齐与私有标签结论是否成立。",
+    "设计能分离共享提示内容、输入长度、文本重叠和说话者标签的实验条件（例如长度匹配但内容不同的共享文本）。",
+    "对 latent 做传输、消融或替换的因果干预，并测量任务准确率，检验共享/私有特征是否真的影响协作表现。",
+    "在真实 LLM 激活上评估相对标注规则与解码器列归一化，检验私有标签是否变得稳定且与智能体特有结构一致。",
+    "在私有观测、智能体指示符、不同角色或异构模型设定下检验是否出现持久的身份绑定结构。",
+    "联合评估留出题与固定维度 GCCA，并检验字典在第二轮状态上重新拟合后的标签行为。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49102.txt",
+    "materialChars": 95040,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 29874,
+      "completion_tokens": 7752,
+      "total_tokens": 37626
+    },
+    "generatedAt": "2026-12-31T06:59:54.335Z"
+  }
+}

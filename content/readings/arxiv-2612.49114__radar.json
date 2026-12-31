@@ -1,0 +1,446 @@
+{
+  "paperId": "arxiv-2612.49114",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T06:54:08.022Z",
+  "deck": "这项工作改了什么：无世界模型、无模拟器梯度，单卡十分钟学会追踪129,514个人形动作。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "人形机器人动作追踪（humanoid motion tracking）的目标是让一个策略学会跟随录制的人类动作，例如行走、跳舞或杂技。现实中的难点在于：动作库规模很大，而单个策略要同时覆盖全部动作。论文引用的前作 SuperMimic 在 BONES-SEED 的 129,514 个动作上训练一个策略，用了 9.8 小时、两张 GPU（总计 263 小时）；MimicNow 把时间压到单 GPU 15 分钟；XMimic 最新版本约 1 分钟。这些方法都依赖“通过动力学模型反传梯度”的路线：要么通过学到的世界模型，要么通过可微模拟器。"
+        },
+        {
+          "type": "p",
+          "text": "与此同时，大规模并行、无模型（model-free）的离策略强化学习在机器人策略训练上已经显示出墙钟时间优势，但此前主要用在运动控制（locomotion）和单个动作追踪上。论文指出，当一个策略要追踪很多动作时，这类离策略方法还没有追上在策略方法，更谈不上在几分钟内学完整个动作库。这就是本文要回答的问题：无模型离策略 RL 能不能也在几分钟内学完整个动作库？"
+        },
+        {
+          "type": "p",
+          "text": "问题签名是：一个策略追踪超过 100,000 个人形动作，现在可以在单 GPU 上几分钟内训练完成。QMimic 的答案是：把已有的离策略方法 HE-FastSAC 放大（更多并行环境、更大回放缓冲区、更大网络），再简化动作采样器，不用世界模型，也不让梯度穿过模拟器。它在 BONES-SEED 的 129,514 个动作上，用模拟的 Unitree G1 在单张 RTX 5090 上 10 分钟学会追踪每一个动作，精度与基于世界模型的 MimicNow 相当。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作把“大规模动作库追踪”做快的主要手段，是让策略梯度穿过一个动力学模型。论文列出的代表方法如下："
+        },
+        {
+          "type": "list",
+          "title": "前作及其路线",
+          "items": [
+            "SuperMimic：通过学到的世界模型反传梯度，9.8 小时、两张 H100 训练一个策略追踪全部 129,514 个动作。",
+            "MimicNow：基于世界模型，把时间降到单 GPU 15 分钟，并用 Thompson 采样挑选困难动作。",
+            "XMimic：基于世界模型，最新版本约 1 分钟（H100），还用了定制 GPU kernel 和许多进一步优化。",
+            "∇PO 等：通过可微模拟器反传梯度，而不是学到的世界模型。",
+            "HE-FastSAC / FastSAC：大规模并行无模型离策略 RL，此前主要用于运动控制和单个动作追踪。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有“几分钟学完整个动作库”的方法都依赖世界模型或模拟器梯度；无模型离策略 RL 在单策略追踪大量动作时尚未追上在策略方法，更未证明能在几分钟内学完整个库。"
+        },
+        {
+          "type": "p",
+          "text": "QMimic 的改动逻辑很直接：不换学习范式，而是把已有的无模型离策略方法 HE-FastSAC 放大到能处理动作库的多样性，再简化动作采样器。具体来说，并行环境从 4,096 增加到 32,768，回放缓冲区从 4M 增加到 32M 条转移，网络从三层增加到四层，critic 第一层从 1,024 增加到 3,072，actor 第一层从 512 增加到 2,048；每次迭代的梯度更新次数和 batch size 保持不变。采样器方面，因为模拟器足够快，QMimic 不再用世界模型预演整个库，而是每 2,500 次迭代让当前策略在模拟器里把全部 129,514 个动作跑一遍（约 23 秒），再根据自测和训练中的摔倒情况分配练习次数。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的观察是：大多数动作在最初几分钟就学会了，之后策略只在约千分之一的动作上失败；如果均匀练习，这些少数动作很少被看到。因此关键不是“学得更快”，而是“把最后几个失败动作补上”。QMimic 用快速模拟器自测替代世界模型预演，既保留了困难动作优先的机制，又去掉了世界模型和模拟器梯度。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文明确说，目前所有结果都来自仿真，策略迁移到真实机器人还有待测试。方法依赖一个足够快的模拟器来直接跑完整个动作库；如果任务没有快速模拟器，或动力学难以学习/求导，论文只是“预期”可以扩展，并未验证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "QMimic 训练一个策略追踪全部 129,514 个动作。训练是一个单循环：模拟器产生转移，回放缓冲区存储转移，actor 和 critic 从缓冲区学习。任务设置与现有方法相同：模拟的 Unitree G1 学习追踪 SuperMimic 从 BONES-SEED 中选出的 129,514 个动作，观测、奖励和域随机化基本一致。每个训练回合中，机器人从某个动作的中间开始，跟随动作直到动作结束或机器人摔倒。策略看到机器人最近的状态和参考动作的后续帧，输出关节目标，由 PD 控制器跟踪。实现基于 XMimic，模拟器是 NablaEngine，并加入 MimicNow 的“双腿过近”惩罚。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "策略输入",
+              "机器人最近的状态 + 参考动作的后续帧（论文未给出具体观测维度）"
+            ],
+            [
+              "策略输出",
+              "关节目标，由 PD 控制器跟踪"
+            ],
+            [
+              "critic 额外输入",
+              "参考动作未来最多 4 秒 + 动作剩余时间（仅训练时使用）"
+            ],
+            [
+              "训练信号",
+              "奖励（论文未列出完整奖励公式）；摔倒代价 3，双腿过近代价为单步最大奖励的 0.5"
+            ],
+            [
+              "部署策略",
+              "训练至今最后 7.7% 权重的滑动平均；部署 target entropy 为 -|A|、discount 为 0.99 的那一组"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "训练循环",
+          "items": [
+            {
+              "title": "并行采样",
+              "text": "32,768 个并行环境同时运行，机器人从动作库中采样到的动作片段开始，模拟器产生转移。"
+            },
+            {
+              "title": "存入回放缓冲区",
+              "text": "转移以紧凑的 float16 格式存在主机内存中，总容量 33,554,432 条；每个 batch 有 0.25 来自最近 64 步的转移。"
+            },
+            {
+              "title": "离策略更新",
+              "text": "每次迭代做 8 次梯度更新，batch size 8,192。actor 和 critic 使用 HE-FastSAC 的九组异构目标：三组 target entropy 与三组 discount factor 组合，每个采样转移被重新标记到随机一组，使每组都能从所有组收集的经验中学习。"
+            },
+            {
+              "title": "周期自测",
+              "text": "每 2,500 次迭代，当前策略在模拟器里把全部 129,514 个动作跑一遍，约 23 秒，记录每个动作的失败和追踪误差。"
+            },
+            {
+              "title": "动作采样器分配练习",
+              "text": "刚摔倒的动作在接下来几百次迭代中获得更多练习；其余回合一半按上次自测的追踪表现分配，一半轮流覆盖所有动作，避免遗忘。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "0.1 · 2^{-t_i/250}",
+          "plain": "白话解释：t_i 是动作 i 自上次摔倒（训练或自测中）以来经过的迭代数。该动作每次迭代额外获得 0.1·2^{-t_i/250} 个回合，每 250 次迭代减半；论文说这相当于每次摔倒后约 36 个额外回合。"
+        },
+        {
+          "type": "formula",
+          "expression": "(l_i e_i)^2",
+          "plain": "白话解释：在非轮流分配的回合中，动作 i 被抽中的概率正比于 (l_i e_i)^2。l_i 是上次自测中策略在该动作上损失的回报占比，e_i 是高度或倾斜的最大误差占失败阈值的比例。两者都大，说明这个动作既没跟好又接近失败，就被更频繁地练习。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个后空翻动作如何被学会",
+          "text": "假设动作库中有一个后空翻。训练初期，机器人从该动作的中间开始，策略输出关节目标，PD 控制器跟踪；如果机器人高度偏离参考超过 25 cm 或竖直轴偏差超过 0.8，就算失败。一旦在训练或自测中摔倒，采样器在接下来几百次迭代里给这个动作额外回合（每次摔倒约 36 个额外回合），并且这些额外回合有一半从动作开头开始，一半从摔倒前最后两秒开始。每 2,500 次迭代的自测会重新评估它：如果它仍然失败或误差大，l_i 和 e_i 就大，它在非轮流回合中被抽中的概率按 (l_i e_i)^2 提高；如果它已经跟得很好，就主要靠轮流分配保持不忘。论文图 1 展示的就是 10 分钟内学会后空翻，并且同一个策略追踪全部 129,514 个动作。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：QMimic 用十个随机种子训练。所有训练时间指单张 RTX 5090 GPU，从程序启动开始计时，包括启动（带缓存编译）和自测。与 MimicNow 一样，每个方法在自己的评估中打分；对 QMimic 来说就是自测（附录 C 另有一个不同模拟器的独立评估）。一个动作算失败，如果机器人根部高度偏离参考超过 25 cm，或竖直轴分量偏差超过 0.8。归一化回报是一个动作的奖励总和除以最大值，完美追踪得 1。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1：训练一个策略无失败追踪全部 129,514 个动作的方法（除注明外为单张 RTX 5090）",
+          "headers": [
+            "方法",
+            "策略梯度经过",
+            "到 0 失败的时间",
+            "15 分钟后回报"
+          ],
+          "rows": [
+            [
+              "SuperMimic",
+              "world model",
+              "9.8 h (2 × H100)",
+              "0.896"
+            ],
+            [
+              "MimicNow",
+              "world model",
+              "15 min",
+              "0.954"
+            ],
+            [
+              "XMimic",
+              "world model",
+              "1 min (H100)",
+              "0.966 (1 min)"
+            ],
+            [
+              "QMimic",
+              "critic",
+              "10 min",
+              "0.958"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：十个种子都在 10 分钟内通过一次自测，没有任何失败动作；继续训练后策略跟随得更紧，但偶尔又会有少数动作失败。与同表方法相比，QMimic 的 10 分钟到 0 失败快于 MimicNow 的 15 分钟，15 分钟回报 0.958 略高于 MimicNow 的 0.954；SuperMimic 需要 9.8 小时、两张 H100；XMimic 最快（H100 上 1 分钟）且回报更高（0.966），但它用了世界模型、定制 GPU kernel 和许多进一步优化。论文的定位是：QMimic 更简单，只有一个离策略学习器和一个简单的动作采样器。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "S1 支持“QMimic 在 10 分钟内达到 0 失败、15 分钟回报 0.958”的主结果；S2 支持“十个种子都在 10 分钟内通过无失败自测”的稳定性描述。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，每个方法在自己的评估中打分，机器人模型也各自不同；QMimic 的主数字来自自测，自测中机器人可以自碰撞，并从每个动作未改动的第一帧开始。第二，其他方法的数字是 MimicNow 和 XMimic 作者报告的，不是本文复现。第三，时间从程序启动算起，包含启动和自测。第四，在 ∇PO 的评估（不同模拟器 MuJoCo Warp）中，回报约低 0.003；表 3 显示 5,500 次迭代（9.8 分钟）时 10 个种子中 7 个无失败，7,500 次迭代（12.6 分钟）时 10 个种子全部无失败。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "均匀采样（去掉动作采样器）",
+              "setup": "QMimic 其余不变，每个动作被练习的频率相同；五个种子。",
+              "result": "回报几乎相同，但 30 分钟后仍有约 140 个动作失败。",
+              "conclusion": "采样器负责“补全”最后少数困难动作；没有它，学习器能掌握 99.9% 的动作库，但无法在 30 分钟内做到零失败。",
+              "status": "reported"
+            },
+            {
+              "name": "不放大学习器（回到 HE-FastSAC 发表规模）",
+              "setup": "并行环境、回放缓冲区、网络规模回到 HE-FastSAC 发表时的设置；训练 180,000 次迭代，耗时与通常的 50,000 次相同；五个种子。",
+              "result": "每秒迭代次数是放大后的三倍多，但每次迭代学到的少得多；回报明显更低，30 分钟后仍有约 50 个动作失败。",
+              "conclusion": "放大学习器让策略更准确；采样器让策略更完整。",
+              "status": "reported"
+            },
+            {
+              "name": "“Bag of Tricks”逐项消融",
+              "setup": "critic 看未来 4 秒参考、Muon 优化器、近期经验回放、余弦学习率、权重滑动平均、左右对称网络、RMSNorm、bfloat16 等技巧。",
+              "result": "论文只说这些技巧带来“速度和精度的微小提升”，没有给出逐项数字。",
+              "conclusion": "材料没有提供逐项消融结果，无法判断每个技巧各自的贡献。",
+              "status": "not_reported"
+            },
+            {
+              "name": "HE-FastSAC 九组异构目标的组数消融",
+              "setup": "HE-FastSAC 把并行环境分成九组，每组有自己的 target entropy 和 discount factor。",
+              "result": "论文未报告组数或目标组合的消融。",
+              "conclusion": "材料没有提供该分析，无法判断异构目标设计在本文规模下的必要性。",
+              "status": "not_reported"
+            },
+            {
+              "name": "真实机器人迁移实验",
+              "setup": "论文所有结果来自仿真。",
+              "result": "论文明确说迁移到真实机器人还有待测试。",
+              "conclusion": "这不是组件消融，而是论文自述的未验证部分。",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：论文把 QMimic 的两个主要成分——放大的学习器和动作采样器——分开看。图 2 的结论是“放大让策略准确，采样器让策略完整”：均匀采样下回报几乎不变，但 30 分钟后仍有约 140 个动作失败；不放大时每秒迭代更多，但回报低得多，30 分钟后仍有约 50 个动作失败。换句话说，这两个成分解决的是不同问题，不能互相替代。需要注意的是，这两个消融各只有五个种子，且“不放大”版本训练了 180,000 次迭代以匹配墙钟时间，比较的是同等时间下的效果，而不是同等迭代数。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "所有结果都来自仿真，策略迁移到真实机器人还有待测试。",
+            "方法依赖一个足够快的模拟器来直接跑完整个动作库（每 2,500 次迭代自测约 23 秒）；论文没有讨论模拟器变慢时的退化。",
+            "论文预期方法可扩展到崎岖地形、物体交互或接触丰富的灵巧操作，但这些只是预期，没有实验。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "无模型离策略 RL 可以在单张 RTX 5090 上 10 分钟内学会追踪 BONES-SEED 全部 129,514 个动作，十个种子都通过无失败自测。",
+            "15 分钟归一化回报 0.958，与基于世界模型的 MimicNow（0.954）相当。",
+            "放大的 HE-FastSAC 让策略准确，简化的动作采样器让策略完整；两者缺一不可。",
+            "方法不需要世界模型，也不需要模拟器梯度。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "任务与现有方法相同：模拟 Unitree G1、BONES-SEED 的 129,514 个动作、基本相同的观测/奖励/域随机化。",
+            "有一个足够快的模拟器（NablaEngine），能在约 23 秒内跑完整个动作库。",
+            "单张 RTX 5090，时间从程序启动算起，包含启动和自测。",
+            "主结果来自 QMimic 自己的自测评估；其他方法数字来自其作者报告。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "真实机器人迁移未测试。",
+            "“Bag of Tricks”各项技巧的单独贡献未报告。",
+            "HE-FastSAC 九组异构目标的组数/组合消融未报告。",
+            "扩展到崎岖地形、物体交互、灵巧操作只是预期，没有实验。",
+            "在 ∇PO 的不同模拟器评估中回报约低 0.003，且 5,500 次迭代时 10 个种子中只有 7 个无失败，说明跨评估器的零失败时间会波动。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在模拟器足够快、任务与 BONES-SEED 动作追踪一致的条件下，把无模型离策略 RL 放大并配一个简单的困难动作采样器，就能在单卡十分钟内学完 129,514 个动作，精度与基于世界模型的方法相当；真实机器人迁移和更复杂任务仍未验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§3 表 1",
+      "quote": "QMimic | critic | 10 min | 0.958",
+      "supports": "QMimic 在单张 RTX 5090 上 10 分钟达到 0 失败，15 分钟回报 0.958。"
+    },
+    {
+      "id": "S2",
+      "locator": "§3 第 1 段",
+      "quote": "Within 10 minutes, every one of the ten seeds passes a self-test without a single failed motion.",
+      "supports": "十个种子都在 10 分钟内通过无失败自测。"
+    },
+    {
+      "id": "S3",
+      "locator": "§2.2 “Scaling up HE-FastSAC” 第 1 段",
+      "quote": "We increase the number of parallel environments from 4,096 to 32,768, such that the robots practice eight times as many motions at once, and the replay buffer from 4M to 32M transitions.",
+      "supports": "放大学习器的具体设置：并行环境 4,096→32,768，回放缓冲区 4M→32M。"
+    },
+    {
+      "id": "S4",
+      "locator": "§3 “What Does It Take?” 第 1 段",
+      "quote": "The learner masters 99.9% of the library without any help, and the sampler takes care of the last few motions.",
+      "supports": "学习器与采样器分工：学习器掌握 99.9%，采样器补最后少数动作。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3 “What Does It Take?” 第 1 段",
+      "quote": "The return is nearly the same, but about 140 motions still fail after 30 minutes.",
+      "supports": "均匀采样消融：回报几乎相同，但 30 分钟后约 140 个动作失败。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3 “What Does It Take?” 第 1 段",
+      "quote": "Its return stays much lower, and about 50 motions still fail after 30 minutes.",
+      "supports": "不放大学习器消融：回报明显更低，30 分钟后约 50 个动作失败。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4 Conclusion 第 2 段",
+      "quote": "So far, all of our results are from simulation, and how well the policy transfers to the real robot remains to be tested.",
+      "supports": "论文自述局限：所有结果来自仿真，真实机器人迁移未测试。"
+    },
+    {
+      "id": "S8",
+      "locator": "附录 C 第 1 段",
+      "quote": "A motion fails if the height of the robot’s root is more than 25 cm off the reference or if the vertical component of its up axis differs by more than 0.8.",
+      "supports": "失败判定标准：根部高度偏差超过 25 cm 或竖直轴分量偏差超过 0.8。"
+    },
+    {
+      "id": "S9",
+      "locator": "附录 C 第 2 段",
+      "quote": "In the evaluation of $\\nabla$ PO [8], which uses a different simulator (MuJoCo Warp), the return is about 0.003 lower (Table 3).",
+      "supports": "跨评估器条件：在 ∇PO 的不同模拟器评估中回报约低 0.003。"
+    },
+    {
+      "id": "S10",
+      "locator": "附录 B 第 1 段",
+      "quote": "The motion then receives $0.1\\cdot 2^{-t_{i}/250}$ additional episodes per iteration, which amounts to 36 episodes per fall.",
+      "supports": "采样器对刚摔倒动作的额外练习公式及每次摔倒约 36 个额外回合。"
+    },
+    {
+      "id": "S11",
+      "locator": "§2.3 第 1 段",
+      "quote": "Every 2,500 iterations, the current policy plays all 129,514 motions once in the simulator, which takes about 23 seconds.",
+      "supports": "自测频率与耗时：每 2,500 次迭代跑完全部动作约 23 秒。"
+    },
+    {
+      "id": "S12",
+      "locator": "§2.2 “Bag of Tricks” 第 1 段",
+      "quote": "On top of HE-FastSAC, we employ a few techniques for minor gains in speed and accuracy, and, more importantly, we scale up HE-FastSAC, which leads to the majority of the improvement.",
+      "supports": "论文自述：Bag of Tricks 只带来微小提升，放大 HE-FastSAC 贡献了大部分改进。"
+    }
+  ],
+  "limits": [
+    "所有结果都来自仿真，策略迁移到真实机器人还有待测试。",
+    "方法依赖足够快的模拟器来直接跑完整个动作库（每 2,500 次迭代自测约 23 秒），论文未讨论模拟器变慢时的退化。",
+    "扩展到崎岖地形、物体交互或接触丰富的灵巧操作只是预期，没有实验验证。"
+  ],
+  "suggestedValidation": [
+    "在真实 Unitree G1 上部署 QMimic 策略，验证仿真到真实的迁移效果。",
+    "在更慢的模拟器或不同物理引擎上重复训练，检验自测耗时增加时零失败时间如何变化。",
+    "逐项关闭 Bag of Tricks（critic 未来参考、Muon、近期经验回放、余弦学习率、权重滑动平均、对称网络、RMSNorm、bfloat16），报告各自对速度和精度的影响。",
+    "消融 HE-FastSAC 的组数（九组）与 target entropy/discount 组合，确认异构目标在本文规模下的必要性。",
+    "在崎岖地形、物体交互或灵巧操作任务上测试同一学习器与采样器配方，验证论文的扩展预期。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49114.txt",
+    "materialChars": 23092,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 8230,
+      "completion_tokens": 6058,
+      "total_tokens": 14288
+    },
+    "generatedAt": "2026-12-31T06:54:08.022Z"
+  }
+}

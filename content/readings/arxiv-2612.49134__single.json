@@ -1,0 +1,2079 @@
+{
+  "paperId": "arxiv-2612.49134",
+  "mode": "single",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T06:36:09.600Z",
+  "deck": "核心主张：冻结ViT密集匹配的余弦读数受位置偏置影响，先中心化再白化可稳定排序。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文讨论一个很实际的问题：当我们用冻结的视觉Transformer（ViT）做密集匹配——也就是在两张图里找同一个点——时，常用的做法是直接拿patch特征的余弦相似度来匹配。论文指出，这种“原始余弦”读数会偏爱那些恰好落在同一图像位置的无关点，因为同一网格位置的特征共享一个跨图像重复的偏移。于是，两个编码器谁更强，可能取决于你是在最终LayerNorm之前还是之后取特征，甚至取决于你怎样对特征做线性变换。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文不只是提出一个修正读数，而是先给出一个“下游线性预测器能吸收什么变换”的判据，再证明在共享可逆线性变换和逐位置平移下，先按位置中心化、再用池化残差协方差白化，可以保持拟合子空间上的角度不变。它同时报告了原始余弦和修正读数，并明确说明修正读数在什么条件下会失效。对做VLM表征评估的人来说，这是一篇关于“读数选择如何改变排行榜”的方法论论文。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文属于“冻结视觉编码器的表征评估”这条线，具体任务是密集对应（dense matching）：给定两张图像和冻结ViT输出的patch token网格，对查询位置p，在第二张图的候选网格位置中找余弦最相似的位置q。成功标准因基准而异：ScanNet-1500看10像素内的场景召回，NAVI看1/2/5厘米平均物体召回，SPair-71k看语义部件关键点的PCK@0.1。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "冻结ViT对两张图输出的patch token网格；查询位置p；候选位置q"
+            ],
+            [
+              "输出",
+              "每个查询的匹配位置q（余弦最近邻）"
+            ],
+            [
+              "成功标准",
+              "ScanNet-1500：10像素内召回；NAVI：1/2/5厘米平均召回；SPair-71k：PCK@0.1"
+            ],
+            [
+              "关键约束",
+              "匹配器固定为余弦；只改变特征读数（是否中心化/白化），不训练预测器"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文的核心主张是：在比较冻结编码器时，应该同时报告原始余弦和Center Then Whiten两种读数；如果排序发生变化，中心化本身就能帮助定位原因。它不主张修正读数在所有任务上都更好——论文明确说，当任务需要位置信息时（例如深度预测），应把位置均值作为单独输入。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在“读数不唯一”上。用原始余弦比较DINOv3和DINOv2时，DINOv3在最终LayerNorm之前取特征会领先，之后取特征会落后——同一个编码器，排序被读数翻转。更麻烦的是，即使两种读数在DINOv3的两个导出之间达成一致，它们仍可能对编码器排序给出不同答案：在SPair上，逐通道标准化让DINOv3领先两分多，而Center Then Whiten让DINOv2领先不到半分。论文还指出，前作在NAVI上报告每个编码器在有无LayerNorm下的较好分数，这种取最大值会掩盖同一编码器在两种设置下是否都领先。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "原始余弦匹配：简单直接，但共享位置偏移会让无关点因“同位置”而相似；对共享可逆线性变换不不变。",
+            "全局中心化：只减一个全局均值，保留逐位置偏移；论文实验显示它保留了两个排序反转。",
+            "逐位置中心化：去掉位置偏移，但之后选择什么度量仍会改变排序；论文显示白化会扩大NAVI领先、却在SPair上反转。",
+            "逐通道标准化：在每个位置按通道除以标准差；对特征轴的选择敏感，改变轴可改变匹配。",
+            "全局白化：在检索和描述子评估中常见；但若先白化再减位置均值，位置偏移仍留在度量里。",
+            "去位置方法（如INSID3、去噪ViT）：抑制位置可能帮助匹配，但论文引用指出，在近视角匹配中抑制位置可能有害。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "冻结ViT的密集匹配读数没有明确的“哪些变换应当不改变分数”的判据，导致编码器排序随LayerNorm、特征轴和位置偏移而翻转；论文要补的是这个判据和对应的修正读数。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文改的不是编码器，也不是匹配器，而是“读数”这个环节：在余弦匹配之前，先对每个网格位置减去该位置在无标签图像上的均值，再用一个在所有位置上池化的残差协方差做白化。为什么改这里而不是别处？因为论文把问题归因于位置偏移进入了特征和协方差：一个共享的逐位置偏移b_p会让同位置的无关内容在余弦下显得相似；而如果先白化再减均值，位置偏移已经通过总协方差Σ_pos进入了度量。先中心化，才能把“位置造成的方差”从池化协方差里剔除，让白化只作用于残差。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "判据来自“下游线性预测器能吸收什么”：一个共享权重、逐位置偏置的线性预测器可以吸收任意共享可逆线性变换和逐位置平移。因此，一个合理的读数应当在这些变换下保持余弦分数不变。论文证明：先按位置中心化、再用池化残差协方差白化，在拟合子空间上满足这个不变性；而原始余弦、全局中心化、逐通道标准化都不满足。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：不需要对应标签，只用无标签图像估计每个位置的均值和池化残差协方差；算法只存N个均值和一个小矩阵。代价：白化会放大协方差的小特征值，论文用收缩参数α控制，但任何固定α>0都会失去一般变换不变性，所以参考比较设α=0。边界：定理只覆盖共享可逆线性变换和逐位置平移，且要求在同一批校准图像上重新拟合；LayerNorm的逐token缩放、数值特征值下限、秩变化都会破坏精确不变性。论文还证明，仅凭逐位置均值和协方差无法处理逐位置独立旋转（G3），也无法处理逐位置独立基变换。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分两步：先诊断位置如何进入匹配，再定义修正读数。诊断部分把每个位置的特征写成“全局均值+位置偏移+残差”，并证明在平方距离边际中，位置偏移项B_pq对同位置干扰项给出非正边际——偏移分得越开，干扰项越占便宜。修正部分就是Center Then Whiten：对n张无标签图像，估计每个位置的样本均值，计算池化残差协方差，然后对每个token做白化。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "校准",
+              "n张无标签图像、冻结编码器、N个网格位置",
+              "每个位置的均值m̂_p、池化残差协方差Ŝ"
+            ],
+            [
+              "匹配",
+              "两张图的token、查询位置p、候选位置q",
+              "白化后的token z_p、余弦最近邻q̂"
+            ],
+            [
+              "比较",
+              "原始余弦分数r、修正分数c",
+              "相对增益(c-r)/r（r>0时）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "累积统计量",
+              "text": "对n张无标签图像，在每个网格位置p累积token和s_p=Σ_i φ_p(x_i)，并累积一个共享矩阵H=Σ_{p,i} φ_p(x_i)φ_p(x_i)^T。"
+            },
+            {
+              "title": "估计位置均值与池化残差协方差",
+              "text": "令m̂_p=s_p/n，Ŝ=H/(nN) - (1/N)Σ_p m̂_p m̂_p^T。这里Ŝ是去掉逐位置均值后的池化残差协方差。"
+            },
+            {
+              "title": "计算白化矩阵",
+              "text": "在残差张成的子空间上计算W=Ŝ^{-1/2}；在正交补上取零。"
+            },
+            {
+              "title": "变换token并匹配",
+              "text": "对每对图像，在基准的采样步骤之前形成z_p=W(φ_p - m̂_p)，然后在z上运行与原始特征相同的余弦匹配协议。"
+            },
+            {
+              "title": "报告两种读数",
+              "text": "同时报告原始余弦分数r和修正分数c，以及相对增益(c-r)/r（r>0时）。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "Ŝ = (1/(nN)) Σ_{p,i} e_{pi} e_{pi}^T,  z_p = Ŝ^{-1/2}(φ_p - m̂_p)",
+          "plain": "白话解释：e_{pi}=φ_p(x_i)-m̂_p是第i张图在位置p的残差；Ŝ把所有位置、所有图像的残差外积平均起来，得到一个共享的协方差矩阵；Ŝ^{-1/2}把它白化成单位协方差，再乘到中心化后的token上。逆平方根只在Ŝ的秩空间上作用，正交补上为零。"
+        },
+        {
+          "type": "formula",
+          "expression": "Σ = E_p Σ_p + E_p b_p b_p^T,  ρ = tr Σ_pos / tr Σ",
+          "plain": "白话解释：总协方差Σ拆成两部分：位置内残差协方差的平均（E_p Σ_p）和位置偏移的外积平均（Σ_pos）。ρ是位置偏移占总方差的比例。论文报告DINOv3（带LayerNorm）在ScanNet网格上位置均值解释了22%的token方差。先白化会把Σ_pos留在度量里，先中心化才能把它去掉。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：自行车前轮中心",
+          "text": "假设第一张图里自行车前轮中心在位置p，第二张图里车轮移动到了q*。原始余弦下，第二张图位置p处可能有一块无关内容，但因为它和查询共享位置偏移b_p，余弦可能更高，于是匹配到p而不是q*。Center Then Whiten先减去每个位置的均值m̂_p，把共享偏移去掉；再用池化残差协方差白化，让残差的方向而不是位置偏移决定角度。论文图1的例子中，只有先中心化再白化才选中了真实匹配。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：在三个密集匹配基准上比较八种冻结ViT配置（DINOv3带/不带最终LayerNorm、DINO、iBOT、MAE、CLIP、DINOv2、DINOv2带registers）。匹配器固定为余弦，每对保留1000个最高置信度匹配。校准用1000张无标签COCO val2017图像，缩放到评估网格。表1左块是不用基准标签的固定读数，右块是用基准标签调参的读数（仅调η等参数，用对折交叉选择）。"
+        },
+        {
+          "type": "table",
+          "caption": "表1节选：ScanNet-1500（R@10px，%）与NAVI（mean recall，%）的固定读数",
+          "headers": [
+            "特征",
+            "基准",
+            "Raw cosine",
+            "Center only",
+            "Standardize per cell",
+            "Center Then Whiten"
+          ],
+          "rows": [
+            [
+              "DINOv3 (LN on)",
+              "ScanNet-1500",
+              "39.04",
+              "58.20",
+              "59.26",
+              "58.68"
+            ],
+            [
+              "DINOv3 (LN off)",
+              "ScanNet-1500",
+              "48.87",
+              "57.23",
+              "59.53",
+              "58.62"
+            ],
+            [
+              "DINOv2",
+              "ScanNet-1500",
+              "27.53",
+              "31.59",
+              "31.68",
+              "35.61"
+            ],
+            [
+              "DINOv3 (LN on)",
+              "NAVI",
+              "57.02",
+              "60.57",
+              "60.92",
+              "61.54"
+            ],
+            [
+              "DINOv3 (LN off)",
+              "NAVI",
+              "58.91",
+              "60.52",
+              "61.11",
+              "61.60"
+            ],
+            [
+              "DINOv2",
+              "NAVI",
+              "58.55",
+              "58.97",
+              "59.30",
+              "59.21"
+            ],
+            [
+              "DINOv3 (LN on)",
+              "SPair-71k",
+              "54.84",
+              "60.37",
+              "60.53",
+              "56.42"
+            ],
+            [
+              "DINOv3 (LN off)",
+              "SPair-71k",
+              "56.88",
+              "59.50",
+              "60.60",
+              "56.40"
+            ],
+            [
+              "DINOv2",
+              "SPair-71k",
+              "56.71",
+              "57.76",
+              "58.31",
+              "56.78"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：在ScanNet-1500上，DINOv3两个导出（LN on vs off）的原始余弦差距是9.83个百分点（39.04 vs 48.87）；Center Then Whiten后差距降到0.06（58.68 vs 58.62）。在NAVI上，原始余弦下DINOv3（LN on）57.02落后于DINOv2的58.55；Center Then Whiten后DINOv3（LN on）61.54领先DINOv2的59.21。在SPair上，Center Then Whiten反而让DINOv3（LN on）56.42略低于DINOv2的56.78——这是论文明确报告的反转，说明修正读数不是在所有基准上都让DINOv3领先。论文还报告：从原始余弦切换到Center Then Whiten，84个成对比较中有5个排序反转；逐位置中心化在24个案例中22个优于原始余弦。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字是在固定匹配器、固定1000张COCO val2017校准图像、固定采样协议下得到的。ScanNet上带LayerNorm的DINOv3导出用timm实现，不带LayerNorm的用官方实现，所以论文明确说无法在ScanNet上单独隔离LayerNorm的效应。NAVI和SPair用官方DINOv3实现。表1右块的调参列用了基准标签（对折交叉），不能和左块的固定读数直接混比。SPair的PCK是类平均，且图像可能跨折重复。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持“原始余弦下DINOv3两个导出在ScanNet上差9.83点”；S2支持“Center Then Whiten后差距降到0.06”；S3支持“NAVI上修正读数让DINOv3（LN on）领先DINOv2”。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "逐位置中心化 vs 全局中心化 vs 原始余弦",
+              "setup": "表2与图3，固定读数，1000张COCO val2017校准图像",
+              "result": "逐位置中心化在24个案例中22个优于原始余弦，14个优于全局中心化；全局中心化保留两个排序反转，逐位置中心化消除它们",
+              "conclusion": "位置偏移是排序反转的主要来源；只减全局均值不够",
+              "status": "reported"
+            },
+            {
+              "name": "白化 vs 仅中心化",
+              "setup": "表1固定读数，比较Center only与Center Then Whiten",
+              "result": "白化在ScanNet 8个案例中7个提升、NAVI 8个提升、SPair 2个提升；ScanNet上DINOv3（LN on）从58.20到58.68，SPair上从60.37降到56.42",
+              "conclusion": "白化的效果依赖基准：ScanNet/NAVI受益，SPair上对DINOv3有代价",
+              "status": "reported"
+            },
+            {
+              "name": "逐通道标准化 vs Center Then Whiten",
+              "setup": "表1固定读数",
+              "result": "Center Then Whiten在24个案例中13个优于逐通道标准化；SPair上逐通道标准化让DINOv3领先两分多，而Center Then Whiten让DINOv2领先不到半分",
+              "conclusion": "两种稳定读数可以给出不同编码器排序；逐通道标准化对特征轴敏感",
+              "status": "reported"
+            },
+            {
+              "name": "位移控制实验（同场景两裁剪）",
+              "setup": "200张COCO图像，水平位移，DINOv3带LayerNorm，图4",
+              "result": "位移16个patch时中心化增益19.4点（带LN），不带LN为-0.5点；4像素时带LN从82.8%降到82.1%",
+              "conclusion": "位置偏移解释增益，但只在带LayerNorm时成立；近位移时中心化可能略有害",
+              "status": "reported"
+            },
+            {
+              "name": "深度任务对照（NYUv2）",
+              "setup": "DINOv3带LayerNorm，32个token，512张训练图，654张测试图",
+              "result": "Center Then Whiten使平均深度RMSE比原始特征高19.58 mm；把位置均值作为单独输入后惩罚降到0.88 mm",
+              "conclusion": "位置偏移对匹配是干扰，但对深度预测携带有用信息；任务需要位置时应单独提供",
+              "status": "reported"
+            },
+            {
+              "name": "局部缩放（common-basis standardization）与η调参",
+              "setup": "表4，η=0固定局部缩放 vs η=1池化白化 vs 对折调η；三种校准样本",
+              "result": "1000张COCO时固定局部缩放在9个比较中8个优于原始余弦，但只在3个优于池化；10万张COCO时ScanNet上局部缩放优于池化，SPair上池化更好；调η的收益随样本增大从0.67降到0.17点",
+              "conclusion": "局部缩放的效果依赖样本量和任务；跨任务迁移选择不成立",
+              "status": "reported"
+            },
+            {
+              "name": "配对视图（clipped difference ratio）",
+              "setup": "表1右块，用透视变换估计C_W，调收缩参数",
+              "result": "在ScanNet 8个比较中全部超过Center Then Whiten（CLIP +0.30，MAE +7.17）；NAVI 8个全部超过调参全局白化；SPair仅1个",
+              "conclusion": "配对视图能提供额外方向信息，但两个调参读数权重规则不同，无法隔离配对本身的效应",
+              "status": "reported"
+            },
+            {
+              "name": "收缩参数α的消融",
+              "setup": "公式9，α∈{0.001,...,1}，用于调参全局白化",
+              "result": "论文说明任何固定α>0失去一般变换不变性，参考比较设α=0；调参列报告了α选择但未给出逐α的完整消融表",
+              "conclusion": "α是稳定性与不变性之间的权衡；材料未提供逐α的完整消融数字",
+              "status": "missing_material"
+            },
+            {
+              "name": "逐位置独立基变换（G3）下的修正",
+              "setup": "命题3.5与定理3.6，理论分析",
+              "result": "仅凭逐位置均值和协方差无法在G3下保持余弦；任何严格大于G2+的固定群都不行",
+              "conclusion": "这是理论边界，不是实验消融；论文用配对视图和共享轴作为部分出路",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的主线是“位置偏移解释了多少”。逐位置中心化在绝大多数案例中优于原始余弦和全局中心化，说明排序反转主要来自共享位置偏移。白化的增益则依赖基准：ScanNet和NAVI受益，SPair上对DINOv3有代价。位移控制实验进一步支持机制：带LayerNorm时，位移越大中心化增益越大（16 patch时19.4点），不带LayerNorm时没有这个趋势（-0.5点），说明LayerNorm改变了位置偏移的形态。深度对照则给出反面证据：同一个位置偏移对匹配是干扰，对深度预测却有用，所以论文建议在需要位置的任务中把位置均值作为单独输入。局部缩放和配对视图的消融显示，额外统计量能带来增益，但收益依赖校准样本量和任务，且跨任务迁移不成立。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "小差距可能掩盖不同匹配：ScanNet和NAVI上相似召回可能对应不同查询；固定导出差距缺少配对误差，调参白化的误差未包含聚类和选择不确定性。",
+            "SPair上嵌套COCO拟合使DINOv3修正分数移动0.43和0.47点，超过表1中对DINOv2的差距；缺少DINOv2的对应重拟合，新排序未知。",
+            "定理只覆盖共享可逆映射和逐位置平移，且限于拟合子空间；LayerNorm使用逐token缩放并去掉一个方向；ScanNet比较还改变了实现，无法隔离LayerNorm效应。",
+            "数值特征值下限或秩变化会破坏精确不变性；DINOv3带LayerNorm的三个额外拟合投影掉了零方向，无法把拟合间差异完全归因于校准样本。",
+            "无目标标签的迁移只对η=0和1做了回顾性测试，中间值是否迁移仍开放。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "原始余弦匹配会因共享位置偏移而偏爱同位置的无关点；逐位置中心化可以消除DINOv3/DINOv2在NAVI和SPair上的排序反转。",
+            "先中心化再白化（Center Then Whiten）在共享可逆线性变换和逐位置平移下，于拟合子空间上保持余弦不变（定理3.4）。",
+            "在ScanNet-1500上，DINOv3两个导出的原始余弦差距9.83点，Center Then Whiten后降到0.06点；三个基准、四个校准样本中最大差距0.14点。",
+            "两种稳定读数仍可能给出不同编码器排序（SPair上逐通道标准化 vs Center Then Whiten），所以应同时报告原始余弦和Center Then Whiten。",
+            "当任务需要位置信息时（如深度预测），位置偏移可能有用；应把位置均值作为单独输入。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "修正读数在同一批无标签校准图像上重新拟合；定理要求共享可逆线性变换和逐位置平移，且token在拟合子空间内。",
+            "匹配器固定为余弦，只改变读数；基准的采样协议保持不变。",
+            "LayerNorm的逐token缩放、数值特征值下限、秩变化会破坏精确不变性；ScanNet上两个DINOv3导出还用了不同实现。",
+            "调参读数使用基准标签（对折交叉），与固定读数不能直接混比；SPair图像可能跨折重复。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "SPair上嵌套COCO拟合使DINOv3修正分数移动0.43/0.47点，超过其对DINOv2的差距；缺少DINOv2重拟合，排序未知。",
+            "相似召回可能对应不同匹配和不同查询；固定导出差距缺少配对误差。",
+            "局部缩放中间η值能否无标签迁移到目标基准，论文只回顾性测试了η=0和1。",
+            "配对视图（clipped difference ratio）的增益无法与调参全局白化隔离，因为两者权重规则不同。",
+            "收缩参数α的逐值消融未在材料中完整给出。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "比较冻结ViT的密集匹配能力时，别只看一个读数：同时报告原始余弦和Center Then Whiten；如果排序变了，先查位置偏移，再决定任务是否需要位置信息。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 表1 ScanNet-1500 行 DINOv3 (LN on) 与 DINOv3 (LN off) 的 Raw cosine 列",
+      "quote": "DINOv3 (LN on) | 39.04 | 58.20 | 59.26 | 58.68 | 58.17 | 59.19 | 59.74 | 57.60",
+      "supports": "原始余弦下DINOv3带LayerNorm的ScanNet分数为39.04"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 表1 ScanNet-1500 行 DINOv3 (LN off) 的 Raw cosine 与 Center Then Whiten 列",
+      "quote": "DINOv3 (LN off) | 48.87 | 57.23 | 59.53 | 58.62 | 57.92 | 59.05 | 59.69 | 56.20",
+      "supports": "原始余弦下DINOv3不带LayerNorm为48.87，与带LayerNorm的39.04相差9.83点；Center Then Whiten后为58.62，与58.68相差0.06"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 表1 NAVI 行 DINOv3 (LN on) 与 DINOv2 的 Center Then Whiten 列",
+      "quote": "DINOv3 (LN on) | 57.02 | 60.57 | 60.92 | 61.54 | 61.66 | 61.59 | 61.83 | 60.58",
+      "supports": "NAVI上Center Then Whiten后DINOv3（LN on）为61.54"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.2 表1 NAVI 行 DINOv2 的 Raw cosine 与 Center Then Whiten 列",
+      "quote": "DINOv2 | 58.55 | 58.97 | 59.30 | 59.21 | 59.22 | 59.22 | 59.41 | 58.69",
+      "supports": "NAVI上DINOv2原始余弦58.55，Center Then Whiten后59.21；与S3对比说明修正读数让DINOv3（LN on）领先"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.2 表1 SPair-71k 行 DINOv3 (LN on) 与 DINOv2 的 Center Then Whiten 列",
+      "quote": "DINOv3 (LN on) | 54.84 | 60.37 | 60.53 | 56.42 | 60.40 | 56.41 | 58.05 | 59.71",
+      "supports": "SPair上Center Then Whiten后DINOv3（LN on）为56.42"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.2 表1 SPair-71k 行 DINOv2 的 Center Then Whiten 列",
+      "quote": "DINOv2 | 56.71 | 57.76 | 58.31 | 56.78 | 57.99 | 56.81 | 57.46 | 57.20",
+      "supports": "SPair上Center Then Whiten后DINOv2为56.78，略高于DINOv3的56.42，说明修正读数不是在所有基准上都让DINOv3领先"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.3 公式8",
+      "quote": "\\hat{S}=\\frac{1}{nN}\\sum_{p,i}e_{pi}e_{pi}^{\\top},\\qquad z_{p}=\\hat{S}^{-1/2}(\\phi_{p}-\\hat{m}_{p}).",
+      "supports": "Center Then Whiten的定义：池化残差协方差与白化后的token"
+    },
+    {
+      "id": "S8",
+      "locator": "§3.3 定理3.4",
+      "quote": "Transform every token by $\\phi_{p}\\mapsto A\\phi_{p}+c_{p}$ with $A$ invertible and recompute Equation 8 on the same calibration images.",
+      "supports": "定理的变换条件：共享可逆线性变换加逐位置平移，且在同一批校准图像上重新拟合"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.2 第3段",
+      "quote": "Switching from raw cosine to Center Then Whiten reverses five of $84$ pairwise comparisons between feature configurations (Table 1).",
+      "supports": "读数切换会改变84个成对比较中的5个排序"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.3 位移控制实验",
+      "quote": "The gain rises from zero at one patch to $19.4$ points at sixteen. Without LayerNorm, the gain at sixteen is $-0.5$ points (Figure 4).",
+      "supports": "位移越大中心化增益越大，但只在带LayerNorm时成立"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.3 深度对照",
+      "quote": "Across $654$ test images, Center Then Whiten raises mean depth RMSE by $19.58$ mm over raw features.",
+      "supports": "位置偏移对深度预测有用，修正读数在深度任务上有代价"
+    },
+    {
+      "id": "S12",
+      "locator": "§5 Limitations 第1段",
+      "quote": "Similar recall can hide different matches and, on ScanNet and NAVI, different queries.",
+      "supports": "论文自述局限：相似召回可能掩盖不同匹配和不同查询"
+    },
+    {
+      "id": "S13",
+      "locator": "§5 Limitations 第2段",
+      "quote": "The theorem concerns a shared invertible map and cell shifts on the fitted span.",
+      "supports": "论文自述局限：定理的适用范围限于共享可逆映射和逐位置平移"
+    },
+    {
+      "id": "S14",
+      "locator": "§5 Limitations 第3段",
+      "quote": "We tested transfer retrospectively for $\\eta=0$ and $1$ . Whether intermediate values transfer remains open.",
+      "supports": "论文自述局限：中间η值的迁移未测试"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.4 第2段",
+      "quote": "With $100{,}000$ COCO images, local scaling beats pooling for all five ScanNet configurations.",
+      "supports": "局部缩放与池化的比较依赖校准样本量"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.5 第1段",
+      "quote": "The clipped difference ratio fitted on warps exceeds Center Then Whiten in all eight ScanNet comparisons, by $0.30$ points for CLIP and $7.17$ for MAE (Table 1).",
+      "supports": "配对视图读数在ScanNet上超过Center Then Whiten，但两者调参规则不同"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.2 第2段",
+      "quote": "On SPair, channel standardization at each cell puts DINOv3 more than two points ahead. Center Then Whiten puts it less than half a point behind.",
+      "supports": "两种稳定读数可以给出不同编码器排序"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.2 第4段",
+      "quote": "Cell centering beats raw cosine in $22$ of $24$ cases and global centering in $14$ (Appendix C).",
+      "supports": "逐位置中心化在绝大多数案例中优于原始余弦和全局中心化"
+    },
+    {
+      "id": "S19",
+      "locator": "§4.2 第4段",
+      "quote": "Whitening improves on centering in seven of eight cases on ScanNet, eight on NAVI and two on SPair.",
+      "supports": "白化的增益依赖基准"
+    },
+    {
+      "id": "S20",
+      "locator": "§4.1 实验设置 第1段",
+      "quote": "ScanNet uses timm with LayerNorm and the official code without it (Appendix B).",
+      "supports": "ScanNet上两个DINOv3导出用了不同实现，无法隔离LayerNorm效应"
+    },
+    {
+      "id": "S21",
+      "locator": "§4.1 实验设置 第3段",
+      "quote": "For Table 1, we fit cell means, whitening statistics and shared axes on $1{,}000$ unlabeled COCO val2017 images resized to the evaluation grid (Lin et al., 2014).",
+      "supports": "表1的校准条件：1000张无标签COCO val2017图像"
+    },
+    {
+      "id": "S22",
+      "locator": "§4.4 第4段",
+      "quote": "With Center Then Whiten, DINOv3’s two scores differ by $0.06$ points on ScanNet, $0.06$ on NAVI and $0.02$ on SPair (Table 1).",
+      "supports": "Center Then Whiten下DINOv3两个导出的差距很小"
+    },
+    {
+      "id": "S23",
+      "locator": "§4.4 第4段",
+      "quote": "Across the four fits the largest gap is $0.14$ points, on ScanNet with $1{,}000$ COCO training images ( $58.64$ versus $58.50$ , Table 3).",
+      "supports": "四个校准样本中最大差距0.14点"
+    },
+    {
+      "id": "S24",
+      "locator": "§3.3 第2段",
+      "quote": "Any fixed $\\alpha>0$ loses the general change-of-basis guarantee (Section A.2). We therefore set $\\alpha=0$ for the reference comparison.",
+      "supports": "收缩参数α的权衡：固定α>0失去一般变换不变性，参考比较设α=0"
+    },
+    {
+      "id": "S25",
+      "locator": "§3.4 命题3.5",
+      "quote": "Then no correction whose maps $T_{p}$ are computed from the per-position means and covariances, with every $L_{p}$ invertible, is invariant under $\\mathcal{G}_{3}$ .",
+      "supports": "理论边界：仅凭逐位置均值和协方差无法处理逐位置独立基变换"
+    },
+    {
+      "id": "S26",
+      "locator": "§4.3 第1段",
+      "quote": "For DINOv3 with LayerNorm, cell means explain $22\\%$ of token variance on the ScanNet grid.",
+      "supports": "位置均值解释了DINOv3带LayerNorm在ScanNet网格上22%的token方差"
+    },
+    {
+      "id": "S27",
+      "locator": "§4.3 第1段",
+      "quote": "Of its confident errors, $31.8\\%$ fall within ten pixels of the query location, versus $1.4\\%$ for uniform valid candidates.",
+      "supports": "原始余弦的自信错误大量落在查询位置附近，支持位置偏置解释"
+    },
+    {
+      "id": "S28",
+      "locator": "§4.2 第1段",
+      "quote": "With raw cosine, DINOv3 leads DINOv2 without registers on both NAVI and SPair before final LayerNorm and trails it afterward.",
+      "supports": "原始余弦下DINOv3与DINOv2的排序随LayerNorm翻转"
+    },
+    {
+      "id": "S29",
+      "locator": "§4.2 第1段",
+      "quote": "Per-cell centering puts DINOv3 ahead in all four cases (Figure 3).",
+      "supports": "逐位置中心化消除两个排序反转"
+    },
+    {
+      "id": "S30",
+      "locator": "§4.2 第1段",
+      "quote": "Whitening then widens the lead on NAVI and reverses it on SPair.",
+      "supports": "白化在NAVI上扩大领先，在SPair上反转排序"
+    },
+    {
+      "id": "S31",
+      "locator": "§4.4 第3段",
+      "quote": "At $100{,}000$ , local scaling adds $0.71$ and $0.61$ points on ScanNet with and without LayerNorm but costs $1.14$ and $1.06$ on SPair (Table 4).",
+      "supports": "局部缩放的选择不能跨任务迁移"
+    },
+    {
+      "id": "S32",
+      "locator": "§4.4 第2段",
+      "quote": "For DINOv3 with LayerNorm, the $19.24$ -point ScanNet gain over raw becomes a $0.36$ -point loss against pooling.",
+      "supports": "1000张COCO时局部缩放对DINOv3（LN on）在ScanNet上略逊于池化"
+    },
+    {
+      "id": "S33",
+      "locator": "§4.4 第2段",
+      "quote": "Tuning adds $0.83$ points over fixed local scaling.",
+      "supports": "调参η在1000张COCO时带来0.83点增益"
+    },
+    {
+      "id": "S34",
+      "locator": "§4.4 第2段",
+      "quote": "Their median gain from tuning falls from $0.67$ to $0.17$ points.",
+      "supports": "校准样本增大后调参收益下降"
+    },
+    {
+      "id": "S35",
+      "locator": "§4.5 第1段",
+      "quote": "It beats tuned global whitening in all eight NAVI comparisons but only one on SPair.",
+      "supports": "配对视图读数在NAVI上全部超过调参全局白化，在SPair上仅1个"
+    },
+    {
+      "id": "S36",
+      "locator": "§4.5 第1段",
+      "quote": "Both tuned readouts use validation labels. Their weighting rules also differ, so the comparison cannot isolate the effect of pairs.",
+      "supports": "配对视图与调参全局白化的比较无法隔离配对本身的效应"
+    },
+    {
+      "id": "S37",
+      "locator": "§5 Limitations 第1段",
+      "quote": "On SPair the nested COCO fits shift DINOv3’s corrected scores by $0.43$ and $0.47$ points, exceeding its deficits to DINOv2 in Table 1.",
+      "supports": "SPair上嵌套拟合的分数移动超过对DINOv2的差距，新排序未知"
+    },
+    {
+      "id": "S38",
+      "locator": "§5 Limitations 第2段",
+      "quote": "LayerNorm uses token-dependent scales and removes a direction.",
+      "supports": "LayerNorm的逐token缩放和去方向超出定理覆盖范围"
+    },
+    {
+      "id": "S39",
+      "locator": "§5 Limitations 第2段",
+      "quote": "The ScanNet comparison also changes implementations, so we cannot isolate the effect of LayerNorm there.",
+      "supports": "ScanNet上无法隔离LayerNorm效应"
+    },
+    {
+      "id": "S40",
+      "locator": "§5 Limitations 第2段",
+      "quote": "A numerical floor or a change of rank can break exact invariance.",
+      "supports": "数值特征值下限或秩变化会破坏精确不变性"
+    },
+    {
+      "id": "S41",
+      "locator": "§4.3 第3段",
+      "quote": "At four pixels the original cell is nearest to the true match. With LayerNorm, centering then reduces recall from $82.8\\%$ to $82.1\\%$ .",
+      "supports": "近位移时中心化可能略有害"
+    },
+    {
+      "id": "S42",
+      "locator": "§4.3 第3段",
+      "quote": "Supplying the cell mean separately reduces that penalty to $0.88$ mm (Appendix B).",
+      "supports": "把位置均值作为单独输入可减少深度任务上的惩罚"
+    },
+    {
+      "id": "S43",
+      "locator": "§4.2 第3段",
+      "quote": "DINO and DINOv2 with registers tie at $40.00$ on ScanNet at the displayed precision.",
+      "supports": "表1中DINO与DINOv2带registers在ScanNet上并列40.00"
+    },
+    {
+      "id": "S44",
+      "locator": "§4.2 第2段",
+      "quote": "The gaps between the two DINOv3 exports are only $0.07$ and $0.02$ points, respectively.",
+      "supports": "SPair上两种读数下DINOv3两个导出的差距都很小"
+    },
+    {
+      "id": "S45",
+      "locator": "§4.2 第4段",
+      "quote": "On ScanNet, DINOv3 with LayerNorm scores $39.04$ raw, $39.52$ after global centering and $58.20$ after cell centering.",
+      "supports": "ScanNet上DINOv3（LN on）从原始39.04到全局中心化39.52再到逐位置中心化58.20"
+    },
+    {
+      "id": "S46",
+      "locator": "§4.2 第4段",
+      "quote": "Whitening adds $0.48$ points. On SPair it costs $3.95$ .",
+      "supports": "白化在ScanNet上增加0.48点，在SPair上损失3.95点"
+    },
+    {
+      "id": "S47",
+      "locator": "§4.2 第4段",
+      "quote": "Tuned global whitening beats Center Then Whiten in all eight SPair comparisons, six on NAVI and none on ScanNet.",
+      "supports": "调参全局白化与Center Then Whiten的比较依赖基准"
+    },
+    {
+      "id": "S48",
+      "locator": "§4.2 第4段",
+      "quote": "MAE’s $+97.9\\%$ on ScanNet takes recall from $9.52$ to $18.84$ .",
+      "supports": "低基线放大相对增益"
+    },
+    {
+      "id": "S49",
+      "locator": "§4.1 实验设置 第2段",
+      "quote": "Each readout keeps its own $1{,}000$ most confident matches per pair, so recall reflects selection and localization.",
+      "supports": "读数会改变选中的查询，召回反映选择和定位"
+    },
+    {
+      "id": "S50",
+      "locator": "§4.1 实验设置 第3段",
+      "quote": "For each tuned column we select parameters on even-indexed pairs and score on odd pairs, then swap folds and average.",
+      "supports": "调参列使用对折交叉选择"
+    },
+    {
+      "id": "S51",
+      "locator": "§4.1 实验设置 第3段",
+      "quote": "SPair splits within class, and images may recur across folds.",
+      "supports": "SPair图像可能跨折重复"
+    },
+    {
+      "id": "S52",
+      "locator": "§4.1 实验设置 第1段",
+      "quote": "Two DINOv3 exports give eight configurations.",
+      "supports": "八种冻结ViT配置"
+    },
+    {
+      "id": "S53",
+      "locator": "§4.1 实验设置 第2段",
+      "quote": "ScanNet-1500 measures scene recall within ten pixels on the quarter-resolution grid over $1{,}500$ pairs (Dai et al., 2017; El Banani et al., 2024).",
+      "supports": "ScanNet-1500的评估协议"
+    },
+    {
+      "id": "S54",
+      "locator": "§4.1 实验设置 第2段",
+      "quote": "NAVI measures object recall averaged over 1, 2 and 5 cm on $5{,}375$ pairs (Jampani et al., 2023).",
+      "supports": "NAVI的评估协议"
+    },
+    {
+      "id": "S55",
+      "locator": "§4.1 实验设置 第2段",
+      "quote": "SPair-71k instead tests semantic parts across instances on $12{,}234$ pairs (Min et al., 2019).",
+      "supports": "SPair-71k的评估协议"
+    },
+    {
+      "id": "S56",
+      "locator": "§4.1 实验设置 第2段",
+      "quote": "Its class-averaged percentage of correct keypoints (PCK) uses a tolerance of $10\\%$ of the target box’s longer side.",
+      "supports": "SPair的PCK定义"
+    },
+    {
+      "id": "S57",
+      "locator": "§4.2 第1段",
+      "quote": "Global centering preserves both reversals.",
+      "supports": "全局中心化保留两个排序反转"
+    },
+    {
+      "id": "S58",
+      "locator": "§4.2 第1段",
+      "quote": "Per-cell centering puts DINOv3 ahead in all four cases (Figure 3).",
+      "supports": "逐位置中心化在四个案例中让DINOv3领先"
+    },
+    {
+      "id": "S59",
+      "locator": "§4.2 第2段",
+      "quote": "Changing the feature axes can alter the standardized scores. Refitting Center Then Whiten preserves angles on the fitted span.",
+      "supports": "逐通道标准化对特征轴敏感，而Center Then Whiten在拟合子空间上保持角度"
+    },
+    {
+      "id": "S60",
+      "locator": "§4.2 第3段",
+      "quote": "Two compare DINOv3 exports, two compare DINOv3 with DINOv2 and one compares MAE with CLIP.",
+      "supports": "5个排序反转的具体构成"
+    },
+    {
+      "id": "S61",
+      "locator": "§4.3 第1段",
+      "quote": "To hold scene geometry fixed, we match two crops of each of $200$ COCO images excluded from calibration.",
+      "supports": "位移控制实验的设置"
+    },
+    {
+      "id": "S62",
+      "locator": "§4.3 第1段",
+      "quote": "At most $0.27\\%$ of raw predictions hit the query cell, too few to explain the gain.",
+      "supports": "原始预测命中查询位置的比例很低，不足以解释增益"
+    },
+    {
+      "id": "S63",
+      "locator": "§4.3 第2段",
+      "quote": "Absolute position may help predict depth.",
+      "supports": "位置信息可能对深度预测有用"
+    },
+    {
+      "id": "S64",
+      "locator": "§4.3 第2段",
+      "quote": "On NYUv2 (Silberman et al., 2012), we fit a shared affine probe to log depth with $32$ tokens from each of $512$ training images.",
+      "supports": "深度对照实验的设置"
+    },
+    {
+      "id": "S65",
+      "locator": "§4.4 第1段",
+      "quote": "To isolate local scaling, we compare fixed common-basis standardization ( $\\eta=0$ ) with raw cosine and pooled whitening ( $\\eta=1$ ) before tuning $\\eta$ (Figure 5).",
+      "supports": "局部缩放消融的设置"
+    },
+    {
+      "id": "S66",
+      "locator": "§4.4 第1段",
+      "quote": "We replace the COCO val2017 fit in Table 1 with nested samples of $1{,}000$ and $100{,}000$ COCO train2017 images or a million ImageNet images (Deng et al., 2009).",
+      "supports": "校准样本的三种设置"
+    },
+    {
+      "id": "S67",
+      "locator": "§4.4 第2段",
+      "quote": "Fixed local scaling beats raw in the same eight of nine cases across all three samples.",
+      "supports": "固定局部缩放在三种样本下都优于原始余弦"
+    },
+    {
+      "id": "S68",
+      "locator": "§4.4 第2段",
+      "quote": "With $1{,}000$ COCO images it beats pooling only for DINOv2, CLIP and MAE on ScanNet.",
+      "supports": "1000张COCO时局部缩放只在部分配置上优于池化"
+    },
+    {
+      "id": "S69",
+      "locator": "§4.4 第3段",
+      "quote": "ImageNet calibration again favors local scaling on ScanNet and pooling on SPair (Table 4).",
+      "supports": "ImageNet校准下ScanNet偏好局部缩放，SPair偏好池化"
+    },
+    {
+      "id": "S70",
+      "locator": "§4.4 第3段",
+      "quote": "At $1{,}000$ COCO images both tasks favor pooling for both DINOv3 exports.",
+      "supports": "1000张COCO时两个任务都偏好池化"
+    },
+    {
+      "id": "S71",
+      "locator": "§4.5 第1段",
+      "quote": "Can synthetic pairs reveal which directions remain stable across views?",
+      "supports": "配对视图消融的问题"
+    },
+    {
+      "id": "S72",
+      "locator": "§5 Limitations 第1段",
+      "quote": "We lack paired errors for the fixed export gaps.",
+      "supports": "固定导出差距缺少配对误差"
+    },
+    {
+      "id": "S73",
+      "locator": "§5 Limitations 第1段",
+      "quote": "The available errors for tuned whitening omit clustering and selection uncertainty (Appendix C).",
+      "supports": "调参白化的误差未包含聚类和选择不确定性"
+    },
+    {
+      "id": "S74",
+      "locator": "§5 Limitations 第1段",
+      "quote": "Without matching DINOv2 refits, the new ranking is unknown (Table 3).",
+      "supports": "缺少DINOv2重拟合，新排序未知"
+    },
+    {
+      "id": "S75",
+      "locator": "§5 Limitations 第2段",
+      "quote": "For DINOv3 with LayerNorm, the three additional fits project out the null direction.",
+      "supports": "DINOv3带LayerNorm的三个额外拟合投影掉零方向"
+    },
+    {
+      "id": "S76",
+      "locator": "§5 Limitations 第2段",
+      "quote": "We cannot attribute differences between fits solely to the calibration sample.",
+      "supports": "无法把拟合间差异完全归因于校准样本"
+    },
+    {
+      "id": "S77",
+      "locator": "§6 Conclusion",
+      "quote": "We recommend reporting raw cosine alongside Center Then Whiten.",
+      "supports": "论文的最终建议：同时报告两种读数"
+    },
+    {
+      "id": "S78",
+      "locator": "§6 Conclusion",
+      "quote": "When the task needs position, test the cell mean as a separate input.",
+      "supports": "任务需要位置时，把位置均值作为单独输入"
+    },
+    {
+      "id": "S79",
+      "locator": "§3.3 第2段",
+      "quote": "To limit amplification of small eigenvalues $\\lambda_{k}$ , we can shrink them toward their mean $\\bar{\\lambda}$ .",
+      "supports": "收缩参数α用于限制小特征值放大"
+    },
+    {
+      "id": "S80",
+      "locator": "§3.3 第2段",
+      "quote": "At $\\alpha=1$ the metric is Euclidean up to scale.",
+      "supports": "α=1时度量退化为欧氏度量（差一个尺度）"
+    },
+    {
+      "id": "S81",
+      "locator": "§3.3 第1段",
+      "quote": "The inverse root acts on the range of $\\hat{S}$ and is zero on its orthogonal complement.",
+      "supports": "逆平方根只在Ŝ的秩空间上作用"
+    },
+    {
+      "id": "S82",
+      "locator": "§3.3 第1段",
+      "quote": "The population argument assumes an inverse that may fail to exist, for example after LayerNorm.",
+      "supports": "LayerNorm后协方差可能奇异，需要有限样本处理"
+    },
+    {
+      "id": "S83",
+      "locator": "§3.3 第2段",
+      "quote": "Suppose a deterministic rule sees only the cell means and a positive-definite pooled residual covariance $S$ , and uses one invertible $L$ for all cells.",
+      "supports": "唯一性结论的前提：规则只看到位置均值和池化残差协方差"
+    },
+    {
+      "id": "S84",
+      "locator": "§3.3 第2段",
+      "quote": "To preserve every cosine under $\\mathcal{G}_{2}$ on full-support distributions with $D\\geq 2$ , it must center at each cell mean and satisfy $L^{\\top}L\\propto S^{-1}$ (Corollary A.2).",
+      "supports": "在这些限制下，保持余弦的度量唯一"
+    },
+    {
+      "id": "S85",
+      "locator": "§3.4 第2段",
+      "quote": "For positive-definite $\\Sigma_{p}$ , whiten the residuals with the pooled shape",
+      "supports": "逐位置增益下的池化形状白化"
+    },
+    {
+      "id": "S86",
+      "locator": "§3.4 第2段",
+      "quote": "The factor $s_{p}^{2}$ cancels.",
+      "supports": "逐位置增益在池化形状白化中抵消"
+    },
+    {
+      "id": "S87",
+      "locator": "§3.4 第2段",
+      "quote": "Cell scales cancel in token cosines but can matter after interpolation (Proposition A.3).",
+      "supports": "逐位置增益在token余弦中抵消，但插值后可能有影响"
+    },
+    {
+      "id": "S88",
+      "locator": "§3.4 第3段",
+      "quote": "Whitening each cell separately now leaves a different orthogonal $Q_{p}$ at each cell.",
+      "supports": "逐位置白化留下逐位置正交因子"
+    },
+    {
+      "id": "S89",
+      "locator": "§3.4 第3段",
+      "quote": "Cross-cell inner products retain the unknown factor $Q_{p}^{\\top}Q_{q}$ .",
+      "supports": "跨位置内积保留未知因子"
+    },
+    {
+      "id": "S90",
+      "locator": "§3.4 第4段",
+      "quote": "The proof constructs a relative flip that preserves all cell moments up to order two (Proposition A.5).",
+      "supports": "定理3.6的证明构造：保持二阶矩的相对翻转"
+    },
+    {
+      "id": "S91",
+      "locator": "§3.5 第1段",
+      "quote": "If the $\\Omega_{p}$ commute and are positive definite, one orthogonal $U$ diagonalizes them all.",
+      "supports": "共享轴条件：Ω_p可交换时可同时对角化"
+    },
+    {
+      "id": "S92",
+      "locator": "§3.5 第1段",
+      "quote": "Dividing by local standard deviations in that basis cancels positive gains along each shared axis at each cell (Proposition A.6).",
+      "supports": "共享轴标准化可抵消逐位置正增益"
+    },
+    {
+      "id": "S93",
+      "locator": "§3.5 第2段",
+      "quote": "In practice we seek a basis $U$ that makes the $\\Omega_{p}$ as nearly diagonal as possible (Flury, 1984).",
+      "supports": "实践中寻找近似同时对角化的基"
+    },
+    {
+      "id": "S94",
+      "locator": "§3.5 第2段",
+      "quote": "Positive $\\eta$ caps amplification at $1/\\sqrt{\\eta}$ , useful when local estimates are noisy.",
+      "supports": "η控制局部方差放大的上限"
+    },
+    {
+      "id": "S95",
+      "locator": "§3.5 第2段",
+      "quote": "Here $\\eta$ acts after pooled whitening, whereas $\\alpha$ changes the whitening itself.",
+      "supports": "η与α的作用位置不同"
+    },
+    {
+      "id": "S96",
+      "locator": "§3.5 第2段",
+      "quote": "With fixed $\\eta$ , the benchmark labels enter only when scoring the matches.",
+      "supports": "固定η时基准标签只在评分时进入"
+    },
+    {
+      "id": "S97",
+      "locator": "§3.5 第2段",
+      "quote": "We separately test how much selecting $\\eta$ on held-out pairs adds (Section 4.4).",
+      "supports": "调η的增益单独测试"
+    },
+    {
+      "id": "S98",
+      "locator": "§3.6 第1段",
+      "quote": "Pairs relate cells directly. Their cross-covariances can align separately whitened cells under $\\mathcal{G}_{3}$ if the alignment optimum is unique up to a shared orthogonal map (Proposition A.7).",
+      "supports": "配对视图的跨协方差可用于对齐逐位置白化"
+    },
+    {
+      "id": "S99",
+      "locator": "§3.6 第2段",
+      "quote": "Up to scale and an additive constant, the negative log likelihood ratio is a quadratic form with the KISSME matrix $C_{W}^{-1}-C_{B}^{-1}$ (Köstinger et al., 2012).",
+      "supports": "高斯差异比对应KISSME矩阵"
+    },
+    {
+      "id": "S100",
+      "locator": "§3.6 第2段",
+      "quote": "Our clipped difference ratio scales the corresponding token coordinates by $\\sqrt{\\max(r_{k}^{-1}-1,0)}$ before cosine matching, falling back to $C_{B}$ whitening if all weights vanish.",
+      "supports": "clipped difference ratio的定义"
+    },
+    {
+      "id": "S101",
+      "locator": "§3.6 第2段",
+      "quote": "This retains the XQDA subspace for fixed covariances (Liao et al., 2015).",
+      "supports": "与XQDA子空间的关系"
+    },
+    {
+      "id": "S102",
+      "locator": "§3.6 第2段",
+      "quote": "The Gaussian criterion applies before clipping and normalization.",
+      "supports": "高斯判据在裁剪和归一化之前应用"
+    },
+    {
+      "id": "S103",
+      "locator": "§3.1 公式1",
+      "quote": "$\\hat{q}=\\arg\\min_{q}\\Big\\|\\tfrac{\\phi_{p}(x)}{\\|\\phi_{p}(x)\\|}-\\tfrac{\\phi_{q}(x^{\\prime})}{\\|\\phi_{q}(x^{\\prime})\\|}\\Big\\|$",
+      "supports": "原始余弦匹配的定义"
+    },
+    {
+      "id": "S104",
+      "locator": "§3.1 公式2",
+      "quote": "$\\phi_{p}(x)=\\mu+b_{p}+e_{p}(x),$",
+      "supports": "特征分解为全局均值、位置偏移和残差"
+    },
+    {
+      "id": "S105",
+      "locator": "§3.1 公式3",
+      "quote": "$\\Sigma=\\underbrace{\\mathbb{E}_{p}\\Sigma_{p}}_{\\bar{\\Sigma}}+\\underbrace{\\mathbb{E}_{p}b_{p}b_{p}^{\\top}}_{\\Sigma_{\\mathrm{pos}}},\\qquad\\rho=\\frac{\\operatorname{tr}\\Sigma_{\\mathrm{pos}}}{\\operatorname{tr}\\Sigma}.$",
+      "supports": "总协方差分解与位置方差占比ρ"
+    },
+    {
+      "id": "S106",
+      "locator": "§3.1 公式5",
+      "quote": "$\\displaystyle\\mathbb{E}_{\\mathcal{L}}[\\Delta_{pq}]$",
+      "supports": "平方距离边际的期望分解"
+    },
+    {
+      "id": "S107",
+      "locator": "§3.1 公式5后",
+      "quote": "$B_{pp}=-\\|L(b_{p}-b_{q^{\\ast}})\\|^{2}\\leq 0.$",
+      "supports": "同位置干扰项的偏移边际非正"
+    },
+    {
+      "id": "S108",
+      "locator": "§3.1 公式5后",
+      "quote": "The farther the two offsets separate, the larger the advantage for the distractor.",
+      "supports": "偏移分得越开，干扰项越占便宜"
+    },
+    {
+      "id": "S109",
+      "locator": "§3.1 公式5后",
+      "quote": "Subtracting $m_{p}$ at each cell removes $B$ .",
+      "supports": "逐位置减均值去掉偏移项B"
+    },
+    {
+      "id": "S110",
+      "locator": "§3.1 公式5后",
+      "quote": "Unit normalization changes the moments in this calculation (Equation 11), so we test the prediction with displaced crops in Section 4.3.",
+      "supports": "单位归一化改变矩，需用位移裁剪实验检验"
+    },
+    {
+      "id": "S111",
+      "locator": "§3.2 定义3.1",
+      "quote": "A correction is a family of affine maps $T_{p}(\\phi)=L_{p}(\\phi-o_{p})$ .",
+      "supports": "修正的定义"
+    },
+    {
+      "id": "S112",
+      "locator": "§3.2 定义3.2",
+      "quote": "A correction is invariant under a group of feature transformations if refitting it to the transformed statistics preserves every score in Equation 6 defined both before and after the change.",
+      "supports": "不变性的定义"
+    },
+    {
+      "id": "S113",
+      "locator": "§3.2 第1段",
+      "quote": "A predictor $W\\phi+d$ can absorb $\\phi^{\\prime}=A\\phi+c$ for any invertible $A$ by using weights $WA^{-1}$ and bias $d-WA^{-1}c$ .",
+      "supports": "线性预测器可吸收共享可逆变换和平移"
+    },
+    {
+      "id": "S114",
+      "locator": "§3.2 第1段",
+      "quote": "Raw cosine preserves scores for every distribution only when $c=0$ and $A$ is scaled orthogonal.",
+      "supports": "原始余弦只在平移为零且A为缩放正交时保持分数"
+    },
+    {
+      "id": "S115",
+      "locator": "§3.2 命题3.3",
+      "quote": "$(\\Sigma^{\\prime})^{-1/2}(\\phi^{\\prime}-\\mu^{\\prime})=Q\\,\\Sigma^{-1/2}(\\phi-\\mu).$",
+      "supports": "全局白化在共享坐标变换下只差一个正交映射"
+    },
+    {
+      "id": "S116",
+      "locator": "§3.2 第2段",
+      "quote": "Allow the predictor a separate $d_{p}$ to absorb $b_{p}$ .",
+      "supports": "逐位置偏置可吸收位置偏移"
+    },
+    {
+      "id": "S117",
+      "locator": "§3.2 第2段",
+      "quote": "Whitening by the total $\\Sigma$ would let the shifts back into the metric through $\\Sigma_{\\mathrm{pos}}$ .",
+      "supports": "用总协方差白化会让位置偏移通过Σ_pos进入度量"
+    },
+    {
+      "id": "S118",
+      "locator": "§3.2 第2段",
+      "quote": "For a common $Q$ , subtract the cell means first.",
+      "supports": "先减位置均值才能得到公共Q"
+    },
+    {
+      "id": "S119",
+      "locator": "§3.3 定理3.4证明",
+      "quote": "The new mean is $A\\hat{m}_{p}+c_{p}$ , so every residual becomes $Ae$ and the new covariance is $A\\hat{S}A^{\\top}$ .",
+      "supports": "定理证明的关键步骤：残差变为Ae，协方差变为AŜA^T"
+    },
+    {
+      "id": "S120",
+      "locator": "§3.3 定理3.4证明",
+      "quote": "The whitened inner product of two residuals with coordinates $u,v$ is $u^{\\top}v$ in both fits.",
+      "supports": "两次拟合的白化内积相同"
+    },
+    {
+      "id": "S121",
+      "locator": "§3.3 定理3.4后",
+      "quote": "The same isometry preserves linear interpolation of residuals in the fitted span whenever the resulting vectors are nonzero.",
+      "supports": "拟合子空间内的线性插值也保持"
+    },
+    {
+      "id": "S122",
+      "locator": "§3.3 定理3.4后",
+      "quote": "Outside that span, or with numerical eigenvalue floors, the guarantee need not hold.",
+      "supports": "子空间外或数值特征值下限时保证不成立"
+    },
+    {
+      "id": "S123",
+      "locator": "§3.3 第2段",
+      "quote": "Thus the scores are unique under these restrictions.",
+      "supports": "在这些限制下分数唯一"
+    },
+    {
+      "id": "S124",
+      "locator": "§3.3 第2段",
+      "quote": "Additional cell statistics give other choices.",
+      "supports": "额外的位置统计量会给出其他选择"
+    },
+    {
+      "id": "S125",
+      "locator": "§3.3 第2段",
+      "quote": "Whitening gives every retained direction equal expected weight in squared distance between independent pooled residuals.",
+      "supports": "白化给每个保留方向相等权重"
+    },
+    {
+      "id": "S126",
+      "locator": "§3.3 第2段",
+      "quote": "The weights on squared coordinates become",
+      "supports": "收缩后的权重公式"
+    },
+    {
+      "id": "S127",
+      "locator": "§3.3 第2段",
+      "quote": "$w_{k}=1\\ \\ (\\text{raw}),\\,\\,\\,w_{k}=\\frac{1}{(1-\\alpha)\\lambda_{k}+\\alpha\\bar{\\lambda}}\\ \\ (\\text{whiten}).$",
+      "supports": "原始与白化的权重公式"
+    },
+    {
+      "id": "S128",
+      "locator": "§3.4 第1段",
+      "quote": "Cosine discards vector length, so we might expect $\\phi^{\\prime}_{p}=s_{p}A\\phi_{p}+c_{p}$ with $s_{p}>0$ to be harmless.",
+      "supports": "逐位置增益的直觉"
+    },
+    {
+      "id": "S129",
+      "locator": "§3.4 第1段",
+      "quote": "But the factor $s_{p}^{2}$ changes how much cell $p$ contributes to the pooled covariance.",
+      "supports": "逐位置增益改变池化协方差的贡献"
+    },
+    {
+      "id": "S130",
+      "locator": "§3.4 第1段",
+      "quote": "The resulting pooled shape satisfies $\\widetilde{\\Sigma}^{\\prime}=|\\det A|^{-2/D}A\\widetilde{\\Sigma}A^{\\top}$ .",
+      "supports": "池化形状在变换下的行为"
+    },
+    {
+      "id": "S131",
+      "locator": "§3.4 第3段",
+      "quote": "A predictor with independent weights could absorb $\\phi^{\\prime}_{p}=A_{p}\\phi_{p}+c_{p}$ for arbitrary invertible $A_{p}$ .",
+      "supports": "逐位置独立基变换可被独立权重预测器吸收"
+    },
+    {
+      "id": "S132",
+      "locator": "§3.4 第3段",
+      "quote": "To see the obstruction, turn one cell by $180^{\\circ}$ about its mean in a plane of two covariance eigenvectors.",
+      "supports": "命题3.5的障碍构造：绕均值翻转180度"
+    },
+    {
+      "id": "S133",
+      "locator": "§3.4 第4段",
+      "quote": "This leaves open a useful possibility. The data may reveal shared axes.",
+      "supports": "数据可能揭示共享轴"
+    },
+    {
+      "id": "S134",
+      "locator": "§3.5 第2段",
+      "quote": "At $\\eta=0$ each channel uses its own local standard deviation, assumed positive. At $\\eta=1$ we recover Center Then Whiten up to a common orthogonal map.",
+      "supports": "η=0为局部标准化，η=1回到Center Then Whiten"
+    },
+    {
+      "id": "S135",
+      "locator": "§3.5 第2段",
+      "quote": "An exact fit with a unique optimal basis up to signs and order retains $\\mathcal{G}_{2}$ invariance (Section A.4).",
+      "supports": "唯一最优基下保留G2不变性"
+    },
+    {
+      "id": "S136",
+      "locator": "§3.5 第2段",
+      "quote": "We fit the moments and the basis on unlabeled images (Appendix B).",
+      "supports": "矩和基在无标签图像上拟合"
+    },
+    {
+      "id": "S137",
+      "locator": "§3.6 第2段",
+      "quote": "Model centered differences as zero-mean Gaussians with positive-definite covariances $C_{W}$ for matches and $C_{B}$ for unrelated pairs.",
+      "supports": "高斯差异模型"
+    },
+    {
+      "id": "S138",
+      "locator": "§3.6 第2段",
+      "quote": "It reproduces $C_{B}$ whitening up to a positive factor exactly when $C_{W}=rC_{B}$ for $0",
+      "supports": "KISSME矩阵与C_B白化的关系"
+    },
+    {
+      "id": "S139",
+      "locator": "§4.1 实验设置 第1段",
+      "quote": "We fix features, pairs and the cosine matcher within each row of Table 1.",
+      "supports": "表1每行固定特征、配对和余弦匹配器"
+    },
+    {
+      "id": "S140",
+      "locator": "§4.1 实验设置 第1段",
+      "quote": "We evaluate ViT-B/16 checkpoints of DINOv3, DINO, iBOT, MAE and LAION-CLIP",
+      "supports": "评估的编码器配置"
+    },
+    {
+      "id": "S141",
+      "locator": "§4.1 实验设置 第1段",
+      "quote": "and ViT-B/14 checkpoints of DINOv2 with and without registers (Oquab et al., 2024; Darcet et al., 2024).",
+      "supports": "DINOv2配置"
+    },
+    {
+      "id": "S142",
+      "locator": "§4.1 实验设置 第1段",
+      "quote": "NAVI and SPair use the official DINOv3 implementation for both exports.",
+      "supports": "NAVI和SPair用官方DINOv3实现"
+    },
+    {
+      "id": "S143",
+      "locator": "§4.1 实验设置 第3段",
+      "quote": "The difference ratio uses $C_{B}=2\\bar{\\Sigma}$ and estimates $C_{W}$ from two perspective warps of each image.",
+      "supports": "clipped difference ratio的校准设置"
+    },
+    {
+      "id": "S144",
+      "locator": "§4.1 实验设置 第3段",
+      "quote": "INSID3 uses synthetic inputs (Cuttano et al., 2026).",
+      "supports": "INSID3的校准设置"
+    },
+    {
+      "id": "S145",
+      "locator": "§4.1 实验设置 第3段",
+      "quote": "We select shrinkage for global whitening and the difference ratio, $\\eta$ for common-basis standardization, and the recipe and rank for INSID3 (Appendix B).",
+      "supports": "调参列选择的参数"
+    },
+    {
+      "id": "S146",
+      "locator": "§4.2 第1段",
+      "quote": "Does subtracting a single mean suffice?",
+      "supports": "全局中心化是否足够的问题"
+    },
+    {
+      "id": "S147",
+      "locator": "§4.2 第2段",
+      "quote": "Can two stable comparisons disagree?",
+      "supports": "两种稳定读数是否可能不一致的问题"
+    },
+    {
+      "id": "S148",
+      "locator": "§4.2 第3段",
+      "quote": "How often does the order change?",
+      "supports": "排序变化频率的问题"
+    },
+    {
+      "id": "S149",
+      "locator": "§4.2 第4段",
+      "quote": "What does whitening add?",
+      "supports": "白化带来什么的问题"
+    },
+    {
+      "id": "S150",
+      "locator": "§4.3 第1段",
+      "quote": "Does position explain the gain?",
+      "supports": "位置是否解释增益的问题"
+    },
+    {
+      "id": "S151",
+      "locator": "§4.3 第2段",
+      "quote": "When the task needs position.",
+      "supports": "任务需要位置时的讨论"
+    },
+    {
+      "id": "S152",
+      "locator": "§4.4 第1段",
+      "quote": "What do local scales add without labels?",
+      "supports": "局部缩放无标签增益的问题"
+    },
+    {
+      "id": "S153",
+      "locator": "§4.5 第1段",
+      "quote": "What do matched pairs add?",
+      "supports": "配对视图增益的问题"
+    },
+    {
+      "id": "S154",
+      "locator": "§5 Limitations 第1段",
+      "quote": "What a small gap can hide.",
+      "supports": "小差距可能掩盖什么"
+    },
+    {
+      "id": "S155",
+      "locator": "§5 Limitations 第2段",
+      "quote": "Scope of the guarantee.",
+      "supports": "保证的范围"
+    },
+    {
+      "id": "S156",
+      "locator": "§5 Limitations 第3段",
+      "quote": "Transfer without target labels.",
+      "supports": "无目标标签的迁移"
+    },
+    {
+      "id": "S157",
+      "locator": "§6 Conclusion",
+      "quote": "Two readouts can agree across exports yet rank encoders differently.",
+      "supports": "两种读数可在导出间一致却对编码器排序不同"
+    },
+    {
+      "id": "S158",
+      "locator": "§6 Conclusion",
+      "quote": "The first tests the features as exported. The second asks how the comparison changes when cell offsets and a shared choice of axes no longer affect the angles on the fitted span.",
+      "supports": "两种读数各自回答的问题"
+    },
+    {
+      "id": "S159",
+      "locator": "§6 Conclusion",
+      "quote": "If the ranking changes, centering alone helps locate the cause.",
+      "supports": "排序变化时中心化帮助定位原因"
+    },
+    {
+      "id": "S160",
+      "locator": "§4.2 第4段",
+      "quote": "Low baselines amplify the relative gains in Figure 2.",
+      "supports": "低基线放大相对增益"
+    },
+    {
+      "id": "S161",
+      "locator": "§4.2 第4段",
+      "quote": "This changes the mean, covariance and access to labels together (Appendix B).",
+      "supports": "调参全局白化同时改变均值、协方差和标签访问"
+    },
+    {
+      "id": "S162",
+      "locator": "§4.3 第1段",
+      "quote": "Nearby content might explain this pattern.",
+      "supports": "附近内容可能解释错误模式"
+    },
+    {
+      "id": "S163",
+      "locator": "§4.3 第1段",
+      "quote": "We shift horizontally, search the full grid and average both shift directions within each image.",
+      "supports": "位移实验的协议"
+    },
+    {
+      "id": "S164",
+      "locator": "§4.3 第2段",
+      "quote": "As the shift grows, the same pixels move between cells with increasingly different offsets.",
+      "supports": "位移增大时同一像素落入偏移差异更大的位置"
+    },
+    {
+      "id": "S165",
+      "locator": "§4.3 第2段",
+      "quote": "We predicted larger gains at larger shifts (Equation 5).",
+      "supports": "公式5预测位移越大增益越大"
+    },
+    {
+      "id": "S166",
+      "locator": "§4.3 第2段",
+      "quote": "This holds only with LayerNorm.",
+      "supports": "预测只在带LayerNorm时成立"
+    },
+    {
+      "id": "S167",
+      "locator": "§4.3 第2段",
+      "quote": "The gain rises from zero at one patch to $19.4$ points at sixteen.",
+      "supports": "增益从1 patch的0升到16 patch的19.4点"
+    },
+    {
+      "id": "S168",
+      "locator": "§4.3 第2段",
+      "quote": "Without LayerNorm, the gain at sixteen is $-0.5$ points (Figure 4).",
+      "supports": "不带LayerNorm时16 patch增益为-0.5点"
+    },
+    {
+      "id": "S169",
+      "locator": "§4.3 第2段",
+      "quote": "At most $0.27\\%$ of raw predictions hit the query cell, too few to explain the gain.",
+      "supports": "原始预测命中查询位置的比例很低"
+    },
+    {
+      "id": "S170",
+      "locator": "§4.3 第3段",
+      "quote": "At four pixels the original cell is nearest to the true match.",
+      "supports": "4像素位移时原始位置最近"
+    },
+    {
+      "id": "S171",
+      "locator": "§4.3 第3段",
+      "quote": "With LayerNorm, centering then reduces recall from $82.8\\%$ to $82.1\\%$ .",
+      "supports": "带LayerNorm时中心化在4像素位移下略降召回"
+    },
+    {
+      "id": "S172",
+      "locator": "§4.3 第3段",
+      "quote": "Absolute position may help predict depth.",
+      "supports": "绝对位置可能帮助深度预测"
+    },
+    {
+      "id": "S173",
+      "locator": "§4.3 第3段",
+      "quote": "On NYUv2 (Silberman et al., 2012), we fit a shared affine probe to log depth with $32$ tokens from each of $512$ training images.",
+      "supports": "NYUv2深度对照设置"
+    },
+    {
+      "id": "S174",
+      "locator": "§4.3 第3段",
+      "quote": "We use DINOv3 with LayerNorm and a $30\\times 40$ grid.",
+      "supports": "深度对照使用DINOv3带LayerNorm和30x40网格"
+    },
+    {
+      "id": "S175",
+      "locator": "§4.3 第3段",
+      "quote": "Across $654$ test images, Center Then Whiten raises mean depth RMSE by $19.58$ mm over raw features.",
+      "supports": "Center Then Whiten在深度任务上增加19.58 mm RMSE"
+    },
+    {
+      "id": "S176",
+      "locator": "§4.3 第3段",
+      "quote": "Supplying the cell mean separately reduces that penalty to $0.88$ mm (Appendix B).",
+      "supports": "单独提供位置均值把惩罚降到0.88 mm"
+    },
+    {
+      "id": "S177",
+      "locator": "§4.3 第3段",
+      "quote": "The same offset can interfere with matching and carry useful depth information.",
+      "supports": "同一位置偏移对匹配是干扰，对深度有用"
+    },
+    {
+      "id": "S178",
+      "locator": "§4.4 第1段",
+      "quote": "To isolate local scaling, we compare fixed common-basis standardization ( $\\eta=0$ ) with raw cosine and pooled whitening ( $\\eta=1$ ) before tuning $\\eta$ (Figure 5).",
+      "supports": "局部缩放消融设置"
+    },
+    {
+      "id": "S179",
+      "locator": "§4.4 第1段",
+      "quote": "We replace the COCO val2017 fit in Table 1 with nested samples of $1{,}000$ and $100{,}000$ COCO train2017 images or a million ImageNet images (Deng et al., 2009).",
+      "supports": "三种校准样本"
+    },
+    {
+      "id": "S180",
+      "locator": "§4.4 第2段",
+      "quote": "Fixed local scaling beats raw in the same eight of nine cases across all three samples.",
+      "supports": "固定局部缩放在三种样本下都优于原始余弦"
+    },
+    {
+      "id": "S181",
+      "locator": "§4.4 第2段",
+      "quote": "With $1{,}000$ COCO images it beats pooling only for DINOv2, CLIP and MAE on ScanNet.",
+      "supports": "1000张COCO时局部缩放只在部分配置上优于池化"
+    },
+    {
+      "id": "S182",
+      "locator": "§4.4 第2段",
+      "quote": "For DINOv3 with LayerNorm, the $19.24$ -point ScanNet gain over raw becomes a $0.36$ -point loss against pooling.",
+      "supports": "1000张COCO时DINOv3（LN on）局部缩放对池化略逊"
+    },
+    {
+      "id": "S183",
+      "locator": "§4.4 第2段",
+      "quote": "Tuning adds $0.83$ points over fixed local scaling.",
+      "supports": "调η在1000张COCO时增加0.83点"
+    },
+    {
+      "id": "S184",
+      "locator": "§4.4 第2段",
+      "quote": "Their median gain from tuning falls from $0.67$ to $0.17$ points.",
+      "supports": "样本增大后调参收益下降"
+    },
+    {
+      "id": "S185",
+      "locator": "§4.4 第3段",
+      "quote": "With $100{,}000$ COCO images, local scaling beats pooling for all five ScanNet configurations.",
+      "supports": "10万张COCO时局部缩放在ScanNet上全部优于池化"
+    },
+    {
+      "id": "S186",
+      "locator": "§4.4 第3段",
+      "quote": "ImageNet calibration again favors local scaling on ScanNet and pooling on SPair (Table 4).",
+      "supports": "ImageNet校准下ScanNet偏好局部缩放，SPair偏好池化"
+    },
+    {
+      "id": "S187",
+      "locator": "§4.4 第3段",
+      "quote": "At $1{,}000$ COCO images both tasks favor pooling for both DINOv3 exports.",
+      "supports": "1000张COCO时两个任务都偏好池化"
+    },
+    {
+      "id": "S188",
+      "locator": "§4.4 第3段",
+      "quote": "At $100{,}000$ , local scaling adds $0.71$ and $0.61$ points on ScanNet with and without LayerNorm but costs $1.14$ and $1.06$ on SPair (Table 4).",
+      "supports": "10万张COCO时局部缩放在ScanNet上增益、在SPair上损失"
+    },
+    {
+      "id": "S189",
+      "locator": "§4.4 第4段",
+      "quote": "With Center Then Whiten, DINOv3’s two scores differ by $0.06$ points on ScanNet, $0.06$ on NAVI and $0.02$ on SPair (Table 1).",
+      "supports": "Center Then Whiten下DINOv3两个导出差距很小"
+    },
+    {
+      "id": "S190",
+      "locator": "§4.4 第4段",
+      "quote": "Across the four fits the largest gap is $0.14$ points, on ScanNet with $1{,}000$ COCO training images ( $58.64$ versus $58.50$ , Table 3).",
+      "supports": "四个校准样本中最大差距0.14点"
+    },
+    {
+      "id": "S191",
+      "locator": "§4.4 第4段",
+      "quote": "All fits share evaluation pairs.",
+      "supports": "所有拟合共享评估配对"
+    },
+    {
+      "id": "S192",
+      "locator": "§4.5 第1段",
+      "quote": "Can synthetic pairs reveal which directions remain stable across views?",
+      "supports": "配对视图消融的问题"
+    },
+    {
+      "id": "S193",
+      "locator": "§4.5 第1段",
+      "quote": "The clipped difference ratio fitted on warps exceeds Center Then Whiten in all eight ScanNet comparisons, by $0.30$ points for CLIP and $7.17$ for MAE (Table 1).",
+      "supports": "配对视图读数在ScanNet上全部超过Center Then Whiten"
+    },
+    {
+      "id": "S194",
+      "locator": "§4.5 第1段",
+      "quote": "It beats tuned global whitening in all eight NAVI comparisons but only one on SPair.",
+      "supports": "配对视图读数在NAVI上全部超过调参全局白化，在SPair上仅1个"
+    },
+    {
+      "id": "S195",
+      "locator": "§4.5 第1段",
+      "quote": "Both tuned readouts use validation labels. Their weighting rules also differ, so the comparison cannot isolate the effect of pairs.",
+      "supports": "配对视图与调参全局白化的比较无法隔离配对效应"
+    },
+    {
+      "id": "S196",
+      "locator": "§5 Limitations 第1段",
+      "quote": "Similar recall can hide different matches and, on ScanNet and NAVI, different queries.",
+      "supports": "相似召回可能掩盖不同匹配和不同查询"
+    },
+    {
+      "id": "S197",
+      "locator": "§5 Limitations 第1段",
+      "quote": "We lack paired errors for the fixed export gaps.",
+      "supports": "固定导出差距缺少配对误差"
+    },
+    {
+      "id": "S198",
+      "locator": "§5 Limitations 第1段",
+      "quote": "The available errors for tuned whitening omit clustering and selection uncertainty (Appendix C).",
+      "supports": "调参白化的误差未包含聚类和选择不确定性"
+    },
+    {
+      "id": "S199",
+      "locator": "§5 Limitations 第1段",
+      "quote": "On SPair the nested COCO fits shift DINOv3’s corrected scores by $0.43$ and $0.47$ points, exceeding its deficits to DINOv2 in Table 1.",
+      "supports": "SPair上嵌套拟合的分数移动超过对DINOv2的差距"
+    },
+    {
+      "id": "S200",
+      "locator": "§5 Limitations 第1段",
+      "quote": "Without matching DINOv2 refits, the new ranking is unknown (Table 3).",
+      "supports": "缺少DINOv2重拟合，新排序未知"
+    },
+    {
+      "id": "S201",
+      "locator": "§5 Limitations 第2段",
+      "quote": "The theorem concerns a shared invertible map and cell shifts on the fitted span.",
+      "supports": "定理范围限于共享可逆映射和逐位置平移"
+    },
+    {
+      "id": "S202",
+      "locator": "§5 Limitations 第2段",
+      "quote": "LayerNorm uses token-dependent scales and removes a direction.",
+      "supports": "LayerNorm的逐token缩放和去方向超出定理范围"
+    },
+    {
+      "id": "S203",
+      "locator": "§5 Limitations 第2段",
+      "quote": "The ScanNet comparison also changes implementations, so we cannot isolate the effect of LayerNorm there.",
+      "supports": "ScanNet上无法隔离LayerNorm效应"
+    },
+    {
+      "id": "S204",
+      "locator": "§5 Limitations 第2段",
+      "quote": "A numerical floor or a change of rank can break exact invariance.",
+      "supports": "数值特征值下限或秩变化破坏精确不变性"
+    },
+    {
+      "id": "S205",
+      "locator": "§5 Limitations 第2段",
+      "quote": "For DINOv3 with LayerNorm, the three additional fits project out the null direction.",
+      "supports": "DINOv3带LayerNorm的三个额外拟合投影掉零方向"
+    },
+    {
+      "id": "S206",
+      "locator": "§5 Limitations 第2段",
+      "quote": "We cannot attribute differences between fits solely to the calibration sample.",
+      "supports": "无法把拟合间差异完全归因于校准样本"
+    },
+    {
+      "id": "S207",
+      "locator": "§5 Limitations 第3段",
+      "quote": "We tested transfer retrospectively for $\\eta=0$ and $1$ . Whether intermediate values transfer remains open.",
+      "supports": "中间η值的迁移未测试"
+    },
+    {
+      "id": "S208",
+      "locator": "§6 Conclusion",
+      "quote": "We recommend reporting raw cosine alongside Center Then Whiten.",
+      "supports": "最终建议：同时报告两种读数"
+    },
+    {
+      "id": "S209",
+      "locator": "§6 Conclusion",
+      "quote": "When the task needs position, test the cell mean as a separate input.",
+      "supports": "任务需要位置时把位置均值作为单独输入"
+    },
+    {
+      "id": "S210",
+      "locator": "§4.2 第3段",
+      "quote": "DINO and DINOv2 with registers tie at $40.00$ on ScanNet at the displayed precision.",
+      "supports": "DINO与DINOv2带registers在ScanNet上并列40.00"
+    },
+    {
+      "id": "S211",
+      "locator": "§4.2 第2段",
+      "quote": "The gaps between the two DINOv3 exports are only $0.07$ and $0.02$ points, respectively.",
+      "supports": "SPair上两种读数下DINOv3两个导出差距很小"
+    },
+    {
+      "id": "S212",
+      "locator": "§4.2 第4段",
+      "quote": "On ScanNet, DINOv3 with LayerNorm scores $39.04$ raw, $39.52$ after global centering and $58.20$ after cell centering.",
+      "supports": "ScanNet上DINOv3（LN on）从原始39.04到全局中心化39.52再到逐位置中心化58.20"
+    },
+    {
+      "id": "S213",
+      "locator": "§4.2 第4段",
+      "quote": "Whitening adds $0.48$ points. On SPair it costs $3.95$ .",
+      "supports": "白化在ScanNet上增加0.48点，在SPair上损失3.95点"
+    },
+    {
+      "id": "S214",
+      "locator": "§4.2 第4段",
+      "quote": "Tuned global whitening beats Center Then Whiten in all eight SPair comparisons, six on NAVI and none on ScanNet.",
+      "supports": "调参全局白化与Center Then Whiten的比较依赖基准"
+    },
+    {
+      "id": "S215",
+      "locator": "§4.2 第4段",
+      "quote": "MAE’s $+97.9\\%$ on ScanNet takes recall from $9.52$ to $18.84$ .",
+      "supports": "低基线放大相对增益"
+    },
+    {
+      "id": "S216",
+      "locator": "§4.1 实验设置 第2段",
+      "quote": "Each readout keeps its own $1{,}000$ most confident matches per pair, so recall reflects selection and localization.",
+      "supports": "读数会改变选中的查询"
+    },
+    {
+      "id": "S217",
+      "locator": "§4.1 实验设置 第3段",
+      "quote": "For each tuned column we select parameters on even-indexed pairs and score on odd pairs, then swap folds and average.",
+      "supports": "调参列使用对折交叉选择"
+    },
+    {
+      "id": "S218",
+      "locator": "§4.1 实验设置 第3段",
+      "quote": "SPair splits within class, and images may recur across folds.",
+      "supports": "SPair图像可能跨折重复"
+    },
+    {
+      "id": "S219",
+      "locator": "§4.1 实验设置 第1段",
+      "quote": "Two DINOv3 exports give eight configurations.",
+      "supports": "八种冻结ViT配置"
+    },
+    {
+      "id": "S220",
+      "locator": "§4.1 实验设置 第2段",
+      "quote": "ScanNet-1500 measures scene recall within ten pixels on the quarter-resolution grid over $1{,}500$ pairs (Dai et al., 2017; El Banani et al., 2024).",
+      "supports": "ScanNet-1500评估协议"
+    },
+    {
+      "id": "S221",
+      "locator": "§4.1 实验设置 第2段",
+      "quote": "NAVI measures object recall averaged over 1, 2 and 5 cm on $5{,}375$ pairs (Jampani et al., 2023).",
+      "supports": "NAVI评估协议"
+    },
+    {
+      "id": "S222",
+      "locator": "§4.1 实验设置 第2段",
+      "quote": "SPair-71k instead tests semantic parts across instances on $12{,}234$ pairs (Min et al., 2019).",
+      "supports": "SPair-71k评估协议"
+    },
+    {
+      "id": "S223",
+      "locator": "§4.1 实验设置 第2段",
+      "quote": "Its class-averaged percentage of correct keypoints (PCK) uses a tolerance of $10\\%$ of the target box’s longer side.",
+      "supports": "SPair的PCK定义"
+    },
+    {
+      "id": "S224",
+      "locator": "§4.2 第1段",
+      "quote": "Global centering preserves both reversals.",
+      "supports": "全局中心化保留两个排序反转"
+    },
+    {
+      "id": "S225",
+      "locator": "§4.2 第1段",
+      "quote": "Per-cell centering puts DINOv3 ahead in all four cases (Figure 3).",
+      "supports": "逐位置中心化在四个案例中让DINOv3领先"
+    },
+    {
+      "id": "S226",
+      "locator": "§4.2 第2段",
+      "quote": "Changing the feature axes can alter the standardized scores. Refitting Center Then Whiten preserves angles on the fitted span.",
+      "supports": "逐通道标准化对特征轴敏感，Center Then Whiten在拟合子空间上保持角度"
+    },
+    {
+      "id": "S227",
+      "locator": "§4.2 第3段",
+      "quote": "Two compare DINOv3 exports, two compare DINOv3 with DINOv2 and one compares MAE with CLIP.",
+      "supports": "5个排序反转的构成"
+    },
+    {
+      "id": "S228",
+      "locator": "§4.3 第1段",
+      "quote": "To hold scene geometry fixed, we match two crops of each of $200$ COCO images excluded from calibration.",
+      "supports": "位移控制实验设置"
+    },
+    {
+      "id": "S229",
+      "locator": "§4.3 第1段",
+      "quote": "At most $0.27\\%$ of raw predictions hit the query cell, too few to explain the gain.",
+      "supports": "原始预测命中查询位置的比例很低"
+    },
+    {
+      "id": "S230",
+      "locator": "§4.3 第2段",
+      "quote": "Absolute position may help predict depth.",
+      "supports": "绝对位置可能帮助深度预测"
+    },
+    {
+      "id": "S231",
+      "locator": "§4.3 第2段",
+      "quote": "On NYUv2 (Silberman et al., 2012), we fit a shared affine probe to log depth with $32$ tokens from each of $512$ training images.",
+      "supports": "NYUv2深度对照设置"
+    },
+    {
+      "id": "S232",
+      "locator": "§4.4 第1段",
+      "quote": "To isolate local scaling, we compare fixed common-basis standardization ( $\\eta=0$ ) with raw cosine and pooled whitening ( $\\eta=1$ ) before tuning $\\eta$ (Figure 5).",
+      "supports": "局部缩放消融设置"
+    },
+    {
+      "id": "S233",
+      "locator": "§4.4 第1段",
+      "quote": "We replace the COCO val2017 fit in Table 1 with nested samples of $1{,}000$ and $100{,}000$ COCO train2017 images or a million ImageNet images (Deng et al., 2009).",
+      "supports": "三种校准样本"
+    },
+    {
+      "id": "S234",
+      "locator": "§4.4 第2段",
+      "quote": "Fixed local scaling beats raw in the same eight of nine cases across all three samples.",
+      "supports": "固定局部缩放在三种样本下都优于原始余弦"
+    },
+    {
+      "id": "S235",
+      "locator": "§4.4 第2段",
+      "quote": "With $1{,}000$ COCO images it beats pooling only for DINOv2, CLIP and MAE on ScanNet.",
+      "supports": "1000张COCO时局部缩放只在部分配置上优于池化"
+    },
+    {
+      "id": "S236",
+      "locator": "§4.4 第2段",
+      "quote": "For DINOv3 with LayerNorm, the $19.24$ -point ScanNet gain over raw becomes a $0.36$ -point loss against pooling.",
+      "supports": "1000张COCO时DINOv3（LN on）局部缩放对池化略逊"
+    },
+    {
+      "id": "S237",
+      "locator": "§4.4 第2段",
+      "quote": "Tuning adds $0.83$ points over fixed local scaling.",
+      "supports": "调η在1000张COCO时增加0.83点"
+    },
+    {
+      "id": "S238",
+      "locator": "§4.4 第2段",
+      "quote": "Their median gain from tuning falls from $0.67$ to $0.17$ points.",
+      "supports": "样本增大后调参收益下降"
+    },
+    {
+      "id": "S239",
+      "locator": "§4.4 第3段",
+      "quote": "With $100{,}000$ COCO images, local scaling beats pooling for all five ScanNet configurations.",
+      "supports": "10万张COCO时局部缩放在ScanNet上全部优于池化"
+    },
+    {
+      "id": "S240",
+      "locator": "§4.4 第3段",
+      "quote": "ImageNet calibration again favors local scaling on ScanNet and pooling on SPair (Table 4).",
+      "supports": "ImageNet校准下ScanNet偏好局部缩放，SPair偏好池化"
+    },
+    {
+      "id": "S241",
+      "locator": "§4.4 第3段",
+      "quote": "At $1{,}000$ COCO images both tasks favor pooling for both DINOv3 exports.",
+      "supports": "1000张COCO时两个任务都偏好池化"
+    },
+    {
+      "id": "S242",
+      "locator": "§4.4 第3段",
+      "quote": "At $100{,}000$ , local scaling adds $0.71$ and $0.61$ points on ScanNet with and without LayerNorm but costs $1.14$ and $1.06$ on SPair (Table 4).",
+      "supports": "10万张COCO时局部缩放在ScanNet上增益、在SPair上损失"
+    },
+    {
+      "id": "S243",
+      "locator": "§4.4 第4段",
+      "quote": "With Center Then Whiten, DINOv3’s two scores differ by $0.06$ points on ScanNet, $0.06$ on NAVI and $0.02$ on SPair (Table 1).",
+      "supports": "Center Then Whiten下DINOv3两个导出差距很小"
+    },
+    {
+      "id": "S244",
+      "locator": "§4.4 第4段",
+      "quote": "Across the four fits the largest gap is $0.14$ points, on ScanNet with $1{,}000$ COCO training images ( $58.64$ versus $58.50$ , Table 3).",
+      "supports": "四个校准样本中最大差距0.14点"
+    },
+    {
+      "id": "S245",
+      "locator": "§4.4 第4段",
+      "quote": "All fits share evaluation pairs.",
+      "supports": "所有拟合共享评估配对"
+    },
+    {
+      "id": "S246",
+      "locator": "§4.5 第1段",
+      "quote": "Can synthetic pairs reveal which directions remain stable across views?",
+      "supports": "配对视图消融的问题"
+    },
+    {
+      "id": "S247",
+      "locator": "§4.5 第1段",
+      "quote": "The clipped difference ratio fitted on warps exceeds Center Then Whiten in all eight ScanNet comparisons, by $0.30$ points for CLIP and $7.17$ for MAE (Table 1).",
+      "supports": "配对视图读数在ScanNet上全部超过Center Then Whiten"
+    },
+    {
+      "id": "S248",
+      "locator": "§4.5 第1段",
+      "quote": "It beats tuned global whitening in all eight NAVI comparisons but only one on SPair.",
+      "supports": "配对视图读数在NAVI上全部超过调参全局白化，在SPair上仅1个"
+    },
+    {
+      "id": "S249",
+      "locator": "§4.5 第1段",
+      "quote": "Both tuned readouts use validation labels. Their weighting rules also differ, so the comparison cannot isolate the effect of pairs.",
+      "supports": "配对视图与调参全局白化的比较无法隔离配对效应"
+    },
+    {
+      "id": "S250",
+      "locator": "§5 Limitations 第1段",
+      "quote": "Similar recall can hide different matches and, on ScanNet and NAVI, different queries.",
+      "supports": "相似召回可能掩盖不同匹配和不同查询"
+    },
+    {
+      "id": "S251",
+      "locator": "§5 Limitations 第1段",
+      "quote": "We lack paired errors for the fixed export gaps.",
+      "supports": "固定导出差距缺少配对误差"
+    },
+    {
+      "id": "S252",
+      "locator": "§5 Limitations 第1段",
+      "quote": "The available errors for tuned whitening omit clustering and selection uncertainty (Appendix C).",
+      "supports": "调参白化的误差未包含聚类和选择不确定性"
+    },
+    {
+      "id": "S253",
+      "locator": "§5 Limitations 第1段",
+      "quote": "On SPair the nested COCO fits shift DINOv3’s corrected scores by $0.43$ and $0.47$ points, exceeding its deficits to DINOv2 in Table 1.",
+      "supports": "SPair上嵌套拟合的分数移动超过对DINOv2的差距"
+    },
+    {
+      "id": "S254",
+      "locator": "§5 Limitations 第1段",
+      "quote": "Without matching DINOv2 refits, the new ranking is unknown (Table 3).",
+      "supports": "缺少DINOv2重拟合，新排序未知"
+    },
+    {
+      "id": "S255",
+      "locator": "§5 Limitations 第2段",
+      "quote": "The theorem concerns a shared invertible map and cell shifts on the fitted span.",
+      "supports": "定理范围限于共享可逆映射和逐位置平移"
+    },
+    {
+      "id": "S256",
+      "locator": "§5 Limitations 第2段",
+      "quote": "LayerNorm uses token-dependent scales and removes a direction.",
+      "supports": "LayerNorm的逐token缩放和去方向超出定理范围"
+    },
+    {
+      "id": "S257",
+      "locator": "§5 Limitations 第2段",
+      "quote": "The ScanNet comparison also changes implementations, so we cannot isolate the effect of LayerNorm there.",
+      "supports": "ScanNet上无法隔离LayerNorm效应"
+    },
+    {
+      "id": "S258",
+      "locator": "§5 Limitations 第2段",
+      "quote": "A numerical floor or a change of rank can break exact invariance.",
+      "supports": "数值特征值下限或秩变化破坏精确不变性"
+    },
+    {
+      "id": "S259",
+      "locator": "§5 Limitations 第2段",
+      "quote": "For DINOv3 with LayerNorm, the three additional fits project out the null direction.",
+      "supports": "DINOv3带LayerNorm的三个额外拟合投影掉零方向"
+    },
+    {
+      "id": "S260",
+      "locator": "§5 Limitations 第2段",
+      "quote": "We cannot attribute differences between fits solely to the calibration sample.",
+      "supports": "无法把拟合间差异完全归因于校准样本"
+    },
+    {
+      "id": "S261",
+      "locator": "§5 Limitations 第3段",
+      "quote": "We tested transfer retrospectively for $\\eta=0$ and $1$ . Whether intermediate values transfer remains open.",
+      "supports": "中间η值的迁移未测试"
+    },
+    {
+      "id": "S262",
+      "locator": "§6 Conclusion",
+      "quote": "We recommend reporting raw cosine alongside Center Then Whiten.",
+      "supports": "最终建议：同时报告两种读数"
+    },
+    {
+      "id": "S263",
+      "locator": "§6 Conclusion",
+      "quote": "When the task needs position, test the cell mean as a separate input.",
+      "supports": "任务需要位置时把位置均值作为单独输入"
+    }
+  ],
+  "limits": [
+    "相似召回可能掩盖不同匹配和不同查询；固定导出差距缺少配对误差，调参白化的误差未包含聚类和选择不确定性。",
+    "SPair上嵌套COCO拟合使DINOv3修正分数移动0.43和0.47点，超过表1中对DINOv2的差距；缺少DINOv2的对应重拟合，新排序未知。",
+    "定理只覆盖共享可逆映射和逐位置平移，且限于拟合子空间；LayerNorm使用逐token缩放并去掉一个方向；ScanNet比较还改变了实现，无法隔离LayerNorm效应。",
+    "数值特征值下限或秩变化会破坏精确不变性；DINOv3带LayerNorm的三个额外拟合投影掉零方向，无法把拟合间差异完全归因于校准样本。",
+    "无目标标签的迁移只对η=0和1做了回顾性测试，中间值是否迁移仍开放。"
+  ],
+  "suggestedValidation": [
+    "在SPair上补做DINOv2的嵌套COCO重拟合，确认Center Then Whiten下DINOv3与DINOv2的排序是否稳定。",
+    "在统一实现下重跑ScanNet的DINOv3两个导出，隔离LayerNorm与实现差异的贡献。",
+    "对局部缩放的中间η值做无目标标签的迁移测试，检验η=0和1之外的取值是否可迁移。",
+    "为固定导出差距补充配对误差和聚类/选择不确定性估计，判断0.06–0.14点的差距是否超出噪声。",
+    "在更多任务（如需要位置信息的深度、近视角匹配）上验证“位置均值作为单独输入”的建议。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49134.txt",
+    "materialChars": 67820,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 21766,
+      "completion_tokens": 26232,
+      "total_tokens": 47998
+    },
+    "generatedAt": "2026-12-31T06:36:09.600Z"
+  }
+}

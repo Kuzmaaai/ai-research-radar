@@ -1,0 +1,615 @@
+{
+  "paperId": "arxiv-2612.49134",
+  "mode": "series",
+  "seriesId": "series-2026-12-31-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T07:12:39.932Z",
+  "deck": "本篇主线：冻结ViT密集匹配的读出方式会反转模型排名，先中心化再白化可稳定比较。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "在两张视角不同的照片里找到同一个点，是三维重建、标注迁移等任务的基础操作，也是检验视觉模型是否真正理解场景的自然测试。论文开篇用自行车前轮中心的例子说明：把一张照片里轮心标出来，在另一视角里找到对应点，就能帮助重建自行车；在另一辆自行车上找到对应点，就能迁移标注。"
+        },
+        {
+          "type": "p",
+          "text": "一种常见做法是冻结预训练视觉Transformer（ViT），直接用patch特征的余弦相似度做密集匹配，不训练任何预测器。这样匹配器固定，分数高低似乎可以归功于编码器学到了什么。但论文指出，这种读出方式可能偏爱无关点，仅仅因为它们占据相同的图像位置——当物体移动后，原始余弦可能选中旧位置上的无关内容。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它展示了一个看似技术性的读出选择（是否中心化、是否白化）足以反转DINOv3与DINOv2在NAVI和SPair-71k上的排名，并给出一个在共享可逆线性变换下保持角度的读出方案，同时明确划出该保证的边界。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于“冻结视觉编码器的表征评估”这条线，具体任务是密集匹配（dense matching）：给定两张图像和一张图上的查询点，在另一张图的网格单元中找出对应点。它不训练编码器，也不训练匹配器，而是研究在冻结特征上如何定义匹配读出。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "冻结ViT在两张图像上产生的patch token网格；一个查询单元p；候选单元q"
+            ],
+            [
+              "输出",
+              "每个查询点选出的匹配单元（余弦最近邻），以及基准指标"
+            ],
+            [
+              "成功标准",
+              "ScanNet-1500：10像素内召回；NAVI：1/2/5cm平均召回；SPair-71k：PCK@0.1（目标框长边10%容差）"
+            ],
+            [
+              "关键约束",
+              "匹配器固定为余弦；读出变换在基准采样前作用于token；校准只用无标签图像"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文的核心主张不是“某个编码器更好”，而是“比较编码器时，读出方式本身会改变结论”。因此它把Center Then Whiten作为与原始余弦并列的报告项，并分析在什么条件下排名稳定、在什么条件下不稳定。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在几个相互关联的地方。第一，原始余弦匹配会把位置偏移带入相似度：每个网格单元的特征有一个跨图像重复的均值偏移，物体移动后，查询点旧位置上的无关内容可能因为偏移相近而被选中。第二，已有工作报告编码器分数时，常取“有/无最终LayerNorm”中的较好值，这掩盖了同一编码器在两种导出下是否都领先。第三，即使做了中心化，特征坐标轴的线性变换仍可能改变匹配结果；而不同的稳定化读出（如逐通道标准化与白化）可能给出相反的编码器排名，仅看两个导出是否一致无法判断该用哪个读出。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "原始余弦匹配（El Banani et al., 2024；Siméoni et al., 2025）：匹配器简单，但受位置偏移影响；论文显示DINOv3在NAVI上LayerNorm前领先0.36点、后落后1.53点。",
+            "报告“有/无LayerNorm的较好分数”（Siméoni et al., 2025, Appendix D.3）：取最大值隐藏了同一编码器是否在两种设置下都领先。",
+            "去位置化方法（Denoising ViT、INSID3、逐位置中心化单位向量）：能抑制位置，但论文指出抑制位置可能损害近视角匹配；且这些方法未解决坐标轴变换下的稳定性。",
+            "全局白化（检索与描述子评估中的常见做法）：在全秩协方差下对共享可逆仿射变换保持内积，但逐位置偏移会进入协方差；先白化再减均值仍保留偏移对度量的影响。",
+            "逐通道标准化：在SPair上让DINOv3领先DINOv2超过2点，而Center Then Whiten让它落后不到0.5点；两种读出都让两个DINOv3导出差距很小，无法据此选择读出。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "冻结ViT密集匹配缺少一个在位置偏移和共享坐标变换下可证明稳定的读出准则，导致编码器排名可能随读出选择而反转。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“读出”而不是改编码器或训练匹配器。理由来自一个可检验的分解：把每个网格单元的特征写成全局均值、单元固定偏移和残差三部分，位置偏移会进入总协方差。若先白化再减均值，偏移仍留在度量里；先减每个单元的均值，再对残差做池化白化，才能把位置偏移从度量中移除。"
+        },
+        {
+          "type": "p",
+          "text": "更进一步，论文用“下游线性预测器能吸收什么变换”来定义不变性：一个共享权重加逐单元偏置的线性预测器可以吸收任意共享可逆线性变换和逐单元平移。因此读出应在这些变换下保持余弦分数。Center Then Whiten正是满足这一准则的构造：逐单元中心化去掉平移，池化残差协方差白化去掉共享线性变换。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "不是去“消除位置信息”，而是把位置偏移从匹配度量中分离出去：先减每个单元的均值，再对残差做一次池化白化。这样匹配角度只依赖残差在拟合子空间上的方向，而共享坐标变换被白化吸收。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：校准只用无标签图像，基准标签只在打分时进入；统计量只需N个均值和一个小矩阵。代价：白化会放大小特征值方向，论文用收缩参数α控制，但任何固定α>0都会失去一般变换保证，因此参考比较取α=0。边界：定理只覆盖共享可逆线性变换加逐单元平移、且在拟合子空间上；LayerNorm的逐token缩放、数值截断、秩变化都会破坏精确不变性；逐单元独立旋转无法由单元均值和协方差解决。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法从冻结编码器输出的token网格出发，在基准的采样步骤之前对token做变换，然后仍用余弦匹配。核心是两步：先减每个网格单元的跨图像均值，再用一个池化残差协方差的白化矩阵作用于残差。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键符号",
+          "headers": [
+            "符号/对象",
+            "含义"
+          ],
+          "rows": [
+            [
+              "φ_p(x)",
+              "图像x在网格单元p的token，维度D"
+            ],
+            [
+              "m_p",
+              "单元p在无标签校准图像上的均值"
+            ],
+            [
+              "e_pi",
+              "第i张校准图像在单元p的残差 φ_p(x_i)-m̂_p"
+            ],
+            [
+              "Ŝ",
+              "池化残差协方差 (1/(nN))Σ e_pi e_pi^T"
+            ],
+            [
+              "z_p",
+              "白化后的token Ŝ^{-1/2}(φ_p-m̂_p)"
+            ],
+            [
+              "余弦匹配",
+              "在z_p与z_q之间取最近邻，基准采样前完成"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "提取冻结特征",
+              "text": "用冻结ViT在n张无标签校准图像上提取patch token网格，记录每个单元p的token φ_p(x_i)。"
+            },
+            {
+              "title": "估计逐单元均值",
+              "text": "对每个单元p计算样本均值 m̂_p = (1/n)Σ_i φ_p(x_i)，并形成残差 e_pi = φ_p(x_i)-m̂_p。"
+            },
+            {
+              "title": "池化残差协方差并白化",
+              "text": "计算 Ŝ = (1/(nN))Σ_{p,i} e_pi e_pi^T，在残差张成的子空间上取 Ŝ^{-1/2}，对每个token输出 z_p = Ŝ^{-1/2}(φ_p-m̂_p)。"
+            },
+            {
+              "title": "在基准采样前应用并匹配",
+              "text": "对基准的每一对图像，在采样/最近邻步骤之前把两张图的token都变换为z，然后运行与原始余弦完全相同的匹配协议，报告原始分数与校正分数。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "Ŝ = (1/(nN)) Σ_{p,i} e_{pi} e_{pi}^T,  z_p = Ŝ^{-1/2}(φ_p - m̂_p)",
+          "plain": "白话：先把每个网格单元的特征减去它自己的跨图像均值，得到残差；再把所有单元、所有校准图像的残差合在一起算一个协方差矩阵Ŝ；最后用Ŝ的逆平方根把残差白化。Ŝ^{-1/2}在残差张成的子空间上取逆平方根，在正交补上置零。"
+        },
+        {
+          "type": "formula",
+          "expression": "φ_p(x) = μ + b_p + e_p(x),  Σ = E_p Σ_p + E_p b_p b_p^T,  ρ = tr Σ_pos / tr Σ",
+          "plain": "白话：每个token分解为全局均值μ、单元固定偏移b_p和残差e_p。总协方差Σ分成残差协方差平均与位置偏移协方差Σ_pos两部分；ρ是位置偏移占总方差的比例。先中心化再白化，就是不让Σ_pos进入匹配度量。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：自行车轮心跨视角匹配",
+          "text": "假设查询点是第一张图自行车前轮中心所在的网格单元p。物体在第二张图中移动了，轮心对应到单元q*，而p位置现在是不相关的背景。原始余弦可能因为p和p位置的特征共享一个大的位置偏移b_p，而把p选为匹配。Center Then Whiten先减掉每个单元的均值m_p，使偏移b_p不再进入相似度；再用池化残差协方差白化，使共享的坐标轴缩放或旋转不影响残差之间的角度。于是匹配由残差方向决定，轮心q*更可能被选中。论文在ScanNet上报告，DINOv3有LayerNorm时单元均值解释22%的token方差，其高置信错误中31.8%落在查询位置10像素内，而均匀候选只有1.4%。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在三个密集匹配基准上比较八种冻结特征配置：DINOv3（有/无最终LayerNorm）、DINO、iBOT、MAE、CLIP、DINOv2（无/有registers）。匹配器固定为余弦，校准用1000张无标签COCO val2017图像，基准标签只在打分时使用。表1同时报告固定读出（不调参）和用基准标签调参的读出。"
+        },
+        {
+          "type": "table",
+          "caption": "表1节选：固定读出下的分数（%，来自材料Table 1）",
+          "headers": [
+            "特征",
+            "基准",
+            "Raw cosine",
+            "Center only",
+            "Center Then Whiten"
+          ],
+          "rows": [
+            [
+              "DINOv3 (LN on)",
+              "ScanNet-1500 R@10px",
+              "39.04",
+              "58.20",
+              "58.68"
+            ],
+            [
+              "DINOv3 (LN off)",
+              "ScanNet-1500 R@10px",
+              "48.87",
+              "57.23",
+              "58.62"
+            ],
+            [
+              "DINOv2",
+              "ScanNet-1500 R@10px",
+              "27.53",
+              "31.59",
+              "35.61"
+            ],
+            [
+              "DINOv3 (LN on)",
+              "NAVI mean recall",
+              "57.02",
+              "60.57",
+              "61.54"
+            ],
+            [
+              "DINOv3 (LN off)",
+              "NAVI mean recall",
+              "58.91",
+              "60.52",
+              "61.60"
+            ],
+            [
+              "DINOv2",
+              "NAVI mean recall",
+              "58.55",
+              "58.97",
+              "59.21"
+            ],
+            [
+              "DINOv3 (LN on)",
+              "SPair-71k PCK@0.1",
+              "54.84",
+              "60.37",
+              "56.42"
+            ],
+            [
+              "DINOv3 (LN off)",
+              "SPair-71k PCK@0.1",
+              "56.88",
+              "59.50",
+              "56.40"
+            ],
+            [
+              "DINOv2",
+              "SPair-71k PCK@0.1",
+              "56.71",
+              "57.76",
+              "56.78"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：在ScanNet上，原始余弦下DINOv3两个导出相差9.83点（39.04对48.87）；Center Then Whiten后差距降到0.06点（58.68对58.62）。在NAVI上，原始余弦下DINOv3有LayerNorm落后DINOv2（57.02对58.55），Center Then Whiten后领先（61.54对59.21）。在SPair上，Center Then Whiten让DINOv3有LayerNorm为56.42、DINOv2为56.78，DINOv3略落后；而逐通道标准化会让DINOv3领先超过2点。论文报告，从原始余弦切换到Center Then Whiten，84个成对比较中有5个排名反转。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持主结果：原始余弦下DINOv3两个导出在ScanNet相差9.83点，Center Then Whiten后为0.06点；NAVI上DINOv3有LayerNorm从落后变为领先；84个成对比较中5个反转。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表1的固定列不调基准标签，但校准图像来自COCO val2017；调参列用基准标签在折间选择参数。ScanNet上DINOv3有LayerNorm用timm实现，无LayerNorm用官方实现，因此该比较同时改变了LayerNorm和实现，论文明确说无法单独分离LayerNorm的作用。SPair上Center Then Whiten低于逐通道标准化，说明“稳定”不等于“分数最高”。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "逐单元中心化 vs 全局中心化 vs 原始余弦",
+              "setup": "表1与表2，固定读出，1000张COCO val2017校准图像",
+              "result": "逐单元中心化在24个案例中22个优于原始余弦、14个优于全局中心化；全局中心化保留NAVI和SPair上的两次排名反转，逐单元中心化消除它们。",
+              "conclusion": "位置偏移是排名反转的主要来源，逐单元中心化是必要的第一步。",
+              "status": "reported"
+            },
+            {
+              "name": "白化在中心化之上的增量",
+              "setup": "表1，Center only vs Center Then Whiten",
+              "result": "ScanNet 8个案例中7个提升，NAVI 8个全部提升，SPair 8个中2个提升；ScanNet上DINOv3有LayerNorm从58.20到58.68（+0.48），SPair上从60.37到56.42（-3.95）。",
+              "conclusion": "白化在场景匹配上稳定增益，在语义部件匹配上可能付出代价。",
+              "status": "reported"
+            },
+            {
+              "name": "位移控制实验",
+              "setup": "200张COCO图像的两裁剪块，水平位移1到16个patch，比较中心化减原始余弦的精确召回",
+              "result": "有LayerNorm时增益从1个patch的0升到16个patch的19.4点；无LayerNorm时16个patch为-0.5点；原始预测命中查询单元的比例最多0.27%。",
+              "conclusion": "位置偏移解释增益，但该解释依赖LayerNorm设置。",
+              "status": "reported"
+            },
+            {
+              "name": "局部缩放（common-basis standardization）与池化白化",
+              "setup": "表4，η=0（局部）vs η=1（池化），三种校准样本",
+              "result": "固定局部缩放在9个比较中8个优于原始余弦；1000张COCO图像时ScanNet上DINOv3有LayerNorm比池化低0.36点；10万张COCO图像时局部缩放对全部5个ScanNet配置优于池化，但在SPair上分别损失1.14和1.06点。",
+              "conclusion": "局部缩放的效果依赖任务和校准样本量，不能无条件替代池化白化。",
+              "status": "reported"
+            },
+            {
+              "name": "匹配对提供的差异比（clipped difference ratio）",
+              "setup": "表1，用两张透视变换图像估计C_W，C_B=2Σ̄，调参",
+              "result": "在ScanNet全部8个比较中超过Center Then Whiten（CLIP +0.30，MAE +7.17）；在NAVI全部8个比较中超过调参全局白化，但SPair仅1个；两个调参读出使用验证标签且加权规则不同。",
+              "conclusion": "匹配对能提供额外方向信息，但比较无法单独分离“匹配对”的效应。",
+              "status": "reported"
+            },
+            {
+              "name": "深度任务上的位置信息代价",
+              "setup": "NYUv2，DINOv3有LayerNorm，32个token的共享仿射探针预测log深度",
+              "result": "Center Then Whiten使平均深度RMSE比原始特征增加19.58mm；把单元均值作为单独输入后惩罚降到0.88mm。",
+              "conclusion": "同一位置偏移在匹配中是干扰，在深度任务中可能携带有用信息；任务需要位置时应把均值作为单独输入。",
+              "status": "reported"
+            },
+            {
+              "name": "收缩参数α的消融",
+              "setup": "公式9，α∈{0.001,...,1}，调参列",
+              "result": "材料报告任何固定α>0都会失去一般变换保证，参考比较取α=0；调参列在折间选择α。",
+              "conclusion": "收缩是数值稳定性的代价，不是不变性保证的一部分。",
+              "status": "reported"
+            },
+            {
+              "name": "逐单元独立基变换（G3）下的不变性",
+              "setup": "命题3.5与定理3.6，理论分析",
+              "result": "仅用单元均值和协方差、且每个L_p可逆的校正，无法在逐单元独立可逆变换下保持所有余弦；任何严格大于G2+的固定群都不行。",
+              "conclusion": "单元统计量能解决共享变换和逐单元平移，但解决不了逐单元独立旋转。",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的整体图景是“先中心化、再白化”两步各有分工。中心化负责移除位置偏移，是消除排名反转的关键；白化负责在共享坐标变换下稳定角度，但在SPair这类语义部件匹配上会损失分数。局部缩放和匹配对差异比能在特定任务上超过池化白化，但前者依赖校准样本量和任务，后者与调参全局白化的比较混杂了标签使用和加权规则。深度实验则提醒：位置偏移并非总是噪声，任务需要位置时应把单元均值作为单独输入。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（§5）",
+          "items": [
+            "小差距可能隐藏不同匹配和不同查询；固定导出差距缺少配对误差，调参白化的误差未包含聚类和选择不确定性。",
+            "SPair上嵌套COCO拟合使DINOv3校正分数移动0.43和0.47点，超过表1中对DINOv2的差距；缺少DINOv2对应重拟合，新排名未知。",
+            "定理只覆盖共享可逆映射和单元平移、且在拟合子空间上；LayerNorm使用逐token缩放并移除一个方向；ScanNet比较还改变了实现，无法单独分离LayerNorm。",
+            "数值截断或秩变化会破坏精确不变性；DINOv3有LayerNorm的三个额外拟合投影掉零方向，无法把拟合间差异完全归因于校准样本。",
+            "η=0和1的迁移是回顾性测试，中间值是否迁移仍开放。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "冻结ViT的余弦密集匹配会因位置偏移而偏爱同位置无关点；逐单元中心化可消除NAVI和SPair上DINOv3与DINOv2的排名反转。",
+            "Center Then Whiten在共享可逆线性变换加逐单元平移下，于拟合子空间上保持余弦角度（定理3.4）。",
+            "在三个基准和四个校准样本上，DINOv3两个导出的最大观测差距为0.14点；ScanNet上从9.83点降到0.06点（表1校准）。",
+            "从原始余弦切换到Center Then Whiten，84个成对比较中5个排名反转；建议同时报告原始余弦与Center Then Whiten。",
+            "当任务需要位置信息时，应把单元均值作为单独输入；深度实验显示这能把惩罚从19.58mm降到0.88mm。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "校准图像无标签且与基准图像分离；基准标签只在打分时进入。",
+            "变换是共享可逆线性变换加逐单元平移，且残差在拟合子空间上；LayerNorm的逐token缩放、数值截断、秩变化会破坏精确不变性。",
+            "匹配器固定为余弦，变换在基准采样前应用；基准的查询选择可能随读出改变。",
+            "结论是“读出稳定了比较”，不是“Center Then Whiten在所有任务上分数最高”：SPair上它低于逐通道标准化，局部缩放和匹配对差异比在部分设置上更高。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "SPair上DINOv3与DINOv2的排名在Center Then Whiten下是否稳定，缺少DINOv2对应重拟合。",
+            "中间η值能否在无目标标签下迁移，论文只回顾性测试了η=0和1。",
+            "ScanNet上LayerNorm与实现变化的效应无法分离。",
+            "逐单元独立旋转（G3）下的不变性被证明不可能由单元均值和协方差解决；匹配对能否在更一般条件下提供对齐仍待验证。",
+            "与其他同方向工作的比较需对照各自证据后再判断，本篇材料不提供跨论文排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "比较冻结ViT的密集匹配能力时，先问读出是否把位置偏移和坐标轴选择混进了相似度；Center Then Whiten给出一个可证明稳定的参照，但它稳定的是比较，不是保证最高分。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要",
+      "quote": "On ScanNet-1500, the two DINOv3 exports differ by $9.8$ percentage points with raw cosine.",
+      "supports": "原始余弦下DINOv3两个导出在ScanNet上差距约9.8点。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要",
+      "quote": "With \\emph{Center Then Whiten}, the largest observed gap across three benchmarks and four calibration samples is $0.14$ points.",
+      "supports": "Center Then Whiten在三个基准和四个校准样本上的最大观测差距为0.14点。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 第3段",
+      "quote": "Switching from raw cosine to Center Then Whiten reverses five of $84$ pairwise comparisons between feature configurations (Table 1).",
+      "supports": "读出切换导致84个成对比较中5个排名反转。"
+    },
+    {
+      "id": "S4",
+      "locator": "§1 第3段",
+      "quote": "On NAVI, we match points across views of one object. DINOv3 leads DINOv2 by $0.36$ percentage points when we extract DINOv3 features just before the final layer normalization (LayerNorm). Extracting them just afterward puts it $1.53$ points behind.",
+      "supports": "NAVI上DINOv3在LayerNorm前后与DINOv2的排名反转。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.3 定理3.4",
+      "quote": "Transform every token by $\\phi_{p}\\mapsto A\\phi_{p}+c_{p}$ with $A$ invertible and recompute Equation 8 on the same calibration images. For any two nonzero residuals in the range of $\\hat{S}$ , the cosine between their whitened vectors is the same in both fits.",
+      "supports": "Center Then Whiten在共享可逆线性变换加逐单元平移下保持余弦角度。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.2 第2段",
+      "quote": "On SPair, channel standardization at each cell puts DINOv3 more than two points ahead. Center Then Whiten puts it less than half a point behind.",
+      "supports": "不同稳定化读出在SPair上给出相反的DINOv3与DINOv2排名。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.3 第2段",
+      "quote": "The gain rises from zero at one patch to $19.4$ points at sixteen. Without LayerNorm, the gain at sixteen is $-0.5$ points (Figure 4).",
+      "supports": "位移控制实验显示中心化增益随位移增大，但依赖LayerNorm设置。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.3 第3段",
+      "quote": "Across $654$ test images, Center Then Whiten raises mean depth RMSE by $19.58$ mm over raw features. Supplying the cell mean separately reduces that penalty to $0.88$ mm (Appendix B).",
+      "supports": "位置偏移在深度任务中可能携带有用信息，单元均值应作为单独输入。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.4 第2段",
+      "quote": "For DINOv3 with LayerNorm, the $19.24$ -point ScanNet gain over raw becomes a $0.36$ -point loss against pooling.",
+      "supports": "1000张COCO图像校准时，固定局部缩放相对池化白化在ScanNet上略低。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.4 第3段",
+      "quote": "At $100{,}000$ , local scaling adds $0.71$ and $0.61$ points on ScanNet with and without LayerNorm but costs $1.14$ and $1.06$ on SPair (Table 4).",
+      "supports": "局部缩放的效果依赖任务和校准样本量。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.5 第1段",
+      "quote": "The clipped difference ratio fitted on warps exceeds Center Then Whiten in all eight ScanNet comparisons, by $0.30$ points for CLIP and $7.17$ for MAE (Table 1).",
+      "supports": "匹配对差异比在ScanNet上超过Center Then Whiten，但比较混杂标签使用和加权规则。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5 第2段",
+      "quote": "The theorem concerns a shared invertible map and cell shifts on the fitted span. LayerNorm uses token-dependent scales and removes a direction.",
+      "supports": "定理保证的适用范围有限，LayerNorm会破坏精确不变性。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5 第1段",
+      "quote": "On SPair the nested COCO fits shift DINOv3’s corrected scores by $0.43$ and $0.47$ points, exceeding its deficits to DINOv2 in Table 1. Without matching DINOv2 refits, the new ranking is unknown (Table 3).",
+      "supports": "SPair上DINOv3与DINOv2的排名在Center Then Whiten下仍不确定。"
+    },
+    {
+      "id": "S14",
+      "locator": "§3.4 命题3.5",
+      "quote": "Then no correction whose maps $T_{p}$ are computed from the per-position means and covariances, with every $L_{p}$ invertible, is invariant under $\\mathcal{G}_{3}$ .",
+      "supports": "仅用单元均值和协方差的校正无法在逐单元独立可逆变换下保持余弦。"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.2 第4段",
+      "quote": "Cell centering beats raw cosine in $22$ of $24$ cases and global centering in $14$ (Appendix C).",
+      "supports": "逐单元中心化在多数案例上优于原始余弦和全局中心化。"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.2 第4段",
+      "quote": "Whitening improves on centering in seven of eight cases on ScanNet, eight on NAVI and two on SPair.",
+      "supports": "白化在ScanNet和NAVI上稳定增益，在SPair上多数案例不增益。"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.3 第1段",
+      "quote": "For DINOv3 with LayerNorm, cell means explain $22\\%$ of token variance on the ScanNet grid. Of its confident errors, $31.8\\%$ fall within ten pixels of the query location, versus $1.4\\%$ for uniform valid candidates.",
+      "supports": "位置偏移在ScanNet上解释显著方差，且高置信错误集中在查询位置附近。"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.1 第3段",
+      "quote": "For Table 1, we fit cell means, whitening statistics and shared axes on $1{,}000$ unlabeled COCO val2017 images resized to the evaluation grid (Lin et al., 2014).",
+      "supports": "表1的校准使用1000张无标签COCO val2017图像。"
+    },
+    {
+      "id": "S19",
+      "locator": "§4.1 第2段",
+      "quote": "ScanNet uses timm with LayerNorm and the official code without it (Appendix B).",
+      "supports": "ScanNet上DINOv3两个导出同时改变了LayerNorm和实现。"
+    },
+    {
+      "id": "S20",
+      "locator": "§3.3 第4段",
+      "quote": "Any fixed $\\alpha>0$ loses the general change-of-basis guarantee (Section A.2). We therefore set $\\alpha=0$ for the reference comparison.",
+      "supports": "收缩参数α>0会失去一般变换保证，参考比较取α=0。"
+    }
+  ],
+  "limits": [
+    "小差距可能隐藏不同匹配和不同查询；固定导出差距缺少配对误差，调参白化的误差未包含聚类和选择不确定性。",
+    "SPair上嵌套COCO拟合使DINOv3校正分数移动0.43和0.47点，超过表1中对DINOv2的差距；缺少DINOv2对应重拟合，新排名未知。",
+    "定理只覆盖共享可逆映射和单元平移、且在拟合子空间上；LayerNorm使用逐token缩放并移除一个方向；ScanNet比较还改变了实现，无法单独分离LayerNorm。",
+    "数值截断或秩变化会破坏精确不变性；DINOv3有LayerNorm的三个额外拟合投影掉零方向，无法把拟合间差异完全归因于校准样本。",
+    "η=0和1的迁移是回顾性测试，中间值是否迁移仍开放。"
+  ],
+  "suggestedValidation": [
+    "在SPair上对DINOv2做与DINOv3相同的嵌套COCO重拟合，确认Center Then Whiten下的排名是否稳定。",
+    "在无目标标签条件下测试中间η值（如0.1、0.3、0.6）的跨任务迁移，检验局部缩放与池化白化的折中是否可预先选择。",
+    "在固定实现下单独开关LayerNorm，分离LayerNorm与实现变化对ScanNet导出差距的贡献。",
+    "在更多编码器和更多基准上重复“原始余弦+Center Then Whiten”双报告，检验84个比较中5个反转的比例是否具有代表性。",
+    "对匹配对差异比与Center Then Whiten做标签使用和加权规则对齐的对照实验，单独估计匹配对信息的增量。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49134.txt",
+    "materialChars": 67820,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 21754,
+      "completion_tokens": 8005,
+      "total_tokens": 29759
+    },
+    "generatedAt": "2026-12-31T07:12:39.932Z"
+  }
+}

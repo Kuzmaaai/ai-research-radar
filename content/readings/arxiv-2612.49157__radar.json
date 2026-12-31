@@ -1,0 +1,740 @@
+{
+  "paperId": "arxiv-2612.49157",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T06:27:06.578Z",
+  "deck": "这项工作改了什么：AnthroVLA用腕踝四点接口、人类运动先验与锚定实时分块，让行走人形机器人动作连续。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "人形机器人的全身移动操作（loco-manipulation）系统在任务成功率上持续进步，但论文开篇指出的现实问题是：真机上的运动仍然“jerky, pauses between action chunks, and deviates from the planned trajectory during locomotion”——动作生硬、在动作块之间停顿、行走时偏离计划轨迹。对固定底座的机械臂来说，停顿或修正一个别扭动作不会失稳；人形机器人则不同，论文强调“Abrupt motions, poorly coordinated limbs, or discontinuous trajectories can destabilize the robot before it completes the task”，所以运动质量不只是观感问题，而是可靠执行的前提。"
+        },
+        {
+          "type": "p",
+          "text": "论文把人类表现出的能力称为全身智能（whole-body intelligence, WBI），并拆成两个维度：空间上协调全身完成任务，时间上平滑连续地运动。这两个维度对应论文提出的两个设计问题——高层策略应该预测什么（空间），以及身体在移动时动作块应该如何执行（时间）。方向与任务上，这是一篇 VLA（vision-language-action）方向的 cs.RO 论文，关键词包括 manipulation tasks 与 loco-manipulation，实验平台是 Unitree G1。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它没有只报告一个更高的成功率，而是把“动作块在移动身体上如何衔接”这个被多数人形系统默认忽略的问题显式化，并给出一个可验证的机制解释：定位只需要训练与部署一致，不需要全局精确。论文用真机四任务、闭环仿真消融和延迟实验分别支撑接口选择、执行器设计和定位一致性三条主张。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大多采用分层架构：高层策略 S1（VLA 或 world action model）命令一个全身控制器 S0。论文指出，这些系统在“预测什么”和“怎么执行”两个环节上都留下了缺口。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（据论文 §2 与 §3.4）",
+          "items": [
+            "命令关节或关节+基座速度的人形 VLA（如 GR00T N1.7、Ψ0）：命令不指名世界中的位置，动作块在移动身体上的帧错配被留给看不到任务的低层控制器。",
+            "命令 tracker latent 的系统（如 OpenHLM、Zero-HLM）：同样把帧错配隐式化；OpenHLM 还发现三点接口不如全身关节空间接口。",
+            "Workhorse：显式处理移动帧，把每个块在观测时的躯干帧预测、再表达回当前躯干帧，并训练两个模型容忍残余漂移；论文的 A-RTC 改为用同一里程计在训练和部署中度量漂移，使两个模型都不必容忍它。",
+            "SP-HLM：在 tracker 前插入运动生成器；AnthroVLA 的 S0 既不需要任务特定训练，也不需要运动生成器。",
+            "λ0：在自中心手部数据上预训练后，再在全身人体捕捉数据上 mid-train，让 VLA 学全身运动；AnthroVLA 的 S1 只学末端可测量的量，不做重定向。",
+            "实时分块（RTC）及其变体：在固定底座上有效，但没有显式处理块间移动的预测帧；人形系统大多原样采用，仅用于补偿推理延迟。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有人形系统要么把“预测帧在块间移动”隐式留给低层控制器，要么靠训练容忍漂移；缺少一个在移动身体上让动作块无缝衔接、且不依赖全局精确定位的执行方案。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路分两层。空间层：论文观察到任务只通过手-物接触和脚落点约束身体，因此 S1 只预测双腕和双踝四个末端位姿加手部命令，其余自由度交给在 4,000 多小时人体运动上训练一次、之后冻结的 S0。这样人体数据只需末端位姿，不需要全身重定向，S1 可以在约 50,000 小时自中心人类视频上预训练。时间层：提出锚定实时分块（A-RTC），每个块在它被预测时的身体帧（锚）中执行，相邻块通过在新块锚中重新表达的“已承诺前缀”衔接；训练标签与部署共用同一轻量腿部里程计，使定位误差在相对量中抵消。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这两个环节",
+          "text": "末端目标让“计划帧与身体帧错配”从隐式变成显式，从而可解；而一旦显式，就能用“训练与部署一致”替代“定位精确”，去掉 SLAM 和外部追踪。接口稀疏化同时让自中心视频可直接当动作监督，把人类数据的两类来源（手部视频、全身动捕）各用在它擅长的部分。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文的验证限于 Unitree G1（29 DoF）上的四个任务及其串联，真机每任务 20 次试验；执行器与里程计对比主要在 MuJoCo 闭环仿真和数字孪生中完成。A-RTC 的“一致性替代精确性”依赖训练标签与部署使用同一里程计代码，换估计器即破坏抵消；前缀长度 P 决定可精确吸收的延迟（P=5 覆盖到 240 ms，P=6 到 300 ms）。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "AnthroVLA 建立在“任务只在身体与世界交互处定义”的原则上：S1（大脑）从图像、语言指令和状态历史预测一段末端目标块；S0（小脑）把稀疏目标翻译成协调、类人的全身运动；A-RTC 负责在身体行走时执行这些块。S1 先在约 50,000 小时自中心人类视频上预训练（动作是手部位姿），再在 G1 遥操作和人体动捕上微调（此时才学踝目标和平面骨盆位姿 σ）；S0 在 4,000 多小时重定向到 G1 的人体运动上用强化学习训练一次后冻结。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（据 §3.1–§3.4）",
+          "headers": [
+            "模块",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "S1",
+              "头部与腕部相机图像 $I_{n}$、语言指令 $\\ell$、最近四个关键帧时刻的末端位姿与手状态历史 $Z_{n}$",
+              "长度 $H=20$、间隔 $s=3$ 控制步（跨 1.2 s）的关键帧块 $a_{0:H}$，每帧含四末端位姿 $X_{e}$、手命令 $h$、平面骨盆位姿 $\\sigma$"
+            ],
+            [
+              "A-RTC",
+              "S1 的块、腿部里程计给出的骨盆位姿 $T_{n}$、块到达延迟 $d$",
+              "每个控制步送给 S0 的未来目标 $X^{\\star}_{n+\\delta}$（$\\delta\\in\\{0,1,2,3,4,25\\}$）"
+            ],
+            [
+              "S0",
+              "四末端目标与本体感知",
+              "PD 关节目标 $q^{\\star}_{n}$；腕部另加任务空间 PI 补偿"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "S1 预测末端目标块",
+              "text": "视觉语言骨干（Qwen3.5-2B 初始化）编码图像与指令，流匹配扩散 Transformer 动作头（GR00T N1.7 架构）输出 $H=20$ 个关键帧；每帧 $a=(\\{X_{e}\\}_{e\\in\\mathcal{E}},h,\\sigma)$，旋转用连续 6-D 表示。块在锚 $A=\\nu(T_{n_{0}})$（观测时刻的身体帧）中表达。"
+            },
+            {
+              "title": "A-RTC 固定锚执行",
+              "text": "当前块 $k$ 在其固定锚 $A_{k}$ 中解码，直到被替换；每个控制步用腿部里程计（仅 IMU 与关节编码器）得到 $T_{n}$，把插值后的目标 $A_{k}\\cdot r^{k}(j+\\delta)$ 送给 S0。"
+            },
+            {
+              "title": "生成并衔接下一块",
+              "text": "当前块执行到 $T_{\\text{exec}}-d\\,s$ 控制步时触发下一块：把块 $k$ 即将执行的 $P=5$ 个关键帧用 $A_{k+1}^{-1}A_{k}$ 重新表达为新块的前缀（硬约束，覆盖采样结果），S1 在带前缀条件下预测其余关键帧。"
+            },
+            {
+              "title": "同步切换",
+              "text": "新块等待 $d\\,s$ 控制步后，在当前块已到达的点接管（式 6 的 $j_{0}$），不重复也不丢失运动；机器人从不为推理等待。"
+            },
+            {
+              "title": "S0 跟踪与腕部补偿",
+              "text": "S0 在四末端模式下跟踪目标并输出 PD 关节目标；对每个腕的位姿误差加任务空间 PI 项（$k_{I}=2\\,\\mathrm{s}^{-1}$，积分限幅 8 cm 与 0.35 rad；$k_{P}=0.3$），经阻尼最小二乘逆雅可比映射到七个臂关节后叠加，不改变 S0 输出。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$a=\\bigl(\\{X_{e}\\}_{e\\in\\mathcal{E}},\\;h,\\;\\sigma\\bigr)$",
+          "plain": "白话：一个关键帧动作由三部分组成——四个末端（双腕双踝）在锚帧中的位姿 $X_{e}$、手部命令 $h$、以及相对锚的平面骨盆位姿 $\\sigma$。S0 只跟踪 $\\{X_{e}\\}$，$\\sigma$ 不执行，只在 A-RTC 的前缀里用于衔接。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\tilde{a}^{k+1}_{i}=\\bigl(A_{k+1}^{-1}A_{k}\\bigr)\\cdot a^{k}_{i_{0}+i},\\qquad i=0,\\dots,P-1$",
+          "plain": "白话：新块 $k+1$ 的前 $P$ 个关键帧，是把旧块 $k$ 即将执行的那段动作，从旧锚 $A_{k}$ 变换到新锚 $A_{k+1}$ 得到的。两个块因此在前缀上完全一致，切换看起来就像普通关键帧。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：Rubbish 任务中的一次块切换",
+          "text": "机器人从起点走向桌上的瓶子。在控制步 $n_{k}$ 观测到瓶子，S1 在锚 $A_{k}$（此时身体朝向与位置）中预测 20 个关键帧：双腕伸向瓶子、双踝迈步、骨盆平面位姿 $\\sigma$。执行到第 31 个控制步（$T_{\\text{exec}}-d\\,s=40-9$）时触发下一块；此时身体已走了约两步，腿部里程计给出 $T_{n}$，新锚 $A_{k+1}$ 与 $A_{k}$ 不同。旧块尚未执行的 5 个关键帧被变换到 $A_{k+1}$ 作为前缀，S1 在此基础上续写。新块约 139 ms 后到达（$d=3$ 个关键帧），在旧块已到达的点接管。由于训练标签也用同一腿部里程计生成，里程计在块内的小漂移在训练与部署中相同，S1 已把它学进动作里；机器人最终停在演示者终点附近，而不是因为里程计不精确而偏离。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：硬件为 Unitree G1（29 DoF）配 BrainCo Revo2 手、头部 OAK-D Pro W 与双腕 OAK-1 W 相机，图像校正到 1280×800 后缩放到 358×224；S1 与 S0 运行在机外 RTX 5090 工作站。四个任务（Rubbish、Curtain、Wardrobe、Chair）都以走向物体开始，每任务 200 条机器人遥操作和 1,000 条人类演示微调；每方法每任务 20 次真机试验，物体与起点在 ±20 cm 内变化，方法交错执行，操作员判定成功，摔倒算失败，无时间限制。执行器与里程计对比在 MuJoCo 闭环仿真（65 条留出演示）和数字孪生中进行。"
+        },
+        {
+          "type": "table",
+          "caption": "真机成功率（Table 1，每任务 20 次试验；所有策略共享微调并运行 A-RTC 与 S0）",
+          "headers": [
+            "方法",
+            "Rubbish",
+            "Curtain",
+            "Wardrobe",
+            "Chair",
+            "Mean",
+            "Chain"
+          ],
+          "rows": [
+            [
+              "GR00T N1.7",
+              "70%",
+              "85%",
+              "60%",
+              "75%",
+              "72.5%",
+              "10%"
+            ],
+            [
+              "Qwen3.5, random head",
+              "35%",
+              "80%",
+              "20%",
+              "55%",
+              "47.5%",
+              "0%"
+            ],
+            [
+              "AnthroVLA (ours)",
+              "75%",
+              "90%",
+              "70%",
+              "95%",
+              "82.5%",
+              "40%"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：AnthroVLA 平均成功率 82.5%，单任务 70–95%；串联十个子目标在 8/20 次试验中完成，接近四任务独立失败时的 45% 期望，论文据此认为串联几乎不增加失败。GR00T N1.7 串联仅 10%，低于 27% 的独立期望。自中心预训练的作用由后两行隔离：同一 Qwen3.5 骨干加随机动作头为 47.5%，加上自中心预训练后升到 82.5%。论文把增益归因于腕部目标——自中心视频展示了大量日常物体上的手部动作；数字孪生中同一 886 条机器人演示微调两次，无预训练时 34 次中 26 次碰到瓶子但从未抬起，有预训练时 18 次抬起、16 次搬到桶边、4 次投入。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "Table 1 支持 AnthroVLA 真机平均 82.5%、串联 40%，以及自中心预训练把平均成功率从 47.5% 提到 82.5% 的对比。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "82.5% 是每任务 20 次真机试验、操作员判定、无时间限制、物体与起点 ±20 cm 变化下的结果，且所有策略共享同一微调数据、A-RTC 与 S0，差异只来自微调之前的部分。Table 3 的数字孪生结果用的是更早、更小的数据收集（886 条演示、20k 步微调），论文明确说它“compares methods and does not predict real-robot rates”。Table 2 的仿真与真机行来自不同设定（65 条留出演示 vs 196 次开发运行），不能直接相减。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "共享里程计（部署里程计缩放 0.6）",
+              "setup": "训练标签用腿部里程计 L，部署用平移缩放 0.6 的 0.6 L；65 条留出演示闭环仿真",
+              "result": "停止偏差 +344 mm、停止误差 416 mm，里程计误差 -41.5%；切换 p95 10.7 mm、比值 0.96 不变；数字孪生中抬瓶 7/102 对 49/102",
+              "conclusion": "切换平滑性不受影响，但行走终点严重过冲；训练与部署里程计不一致会破坏抵消",
+              "status": "reported"
+            },
+            {
+              "name": "共享里程计（部署用仿真真值）",
+              "setup": "部署用模拟器真值，训练标签仍用 L（L 与真值中位偏差 0.5%）",
+              "result": "停止误差 47 mm 对完整 A-RTC 的 54 mm；数字孪生抬瓶 42/102 对 49/102",
+              "conclusion": "更精确的部署估计器只带来小幅变化，一致性比精度更重要",
+              "status": "reported"
+            },
+            {
+              "name": "固定锚（锚在切换时重对齐到测量位姿）",
+              "setup": "每个新块到达时把锚重对齐到当前测量位姿，其余不变",
+              "result": "切换 p95 105 mm、比值 9.7（完整版 10.6 mm、0.96）；停顿 2.4/min 对 1.6；6/65 次未停稳对 2/65",
+              "conclusion": "看似修正漂移，实则破坏块与观测的对应，切换跳变增大十倍",
+              "status": "reported"
+            },
+            {
+              "name": "固定锚（在当前身体帧解码）",
+              "setup": "每个控制步在当前身体帧解码目标，而非固定锚",
+              "result": "切换 p95 475 mm、比值 37.2；停止偏差 -180 mm；腕部 jerk 214 m/s3 对 44.6；39/65 次未停稳",
+              "conclusion": "身体运动被重复计入，目标随身体移动，机器人无法停稳",
+              "status": "reported"
+            },
+            {
+              "name": "已承诺前缀（去掉前缀）",
+              "setup": "新块不带旧块即将执行的关键帧",
+              "result": "切换 p95 116 mm、比值 11.1；关节 jerk 67.6 对 44.6",
+              "conclusion": "没有前缀时块间出现明显跳变",
+              "status": "reported"
+            },
+            {
+              "name": "已承诺前缀（前缀不在 SE(2) 中重锚）",
+              "setup": "复制前缀但不做 $A_{k+1}^{-1}A_{k}$ 变换",
+              "result": "停止偏差 +443 mm、停止误差 519 mm；切换 p95 336 mm；航向误差增至 52° 对 19°",
+              "conclusion": "前缀必须在新锚中重新表达，否则航向误差累积导致过冲",
+              "status": "reported"
+            },
+            {
+              "name": "同步切换（关键帧对齐进入）",
+              "setup": "新块在关键帧边界进入而非按式 6 的 $j_{0}$；一半块延迟 3–10 步",
+              "result": "正常延迟下切换比值 1.19；一半块迟到时跳变 116 mm 对 54.9 mm，60/65 次更大",
+              "conclusion": "同步切换在块迟到时才显现作用",
+              "status": "reported"
+            },
+            {
+              "name": "线性插值（改为逐关键帧保持）",
+              "setup": "关键帧之间不插值，保持上一关键帧值",
+              "result": "切换 p95 71.3 mm；关节 jerk 65.6 对 44.6（§9.3 报告 238 对 81 rad/s3）",
+              "conclusion": "插值是必要的，否则出现阶梯状指令",
+              "status": "reported"
+            },
+            {
+              "name": "接口消融（关节命令 IK / 仅腕部）",
+              "setup": "同一 93 条留出演示计划，分别用四末端、IK 全身关节目标、仅腕部执行；数字孪生中 S1 驱动",
+              "result": "IK：8/93 摔倒，腕跟踪误差 112 对 39 mm，关节 jerk 升 79%，数字孪生中从未抬瓶或开门；仅腕部：停止误差 65 对 48 mm，数字孪生抬瓶 28/102 对 49/102",
+              "conclusion": "四末端接口同时保留手部精度与计划脚落点，是稳定与平滑的来源",
+              "status": "reported"
+            },
+            {
+              "name": "S0 跟踪精度对比（对 ScaleBFM 发布检查点）",
+              "setup": "官方 ScaleBFM 测试集 93,184 个运动-模式对；82 条留出 G1 演示四体模式闭环",
+              "result": "官方集成功率 99.49% 对 99.41%，相对身体位置误差 45.9 对 49.5 mm；留出演示末端误差 46.3 对 54.4 mm，p95 90.4 对 108.2 mm，关节 jerk 349 对 367",
+              "conclusion": "S0 在官方集与留出数据上均优于发布检查点",
+              "status": "reported"
+            },
+            {
+              "name": "腕部 PI 补偿消融",
+              "setup": "闭环仿真中开启/关闭腕部任务空间 PI 补偿",
+              "result": "平均腕位置误差 40→21 mm，姿态误差 5.3°→3.0°，不影响脚",
+              "conclusion": "PI 补偿显著降低腕部稳态偏差",
+              "status": "reported"
+            },
+            {
+              "name": "S1 预训练数据规模/来源消融",
+              "setup": "材料未报告对 50,000 小时预训练数据做来源或规模的分项消融",
+              "result": "材料未提供",
+              "conclusion": "无法判断各数据源贡献",
+              "status": "not_reported"
+            },
+            {
+              "name": "S0 任务特定微调消融",
+              "setup": "S0 训练一次后冻结，论文未做任务特定微调对比",
+              "result": "材料未提供",
+              "conclusion": "该组件在论文设定下不存在任务特定训练，谈不上消融",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：A-RTC 的四个组成部分各自对应一种可预测的失败模式。共享里程计被破坏时，切换仍然平滑（比值 0.96），但行走终点过冲 344 mm——说明平滑性与定位一致性是两个独立维度。固定锚被破坏时，最自然的“重对齐修正漂移”反而让切换跳变增大十倍，因为块与观测的对应被打破；在当前身体帧解码则让目标随身体移动，机器人无法停稳。前缀不带重锚会累积航向误差（52° 对 19°）。同步切换只在块迟到时起作用。接口消融显示，把四末端目标交给 IK 转成全身关节目标会让 8/93 次摔倒、关节 jerk 升 79%，而只给腕部会丢失计划脚落点。论文报告 780 个消融回合中机器人均未摔倒。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（据材料）",
+          "items": [
+            "材料未明确列出论文自述局限；结论部分只总结贡献，未设局限段落。",
+            "从材料可读出的条件性限制（非论文自述）：验证限于 Unitree G1 与四个任务，真机每任务 20 次试验。",
+            "A-RTC 的抵消依赖训练标签与部署使用同一里程计代码；换估计器即破坏抵消（§3.4、§4.4）。",
+            "前缀长度 P 决定可精确吸收的延迟：P=5 覆盖到 240 ms，P=6 到 300 ms（§9.5）。",
+            "人体数据中脚部标签因视频估计不准而只用手部，踝目标仅在微调阶段从直接测量数据学习（§3.2）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "S1 只预测双腕双踝四个末端位姿加手命令、S0 负责其余全身运动的分层接口，在 Unitree G1 四个移动操作任务上达到 82.5% 平均成功率，串联四任务 40%。",
+            "约 50,000 小时自中心人类视频预训练把平均成功率从 47.5% 提到 82.5%，数字孪生中同一机器人数据微调下抬瓶从 0 到 18/34。",
+            "A-RTC 使块间切换与块内运动一样平滑（仿真比值 0.96、真机 0.92），其他执行器比值 9.7–11.1；关节 jerk 从 174–222 降到 81 rad/s3。",
+            "定位需要训练与部署一致而非精确：0.6 L 共享时停止误差 49/97 mm，不同里程计时 267–363 mm，即使部署用精确的 L。",
+            "真机上 AnthroVLA 比人类遥操作同一机器人更平滑：腕 jerk 155 对 621 m/s3，关节 jerk 373 对 544 rad/s3，停顿 1.5 对 3.3 次/分钟。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "训练标签与部署使用同一腿部里程计代码，且每块在其预测锚中解码。",
+            "块到达延迟在已承诺前缀覆盖范围内（真机 139 ms，P=5 覆盖到 240 ms）。",
+            "S0 在 4,000 多小时人体运动上训练一次后冻结，部署在四末端模式并开启腕部 PI 补偿。",
+            "任务只通过手-物接触和脚落点约束身体，末端位姿足以表达任务级动作。",
+            "真机成功率基于每任务 20 次试验、操作员判定、无时间限制、±20 cm 位置变化。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告预训练数据来源或规模的分项消融，无法判断各数据源贡献。",
+            "真机试验规模小（每任务 20 次），且未报告多次随机种子或统计显著性检验。",
+            "执行器与里程计对比主要在仿真与数字孪生中完成，真机只报告了 A-RTC 的平滑性指标。",
+            "论文未报告长距离行走中里程计漂移累积对任务的影响，也未测试更换里程计实现后的表现。",
+            "材料未明确列出论文自述局限。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在会走路的机器人上，让动作块连续的关键不是更准的定位，而是训练与部署一致的定位、固定的预测锚和一段重新表达过的已承诺前缀。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 Table 1",
+      "quote": "AnthroVLA (ours) | 75% | 90% | 70% | 95% | 82.5% | 40%",
+      "supports": "AnthroVLA 真机四任务成功率与串联成功率"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.3 第 1 段",
+      "quote": "Egocentric pretraining raises the mean success rate from 47.5% to 82.5%, above the 72.5% of GR00T N1.7",
+      "supports": "自中心预训练把平均成功率从 47.5% 提到 82.5%"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.4 Table 2 仿真块",
+      "quote": "A-RTC (ours) | ✓ | ✓ | 1.6 | 10.6 | 0.96 | 81 | -2.48",
+      "supports": "A-RTC 在仿真中切换比值 0.96、关节 jerk 81 rad/s3"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.4 Table 2 真机块",
+      "quote": "A-RTC (ours) | ✓ | ✓ | 1.5 | 9.2 | 0.92 | 373 | -2.75",
+      "supports": "A-RTC 在真机上切换比值 0.92"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.4 第 2 段",
+      "quote": "whereas every other executor jumps about ten times more at a transition than within a chunk, with ratios of 9.7–11.1",
+      "supports": "其他执行器切换跳变约为块内十倍"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 第 2 段",
+      "quote": "These jumps raise the joint jerk of the whole motion from 81 to 174–222 rad/s3.",
+      "supports": "切换跳变使关节 jerk 从 81 升到 174–222 rad/s3"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.4 第 4 段",
+      "quote": "With a shared odometry, the robot stops 49 and 97 mm from the demonstrator, although the odometry error of $0.6\\,$ L is 40–47% against at most 1.3% for L.",
+      "supports": "共享里程计即使误差 40–47% 仍只停偏 49/97 mm"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.4 第 4 段",
+      "quote": "With different odometries, it misses by 267–363 mm, even when it is deployed with the accurate L.",
+      "supports": "训练与部署里程计不同时，即使部署用精确 L 也偏离 267–363 mm"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.4 第 4 段",
+      "quote": "deploying S1 with the simulator’s ground truth, from which L deviates by a median of 0.5%, changes the stop error only from 54 to 47 mm.",
+      "supports": "部署用真值只把停止误差从 54 改到 47 mm"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.4 Table 4",
+      "quote": "Shared odometry | Leg odometry scaled by $0.6$ at deployment | +344 | 416 | -41.5 | 10.7 | 0.96 | 1.6 | 58.2",
+      "supports": "部署里程计缩放 0.6 时停止偏差 +344 mm、误差 416 mm，切换仍平滑"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.4 Table 4",
+      "quote": "Fixed anchor | Anchor re-aligned to measured pose | +46 | 68 | -0.5 | 105 | 9.7 | 2.4 | 59.7",
+      "supports": "锚重对齐使切换 p95 达 105 mm、比值 9.7"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.4 Table 4",
+      "quote": "Fixed anchor | Decoded in the current body frame | -180 | 251 | -7.3 | 475 | 37.2 | 0.7 | 214",
+      "supports": "当前身体帧解码使切换 p95 达 475 mm、腕 jerk 214 m/s3"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.4 Table 4",
+      "quote": "Committed prefix | No prefix | -35 | 48 | -1.3 | 116 | 11.1 | 1.3 | 67.6",
+      "supports": "去掉前缀使切换 p95 达 116 mm、比值 11.1"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.4 Table 4",
+      "quote": "Committed prefix | Prefix not re-anchored in SE(2) | +443 | 519 | -30.6 | 336 | 23.7 | 1.5 | 151",
+      "supports": "前缀不重锚使停止偏差 +443 mm、误差 519 mm"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.4 Table 4 迟到块",
+      "quote": "Synchronized transition | Keyframe-aligned entry | -12 | 46 | -1.0 | 116 | 10.7 | 1.7 | 52.0",
+      "supports": "一半块迟到时关键帧对齐进入使跳变 116 mm"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.4 Table 3",
+      "quote": "AnthroVLA (ours) | 49/102 | 48/102 | 8/102 | 45/69 | 5/69",
+      "supports": "数字孪生中 A-RTC 抬瓶 49/102、投入 8/102"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.4 Table 3",
+      "quote": "Synchronous | 18/102 | 18/102 | 0/102 | 39/69 | 0/69",
+      "supports": "同步执行器抬瓶 18/102、投入 0/102"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.4 Table 3",
+      "quote": "Joint command (IK) | 0/34 | 0/34 | 0/34 | 0/23 | 0/23",
+      "supports": "IK 关节命令接口在数字孪生中从未抬瓶或开门"
+    },
+    {
+      "id": "S19",
+      "locator": "§4.4 Table 3",
+      "quote": "Wrists only | 28/102 | 26/102 | 8/102 | 43/69 | 3/69",
+      "supports": "仅腕部接口抬瓶 28/102，低于四末端 49/102"
+    },
+    {
+      "id": "S20",
+      "locator": "§4.5 Table 5 仿真块",
+      "quote": "A-RTC (ours) | 72 | 245 | 0.85 | -2.67 | -17.46 | 3.8",
+      "supports": "仿真开环中 A-RTC 腕 jerk 245、切换比值 0.85，与无分块计划一致"
+    },
+    {
+      "id": "S21",
+      "locator": "§4.5 Table 5 真机块",
+      "quote": "A-RTC (ours) | 373 | 155 | 0.92 | -2.75 | -17.05 | 1.5",
+      "supports": "真机上 A-RTC 关节 jerk 373、腕 jerk 155、停顿 1.5/min"
+    },
+    {
+      "id": "S22",
+      "locator": "§4.5 Table 5 真机块",
+      "quote": "Human teleoperation | 544 | 621 | – | -3.22 | -19.00 | 3.3",
+      "supports": "人类遥操作关节 jerk 544、腕 jerk 621、停顿 3.3/min"
+    },
+    {
+      "id": "S23",
+      "locator": "§4.5 第 3 段",
+      "quote": "makes 8 of 93 episodes fall and raises the joint jerk by 79%",
+      "supports": "IK 全身关节目标使 8/93 次摔倒、关节 jerk 升 79%"
+    },
+    {
+      "id": "S24",
+      "locator": "§3.3 腕部补偿段",
+      "quote": "this compensation reduces the mean wrist position error from 40 to 21 mm and the mean orientation error from 5.3∘ to 3.0∘, without affecting the feet.",
+      "supports": "腕部 PI 补偿把位置误差 40→21 mm、姿态误差 5.3°→3.0°"
+    },
+    {
+      "id": "S25",
+      "locator": "§3.4 定位段",
+      "quote": "its median in simulation is 0.5% of the distance.",
+      "supports": "腿部里程计在仿真中位误差为行走距离的 0.5%"
+    },
+    {
+      "id": "S26",
+      "locator": "§3.4 连续性段",
+      "quote": "On the robot, a chunk arrives about 140 ms after its observation, within $d=3$ keyframes; we use $P=5$, and each chunk executes for about $0.8$ s.",
+      "supports": "真机块到达约 140 ms、d=3、P=5、每块执行约 0.8 s"
+    },
+    {
+      "id": "S27",
+      "locator": "§9.2 Table 9",
+      "quote": "S0 (ours) | 82/82 | 46.3 | 6.39 | 90.4 | 349",
+      "supports": "S0 在 82 条留出演示上末端误差 46.3 mm、p95 90.4 mm、关节 jerk 349"
+    },
+    {
+      "id": "S28",
+      "locator": "§9.2 Table 9",
+      "quote": "ScaleBFM (released) | 82/82 | 54.4 | 8.98 | 108.2 | 367",
+      "supports": "ScaleBFM 发布检查点末端误差 54.4 mm、p95 108.2 mm、关节 jerk 367"
+    },
+    {
+      "id": "S29",
+      "locator": "§9.3 固定锚段",
+      "quote": "With the anchor re-aligned at each transition, pauses rise from 1.6 to 2.4 per minute, and the robot fails to come to rest after its approach in 6 of 65 episodes instead of 2.",
+      "supports": "锚重对齐使停顿 1.6→2.4/min，未停稳 6/65 对 2/65"
+    },
+    {
+      "id": "S30",
+      "locator": "§9.3 前缀段",
+      "quote": "Without re-anchoring, the heading error grows to 52∘ against 19∘.",
+      "supports": "前缀不重锚使航向误差增至 52° 对 19°"
+    },
+    {
+      "id": "S31",
+      "locator": "§9.3 插值段",
+      "quote": "Holding keyframes instead of interpolating them raises joint jerk from 81 to 238 rad/s3.",
+      "supports": "逐关键帧保持使关节 jerk 从 81 升到 238 rad/s3"
+    },
+    {
+      "id": "S32",
+      "locator": "§9.3 共享里程计段",
+      "quote": "the policy lifts the bottle in 7 of 102 episodes with the scaled odometry, 49 with the shared one and 42 with ground truth.",
+      "supports": "数字孪生中缩放里程计抬瓶 7/102、共享 49/102、真值 42/102"
+    },
+    {
+      "id": "S33",
+      "locator": "§9.5 执行段",
+      "quote": "the stop error of re-anchored RTC grows from 29 to 763 mm, and 2 of the 44 episodes fall at 560 ms, whereas A-RTC stops within 50–63 mm of the demonstrator at every delay and never falls.",
+      "supports": "延迟 560 ms 时重锚 RTC 停止误差 763 mm 且 2/44 摔倒，A-RTC 50–63 mm 且不摔"
+    },
+    {
+      "id": "S34",
+      "locator": "§9.5 策略段",
+      "quote": "The transition jump is therefore 11 mm at 200 ms, where the entry falls on a keyframe, and zero at 240 and 300 ms, the longest delays covered by $P=5$ and by $P=6$, the longest prefix S1 is trained with.",
+      "supports": "P=5 覆盖到 240 ms、P=6 到 300 ms，前缀内切换跳变为零"
+    },
+    {
+      "id": "S35",
+      "locator": "§9.6 Table 11",
+      "quote": "Wrists + ankles (ours) | 4 bodies | 93/93 | 39 | 48 | 57 | 103 | 62",
+      "supports": "四末端接口 93/93 稳定、腕跟踪误差 39 mm、停止误差 48 mm"
+    },
+    {
+      "id": "S36",
+      "locator": "§9.6 Table 11",
+      "quote": "Joint command (IK) | full body | 85/93 | 112 | 88 | 149 | 184 | 115",
+      "supports": "IK 接口 85/93 稳定、腕跟踪误差 112 mm、关节 jerk 184"
+    },
+    {
+      "id": "S37",
+      "locator": "§9.6 Table 11",
+      "quote": "Wrists only | wrists | 93/93 | 60 | 65 | 87 | 116 | 72",
+      "supports": "仅腕部接口停止误差 65 mm、腕跟踪误差 60 mm"
+    },
+    {
+      "id": "S38",
+      "locator": "§4.3 第 2 段",
+      "quote": "Without it, the policy touches the bottle in 26 of 34 episodes but never lifts it, and it never opens the wardrobe door or the curtain.",
+      "supports": "无自中心预训练时 26/34 碰到瓶子但从未抬起"
+    },
+    {
+      "id": "S39",
+      "locator": "§4.3 第 2 段",
+      "quote": "With it, the policy lifts the bottle in 18 episodes, carries it to the bin in 16 and drops it in 4, and opens the curtain in 4 of 24.",
+      "supports": "有自中心预训练时抬瓶 18 次、搬到桶边 16 次、投入 4 次"
+    },
+    {
+      "id": "S40",
+      "locator": "§4.2 第 1 段",
+      "quote": "It completes the chain of ten sub-goals in 8 of 20 trials, close to the 45% expected if the four tasks failed independently, so chaining adds almost no failure.",
+      "supports": "串联十子目标 8/20 次，接近独立失败期望 45%"
+    },
+    {
+      "id": "S41",
+      "locator": "§4.2 第 1 段",
+      "quote": "GR00T N1.7, in contrast, completes the chain in 10% of the trials, below the 27% expected.",
+      "supports": "GR00T N1.7 串联仅 10%，低于 27% 期望"
+    },
+    {
+      "id": "S42",
+      "locator": "§9.3 开头",
+      "quote": "The robot does not fall in any of the 780 episodes of the twelve variants.",
+      "supports": "780 个消融回合中机器人均未摔倒"
+    },
+    {
+      "id": "S43",
+      "locator": "§9.5 任务段",
+      "quote": "A-RTC lifts the bottle in 46 of 102 rubbish episodes, re-anchored RTC in 27 and asynchronous execution in 24, close to the 49, 30 and 27 at the robot’s delay, and A-RTC leads in each run.",
+      "supports": "240 ms 延迟下 A-RTC 抬瓶 46/102，重锚 27、异步 24"
+    },
+    {
+      "id": "S44",
+      "locator": "§9.5 任务段",
+      "quote": "At 300 ms with $P=6$, A-RTC lifts the bottle in 45 episodes, against 34 and 33, and drops it into the bin in 11, against 1 and 0.",
+      "supports": "300 ms、P=6 时 A-RTC 抬瓶 45 次、投入 11 次"
+    },
+    {
+      "id": "S45",
+      "locator": "§3.2 预训练段",
+      "quote": "Pretraining uses about 50,000 hours of egocentric human video, with the hand components of Eq. (1) as actions",
+      "supports": "S1 在约 50,000 小时自中心视频上预训练，动作为手部组件"
+    },
+    {
+      "id": "S46",
+      "locator": "§3.3 开头",
+      "quote": "It is trained once, on over 4,000 hours of human motion retargeted to the G1, and never sees task data.",
+      "supports": "S0 在 4,000 多小时重定向人体运动上训练一次，不见任务数据"
+    },
+    {
+      "id": "S47",
+      "locator": "§4.1 协议段",
+      "quote": "Each method runs 20 real trials per task. Object and start positions vary within $\\pm 20$ cm along one randomized list shared by all methods",
+      "supports": "每方法每任务 20 次真机试验，位置 ±20 cm 变化"
+    },
+    {
+      "id": "S48",
+      "locator": "§4.4 第 4 段",
+      "quote": "S1 behaves the same way: it stops 54 mm from the demonstrator with L and 416 mm with $0.6\\,$ L, and in the digital twin it lifts the bottle in 7 instead of 49 of 102 episodes.",
+      "supports": "S1 用 L 停偏 54 mm、用 0.6 L 停偏 416 mm，数字孪生抬瓶 7 对 49"
+    },
+    {
+      "id": "S49",
+      "locator": "§4.4 第 4 段",
+      "quote": "Transitions stay smooth in every case.",
+      "supports": "里程计不一致时切换仍平滑，说明平滑性与定位一致性独立"
+    },
+    {
+      "id": "S50",
+      "locator": "§4.5 第 2 段",
+      "quote": "It lowers the wrist jerk from 621 to 155 m/s3 and the joint jerk from 544 to 373 rad/s3, pauses 1.5 instead of 3.3 times per minute, and has a higher SPARC and LDLJ.",
+      "supports": "真机上比遥操作更平滑：腕 jerk 621→155、关节 jerk 544→373、停顿 3.3→1.5"
+    }
+  ],
+  "limits": [
+    "材料未明确列出论文自述局限；结论部分只总结贡献，未设局限段落。",
+    "从材料可读出的条件性限制（非论文自述）：验证限于 Unitree G1 与四个任务，真机每任务 20 次试验。",
+    "A-RTC 的抵消依赖训练标签与部署使用同一里程计代码；换估计器即破坏抵消（§3.4、§4.4）。",
+    "前缀长度 P 决定可精确吸收的延迟：P=5 覆盖到 240 ms，P=6 到 300 ms（§9.5）。",
+    "人体数据中脚部标签因视频估计不准而只用手部，踝目标仅在微调阶段从直接测量数据学习（§3.2）。"
+  ],
+  "suggestedValidation": [
+    "在更多机器人平台与更多任务上复现四末端接口与 A-RTC，检验结论是否超出 Unitree G1 与四个任务。",
+    "扩大真机试验次数并报告多次随机种子与统计显著性，检验 82.5% 与 47.5% 的差距是否稳定。",
+    "在真机上直接对比 A-RTC 与其他执行器的成功率与平滑性，而不只在仿真与数字孪生中对比。",
+    "测试更换里程计实现（如不同腿部里程计或外部定位）后的一致性影响，验证“一致而非精确”的边界。",
+    "对 50,000 小时预训练数据做来源与规模的分项消融，量化各数据源贡献。",
+    "测试长距离行走中里程计漂移累积对任务的影响，以及 P 与延迟超出覆盖范围时的退化行为。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49157.txt",
+    "materialChars": 88207,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 25870,
+      "completion_tokens": 11599,
+      "total_tokens": 37469
+    },
+    "generatedAt": "2026-12-31T06:27:06.578Z"
+  }
+}

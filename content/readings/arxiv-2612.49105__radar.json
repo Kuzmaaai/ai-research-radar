@@ -1,0 +1,530 @@
+{
+  "paperId": "arxiv-2612.49105",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T06:57:58.026Z",
+  "deck": "这项工作改了什么：Switch 辅助损失的下确界不是 1，而是约 4/N，且由“半数专家闲置”的配置逼近。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "混合专家（MoE）层通过把每个 token 路由到少数专家来扩大容量而保持每 token 计算量不变，但效率取决于路由负载：过载专家成为计算瓶颈，闲置专家停止学习。Switch Transformer 因此引入 top-1 辅助损失 $L_{\\rm sw}=N\\sum_i f_iP_i$，把硬分配频率 $f$ 与平均软路由概率 $P$ 耦合起来。原论文及后续工作（ReMoE、CLIP-MoE、近期理论工作）普遍认为该损失在均匀路由下取最小值 1，实践中也把接近 1 当作路由均衡的证据。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文直接挑战这一被广泛复述的结论：它证明 $L_{\\rm sw}$ 的精确下确界不是 1，而是 $N/\\lfloor(N+1)^2/4\\rfloor=(4+o(1))/N$（$N\\geq3$），并且逼近该下确界的路由会把 token 均匀分给大约一半专家、让其余专家完全闲置。论文还刻画了所有极值硬负载、证明近最优负载必须逼近这一“半死”族，并在公开 MoE 检查点和受控训练中观察到低于 1 的损失与闲置专家共存。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：它把“辅助损失值”与“实际负载均衡”之间的对应关系拆开，给出一个可机器验证（Lean 4）的全局几何结论，并说明在 top-$k$ 路由加后选择重归一化时，损失可以在专家分配和路由输出完全不变的情况下下降。对做 MoE 训练与监控的人来说，这直接关系到该看什么指标来判断均衡。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作把 $L_{\\rm sw}$ 的最小值 1 当作均匀路由的判据，并在实践中用“损失接近 1”或“损失下降”来推断负载更均衡。论文指出这一解释依赖一个隐含近似：把硬负载 $f$ 与软质量 $P$ 视为相等，从而把损失换成 $N\\lVert P\\rVert_2^2$，后者确实在均匀分布处取最小值 1。但 $f$ 与 $P$ 并不必然相等，且优化 $L_{\\rm sw}$ 本身可能把二者推离。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "Switch Transformer（Fedus et al., 2022）：提出 $L_{\\rm sw}$ 并声称均匀路由下最小值为 1；论文证明该声称不成立。",
+            "ReMoE、CLIP-MoE 等：沿用“1 是下界”的解释；论文给出反例与精确下确界。",
+            "Su and Liu (2026)：用 $f\\approx P$ 的近似把损失与碰撞熵联系起来；论文的实验显示优化 Switch 损失本身会让 $f$ 与 $P$ 分离。",
+            "Hu et al. (2025)：把 1 称为理想最小值，并观察到通过让 $P$ 接近均匀而最轻负载专家几乎无 token 来逼近它；论文指出其 96 专家情形的下确界约为 0.041。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有工作把“损失值 1”当作均匀路由的充要判据，但从未在 $f$ 与 $P$ 可自由分离的完整可行域上求过 $L_{\\rm sw}$ 的真正下确界，也没有刻画逼近下确界时硬负载必须长什么样。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路分三步：先在固定硬负载 $f$ 下，对每个路由到专家 $i$ 的 token 求 $\\langle f,q\\rangle$ 在 top-1 单元 $C_i$ 上的最小值，得到固定负载包络 $F_N(f)$；再在所有硬负载向量上最小化 $F_N(f)$，用排序后的二次不等式证明全局下确界并刻画全部极值负载；最后用梯度分析说明在路由单元内部，损失可以通过把软质量移向零负载专家而下降，并在公开模型与受控训练中检验这些现象。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "关键不是换一个损失函数，而是把“固定硬负载下的最优软路由”显式解出来。一旦允许软概率在 top-1 约束内自由变化，最优做法就是把软质量摊到低负载专家上——因为损失里每份软质量乘的是 $f_i$，负载越低乘数越小。这解释了为什么下确界由“一半专家闲置”逼近。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "下确界结论针对原始 top-1 统计（容量截断前的硬分配）与无约束可测路由、非原子 token 空间；有限 logit 的严格 softmax 只能逼近不能达到极值。固定有限批次上硬负载落在格点上，需要附录 D 的修正。top-$k$ 路由与容量截断后的调度有不同的可行几何，论文只对 top-2 给出构造性上界。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把问题形式化为：给定 token 输入空间上的概率测度与可测路由器 $p(x)\\in\\Delta_N$，硬分配 $a(x)=\\arg\\max_i p_i(x)$，硬负载 $f_i=\\mu\\{x:a(x)=i\\}$，软质量 $P_i=\\int p_i(x)d\\mu$，目标 $L_{\\rm sw}(p)=N\\sum_i f_iP_i$。方法的核心是两层最小化：先固定 $f$ 求软路由的最优值，再对 $f$ 求全局最优。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "专家数 $N$、token 空间上的路由器 $p(x)$（softmax 门控）、硬分配规则 $a(x)=\\arg\\max_i p_i(x)$"
+            ],
+            [
+              "中间量",
+              "硬负载 $f_i$、软质量 $P_i$、固定负载包络 $F_N(f)$、top-1 单元 $C_i$"
+            ],
+            [
+              "输出",
+              "全局下确界 $N/M_N$、全部极值硬负载 $v^{(k)}$、近最优稳定性界、损失下降方向与 top-$k$ 构造"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "固定硬负载，求单 token 最小内积",
+              "text": "对路由到专家 $i$ 的 token，其门控 $q$ 必须落在 top-1 单元 $C_i=\\{q\\in\\Delta_N:q_i\\geq q_j\\ \\forall j\\}$。线性函数 $\\langle f,q\\rangle$ 在 $C_i$ 的顶点上取最小值，顶点是 $u_S=|S|^{-1}\\mathbf{1}_S$（$i\\in S$），于是 $m_i(f)=\\min_{S\\ni i}\\frac{1}{|S|}\\sum_{j\\in S}f_j$。"
+            },
+            {
+              "title": "得到固定负载包络",
+              "text": "对每个硬区域 $A_i$ 取条件期望，得 $L_{\\rm sw}(p)/N\\geq F_N(f):=\\sum_i f_i m_i(f)$；在非原子空间与无约束路由类下该下界可达（用有限 logit 严格 softmax 逼近）。"
+            },
+            {
+              "title": "在硬负载单纯形上最小化包络",
+              "text": "把 $f$ 排序为 $0\\leq x_1\\leq\\cdots\\leq x_N$，用增量 $d_a=x_a-x_{a-1}$ 与权重 $w_a=N-a+1$ 把 $F_N$ 写成二次型，证明排序二次不等式 $F_N(x)\\geq 1/M_N$，其中 $M_N=\\lfloor(N+1)^2/4\\rfloor$，并刻画等号成立的阶梯向量。"
+            },
+            {
+              "title": "构造逼近极值的路由",
+              "text": "取 $k$ 个活跃专家与 $N-k$ 个闲置专家，把 token 等分给活跃专家；每个 token 的门控逼近“其所属活跃专家 + 全部闲置专家”上的均匀分布，同时保持所属专家为唯一 top-1。此时 $P_i\\to 1/(k(N-k+1))$（活跃）、$P_j\\to 1/(N-k+1)$（闲置），损失趋于 $N/M_N$。"
+            },
+            {
+              "title": "分析路由单元内的梯度与 top-$k$ 情形",
+              "text": "在固定分配下对 logit 求导得 $\\partial L_{\\rm sw}/\\partial z_{t,i}=\\frac{N}{T}p_{t,i}(f_i-\\langle f,p_t\\rangle)$，说明零负载专家的 logit 有严格负导数；在 top-$k$ 加后选择重归一化时，抬高闲置专家 logit 可在不改变选中集合与重归一化权重的情况下降低损失。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\inf L_{\\rm sw}=\\frac{N}{\\lfloor(N+1)^2/4\\rfloor}=\\frac{4+o(1)}{N}\\quad(N\\geq3)$",
+          "plain": "白话：$N$ 是专家数，$M_N=\\lfloor(N+1)^2/4\\rfloor$ 是 $k(N-k+1)$ 的最大值。损失的下确界不是 1，而是随 $N$ 增大按约 $4/N$ 衰减；例如 $N=64$ 时约为 0.0606，而任何完全均衡的硬负载对应损失为 1。"
+        },
+        {
+          "type": "formula",
+          "expression": "$L_{\\rm sw}-1=N\\langle f-u,P-u\\rangle,\\quad u=(1/N,\\ldots,1/N)$",
+          "plain": "白话：损失低于 1 当且仅当硬负载与软质量在专家维度上呈负相关——软质量越高的专家，硬负载反而越低。这把“损失小于 1”翻译成一个可检验的统计量。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：3 专家 2 token",
+          "text": "取 $N=3$，两个 token 的门控分别逼近 $(1/2,1/2,0)$ 与 $(1/2,0,1/2)$，专家 2 和 3 分别是各自唯一赢家。于是硬负载 $f=(0,1/2,1/2)$，软质量 $P\\to(1/2,1/4,1/4)$，损失 $L_{\\rm sw}\\to 3/4$。专家 1 的 $f_1=0$，它拿到的软质量对损失没有贡献；这正是“把软质量移向低负载专家”的机制。论文进一步证明 $N=3$ 的全局下确界正是 $3/4$，在三条边的中点达到。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验分两部分。公开检查点：在 C4 验证集上评估 Switch-Base-256、Switch-Large-128、Qwen2-57B-A14B、Qwen3.5-35B-A3B、DeepSeek-V3/V3.1、LLM-jp-4-32B-A3B、Trinity-Large/Nano、Marco-Nano/Mini/Mini-Global；top-1 模型用 $L_{\\rm sw}$，top-$k$ 模型用 $L_k=N\\sum_i f_i^{(k)}P_i$（均匀路由下为 1），硬负载计容量截断前的分配，软质量为全 softmax 平均概率。受控训练：四层 150M 参数因果 MoE（两个 MoE 层，各 256 专家），在 16.8M C4 token 上从头训练，比较 Switch 系数 $\\alpha\\in\\{0,0.01,0.03\\}$，在 1,048,576 个留出 token 上评估。"
+        },
+        {
+          "type": "table",
+          "caption": "公开 MoE 检查点上的路由统计（C4 留出集）",
+          "headers": [
+            "检查点",
+            "层",
+            "k",
+            "L_k",
+            "Pearson r"
+          ],
+          "rows": [
+            [
+              "Switch-Base-256",
+              "Encoder 11",
+              "1",
+              "0.86936",
+              "-0.401"
+            ],
+            [
+              "Switch-Base-256",
+              "Decoder 1",
+              "1",
+              "0.97347",
+              "-0.050"
+            ],
+            [
+              "Switch-Large-128",
+              "Encoder 11,13,15,21,23",
+              "1",
+              "0.91337–0.96052",
+              "[-0.238,-0.165]"
+            ],
+            [
+              "Qwen2-57B-A14B",
+              "11–16",
+              "8",
+              "0.96604–0.99761",
+              "[-0.282,-0.017]"
+            ],
+            [
+              "Qwen3.5-35B-A3B",
+              "0",
+              "8",
+              "0.92834",
+              "-0.347"
+            ],
+            [
+              "DeepSeek-V3",
+              "3",
+              "8",
+              "0.97665",
+              "-0.158"
+            ],
+            [
+              "DeepSeek-V3.1",
+              "3",
+              "8",
+              "0.98082",
+              "-0.131"
+            ],
+            [
+              "LLM-jp-4-32B-A3B",
+              "0,2,20,22,30,31",
+              "8",
+              "0.94061–0.99391",
+              "[-0.744,-0.221]"
+            ],
+            [
+              "Trinity-Large",
+              "6",
+              "4",
+              "0.97342",
+              "-0.302"
+            ],
+            [
+              "Marco-Nano",
+              "0",
+              "8",
+              "0.98798",
+              "-0.059"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "解读：所有被选层的 $L_k$ 都低于 1，且硬负载与软质量的 Pearson 相关为负。在 Switch-Base-256 编码器第 11 层，专家 37 没有任何硬分配，却保留平均软质量 0.00830，是均匀参考值的 2.12 倍；Qwen2-57B-A14B 第 11 层专家 49 零分配但软质量 0.016759，高于均匀值 1/64=0.015625；Marco-Nano 第 0 层专家 203 在 8,388,608 个 top-8 分配中一次未中，软质量却是均匀值的 2.14 倍。DeepSeek 的偏置辅助路由贡献了一部分分离，但去掉偏置后 $L_8$ 仍低于 1（V3 从 0.97665 升到 0.98127，V3.1 从 0.98082 升到 0.98536）。"
+        },
+        {
+          "type": "p",
+          "text": "受控训练中，$\\alpha=0.01$ 时两个 MoE 层在训练中达到低于 1 的 Switch 损失（第 1 层 0.993、第 3 层 0.984），同时留出 C4 的 NLL 下降；第 1 层初始化时 256 个专家都有分配，最终检查点在独立评估集上有 3 个专家零分配。第 3 层的硬-软相关在无 Switch 项时超过 0.999，$\\alpha=0.01$ 时为 -0.035，$\\alpha=0.03$ 时达到 -0.461。对两个正则化端点做 10,000 次逐 token 专家标签置换，所有随机化相关均为正（均值 0.531 与 0.452），说明观测到的负相关不是概率分布形状的必然结果。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“下确界不是 1 而是 $N/M_N$”；S2 支持“公开检查点中损失低于 1 且与闲置专家共存”；S3 支持“受控训练中 Switch 正则化可诱导负硬-软相关”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些 $L_k$ 是容量截断前的统计，且 top-$k$ 模型用的是论文定义的 $L_k=N\\sum_i f_i^{(k)}P_i$，不是原始 Switch 损失；DeepSeek 与 Trinity 的硬负载包含修正偏置，软质量用无偏 sigmoid 分数归一化。测得的损失（如 0.86936）远高于理论下确界（$N=256$ 时约 0.0156），论文明确说逼近下确界需要选中专家的 softmax 权重降到约 $2/N$，而预测目标会抵抗这一点。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "Switch 系数 $\\alpha\\in\\{0,0.01,0.03\\}$ 的受控训练对比",
+              "setup": "四层 150M 因果 MoE，两个 256 专家 MoE 层，16.8M C4 token，三个种子，评估 1,048,576 留出 token",
+              "result": "$\\alpha=0$ 时第 3 层 $L_{\\rm sw}$ 为 120.391–179.930、相关 0.999–1.000、TV 约 0.99；$\\alpha=0.01$ 时 $L_{\\rm sw}$ 0.882–0.993、相关 -0.303 至 -0.027、TV 0.304–0.500；$\\alpha=0.03$ 时 $L_{\\rm sw}$ 0.842–1.012、相关 -0.461 至 0.067、TV 0.211–0.257",
+              "conclusion": "Switch 正则化确实改善硬负载均衡（TV 下降），但同时可把硬-软相关推向负值；损失低于 1 与闲置专家共存",
+              "status": "reported"
+            },
+            {
+              "name": "逐 token 专家标签置换对照",
+              "setup": "对六个 $\\alpha\\in\\{0.01,0.03\\}$ 的第 3 层端点，每个 token 独立置换专家标签后重算 top-1 与 $f^\\pi,P^\\pi$，各 10,000 次",
+              "result": "所有随机化相关为正，均值 0.399–0.531；观测相关为 -0.461 至 -0.035；随机化损失的期望为 $1+(N\\bar m-1)/T\\geq1$，实测在 $1+5.9\\times10^{-6}$ 到 $1+1.4\\times10^{-5}$ 之间",
+              "conclusion": "负硬-软相关是训练诱导的，不是概率分布形状的必然结果",
+              "status": "reported"
+            },
+            {
+              "name": "DeepSeek 修正偏置的零偏置对照",
+              "setup": "把修正偏置置零，在同一输入上重算分组 top-8 分配，软质量计算不变",
+              "result": "V3 的 $L_8$ 从 0.97665 升到 0.98127，V3.1 从 0.98082 升到 0.98536；相关从 -0.158/-0.131 变为 -0.128/-0.101",
+              "conclusion": "偏置辅助选择贡献了一部分硬-软分离，但不能完全解释，去掉偏置后损失仍低于 1",
+              "status": "reported"
+            },
+            {
+              "name": "冻结 Pythia 的输出不变干预",
+              "setup": "Pythia-410m 冻结，最终 MLP 换成四对八专家，top-2 选整对，按 $z^{(s)}_{t,i}=z_{t,i}-s\\Delta_t\\mathbf{1}\\{i\\in A\\}$ 降低活跃 logit，$s\\in\\{0,0.25,0.5,0.75,0.9,0.99\\}$，五个随机路由初始化",
+              "result": "五个种子的 $L_2$ 从 1.1603–1.4138 降到 0.9278–1.0407，降幅 20.04%–26.39%，硬负载 TV 与闲置专家数不变，NLL 变化为零",
+              "conclusion": "在 top-$k$ 加后选择重归一化下，损失可在分配与路由输出完全不变时下降",
+              "status": "reported"
+            },
+            {
+              "name": "有限批次与 IID 小批量的下确界修正",
+              "setup": "固定 $T$-token 批次上的格点硬负载；以及固定总体路由器在 IID 小批量上的期望损失",
+              "result": "固定批次下确界与 $N/M_N$ 的差不超过 $N/(4T^2)$，当 $k^\\star$ 整除 $T$ 时相等；IID 小批量下 $T=1$ 时全局下确界为 1，$T\\to\\infty$ 时降到定理 3.1 的值",
+              "conclusion": "下确界结论在有限批次下需要修正，且固定批次与 IID 小批量是不同的问题",
+              "status": "reported"
+            },
+            {
+              "name": "top-2 路由的半死构造",
+              "setup": "对 $N\\geq3$ 取 $m$ 个活跃专家与 $d=N-m$ 个闲置专家，在活跃专家对的路由域上构造有限 logit top-2 路由器",
+              "result": "损失趋于 $2N/[m(N-m+2)]$，取 $m$ 最接近 $(N+2)/2$ 时 $\\inf L_2\\leq(8+o(1))/N$，闲置比例与硬负载 TV 都趋于 1/2",
+              "conclusion": "半死现象不限于 top-1，top-2 也有类似构造",
+              "status": "reported"
+            },
+            {
+              "name": "容量截断后调度与 top-$k$ 一般情形的精确下确界",
+              "setup": "论文明确说研究的是容量截断前的原始 top-1 统计，top-$k$ 只给出 top-2 构造性上界",
+              "result": "材料未给出容量截断后调度或一般 top-$k$ 的精确下确界",
+              "conclusion": "这些设定下的精确几何未在材料中报告",
+              "status": "not_reported"
+            },
+            {
+              "name": "替换损失函数（如 $\\phi$-balancing）的消融",
+              "setup": "论文在相关工作与结论中建议替换损失不应奖励零 token 专家的软质量，但未做替换损失的训练对比",
+              "result": "材料没有提供替换损失的实验",
+              "conclusion": "替换损失的效果属于建议而非实测",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：这些分析共同支持一个结论——$L_{\\rm sw}$ 的下降不等于负载更均衡。受控训练显示 Switch 正则化确实降低硬负载 TV（从约 0.99 降到 0.21–0.50），但同一过程把硬-软相关推向负值，并在 $\\alpha=0.01$ 时留下零分配专家。置换对照排除了“负相关只是概率分布形状所致”的解释。冻结 Pythia 的干预则把“损失下降而分配与输出不变”从构造变成了可测量的现象。需要强调，论文测得的损失远高于理论下确界，论文自己指出逼近下确界需要选中专家的 softmax 权重降到约 $2/N$，而预测目标会抵抗这一点。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "下确界刻画的是辅助损失允许什么，而不是语言模型会学到什么路由器；预测损失、共享参数与分配变化如何影响可达路由模式仍然开放（§8）。",
+            "有限 logit 的严格 softmax 只能逼近极值而不能达到；固定有限批次上硬负载落在格点，需要附录 D 的修正。",
+            "研究的是容量截断前的原始 top-1 统计；容量截断后的调度与 top-$k$ 路由有不同的可行几何，top-$k$ 只给出 top-2 构造。",
+            "受控训练只用了四层 150M 模型、16.8M token 与三个系数，公开检查点只评估了部分层，层选择基于初步集。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张",
+          "items": [
+            "对 $N\\geq3$，$L_{\\rm sw}$ 的精确下确界是 $N/\\lfloor(N+1)^2/4\\rfloor=(4+o(1))/N$，不是 1；$N=2$ 时为 7/8。",
+            "逼近下确界的路由把 token 均匀分给约一半专家，其余专家闲置；每个 token 的门控逼近“所属专家 + 全部闲置专家”上的均匀分布，所属专家保持唯一 top-1。",
+            "所有极值硬负载都是阶梯向量 $v^{(k)}$，且近最优负载必须逼近这一半死族（增量稳定性界）。",
+            "在 top-$k$ 加后选择重归一化下，存在使损失严格下降而专家分配与路由输出不变的扰动。",
+            "公开 MoE 检查点与受控训练中观察到低于 1 的损失与闲置专家共存，Switch 正则化可诱导负硬-软相关。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "下确界结论针对无约束可测路由与非原子 token 空间；有限 logit 只能逼近。",
+            "统计量是容量截断前的 top-1 硬分配与全 softmax 平均概率；top-$k$ 模型使用论文定义的 $L_k$。",
+            "固定有限批次需要格点修正，误差上界 $N/(4T^2)$；IID 小批量在 $T=1$ 时下确界为 1。",
+            "公开检查点的负相关与闲置专家共存是观测结果，受控训练的负相关结论基于三个种子与两个系数。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "预测损失、共享参数与分配变化如何共同决定训练中可达的路由模式，论文明确说仍然开放。",
+            "容量截断后调度与一般 top-$k$ 路由的精确下确界未报告。",
+            "替换损失（如不奖励零 token 专家软质量的损失）是否在实践中更好，论文只给出建议，未做训练对比。",
+            "公开检查点只评估了部分层，层选择基于初步集；受控训练规模有限。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "Switch 损失低于 1 不是均衡的证据，而是硬负载与软质量负相关的信号；判断均衡应直接看硬负载（如 TV 或 MaxVio），并警惕奖励闲置专家软质量的损失。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 2–3 句",
+      "quote": "We prove the sharp infimum $\\inf L_{\\rm sw}=\\frac{N}{\\lfloor(N+1)^2/4\\rfloor}=\\frac{4+o(1)}{N}\\quad(N\\geq3)$.",
+      "supports": "下确界不是 1 而是 $N/M_N$"
+    },
+    {
+      "id": "S2",
+      "locator": "§6.1 第 1 段",
+      "quote": "Expert 37 receives no hard assignment but retains mean soft mass $0.00830$ , or $2.12$ times the uniform reference.",
+      "supports": "公开检查点中损失低于 1 且与闲置专家共存"
+    },
+    {
+      "id": "S3",
+      "locator": "§6.3 第 3 段",
+      "quote": "With Switch regularization, the endpoint correlation is $-0.035$ at $\\alpha=0.01$ and becomes more negative at $\\alpha=0.03$ , reaching $-0.461$",
+      "supports": "受控训练中 Switch 正则化可诱导负硬-软相关"
+    },
+    {
+      "id": "S4",
+      "locator": "§1 第 4 段",
+      "quote": "A loss below 1 corresponds exactly to negative hard–soft alignment: across experts, higher soft mass tends to accompany lower hard load.",
+      "supports": "损失低于 1 等价于硬-软负相关"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.1 第 1 段",
+      "quote": "Each dead expert receives $k$ times as much mean soft mass as each active expert.",
+      "supports": "极值构造中闲置专家获得更多软质量"
+    },
+    {
+      "id": "S6",
+      "locator": "§5 第 1 段",
+      "quote": "In particular, every zero-load expert has a strictly negative derivative on every token.",
+      "supports": "路由单元内零负载专家的 logit 有严格负导数，损失可通过软重分配下降"
+    },
+    {
+      "id": "S7",
+      "locator": "§6.3 第 4 段",
+      "quote": "All 10,000 randomizations of each endpoint yield positive correlations, with means of $0.531$ and $0.452$ , respectively.",
+      "supports": "负硬-软相关是训练诱导的，不是概率分布形状的必然结果"
+    },
+    {
+      "id": "S8",
+      "locator": "§6.2 第 3 段",
+      "quote": "Removing the correction bias raises $L_{8}$ to $0.98127$ and $0.98536$ , respectively.",
+      "supports": "DeepSeek 偏置辅助选择只贡献部分硬-软分离"
+    },
+    {
+      "id": "S9",
+      "locator": "§6.3 第 2 段",
+      "quote": "At $\\alpha=0.01$ , both MoE layers reach Switch losses below one during training, ending at $0.993$ in layer 1 and $0.984$ in layer 3, while held-out C4 NLL decreases.",
+      "supports": "受控训练中损失低于 1 与 NLL 下降同时发生"
+    },
+    {
+      "id": "S10",
+      "locator": "§6 Summary 段",
+      "quote": "Approaching the infimum requires the selected expert’s softmax weight to fall to roughly $2/N$ , which can be resisted by the prediction objective as this weight scales the expert’s output.",
+      "supports": "实测损失远高于理论下确界的原因"
+    },
+    {
+      "id": "S11",
+      "locator": "§8 第 3 段",
+      "quote": "The sharp infimum tells us what the auxiliary loss permits, not which router a language model will learn.",
+      "supports": "论文自述局限：下确界不决定训练学到的路由器"
+    },
+    {
+      "id": "S12",
+      "locator": "§5 第 3 段",
+      "quote": "With expert outputs fixed, the routed outputs are therefore unchanged. Yet every other expert’s full-softmax probability decreases, so $L_{k}=N\\sum_{i}f_{i}^{(k)}P_{i}$ strictly decreases because $f_{j}^{(k)}=0$ .",
+      "supports": "top-$k$ 加后选择重归一化下损失可在输出不变时下降"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.1 第 2 段",
+      "quote": "For $N=64$ , the sharp value is $64/1056\\approx 0.0606$ , versus one for every perfectly balanced hard load.",
+      "supports": "下确界随 N 增大按约 4/N 衰减"
+    },
+    {
+      "id": "S14",
+      "locator": "§6.2 第 2 段",
+      "quote": "Its mean soft mass is $0.016759$ , above the uniform value $1/64=0.015625$ .",
+      "supports": "Qwen2 中零分配专家保留高于均匀值的软质量"
+    },
+    {
+      "id": "S15",
+      "locator": "§6.2 第 4 段",
+      "quote": "In Marco-Nano layer 0, expert 203 receives none of the 8,388,608 top-8 assignments, yet its mean soft mass is 2.14 times the uniform value.",
+      "supports": "Marco 检查点中闲置专家软质量高于均匀值"
+    }
+  ],
+  "limits": [
+    "下确界刻画的是辅助损失允许什么，而不是语言模型会学到什么路由器；预测损失、共享参数与分配变化如何影响可达路由模式仍然开放（§8）。",
+    "有限 logit 的严格 softmax 只能逼近极值而不能达到；固定有限批次上硬负载落在格点，需要附录 D 的修正。",
+    "研究的是容量截断前的原始 top-1 统计；容量截断后的调度与 top-$k$ 路由有不同的可行几何，top-$k$ 只给出 top-2 构造。",
+    "受控训练只用了四层 150M 模型、16.8M token 与三个系数，公开检查点只评估了部分层，层选择基于初步集。"
+  ],
+  "suggestedValidation": [
+    "在更大规模、更多层的 MoE 训练中重复 $\\alpha$ 扫描，检验负硬-软相关与闲置专家共存是否随规模持续。",
+    "设计不奖励零 token 专家软质量的替换损失（如直接约束硬负载的损失），与 Switch 损失做端到端训练对比。",
+    "在容量截断后的调度与一般 top-$k$ 路由下推导或数值估计精确下确界，检验半死构造是否仍是最优。",
+    "把硬负载指标（TV、MaxVio）与 $L_{\\rm sw}$ 同时记录，验证“损失低于 1 时硬负载是否仍不均衡”的监控建议。",
+    "在真实训练中检验预测目标对选中专家 softmax 权重降到约 $2/N$ 的抵抗程度，量化理论下确界与实测损失之间的差距来源。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49105.txt",
+    "materialChars": 78156,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 26099,
+      "completion_tokens": 8318,
+      "total_tokens": 34417
+    },
+    "generatedAt": "2026-12-31T06:57:58.026Z"
+  }
+}

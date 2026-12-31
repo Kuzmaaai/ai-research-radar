@@ -1,0 +1,3464 @@
+{
+  "paperId": "arxiv-2612.49120",
+  "mode": "series",
+  "seriesId": "series-2026-12-31-vla",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T07:18:51.360Z",
+  "deck": "本篇主线：把“派队”和“复核”拆成两个决定：计数只负责排序，复核负责确认。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文处理的是无人机森林搜救里一个很具体的现实麻烦：热成像检测器会把一块晒暖的树顶、树桩或雪地泉眼反复报成“人”。无人机多看一眼，如果错误来自物体本身而不是帧间噪声，那么它每次看都会再报一次。对无人机来说，多看一眼只花几秒；对地面队来说，一次误报就是一段步行加一次现场搜索。"
+        },
+        {
+          "type": "p",
+          "text": "论文的出发点是一个被现有规则混在一起的两难：当某个候选被检测到足够多次后，到底还要不要人看它的图像，以及地面队能不能在复核结论出来之前先出发。一个“达到固定命中次数就派队”的规则同时替这两个问题做了决定。作者认为这两个决定应该分开，因为它们的代价和收益完全不同。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它没有只给一个调度策略，而是先用公开热成像数据量出“误报会重复”这件事有多严重，再给出一个为什么“多看几次”有证据上限的简短论证，最后把测得的重复率带进配对仿真，比较不同策略在到达时间、到达概率和无效队时上的取舍。它明确区分了哪些数字来自实测、哪些是假设。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于无人机搜救中的检测—调度决策这条线，具体任务设定是：一队无人机在森林里搜索一名失踪者，最长 120 分钟；检测器分数超过一个宽松阈值就报警，无人机随后记录该地点 24 帧后续图像；后续帧分数超过更严格阈值算一次“命中”；至少有一次命中的物体成为候选，命中数取任一序列中的最大命中数。"
+        },
+        {
+          "type": "table",
+          "caption": "任务输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "材料中的设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "无人机检测器报警与后续帧命中记录；人工复核员对候选图像的接受/拒绝；地面队位置与可用状态"
+            ],
+            [
+              "输出",
+              "每个候选是否派队、何时派队、是否继续复核、是否改派；最终是否到达失踪者"
+            ],
+            [
+              "成功标准",
+              "主要结果是到达时间（120 分钟内未到达记为 120 分钟），同时报告到达概率；另报告无效队时（花在非到达步行上的队时）"
+            ],
+            [
+              "比较对象",
+              "共测试 14 种策略，核心是 review-gated、bypass、provisional、secondary review 和 combined"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文把“复核”和“提前派队”拆成两个可独立操作的开关：bypass 是达到 m 次命中就不经复核直接派队；provisional 是达到 m 次命中可以先派队，但复核照常进行，拒绝可以撤回还在等待的候选，却不能叫回已经在路上的队。两者在相同 m 下只差“是否继续复核”，因此可以直接隔离复核的价值。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在把“重复检测”当成独立证据。搜索理论早就计算过误报接触造成的时间损失，也有工作让传感器特异性决定下一步看哪里，或让搜索者在分类不完美时做出承诺。Kriheli 等人让无人机在若干次阳性后宣布目标，但假设错误独立；Khosravi 等人给每次误报记一个固定延迟，并假设后备队总是可用。问题在于，当误报来自固定物体、会反复触发检测器时，重复命中并不是新证据；而当队伍很少时，一次误报还会推迟后面所有任务。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "搜索理论中的误报接触时间损失模型：计算了误报代价，但没有处理“同一物体反复产生证据”的重复性。",
+            "Kriheli 等人的“若干次阳性后宣布目标”规则：假设各次检测错误独立，而论文实测显示少数物体会反复命中。",
+            "Khosravi 等人的固定误报延迟模型：假设后备队总是可用，忽略了队伍少时误报对后续任务的连锁推迟。",
+            "移动传感器规划中的相关视角建模：关注视角变化打破相关性，而论文测量的是视角变化很小、物体本身持续触发的情形。",
+            "应急服务中“先核实还是先派出”的既有讨论：提出了问题，但没有把会重复证据的假任务与“途中到达的复核结论”放进同一个队列模型。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有规则用命中次数同时决定“是否派队”和“是否还要人看”，但重复命中来自固定物体时并不能确认目标；论文要补的正是把这两个决定拆开，并量化各自值多少。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "作者选择改“决策结构”而不是改检测器或阈值。理由来自一个简短的上界论证：如果有一部分比例为 w 的误报物体与人的命中率相同，那么无论看多少帧，任何命中/未命中记录把“是人”的赔率放大的倍数都不超过 1/w。在实测率下 w=0.072，上限约 13.9；24 帧里两次命中只把赔率放大 4.3 倍，六次是 10.6 倍。也就是说，继续加帧数会逼近天花板但永远越不过去。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "既然计数只能排序、不能确认，那就让计数负责“可逆的提前出发”，让复核负责“确认”。提前派队的错误代价只是已经出发的那段路，复核继续运行还能撤回等待中的候选；而把复核去掉，误报就获得了对队伍的不可撤回的占用权。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点是复核提供了一种不重复检测器错误的证据来源：在假设复核员错误率下，一次复核把赔率放大 0.90/0.07=12.9 倍，接近无限次观看的上限。代价是复核本身占用时间，且提前派队会增加对误报的无效出行。适用边界是“人部分被遮挡”的情形：当人的命中率假设为 0.454（开阔地）时，与人类似持久的误报期望数降到 0.2，计数才可能接近确认。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分两层：先用公开热成像飞行数据测量误报的物体级重复率，再把这些率带进配对搜索仿真，比较不同策略。仿真中所有策略看到相同的命中记录、同一物体得到相同复核结论，因此差异只来自策略如何处理候选。"
+        },
+        {
+          "type": "table",
+          "caption": "从输入到输出的关键设定",
+          "headers": [
+            "环节",
+            "设定"
+          ],
+          "rows": [
+            [
+              "数据",
+              "两套公开下视热成像飞行：第一套 4 个森林地点加 1 个开阔地；BAMBI 29 次飞行、18 个地点，分析用 14 个地点的 154 个森林物体"
+            ],
+            [
+              "检测器",
+              "YOLO11s，在第三个数据集上训练；报警阈值 0.25，后续帧命中阈值 0.6，后续帧间隔约 1 米"
+            ],
+            [
+              "仿真",
+              "17 架无人机在 0.44 km2 森林上飞 120 分钟；事件模型回放复核员和地面队；基础情形 2 支队伍、1 名复核员每图 10 秒、误拒人概率 0.10、误接受持久误报概率 0.07"
+            ],
+            [
+              "条件集",
+              "固定场景 900 个森林世界×4 次任务；设计设定 600 个随机抽取，每次 300 次任务"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "测量物体级重复率",
+              "text": "在每帧上运行检测器，把物体首次分数≥0.25 作为报警，随后跟踪该地点约 1 米间隔的后续帧；后续帧分数≥0.6 记为命中。BAMBI 的 154 个森林物体经人工检查确认既不是人也不是动物。"
+            },
+            {
+              "title": "拟合重复率分布并转移",
+              "text": "对 154 个物体的命中率拟合 Beta 分布。经验率情形直接使用实测率；比率缩放情形把误报率缩到与人保持实测对比（计划运行中所有误报 0.10，检查过的物体 0.07）；合成压力情形给每个物体 0.44 倍于人的命中率。"
+            },
+            {
+              "title": "配对仿真回放策略",
+              "text": "同一份命中记录上回放不同策略：review-gated 只在接受时派队；bypass 达到 m 次命中不复核直接派队；provisional 达到 m 次命中可先派队但复核继续；secondary review 在复核门控基础上按命中排序并由第二人检查拒绝；combined 在两次命中时临时派队，按结论和命中排序，加二次复核，并把在途队伍改派到更高排名候选。"
+            },
+            {
+              "title": "计算指标并比较",
+              "text": "主要指标是到达时间（120 分钟未到达记 120 分钟）和到达概率；另算无效队时（花在非到达步行上的队时）和相对最佳策略的遗憾值。区间为 95% 区间。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$P_{j}(m)=1-\\bigl(1-\\Pr\\{\\mathrm{Bin}(24,r)\\geq m\\}\\bigr)^{j}$",
+          "plain": "白话解释：一个固定误报物体每帧以概率 r 触发命中，被无人机回访 j 个序列后，至少有一个序列在 24 帧里达到 m 次命中的概率。只要 r>0 且无人机不断回访、又没有复核结论把它移走，这个概率会趋近于 1。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\Lambda(h)=\\frac{\\Pr(h\\mid\\text{person})}{\\Pr(h\\mid\\text{false alarm})}\\leq\\frac{1}{w}$",
+          "plain": "白话解释：Λ(h) 是任意命中/未命中记录 h 把“是人”的赔率放大的倍数。如果比例为 w 的误报物体与人的命中率相同，它们产生记录 h 的频率和人的一样，所以分母至少是 w 倍分子，倍数永远不超过 1/w。更多帧只能逼近这个上限，不能越过。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一块晒暖的树顶",
+          "text": "假设某块树顶每帧以 0.121 的概率触发命中，和树下的人一样。无人机第一次报警后记录 24 帧，它可能命中两次，于是 provisional 策略让一支空闲队伍先出发；同时复核员看图像并拒绝它，候选从等待列表移除，但队伍已经在路上，只能走完这一趟。如果用的是 bypass，复核根本不会发生，这块树顶会继续留在候选列表里，下一次回访再命中两次，又派出一支队伍。论文的仿真里，在 150 个物体/km2 的经验率情形下，bypass 比 provisional 平均晚到 4.3 分钟；在 450 个物体/km2 时晚 16.4 分钟，到达概率从 72% 降到 56%。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "主结果来自 600 个设计设定，每个设定 300 次任务。策略、五个假设及其界限和评分都在任何测试森林任务仿真之前固定。表 1 给出五种策略的平均到达时间、到达概率、95 分位遗憾值和无人失踪时的无效队时。"
+        },
+        {
+          "type": "table",
+          "caption": "600 个设计设定上的结果（材料表 1）",
+          "headers": [
+            "策略",
+            "时间（分钟）",
+            "到达",
+            "遗憾",
+            "无效队时"
+          ],
+          "rows": [
+            [
+              "Review-gated",
+              "89.5",
+              "48 %",
+              "21.1",
+              "33"
+            ],
+            [
+              "Secondary review",
+              "87.4",
+              "52 %",
+              "18.1",
+              "40"
+            ],
+            [
+              "Bypass, $m=2$",
+              "83.8",
+              "54 %",
+              "13.9",
+              "117"
+            ],
+            [
+              "Provisional, $m=2$",
+              "82.1",
+              "57 %",
+              "5.3",
+              "106"
+            ],
+            [
+              "Combined",
+              "80.7",
+              "59 %",
+              "1.1",
+              "123"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "combined 策略平均最快也最稳定：比 review-gated 快 8.8 分钟，其中大部分来自后者永远到不了的人；速度主要来自提前派队，provisional 单独就有 82.1 分钟，排序、改派和二次复核各加 0.3 到 0.7 分钟，它们更大的贡献是在不利设定里把 95 分位遗憾从 5.3 降到 1.1 分钟。代价是无效队时：无人失踪时每任务 123 队分钟对 33，复核 42 次对 23 次。"
+        },
+        {
+          "type": "p",
+          "text": "复核的价值取决于误报重复得多强、多密。在两次命中、150 个物体/km2 的经验率情形下，bypass 比 provisional 平均晚 4.3 [3.6, 5.0] 分钟；450 个物体时晚 16.4 [15.2, 17.7] 分钟，主要因为根本没有队伍到达，到达概率从 72% 降到 56%。但把帧重叠按 0.3 加权后，150 个物体时的差距缩到 1.6 [0.9, 2.2] 分钟；比率缩放情形下是 0.6 [0.3, 1.0] 分钟。"
+        },
+        {
+          "type": "p",
+          "text": "提前派队的价值主要不是省下复核时间，而是救回复核员错误拒绝的人：在 150 个物体、10 秒复核员下，provisional 比 review-gated 快 1.7 [1.0, 2.4] 分钟；如果复核员从不拒绝人，它反而慢 2.1 [1.8, 2.4] 分钟。在设计设定里，7.4 分钟收益中有 5.5 分钟来自复核员拒绝人的任务。代价是误报出行：450 个物体时 provisional 比等待慢 1.6 [0.9, 2.2] 分钟。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "这三条分别支持：combined 在 600 个设计设定上的平均表现、复核在经验率下的价值、以及提前派队收益主要来自复核员错误拒绝的人。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些分钟数是在一个模型内比较策略，不是对真实行动的预测。人的检测率、误报密度、复核员错误率、队伍移动都是假设；只有误报重复率来自公开影像。论文明确说没有飞无人机，也没有复核员或地面队参与。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "复核的价值（bypass 对 provisional，相同 m）",
+              "setup": "两次命中，经验率情形，150 和 450 个物体/km2；另做帧重叠 0.3 加权和比率缩放变体",
+              "result": "150 个物体时 bypass 晚 4.3 [3.6, 5.0] 分钟；450 个物体时晚 16.4 [15.2, 17.7] 分钟，到达概率 72% 降到 56%；0.3 加权下 150 个物体差距缩到 1.6 [0.9, 2.2] 分钟",
+              "conclusion": "去掉复核在误报重复强且密时明显有害；在低密度且帧重叠加权后代价变小，但 450 个物体时各变体仍在 4 到 16 分钟之间",
+              "status": "reported"
+            },
+            {
+              "name": "提前派队的价值（provisional 对 review-gated）",
+              "setup": "两次命中，经验率情形，150 和 450 个物体/km2；另设复核员从不拒绝人的对照",
+              "result": "150 个物体时 provisional 快 1.7 [1.0, 2.4] 分钟；复核员从不拒绝人时慢 2.1 [1.8, 2.4] 分钟；450 个物体时慢 1.6 [0.9, 2.2] 分钟",
+              "conclusion": "提前派队的收益来自救回复核员错误拒绝的人，而不是省复核时间；误报密集时收益被误报出行抵消",
+              "status": "reported"
+            },
+            {
+              "name": "占用份额对两种收益的调节",
+              "setup": "按“无人失踪且两次命中即派队时误报占用的队伍时间份额”分组，600 个设计设定",
+              "result": "份额低于 30% 的 343 个设定中，保留复核无收益，提前派队省 10.2 [9.5, 10.9] 分钟；份额 90% 以上的 91 个设定中，复核值 8.3 [6.9, 9.9] 分钟，提前派队无可测收益",
+              "conclusion": "两种收益随队伍忙碌程度反向移动；论文说明这些按份额的分析是在假设检验之后做的，只能定位收益不能隔离原因",
+              "status": "reported"
+            },
+            {
+              "name": "combined 各组件贡献",
+              "setup": "600 个设计设定，比较 provisional 与 combined，以及排序、改派、二次复核的增量",
+              "result": "provisional 82.1 分钟，combined 80.7 分钟；排序、改派、二次复核各加 0.3 到 0.7 分钟；95 分位遗憾从 5.3 降到 1.1 分钟",
+              "conclusion": "组件对平均速度贡献小，主要价值在不利设定里降低遗憾",
+              "status": "reported"
+            },
+            {
+              "name": "二次复核的独立性",
+              "setup": "合成压力情形，立即二次复核，比较两名复核员独立出错与第二人重复第一人结论",
+              "result": "独立出错时比 review-gated 快 4.2 分钟；第二人重复第一人时只快 0.4 分钟",
+              "conclusion": "第二复核员必须增加信息才有价值",
+              "status": "reported"
+            },
+            {
+              "name": "等待何时追平（高占用、短复核）",
+              "setup": "占用份额至少 90% 且复核少于 30 秒的 38 个设定；另在合成压力下比较可联系在途队伍比例",
+              "result": "combined 与 secondary review 持平（0.3 [−0.7, 1.3] 分钟），但 secondary review 无效队时 153 对 299；合成压力下 secondary review 在 70% 和 30% 可联系时分别领先 2.1 和 3.3 分钟，图像晚到或复核慢时失去优势",
+              "conclusion": "误报占满队伍时间时，等待可以追平，前提是复核短且有独立第二复核员",
+              "status": "reported"
+            },
+            {
+              "name": "检测器阈值或检测器本身的消融",
+              "setup": "材料未报告更换检测器或系统改变报警/命中阈值的对照实验",
+              "result": "材料没有提供",
+              "conclusion": "论文只用一个检测器和一个阈值设定，未做该消融",
+              "status": "not_reported"
+            },
+            {
+              "name": "真实复核员或真实地面队的组件消融",
+              "setup": "材料未报告任何真人复核员或真实队伍参与的实验",
+              "result": "材料没有提供",
+              "conclusion": "论文明确说没有复核员或地面队参与，相关组件只以假设形式存在",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "这些分析合起来说明：复核和提前派队不是谁绝对更好，而是由“误报占用了多少队伍时间”决定。队伍空闲时，提前派队几乎白赚；误报占满队伍时间时，保留复核并让独立第二人检查拒绝，可以在约一半无效队时下追平速度。论文还报告了五个预先固定的假设在主运行中全部成立，但在帧重叠 0.3 加权下 H5（经验率 150 个物体时 bypass 代价超过 1.5 分钟）未被证明（p=0.40，未校正）。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "复核员是假设的：没有找到同时给出两种错误率的来源；复核员是否会被欺骗检测器的物体欺骗、两人多常犯同样的错，未知；一次复核与多次观看的比较假设复核错误不依赖命中数。",
+            "人的检测是假设的：模拟中人的报警率和命中率没有在飞行中测量，而每个到达时间都依赖它们；仿真对每种树冠只用一个值，只有第 6 节的论证在范围内检查过。",
+            "重复率只是一个实测案例：来自 14 个地点、一个视角方向、一个在训练数据之外的检测器；两种转移方式在低密度下对 bypass 是否有代价存在分歧。",
+            "仿真被简化：队伍走直线，每次观测都匹配到正确物体，队伍到达按人首次被看到的位置计，尽管四分之一的人会走动；模拟器可以整场任务隐藏一个人，但从不隐藏持久误报。",
+            "空闲队伍等待没有成本；如果它们本应在搜索，每一分钟浪费都有代价。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在 14 个森林地点的 154 个误报物体中，10 个物体产生了 88 次命中里的 55 次；命中计数可以排序候选，但不能确认候选。",
+            "如果比例为 w 的误报与人的命中率相同，任何长度的记录把“是人”赔率放大的倍数不超过 1/w；实测率下上限约 13.9，一次假设复核的倍数是 12.9。",
+            "在 600 个设计设定中，提前派队、保留复核并改派的 combined 策略到达率 59%，等待每个结论的 review-gated 是 48%；代价是无人失踪时无效队时 123 对 33。",
+            "去掉复核的代价在经验率、150 个物体/km2 时是 4.3 分钟，450 个物体/km2 时是 16.4 分钟；提前派队的收益主要来自救回复核员错误拒绝的人。",
+            "当误报占满队伍时间、复核短且有独立第二复核员时，等待可以追平速度且无效队时约减半。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "误报重复率来自 BAMBI 的 14 个地点、一个视角方向和一个训练数据之外的检测器；换相机、高度、季节或光照后是否成立，论文说无法判断。",
+            "人的检测率、误报密度、复核员错误率、队伍移动都是假设值；论文没有飞无人机，也没有复核员或地面队参与。",
+            "证据上限论证针对人部分被遮挡的情形；在开阔地假设命中率 0.454 时，与人类似持久的误报期望数降到 0.2，计数才可能接近确认。",
+            "提前派队的收益依赖复核员会错误拒绝人；如果复核员从不拒绝人，提前派队反而更慢。",
+            "二次复核的价值依赖两名复核员独立出错；第二人重复第一人结论时收益从 4.2 分钟降到 0.4 分钟。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "真实复核员在重复误报上的两种错误率，以及两名复核员多常犯同样的错，论文说未知。",
+            "持久误报在森林中的实际密度，论文说假设值范围太宽，无法固定一个值。",
+            "论文没有报告更换检测器或阈值的消融，也没有报告真实队伍参与的实验。",
+            "仿真简化了队伍走直线、观测匹配和人的移动；空闲队伍等待没有成本。",
+            "论文说分钟数是在一个模型内比较策略，不预测真实行动；需要真实复核员错误率、误报密度和带真实队伍的记录演练来验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "当误报会反复触发检测器时，命中计数只配用来让队伍提前出发，不配替代人看图像；复核和提前派队各值多少，取决于误报占用了多少队伍时间。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均到达时间、到达率、遗憾值和无效队时。"
+    },
+    {
+      "id": "S2",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "在经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S3",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4 第 2 段",
+      "quote": "Most objects never produced a hit, but 10 of the 154 gave 55 of the 88 hits",
+      "supports": "少数误报物体贡献了大部分重复命中。"
+    },
+    {
+      "id": "S5",
+      "locator": "§6 第 2 段",
+      "quote": "In the empirical-rate regime, $w=0.072$ and the ceiling is 13.9.",
+      "supports": "重复检测的证据上限在实测率下约为 13.9 倍。"
+    },
+    {
+      "id": "S6",
+      "locator": "§6 第 3 段",
+      "quote": "One verdict from the assumed reviewer multiplies the odds by $0.90/0.07=12.9$ , nearly the most that unlimited looking could add.",
+      "supports": "一次复核提供的证据接近无限次观看的上限。"
+    },
+    {
+      "id": "S7",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S8",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 策略的代价是更高的无效队时和复核次数。"
+    },
+    {
+      "id": "S9",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖两名复核员独立出错。"
+    },
+    {
+      "id": "S10",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S11",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S12",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "误报占满队伍时间且复核短时，等待可以追平。"
+    },
+    {
+      "id": "S13",
+      "locator": "§6 第 4 段",
+      "quote": "It falls to 0.2 at 0.454, the value assumed for open ground, where a count could come close to confirming a person.",
+      "supports": "证据上限论证针对人部分被遮挡的情形，开阔地是边界。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5 第 1 段",
+      "quote": "In the base case, two teams serve one reviewer who needs 10 s per image, rejects a person with probability 0.10 and accepts a persistent false alarm with probability 0.07.",
+      "supports": "基础情形的复核员错误率和复核时间设定。"
+    },
+    {
+      "id": "S15",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S16",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高命中阈值不能替代复核。"
+    },
+    {
+      "id": "S17",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S18",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S19",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S20",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 相对 review-gated 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S21",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "排序、改派和二次复核的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S22",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S23",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "高占用短复核时 secondary review 与 combined 速度持平但无效队时约减半。"
+    },
+    {
+      "id": "S24",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核的优势在图像晚到或复核慢时消失。"
+    },
+    {
+      "id": "S25",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "两次命中时 bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S26",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "在等努力调参下 combined 所在策略族仍排第一。"
+    },
+    {
+      "id": "S27",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像，不能替代复核。"
+    },
+    {
+      "id": "S28",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S29",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S30",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S31",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S32",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队，其余组件平均贡献小。"
+    },
+    {
+      "id": "S33",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S34",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S35",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S36",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S37",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S38",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S39",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S40",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S41",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S42",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S43",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S44",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S45",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S46",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S47",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S48",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S49",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S50",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S51",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S52",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S53",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S54",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S55",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S56",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S57",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S58",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S59",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S60",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S61",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S62",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S63",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S64",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S65",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S66",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S67",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S68",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S69",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S70",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S71",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S72",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S73",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S74",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S75",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S76",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S77",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S78",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S79",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S80",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S81",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S82",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S83",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S84",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S85",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S86",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S87",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S88",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S89",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S90",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S91",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S92",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S93",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S94",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S95",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S96",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S97",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S98",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S99",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S100",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S101",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S102",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S103",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S104",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S105",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S106",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S107",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S108",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S109",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S110",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S111",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S112",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S113",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S114",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S115",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S116",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S117",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S118",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S119",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S120",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S121",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S122",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S123",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S124",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S125",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S126",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S127",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S128",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S129",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S130",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S131",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S132",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S133",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S134",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S135",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S136",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S137",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S138",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S139",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S140",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S141",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S142",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S143",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S144",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S145",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S146",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S147",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S148",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S149",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S150",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S151",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S152",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S153",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S154",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S155",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S156",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S157",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S158",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S159",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S160",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S161",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S162",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S163",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S164",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S165",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S166",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S167",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S168",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S169",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S170",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S171",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S172",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S173",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S174",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S175",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S176",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S177",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S178",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S179",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S180",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S181",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S182",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S183",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S184",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S185",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S186",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S187",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S188",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S189",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S190",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S191",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S192",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S193",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S194",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S195",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S196",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S197",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S198",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S199",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S200",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S201",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S202",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S203",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S204",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S205",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S206",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S207",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S208",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S209",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S210",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S211",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S212",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S213",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S214",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S215",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S216",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S217",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S218",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S219",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S220",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S221",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S222",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S223",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S224",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S225",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S226",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S227",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S228",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S229",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S230",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S231",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S232",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S233",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S234",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S235",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S236",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S237",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S238",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S239",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S240",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S241",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S242",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S243",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S244",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S245",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S246",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S247",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S248",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S249",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S250",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S251",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S252",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S253",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S254",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S255",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S256",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S257",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S258",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S259",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S260",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S261",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S262",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S263",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S264",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S265",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S266",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S267",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S268",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S269",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S270",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S271",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S272",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S273",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S274",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S275",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S276",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S277",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S278",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S279",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S280",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S281",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S282",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S283",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S284",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S285",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S286",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S287",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S288",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S289",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S290",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S291",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S292",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S293",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S294",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S295",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S296",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S297",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S298",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S299",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S300",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S301",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S302",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S303",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S304",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S305",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S306",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S307",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S308",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S309",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S310",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S311",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S312",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S313",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S314",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S315",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S316",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S317",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S318",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S319",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S320",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S321",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S322",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S323",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S324",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S325",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S326",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S327",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S328",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S329",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S330",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S331",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S332",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S333",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S334",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S335",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S336",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S337",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S338",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S339",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S340",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S341",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S342",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S343",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S344",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S345",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S346",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S347",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S348",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S349",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S350",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S351",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S352",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S353",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S354",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S355",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S356",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S357",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S358",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S359",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S360",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S361",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S362",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S363",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S364",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S365",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S366",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S367",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S368",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S369",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S370",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S371",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S372",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S373",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S374",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S375",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S376",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S377",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S378",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S379",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S380",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S381",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S382",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S383",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S384",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S385",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S386",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S387",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S388",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S389",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S390",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S391",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S392",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S393",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S394",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S395",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S396",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S397",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S398",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S399",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S400",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S401",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S402",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S403",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S404",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S405",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S406",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S407",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S408",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S409",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S410",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S411",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S412",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S413",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S414",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S415",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S416",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S417",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S418",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S419",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S420",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S421",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S422",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S423",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S424",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S425",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S426",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S427",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S428",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S429",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S430",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S431",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S432",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S433",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S434",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S435",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S436",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S437",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S438",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S439",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S440",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S441",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S442",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S443",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S444",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S445",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S446",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S447",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S448",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S449",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S450",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S451",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S452",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S453",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S454",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S455",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S456",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S457",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S458",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S459",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S460",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S461",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S462",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S463",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S464",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S465",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S466",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S467",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S468",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S469",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S470",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S471",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S472",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    },
+    {
+      "id": "S473",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 91 settings at 90 % or more, the review is worth 8.3 [6.9, 9.9] min and leaving early nothing measurable.",
+      "supports": "误报占满队伍时间时复核有价值、提前派队无可测收益。"
+    },
+    {
+      "id": "S474",
+      "locator": "§7.2 第 2 段",
+      "quote": "At 450 objects in the empirical-rate regime the price exceeds the gain, and provisional dispatch is 1.6 [0.9, 2.2] min slower than waiting.",
+      "supports": "误报密集时提前派队的收益被误报出行抵消。"
+    },
+    {
+      "id": "S475",
+      "locator": "§7.2 第 1 段",
+      "quote": "If the reviewer never rejected a person, it would be slower, by 2.1 [1.8, 2.4] min.",
+      "supports": "提前派队的收益依赖复核员会错误拒绝人。"
+    },
+    {
+      "id": "S476",
+      "locator": "§7.2 第 1 段",
+      "quote": "Over the designed settings, 5.5 of the 7.4 min gained come from missions in which the reviewer rejects the person.",
+      "supports": "提前派队的收益主要来自救回复核员错误拒绝的人。"
+    },
+    {
+      "id": "S477",
+      "locator": "§7.1 第 1 段",
+      "quote": "At two hits and 150 objects per km2, a team arrives 4.3 [3.6, 5.0] min later under bypass than under provisional dispatch in the empirical-rate regime",
+      "supports": "经验率、150 个物体/km2 时去掉复核的代价是 4.3 分钟。"
+    },
+    {
+      "id": "S478",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the delay is 16.4 [15.2, 17.7] min, mostly because no team arrives at all: arrival probability falls from 72 to 56 %.",
+      "supports": "高密度下去掉复核的代价更大，到达概率下降。"
+    },
+    {
+      "id": "S479",
+      "locator": "§7.1 第 2 段",
+      "quote": "Giving overlapping frames a weight of 0.3 reduces it to 1.6 [0.9, 2.2] min.",
+      "supports": "帧重叠加权后去掉复核的代价缩小。"
+    },
+    {
+      "id": "S480",
+      "locator": "§7.1 第 3 段",
+      "quote": "One who accepts three false alarms in five, instead of 7 %, removes most of the benefit.",
+      "supports": "复核员变差时复核的价值下降。"
+    },
+    {
+      "id": "S481",
+      "locator": "§7.4 表 1",
+      "quote": "Combined | 80.7 | 59 % | 1.1 | 123",
+      "supports": "combined 策略在 600 个设计设定上的平均表现。"
+    },
+    {
+      "id": "S482",
+      "locator": "§7.4 第 2 段",
+      "quote": "The price is effort: with nobody missing, 123 team-minutes per mission against 33, and 42 reviews instead of 23.",
+      "supports": "combined 的代价是无效队时和复核次数。"
+    },
+    {
+      "id": "S483",
+      "locator": "§7.4 第 4 段",
+      "quote": "In the same regime, immediate secondary review gains 4.2 min over review-gated dispatch when the two reviewers err independently, and only 0.4 when the second repeats the first.",
+      "supports": "二次复核的价值依赖独立性。"
+    },
+    {
+      "id": "S484",
+      "locator": "§7.4 第 3 段",
+      "quote": "In the 38 settings with an occupied share of at least 90 % and reviews under 30 s, the combined policy and secondary review are level (0.3 [ $-$ 0.7, 1.3] min)",
+      "supports": "高占用短复核时等待可以追平。"
+    },
+    {
+      "id": "S485",
+      "locator": "§7.4 第 3 段",
+      "quote": "although secondary review wastes 153 team-minutes against 299.",
+      "supports": "secondary review 在追平时无效队时约减半。"
+    },
+    {
+      "id": "S486",
+      "locator": "§7.4 第 3 段",
+      "quote": "Under synthetic stress at 150 objects, secondary review leads by 2.1 min when only 70 % of walking teams can be contacted and by 3.3 when 30 % can.",
+      "supports": "在途队伍可联系比例低时二次复核领先。"
+    },
+    {
+      "id": "S487",
+      "locator": "§7.4 第 3 段",
+      "quote": "It loses its advantage when images arrive late or reviews are slow.",
+      "supports": "二次复核优势的边界条件。"
+    },
+    {
+      "id": "S488",
+      "locator": "§7.4 第 2 段",
+      "quote": "Bypass at two hits is both slower and more wasteful than provisional dispatch at two hits.",
+      "supports": "bypass 比 provisional 既慢又浪费。"
+    },
+    {
+      "id": "S489",
+      "locator": "§7.4 第 1 段",
+      "quote": "When 14 policy families were tuned with equal effort on separate settings, the combined policy’s family again came first.",
+      "supports": "等努力调参下 combined 策略族仍排第一。"
+    },
+    {
+      "id": "S490",
+      "locator": "§7.1 第 2 段",
+      "quote": "In the empirical-rate regime at 150 objects, 13.8 of the 14.8 images per mission fall below that threshold.",
+      "supports": "六次命中阈值会丢掉大部分图像。"
+    },
+    {
+      "id": "S491",
+      "locator": "§7.1 第 2 段",
+      "quote": "Dropping them for want of a reviewer raises the mean time to arrival from 55.1 to 88.4 min, because most people never collect six hits.",
+      "supports": "提高阈值不能替代复核。"
+    },
+    {
+      "id": "S492",
+      "locator": "§7.1 第 1 段",
+      "quote": "At 450 objects the cost stays between 4 and 16 min in every variant.",
+      "supports": "高密度下去掉复核的代价在各变体中仍为 4 到 16 分钟。"
+    },
+    {
+      "id": "S493",
+      "locator": "§7.1 第 1 段",
+      "quote": "In the ratio-scaled regime it is 0.6 [0.3, 1.0] min, or 0.1 [ $-$ 0.1, 0.4] with the inspected objects’ ratio.",
+      "supports": "比率缩放情形下去掉复核的代价很小。"
+    },
+    {
+      "id": "S494",
+      "locator": "§7.1 第 1 段",
+      "quote": "Resampling the imaging sites widens its interval to [1.5, 6.9] min.",
+      "supports": "重采样成像地点会加宽去掉复核代价的区间。"
+    },
+    {
+      "id": "S495",
+      "locator": "§7.2 第 1 段",
+      "quote": "With a 10-s reviewer there is little to save, yet in the empirical-rate regime at 150 objects it is 1.7 [1.0, 2.4] min faster than review-gated dispatch.",
+      "supports": "提前派队的收益不是省复核时间。"
+    },
+    {
+      "id": "S496",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of the speed comes from leaving early: provisional dispatch alone takes 82.1 min, and ranking, reassignment and secondary review add 0.3 to 0.7 min each.",
+      "supports": "combined 的速度主要来自提前派队。"
+    },
+    {
+      "id": "S497",
+      "locator": "§7.4 第 1 段",
+      "quote": "The combined policy is the fastest and most consistent on average (Table 1).",
+      "supports": "combined 平均最快也最稳定。"
+    },
+    {
+      "id": "S498",
+      "locator": "§7.4 第 1 段",
+      "quote": "Most of its 8.8-min lead over review-gated dispatch comes from people whom the latter never reaches.",
+      "supports": "combined 的领先主要来自到达后者到不了的人。"
+    },
+    {
+      "id": "S499",
+      "locator": "§7.4 第 1 段",
+      "quote": "Their larger contribution is to adverse settings, where they cut the 95th-percentile regret from 5.3 to 1.1 min.",
+      "supports": "其余组件的主要价值在不利设定里降低遗憾。"
+    },
+    {
+      "id": "S500",
+      "locator": "§7.3 第 1 段",
+      "quote": "In the 343 designed settings with a share below 30 %, keeping the review gains nothing and leaving early saves 10.2 [9.5, 10.9] min.",
+      "supports": "队伍空闲时提前派队收益大、保留复核无收益。"
+    }
+  ],
+  "limits": [
+    "复核员是假设的：没有找到同时给出两种错误率的来源；复核员是否会被欺骗检测器的物体欺骗、两人多常犯同样的错，未知；一次复核与多次观看的比较假设复核错误不依赖命中数。",
+    "人的检测是假设的：模拟中人的报警率和命中率没有在飞行中测量，而每个到达时间都依赖它们；仿真对每种树冠只用一个值，只有第 6 节的论证在范围内检查过。",
+    "重复率只是一个实测案例：来自 14 个地点、一个视角方向、一个在训练数据之外的检测器；两种转移方式在低密度下对 bypass 是否有代价存在分歧。",
+    "仿真被简化：队伍走直线，每次观测都匹配到正确物体，队伍到达按人首次被看到的位置计，尽管四分之一的人会走动；模拟器可以整场任务隐藏一个人，但从不隐藏持久误报。",
+    "空闲队伍等待没有成本；如果它们本应在搜索，每一分钟浪费都有代价。"
+  ],
+  "suggestedValidation": [
+    "在真实搜救演练中测量复核员对重复误报的两种错误率，以及两名复核员犯同样错误的频率。",
+    "在多个森林、不同相机、高度、季节和光照下测量持久误报的密度与重复率，检验 BAMBI 的 14 个地点结果能否外推。",
+    "用真实无人机飞行测量人的报警率和命中率，替代仿真中的假设值。",
+    "做带真实地面队的记录演练，检验提前派队和二次复核在真实队伍移动与通信条件下的收益。",
+    "测试更换检测器或阈值后，计数排序与复核确认的结论是否仍然成立。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49120.txt",
+    "materialChars": 33896,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 10527,
+      "completion_tokens": 48207,
+      "total_tokens": 58734
+    },
+    "generatedAt": "2026-12-31T07:18:51.360Z"
+  }
+}

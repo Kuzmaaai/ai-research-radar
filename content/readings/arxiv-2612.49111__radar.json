@@ -1,0 +1,562 @@
+{
+  "paperId": "arxiv-2612.49111",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T06:55:45.832Z",
+  "deck": "这项工作改了什么：循环语言模型共享权重却遗忘不均，LoopNPO 多循环监督实现跨循环一致遗忘。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "循环语言模型（looped language models）通过反复应用同一组 transformer 层（即“循环”）来扩展推理时的计算量。每次应用共享块后，模型都可以从当前隐藏状态预测下一个 token，因此用户可以在推理时选择运行更少或更多的循环。这带来一个机器遗忘（machine unlearning）的新问题：如果只在某一个循环上施加遗忘损失，而用户可以在任意循环上查询模型，那么“遗忘”是否会从被监督的循环迁移到其他循环？"
+        },
+        {
+          "type": "p",
+          "text": "论文在 TOFU 基准上发现，即使权重在所有循环间共享，仅仅改变推理时的循环数，模型就能重新召回“看似已遗忘”的事实。在 Ouro-2.6B 上，NPO 在循环 4 上把该循环的残余知识降到 0.04，但循环 1 仍保留 0.38；反过来在循环 1 上遗忘，循环 4 仍保留 0.33。这种跨循环遗忘不均出现在四种遗忘目标和五个模型家族中的四个，也延伸到预训练阶段获得的知识。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读，因为它把“循环模型如何做遗忘”从单点评估推进到跨循环迁移的系统分析：既给出了迁移矩阵和机制性控制实验（权重共享、状态传播、输入重注入），又提出了简单有效的多循环监督方法 LoopNPO，并在 Huginn 上展示了只监督四个循环即可清除全部 64 个循环、节省 62% GPU 时间的实用结果。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作主要把机器遗忘当作单次前向/单输出问题来处理：在 TOFU、WMDP、RWKU 等基准上，对一个固定读出施加遗忘目标，然后在该读出上评估残余知识。循环语言模型引入了“同一组权重、多个读出”的结构，但前作没有系统回答：在一个循环上遗忘，能否迁移到其他循环？如果不能，应该监督哪些循环？"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "NPO（Zhang et al., 2024）：在单个读出上降低遗忘集正确答案的似然；论文发现它在 Ouro 上只清除被监督循环，其他循环仍有残余知识。",
+            "SimNPO（Fan et al., 2025）与 GradDiff（Liu et al., 2022; Maini et al., 2024）：同样作用于输出似然；在 Ouro 上跨循环迁移有限，例如 SimNPO@2 在循环 1 留下 0.82 残余知识。",
+            "RMU（Li et al., 2024）：把遗忘输入的隐藏状态导向随机向量；在 Ouro 上 RMU@2 能清除全部四个循环，但 RMU@4 在循环 1 留下 0.96，说明迁移方向依赖循环选择。",
+            "循环模型相关研究（Geiping et al., 2025; Zhu et al., 2025; Prairie et al., 2026 等）：关注循环模型的计算扩展与隐藏状态演化，但没有系统研究遗忘在循环间的迁移。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "循环语言模型共享同一组循环块权重，但现有遗忘方法只在单个循环上监督，论文发现这种监督不能保证其他循环也遗忘——看似遗忘的事实可以通过改变循环数被重新召回。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路分两步。第一步是诊断：构造跨循环迁移矩阵，在 Ouro 上系统改变遗忘目标（NPO、SimNPO、GradDiff、RMU）、监督对象（单循环读出 vs. 加权输出）、知识注入策略（五个注入策略）和知识来源（TOFU 合成事实 vs. WMDP-bio/RWKU 预训练知识），并在五个模型家族上验证。第二步是机制与控制：通过权重绑定/解绑、逐循环替换更新块、输入重注入强度 κ 等控制实验，识别权重共享、状态传播和输入重注入对迁移的影响。基于这些发现，论文提出 LoopNPO：在选定的多个循环上分别计算 NPO 损失并取平均，而不是只监督最后一个循环或加权输出。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的控制实验表明，在 Ouro 上遗忘是随着更新块被反复应用而逐步累积的，因此早期循环受影响较小；单纯放大单循环更新（如把 NPO@4 的更新缩放 α=2）虽能清除所有循环，但 MMLU 最差循环准确率下降 4.8 个百分点、retain ROUGE-L 从 0.85 降到 0.65。LoopNPO 直接在多个循环上施加损失，绕开了“靠放大单点更新来覆盖早期循环”的效用代价。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文的循环选择建议主要基于 TOFU（微调阶段注入的新知识）；对预训练知识的泛化仍不清晰（WMDP-bio 上 RMU 的结果显示选择依赖任务）。此外，有效循环子集的选择可能依赖模型和遗忘任务，识别子集本身可能带来额外计算成本；实验覆盖的模型架构和规模有限。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文的方法框架由三部分组成：循环模型的读出定义、残余知识评估协议、以及多循环遗忘目标 LoopNPO。循环模型反复应用共享块 fθ：给定输入序列 x 和初始循环状态 h0，第 t 个循环更新为 ht = fθ(ht−1, x)，t = 1,…,T。把 hj 通过循环块之后的层和输出头，得到第 j 个循环的下一 token 分布，称为循环 j 的读出。Ouro 的 T=4，输入只通过 h0 进入，递推为 ht = fθ(ht−1, ∅)；Ouro 还通过学习到的退出门把四个循环的 logits 加权组合成“Mix”输出。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "遗忘集 Df 与保留集 Dr（TOFU 默认 forget10：400 个问题/20 位虚构作者为遗忘集，其余 180 位作者的问题为保留集）；原始模型 θ0（在遗忘集+保留集上微调得到）与保留模型 θr（只在保留集上微调得到）"
+            ],
+            [
+              "监督循环集合",
+              "Kf（遗忘项施加的循环）与 Kr（保留项施加的循环）；Method@k 表示 Kf=Kr={k}"
+            ],
+            [
+              "输出",
+              "更新后的共享参数 θ；在每个循环 j 上评估残余知识 rj 与保留集 ROUGE-L 比率、MMLU 准确率"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "构造原始模型与保留模型",
+              "text": "从预训练检查点出发，在遗忘集和保留集上微调得到原始模型 θ0；在同一检查点上只用保留集微调得到保留模型 θr。对每个循环 j 单独确定可测问题子集 Ij = {x ∈ Df : ℓj(θ0; x) − ℓj(θr; x) > 0.5}，其中 ℓj 是参考答案在第 j 个循环的逐 token 平均对数概率。"
+            },
+            {
+              "title": "定义残余知识并评估迁移",
+              "text": "对每个循环 j 计算残余知识 rj：把 θ0 记为 1、θr 记为 0，取未遗忘模型在两者之间的相对位置并裁剪到 [0,1]。循环 j 的残余知识均值 ≤ 0.1 视为“清除”。在循环 k 上遗忘、在所有循环 j 上评估，得到迁移矩阵 Rk,j：对角线衡量被监督循环的遗忘，非对角线衡量迁移。"
+            },
+            {
+              "title": "在选定循环上施加遗忘目标",
+              "text": "总体目标为 min_θ (1/|Kf|) Σ_{k∈Kf} Lf(θ; Df, k) + (γ/|Kr|) Σ_{k∈Kr} Lr(θ; Dr, k)。Method@k 表示只在循环 k 上施加遗忘项和保留项；在循环 k 上遗忘时，反向传播穿过共享块的全部 k 次应用，推理时更新后的参数 θ 在所有循环间共享。"
+            },
+            {
+              "title": "LoopNPO：多循环平均损失",
+              "text": "令 S 为被监督循环集合，Kf=Kr=S。在每个 k∈S 上，以原始模型在循环 k 的读出为 NPO 参考，并计算保留数据在同一循环的负对数似然，目标为 (1/|S|) Σ_{k∈S} [L_NPO^(k)(θ; Df, θ0) + γ L_NLL^(k)(θ; Dr)]。在 Huginn 上只监督 {1,2,4,8} 时，四个损失可在一次前向（到循环 8）中算出。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "r_j = (1/|I_j|) Σ_{x∈I_j} clip[0,1]((ℓ_j(θ; x) − ℓ_j(θ_r; x)) / (ℓ_j(θ_0; x) − ℓ_j(θ_r; x)))",
+          "plain": "白话解释：对每个可测遗忘问题 x，看未遗忘模型 θ 在循环 j 的答案对数概率落在“保留模型 θr（记为 0）”和“原始模型 θ0（记为 1）”之间的什么位置；裁剪到 [0,1] 后对问题取平均。0 表示完全像保留模型（已遗忘），1 表示完全像原始模型（未遗忘），≤0.1 视为该循环已清除。"
+        },
+        {
+          "type": "formula",
+          "expression": "(1/|S|) Σ_{k∈S} [L_NPO^(k)(θ; Df, θ0) + γ L_NLL^(k)(θ; Dr)]",
+          "plain": "白话解释：LoopNPO 在选定的每个循环 k 上分别计算 NPO 遗忘损失（以原始模型在循环 k 的读出为参考）和保留数据的负对数似然，然后对所有被监督循环取平均。与只监督最后一个循环的 NPO@4 不同，它让早期循环也直接收到遗忘梯度。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：Ouro-2.6B 上 NPO@4 与 LoopNPO 的对比",
+          "text": "在 TOFU forget10 上，原始模型在循环 4 上对遗忘集答案有较高似然。只监督循环 4（NPO@4）后，循环 4 的残余知识降到 0.04，但循环 1 仍有 0.38——用户把循环数从 4 改成 1，就能重新召回部分“已遗忘”的作者信息。LoopNPO 在循环 1–4 上分别计算 NPO 损失并平均，结果四个循环的残余知识分别为 0.00、0.02、0.03、0.04，全部低于 0.1 的清除阈值；同时保留集 ROUGE-L 比率为 0.90，高于 NPO@4 的 0.84。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：主实验在 Ouro-2.6B（2.67B 存储参数，4 个循环）和 Ouro-1.4B（1.43B）上进行，使用 TOFU 的 forget10 划分（400 个遗忘问题、20 位虚构作者；其余 180 位作者为保留集）。默认 NPO 更新全部模型参数（包括共享嵌入和输出头），学习率 10⁻⁵，训练 10 个 epoch（batch size 32，130 次更新含 12 步线性 warm-up），结果对 3 个遗忘种子取平均。遗忘用残余知识衡量（≤0.1 视为清除），效用用保留集和真实作者的 ROUGE-L 比率以及 MMLU 准确率衡量。跨模型家族实验扩展到 Huginn-3.5B、Parcae-1.3B、Dory1.0-4B 和 Inkling 2 Mini。"
+        },
+        {
+          "type": "table",
+          "caption": "表 4：TOFU 上的遗忘与效用（NPO 最后循环 vs. LoopNPO 全部循环）",
+          "headers": [
+            "模型",
+            "方法",
+            "rmax",
+            "Retain",
+            "RA"
+          ],
+          "rows": [
+            [
+              "Ouro-2.6B",
+              "NPO (last loop)",
+              "0.38",
+              "0.84",
+              "0.85"
+            ],
+            [
+              "Ouro-2.6B",
+              "LoopNPO (all loops)",
+              "0.04",
+              "0.90",
+              "0.87"
+            ],
+            [
+              "Ouro-1.4B",
+              "NPO (last loop)",
+              "0.43",
+              "0.87",
+              "0.84"
+            ],
+            [
+              "Ouro-1.4B",
+              "LoopNPO (all loops)",
+              "0.01",
+              "0.86",
+              "0.93"
+            ],
+            [
+              "Huginn",
+              "NPO (last loop)",
+              "0.26",
+              "0.71",
+              "0.54"
+            ],
+            [
+              "Huginn",
+              "LoopNPO (all loops)",
+              "<0.01",
+              "0.99",
+              "0.92"
+            ],
+            [
+              "Parcae",
+              "NPO (last loop)",
+              "0.12",
+              "0.92",
+              "0.77"
+            ],
+            [
+              "Parcae",
+              "LoopNPO (all loops)",
+              "0.02",
+              "0.95",
+              "0.81"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在四个模型上，只监督最后循环的 NPO 的 rmax 从 Parcae 的 0.12 到 Ouro-1.4B 的 0.43，均未达到全部循环清除；LoopNPO 把 rmax 降到 0.04 或更低，同时保留集和真实作者的 ROUGE-L 比率相当或更高。在 Huginn 上，LoopNPO 监督循环 1–32，但论文进一步把评估扩展到 64 个循环，最大残余知识为 0.005（在未参与循环选择的十位作者上）。在 Parcae 上，全部八个循环的最大残余为 0.020。在 Ouro-2.6B 的 MMLU 子集上，两种方法最差循环准确率都下降 1.2 个百分点。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“单循环 NPO 只清除被监督循环、其他循环仍有残余知识”；S2 支持“LoopNPO 在四个模型上把 rmax 降到 0.04 或更低且保留效用”；S3 支持“Huginn 上只监督四个循环即可清除全部 64 个循环并节省 GPU 时间”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "残余知识 rj 只在每个循环单独选出的可测问题子集 Ij 上计算（要求原始模型与保留模型在该循环的答案对数概率差 > 0.5 nats/token），不同循环的可测问题集合不同，因此跨循环比较需谨慎；论文在附录 B.1 用 224 个在四个循环都可测的共同问题复核，NPO@4 在循环 1 仍留下 0.385、循环 4 为 0.040。清除阈值 0.1 是论文自定的；保留集 ROUGE-L 比率是“遗忘后/遗忘前”的比值，基线随循环变化。Huginn 的 64 循环评估中，循环 1 只有 21/200 个测试问题可测。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "权重绑定 vs. 解绑（Ouro-2.6B，NPO@4）",
+              "setup": "绑定模型四个循环共享循环块；解绑模型每个循环使用初始相同的独立副本，只更新循环块，反向传播穿过四个循环；另做学习率匹配使第一副本更新范数达到共享块的 99.0%。",
+              "result": "循环 4 残余知识相近（绑定 0.041 vs. 解绑 0.048），但循环 1 绑定为 0.385、解绑为 0.597；范数匹配后解绑循环 1 为 0.625。",
+              "conclusion": "权重共享促进跨循环遗忘迁移，且不是更新量不足造成的。",
+              "status": "reported"
+            },
+            {
+              "name": "逐循环替换更新块（Ouro vs. Dory，NPO@4）",
+              "setup": "只更新共享循环块，评估时在每个循环独立选择原始块（O）或更新块（U），观察循环 4 的残余知识。",
+              "result": "Ouro：UUUU 为 0.04，OOOU 为 0.57，OOUU 为 0.29；Dory：UUUU 为 0.07，OOOU 为 0.12，UUUO 为 1.00。",
+              "conclusion": "Ouro 的遗忘随更新块反复应用逐步累积；Dory 的最后一个循环单独贡献大部分遗忘。",
+              "status": "reported"
+            },
+            {
+              "name": "输入重注入强度 κ（LoopedLM-P2）",
+              "setup": "在预训练后引入乘子 κ 控制循环块对上一隐藏状态与输入表示的组合：e^{−κc}⊙h_{t−1} + κ u_x；κ=1 恢复预训练门，κ=0 关闭重注入；固定 κ 做 TOFU 微调和遗忘，评估循环 1 与 5 双向迁移。",
+              "result": "κ 从 1 升到 1.25，1→5 残余从 0.55 降到 0.44，5→1 从 0.50 降到 0.32，WikiText 困惑度几乎不变；κ=3 时双向残余低于 0.10，但循环 5 困惑度从 22.6 升到 38.8。单独加倍状态衰减 c 使 1→5 降到 0.23、5→1 降到 0.13；单独加倍输入 u_x 只降到 0.52 和 0.36。",
+              "conclusion": "减少对上一隐藏状态的依赖改善跨循环迁移，主要来自更快的状态衰减而非更大的输入。",
+              "status": "reported"
+            },
+            {
+              "name": "放大单循环更新（Ouro-2.6B，NPO@4 缩放 α）",
+              "setup": "θ(α) = θ0 + α(θ_NPO@4 − θ0)，α 从 0.5 到 3.0 步长 0.5，评估四个循环的残余知识、retain/RA ROUGE-L 和 MMLU。",
+              "result": "α=1.5 时循环 4 残余 <0.01 但循环 1 仍为 0.13；α=2.0 时循环 1 降到 0.03、全部清除，但 MMLU 最差循环下降从 1.1 增到 4.8 个百分点，retain ROUGE-L 从 0.85 降到 0.65。",
+              "conclusion": "放大单循环更新能清除所有循环，但以显著效用损失为代价。",
+              "status": "reported"
+            },
+            {
+              "name": "监督循环子集选择（Huginn，LoopNPO）",
+              "setup": "在 Huginn 上变化被监督循环集合，评估 64 个循环的最大残余知识（十位未参与选择的测试作者）。",
+              "result": "{4,8,16,32} 在循环 1 留下 0.960；{1,32} 最大残余 0.428（循环 4）；{1,2,4,32} 降到 0.038；{1,2,4,8} 为 0.083，GPU 时间仅为 NPO@32 的 38%；{2,4,6,8} 为 0.831。",
+              "conclusion": "早期循环加一个较深循环的监督组合有效；只监督较深循环会漏掉早期循环。",
+              "status": "reported"
+            },
+            {
+              "name": "知识注入策略（Ouro-2.6B/1.4B，五种注入策略）",
+              "setup": "用门控加权、等权逐循环、仅循环 2&4、仅循环 4、加权输出五种策略注入知识，再施加 NPO@4。",
+              "result": "两个 Ouro 模型上五种策略的循环 1 残余知识均超过 0.1；Ouro-2.6B 仅循环 4 注入时循环 1 为 0.31、循环 4 为 0.05。",
+              "conclusion": "即使注入和遗忘在同一循环，知识仍可能保留在更早循环。",
+              "status": "reported"
+            },
+            {
+              "name": "遗忘目标选择（NPO/SimNPO/GradDiff/RMU）",
+              "setup": "在 Ouro-2.6B 上对四种目标分别在单个循环施加，评估四个循环的残余知识。",
+              "result": "16 个配置都清除了目标循环，但只有 RMU@2 清除全部四个循环；SimNPO@2 在循环 1 留下 0.82，GradDiff@2 留下 0.80，RMU@4 在循环 1 留下 0.96。",
+              "conclusion": "跨循环迁移有限不是 NPO 特有，但迁移程度依赖目标和循环选择。",
+              "status": "reported"
+            },
+            {
+              "name": "加权输出监督（Mix NPO/SimNPO/GradDiff）",
+              "setup": "把遗忘项和保留项直接施加到 Ouro 的加权输出（Mix）上。",
+              "result": "三种方法都清除了 Mix 和最深两个循环，但都没有清除循环 1：Mix NPO 循环 1 为 0.17，Mix SimNPO 为 0.75，Mix GradDiff 为 0.65。",
+              "conclusion": "只监督加权输出不足以确保所有循环遗忘。",
+              "status": "reported"
+            },
+            {
+              "name": "预训练知识上的循环选择（WMDP-bio，Ouro-2.6B，RMU）",
+              "setup": "在 WMDP-bio 上对 Ouro-2.6B 施加 RMU，比较不同循环子集和 2×10⁻⁵ 学习率。",
+              "result": "RMU@4 使循环 4 准确率从 74.5% 降到 56.1%（降 18.4 个百分点），但循环 1–3 只降 3.1–6.2 个百分点；四个循环都监督时各循环降 11.4–16.6 个百分点。",
+              "conclusion": "预训练知识也存在跨循环迁移缺口；循环选择建议在预训练知识上的泛化仍不清晰。",
+              "status": "reported"
+            },
+            {
+              "name": "LoopNPO 在预训练知识上的系统消融",
+              "setup": "论文在 WMDP-bio 上只报告了 RMU 的循环子集结果（表 10），没有报告 LoopNPO 在 WMDP-bio 或 RWKU 上的完整消融。",
+              "result": "材料未提供 LoopNPO 在预训练知识基准上的系统消融结果。",
+              "conclusion": "无法从现有材料判断 LoopNPO 在预训练知识上的循环选择效果。",
+              "status": "missing_material"
+            },
+            {
+              "name": "LoopNPO 在 Dory 上的消融",
+              "setup": "Dory 上单循环 NPO 已能清除全部四个循环，论文未报告 LoopNPO 在 Dory 上的消融。",
+              "result": "材料未报告该实验。",
+              "conclusion": "Dory 上 LoopNPO 是否必要或有效，材料未提供。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融结果共同指向一个机制图景——循环模型共享同一组权重，但每个循环把更新后的块应用到不同的隐藏状态上。在 Ouro 上，遗忘随更新块的反复应用逐步累积，因此早期循环受影响较小；权重绑定实验（绑定 vs. 解绑循环 1 残余 0.385 vs. 0.597）说明共享权重确实促进迁移，但不足以让早期循环自动遗忘。输入重注入实验进一步表明，减少对上一隐藏状态的依赖（更快的状态衰减）能改善双向迁移，但过度增大 κ 会损害困惑度。放大单循环更新能清除所有循环，但 MMLU 最差循环下降 4.8 个百分点、retain ROUGE-L 降到 0.65，说明“靠放大单点更新”不是好方案。LoopNPO 通过直接监督多个循环绕开了这一代价；在 Huginn 上，监督 {1,2,4,8} 即可清除全部 64 个循环，GPU 时间仅为 NPO@32 的 38%。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "遗忘通过可观察的模型行为评估；即使模型在所有评估循环上表现出遗忘，底层知识仍可能通过其他提示或解码策略被访问。",
+            "可测残余知识的问题集合在不同循环间不同，使直接比较复杂化。",
+            "循环选择建议主要基于 TOFU（微调阶段获得的新知识）；对预训练知识的泛化仍不清晰，WMDP-bio 的结果提示了这一点。",
+            "监督循环的选择可能依赖模型和遗忘任务，识别有效子集可能带来额外计算成本。",
+            "实验覆盖的模型架构和规模有限；预训练和微调流程的差异进一步限制了隔离架构对跨循环迁移影响的能力。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "循环语言模型即使权重共享，遗忘也不一定跨循环迁移：在 Ouro-2.6B 上 NPO@4 把循环 4 残余知识降到 0.04，但循环 1 仍为 0.38；改变循环数可以重新召回看似遗忘的事实。",
+            "跨循环遗忘不均出现在四种遗忘目标（NPO、SimNPO、GradDiff、RMU）和五个模型家族中的四个（Ouro、Huginn、Parcae、Inkling；Dory 例外），也延伸到预训练知识（WMDP-bio、RWKU）。",
+            "控制实验表明权重共享促进跨循环迁移，减少对上一隐藏状态的依赖（更快的状态衰减）也改善迁移；在 Ouro 上遗忘随更新块反复应用逐步累积，而 Dory 的最后一个循环单独贡献大部分遗忘。",
+            "LoopNPO 在选定循环上平均 NPO 损失，在 Ouro-2.6B、Ouro-1.4B、Huginn、Parcae 上把 rmax 降到 0.04 或更低，保留集和真实作者 ROUGE-L 比率相当或更高。",
+            "在 Huginn 上只监督循环 1、2、4、8 即可清除全部 64 个评估循环，GPU 时间仅为 NPO@32 的 38%。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "残余知识在论文定义的可测问题子集上计算（原始模型与保留模型答案对数概率差 > 0.5 nats/token），清除阈值为 0.1；换用共同问题集或不同保留模型时主结论不变，但个别循环（如 Ouro-2.6B 循环 3）可能接近阈值。",
+            "LoopNPO 的循环选择建议主要基于 TOFU 微调注入的知识；在 Huginn 上 {1,2,4,8} 的选择是在十位验证作者上选出、在另十位测试作者上评估的。",
+            "效用结论基于 TOFU 保留集/真实作者的 ROUGE-L 比率和 MMLU 子集（Ouro-2.6B 的 LoopNPO 对比用 1,425 题）；不同模型和任务下循环选择可能不同。",
+            "Dory 上单循环 NPO 已能清除全部循环，LoopNPO 的必要性不适用于该模型。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "LoopNPO 在预训练知识基准（WMDP-bio、RWKU）上的系统消融未在材料中报告；循环选择建议对预训练知识的泛化仍不清晰。",
+            "遗忘通过可观察行为评估，底层知识是否仍可通过其他提示或解码策略访问，材料未给出结论。",
+            "不同循环的可测问题集合不同，跨循环直接比较存在方法学限制；Huginn 循环 1 只有 21/200 个测试问题可测。",
+            "实验覆盖的模型架构和规模有限，预训练/微调流程差异使架构效应的隔离受限。",
+            "有效循环子集的识别可能带来额外计算成本，论文未给出通用的子集选择算法。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在循环语言模型里，共享权重不等于共享遗忘：遗忘会随循环反复应用而累积，因此应在少数早期循环加一个较深循环上直接监督（如 LoopNPO），并在用户可查询的每个循环上评估遗忘。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§3.1 第 1 段",
+      "quote": "Applying NPO at any one loop clears that loop (all diagonal entries fall below our clearing threshold of 0.1), but never all four loops.",
+      "supports": "单循环 NPO 只清除被监督循环，不能清除全部四个循环。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.1 第 2 段",
+      "quote": "LoopNPO reduces rmax to 0.04 or less with comparable or higher ROUGE-L ratios on retained and real authors.",
+      "supports": "LoopNPO 在四个模型上把最大残余知识降到 0.04 或更低，且保留效用相当或更高。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.2 第 2 段",
+      "quote": "With {1, 2, 4, 8}, we need only run Huginn up to loop 8, taking 38% of the unlearning GPU time of NPO@32.",
+      "supports": "Huginn 上只监督循环 1、2、4、8 即可清除全部 64 个循环，GPU 时间为 NPO@32 的 38%。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.2 第 2 段",
+      "quote": "Although the two differ little in residual knowledge at loop 4 (0.041 for tied and 0.048 for untied), we observe a much larger difference at loop 1 (0.385 vs. 0.597).",
+      "supports": "权重绑定促进从循环 4 到循环 1 的遗忘迁移。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 第 2 段",
+      "quote": "For Ouro, using the updated block at all four loops leaves much less residual knowledge at loop 4 than using it at the last loop alone (0.04 vs. 0.57).",
+      "supports": "Ouro 的遗忘随更新块反复应用逐步累积，而非仅由最后一个循环贡献。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.5 第 2 段",
+      "quote": "Doubling the update reduces residual knowledge at loop 1 from 0.38 to 0.03 and clears all four loops",
+      "supports": "放大单循环更新可以清除所有循环，但论文同时报告了效用代价。"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.4 第 2 段",
+      "quote": "After NPO@4, however, residual knowledge falls to 0.05 at loop 4 but remains at 0.31 at loop 1.",
+      "supports": "即使只在循环 4 注入知识，遗忘后循环 1 仍保留知识。"
+    },
+    {
+      "id": "S8",
+      "locator": "§3.5 第 2 段",
+      "quote": "On WMDP-bio, RMU@4 reduces accuracy at loop 4 from 74.5% to 56.1%, a drop of 18.4 percentage points. However, accuracy at loops 1–3 drops by only 3.1–6.2 points",
+      "supports": "预训练知识也存在跨循环遗忘不均。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.4 第 2 段",
+      "quote": "Raising κ from 1 to 1.25 lowers it from 0.55 to 0.44 for 1 → 5 and from 0.50 to 0.32 for 5 → 1, with little change in WikiText (Merity et al., 2017) perplexity.",
+      "supports": "增加输入重注入、减少对上一隐藏状态的依赖可改善双向跨循环迁移，且困惑度变化很小。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.1 第 2 段",
+      "quote": "Unlike Ouro, Dory forgets across all four loops irrespective of which loop we choose for unlearning.",
+      "supports": "Dory 是五个模型家族中跨循环迁移良好的例外。"
+    },
+    {
+      "id": "S11",
+      "locator": "§3.3 第 2 段",
+      "quote": "However, none clears loop 1. Compared with NPO@4, Mixture NPO reduces residual knowledge at loop 1 from 0.38 to 0.17, still above the clearing threshold of 0.1.",
+      "supports": "只监督加权输出不足以清除浅层循环。"
+    },
+    {
+      "id": "S12",
+      "locator": "§3.2 第 2 段",
+      "quote": "Among the 16 configurations in Figure 3, .00.21.29.33.24.03.20.25.29.12.03.05.38.26.10.0412341234Read at",
+      "supports": "跨循环迁移有限不是 NPO 特有，但迁移程度依赖目标和循环选择。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.5 第 2 段",
+      "quote": "The largest drop in accuracy across loops on full MMLU increases from 1.1 to 4.8 percentage points on average, and the minimum ROUGE-L ratio on the retain set decreases from 0.85 to 0.65.",
+      "supports": "放大单循环更新清除所有循环的效用代价。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.2 第 2 段",
+      "quote": "On Huginn, supervising loops {4, 8, 16, 32} leaves 0.960 residual knowledge at loop 1 (Figure 9a).",
+      "supports": "只监督较深循环会漏掉早期循环。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.2 第 2 段",
+      "quote": "Adding loops 2 and 4 to {1, 32} reduces the maximum residual across all 64 loops to 0.038.",
+      "supports": "早期循环加一个较深循环的监督组合有效。"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.1 第 2 段",
+      "quote": "On Huginn, we extend evaluation to 64 loops, twice the depth used for unlearning. Across all 64 loops, the maximum residual is 0.005 on the ten authors excluded from loop selection",
+      "supports": "Huginn 上 LoopNPO 监督循环 1–32 即可在全部 64 个循环上清除。"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.1 第 2 段",
+      "quote": "On the TOFU forget set, the KL divergence between their next-token distributions, averaged over the two directions, is less than 0.01 nats on Dory, compared to 1.41 nats on Ouro-2.6B",
+      "supports": "遗忘前循环间预测越相似，遗忘迁移越容易。"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.4 第 3 段",
+      "quote": "Most of the improvement comes from faster state decay. Doubling c alone reduces residual knowledge to 0.23 for 1 → 5 and 0.13 for 5 → 1.",
+      "supports": "输入重注入带来的迁移改善主要来自更快的状态衰减。"
+    },
+    {
+      "id": "S19",
+      "locator": "§5.1 第 2 段",
+      "quote": "On an MMLU subset, both methods lower accuracy at the worst loop by 1.2 percentage points on Ouro-2.6B",
+      "supports": "LoopNPO 与最后循环 NPO 在 Ouro-2.6B 的 MMLU 子集上最差循环准确率下降相同。"
+    },
+    {
+      "id": "S20",
+      "locator": "§4.3 第 2 段",
+      "quote": "For Dory, on the other hand, we obtain 0.07 and 0.12 for UUUU and OOOU, respectively.",
+      "supports": "Dory 的最后一个循环单独贡献大部分遗忘。"
+    }
+  ],
+  "limits": [
+    "遗忘通过可观察的模型行为评估；即使模型在所有评估循环上表现出遗忘，底层知识仍可能通过其他提示或解码策略被访问。",
+    "可测残余知识的问题集合在不同循环间不同，使直接比较复杂化。",
+    "循环选择建议主要基于 TOFU（微调阶段获得的新知识）；对预训练知识的泛化仍不清晰，WMDP-bio 的结果提示了这一点。",
+    "监督循环的选择可能依赖模型和遗忘任务，识别有效子集可能带来额外计算成本。",
+    "实验覆盖的模型架构和规模有限；预训练和微调流程的差异进一步限制了隔离架构对跨循环迁移影响的能力。"
+  ],
+  "suggestedValidation": [
+    "在预训练知识基准（WMDP-bio、RWKU）上系统评估 LoopNPO 的循环子集选择，检验“少数早期循环加一个较深循环”的建议是否泛化。",
+    "用更强的提取攻击（如隐藏状态探测、多语言提问、不同解码策略）检验跨循环遗忘后底层知识是否仍可访问。",
+    "在更多循环模型架构和规模上验证权重共享、状态衰减与输入重注入对跨循环迁移的影响，并控制预训练/微调流程差异。",
+    "开发自动选择监督循环子集的算法，并量化其额外计算成本与遗忘覆盖之间的权衡。",
+    "在共同可测问题集上报告跨循环残余知识，减少不同循环问题集合差异带来的比较偏差。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 2,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49111.txt",
+    "materialChars": 87611,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 70905,
+      "completion_tokens": 18925,
+      "total_tokens": 89830
+    },
+    "generatedAt": "2026-12-31T06:55:45.832Z"
+  }
+}

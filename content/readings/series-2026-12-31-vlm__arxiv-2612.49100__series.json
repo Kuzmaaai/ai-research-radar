@@ -1,0 +1,556 @@
+{
+  "paperId": "arxiv-2612.49100",
+  "mode": "series",
+  "seriesId": "series-2026-12-31-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T07:14:11.546Z",
+  "deck": "本篇主线：RestoreJev把多退化图像修复变成一次前向的23工具+停止决策，用离线轨迹做目标条件监督。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "真实照片里的退化往往不是单一噪声或单一模糊，而是噪声、雾、雨、低光、JPEG 压缩等同时出现、彼此影响。论文开篇就指出，这种交互退化让修复质量对操作顺序非常敏感：在噪声加雾的图像里，先去雾可能放大噪声，让后续去噪器更难保住细纹理。因此，修复不只是“选对工具”，还要“排对顺序”并知道何时停手，避免过度处理。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它把“顺序敏感”和“推理延迟”两个现实痛点放在同一个设计里处理。现有 agentic 修复系统通常让语言模型或视觉语言模型生成文本计划，再解析成工具调用，还要试跑候选工具、用质量评估器判断是否继续；论文的计时研究显示，4KAgent 在其原始 55 个工具设置下会丢弃 81.6% 的工具输出。RestoreJev 的出发点是：如果能在一次前向里直接预测“下一步该用哪个工具或停止”，就不需要生成文本、解析计划或试跑候选工具。"
+        },
+        {
+          "type": "p",
+          "text": "从系列串讲的角度看，这篇工作属于“多退化图像修复 + 智能体决策”这条线，但它选择的路线不是让 VLM 写计划，而是把决策接口改成 Jev 的 System One 类型化单次决策。它依赖的关键假设是：离线搜索轨迹可以给每个状态提供足够好的“下一步动作”监督，并且一个冻结工具集加停止动作足以覆盖目标。这个假设是否成立、代价是什么，是后文方法、结果和消融要回答的。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于 VLM 驱动的 agentic 图像修复方向，具体任务设定是：给定当前图像 $x_t$ 和一个修复目标 $g$，模型在一次前向中输出对 23 个工具加 Stop 的概率分布，然后执行概率最高的动作；如果选到工具，就把工具输出作为下一张图，保持目标不变，重复决策；如果选到 Stop，就返回当前图像。每条图像最多做六次决策。"
+        },
+        {
+          "type": "table",
+          "caption": "任务输入、输出与成功标准（依据材料 §3.1、§3.3、§4.1）",
+          "headers": [
+            "要素",
+            "材料中的设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "当前图像 $x_t$ 与目标 $g$（fidelity / balanced / perceptual 三种目标短语）"
+            ],
+            [
+              "输出",
+              "对 23 个工具和 Stop 的联合概率分布，取 argmax 作为下一步动作"
+            ],
+            [
+              "工具集",
+              "23 个工具，覆盖八类退化：运动模糊、散焦模糊、雾、雨、噪声、JPEG、低光、超分；另有 Stop"
+            ],
+            [
+              "停止条件",
+              "选择 Stop，或达到六次编辑上限"
+            ],
+            [
+              "成功标准",
+              "在 MiO100 上比较 PSNR、SSIM、LPIPS 与三个无参考指标 MANIQA、CLIP-IQA、MUSIQ，并比较端到端推理时间"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "需要强调，这里的“目标”不是一句自由文本指令，而是三种预定义目标短语之一：fidelity 对应“stay faithful to the true content”，balanced 对应“faithful to the true content and good-looking”，perceptual 对应“best-looking result”。同一个模型服务三种目标，推理时只改目标短语，不改模型权重。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法大致卡在三个地方。第一，all-in-one 模型用共享网络适配多种退化，但把单个修正的顺序留成隐式，无法显式决定“先做什么、后做什么”。第二，文本型 agent 让 LLM/VLM 生成计划再解析，计划可能只说“去噪”而不指定具体去噪器，试跑候选工具又增加延迟；AgenticIR 用 DepictQA 评估残余退化，4KAgent 用无参考质量指标和 HPSv2 排序候选输出并可能回溯，这些都需要额外的模型调用。第三，即使能选工具，工具的价值还取决于后续操作和目标：一个立即收益不大的操作可能为后续操作铺路，而保真与感知目标会偏好不同顺序。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "All-in-one 模型（AirNet、PromptIR、MiOIR 等）：共享网络适配多退化，但单个修正的顺序是隐式的，不显式决定操作序列。",
+            "文本计划型 agent（AgenticIR、MAIR、4KAgent、SEAR、TIR-Agent 等）：用 LLM/VLM 生成文本计划或工具调用，需要解析文本；试跑候选工具和调用评估器带来显著延迟。论文计时中，4KAgent 原始 55 工具设置丢弃 81.6% 的工具输出，AgenticIR 丢弃 58.5%。",
+            "测试时搜索型方法（SEAR 等）：把树搜索留在测试时，配快速执行器和情景记忆；推理仍需要候选运行或记忆库。",
+            "单步评估型决策：只看工具立即效果，忽略后续操作对最终图像的影响；论文显示多步监督会改变 41.1% 的根状态首选动作。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有 agentic 修复要么把顺序留成隐式，要么用文本计划和候选试跑换决策质量，导致延迟高；同时缺少一种在单次前向里同时考虑“后续操作影响”和“修复目标”的下一步动作监督方式。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "RestoreJev 改的是“决策接口”和“监督信号”这两个环节，而不是换一个更强的修复网络。决策接口上，它采用 Jev 的 System One 范式：把 23 个工具和 Stop 作为固定选项，模型一次前向读出所有选项的 logits 并归一化成概率，直接取 argmax，不生成文本、不解析计划、不试跑候选工具。这样每一步只执行一个工具，延迟主要来自一次 VLM 前向和一次工具执行。"
+        },
+        {
+          "type": "p",
+          "text": "监督信号上，它没有用“工具立即效果”做标签，而是从离线搜索轨迹里构造目标分布。对每个状态和每个目标，它把每个工具的价值定义为“以该工具开头的所有已探索路径中，扣除操作成本后的最高净增益”，再把这个增益转成对工具和 Stop 的软目标。这样，一个立即收益小但能为后续操作铺路的工具，也能在目标分布里得到高概率；当继续操作的净增益低于停止阈值时，Stop 排第一。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "延迟的根源是“先试再选”，质量的根源是“只看一步”。RestoreJev 把“试”移到离线搜索阶段，把“看多步”编码进训练目标，推理时只保留一次前向的“选”。因此它用离线搜索成本换推理延迟，用目标条件监督换顺序与停止决策。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：复用 4KAgent 的 55 个工具中的 23 个冻结专家（20 个神经算子加 3 个经典提亮算子），并用 Qwen3.5-9B 加 LoRA 做单模型三目标决策。代价：训练需要成对图像和离线轨迹搜索，工具集是有限的 23 个，增加工具需要重新评估其与现有工具的交互；论文也自述训练探索的是合成退化上的有限序列集合。适用边界：在 MiO100 的两到三种退化组合上验证；真实世界退化与更大工具集下的表现，材料没有提供。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法可以分成离线阶段和推理阶段。离线阶段在 LSDIR 上构造搜索树：每个输入最多六次编辑，所有三个目标共享同一棵树；对每个节点评估 23 个工具，扩展不同且能提升的 branch。然后用三个目标分别给轨迹打分，把每个工具的价值定义为该 branch 上扣除操作成本后的最高净增益，再转成对 23 个工具加 Stop 的目标分布。推理阶段，单个 Qwen3.5-9B 模型读入当前图像和目标短语，一次前向输出 24 个选项的概率，执行 argmax 对应的工具或停止。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键设定（依据材料 §3.1–§3.3、附录 A–B）",
+          "headers": [
+            "项目",
+            "设定"
+          ],
+          "rows": [
+            [
+              "状态",
+              "$s_t=(x_t,g)$，$x_t$ 为当前图像，$g$ 为三种目标之一"
+            ],
+            [
+              "动作空间",
+              "$\\mathcal{A}=\\mathcal{T}\\cup\\{\\textup{{Stop}}\\}$，$|\\mathcal{T}|=23$"
+            ],
+            [
+              "单步决策",
+              "$p_\\theta(\\cdot\\mid x_t,g)$ 一次前向，取 argmax"
+            ],
+            [
+              "最大步数",
+              "六次编辑"
+            ],
+            [
+              "训练目标",
+              "对离线目标分布 $p^\\star(\\cdot\\mid n,g)$ 的交叉熵"
+            ],
+            [
+              "基础模型",
+              "Qwen3.5-9B，LoRA rank 256、$\\alpha=512$，可训练参数 820M"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "构造离线搜索树",
+              "text": "在约 10,000 张 LSDIR 训练图像上，组合最多四种退化（来自 AgenticIR 的八类退化族），对每个输入用 23 个工具做最多六步的搜索；所有三个目标共享同一棵树。每个节点记录图像和可用工具集合。"
+            },
+            {
+              "title": "按目标给轨迹打分",
+              "text": "用干净参考图计算全参考指标，用 Q-Align、UniPercept 等计算感知指标，按固定统计量做 z 归一化后加权求和，得到 $S_g(x)$。fidelity 用 PSNR 和 SSIM 各 $1/2$；perceptual 用 Q-Align、UniPercept 各 $1/4$，LPIPS、DISTS 各 $-1/4$；balanced 对六个指标各给 $1/6$ 绝对权重，等价于 $S_{\\mathrm{bal}}=\\frac{1}{3}S_{\\mathrm{fid}}+\\frac{2}{3}S_{\\mathrm{per}}$。"
+            },
+            {
+              "title": "把轨迹分数转成下一步动作目标",
+              "text": "对每个节点 $n$ 和目标 $g$，每个工具 $a$ 的增益定义为以 $a$ 开头的所有已探索路径中，扣除每次操作成本 $c=0.01$ 后的最高净增益；Stop 的增益设为阈值 $\\delta_g$（fidelity 0.05、balanced 0.08、perceptual 0.15）。然后按“先按任务组取最高增益做组间 softmax，再在组内分配”的方式构造目标分布，避免工具多的类别天然占优。"
+            },
+            {
+              "title": "训练单次前向策略",
+              "text": "把当前图像、目标短语和 24 个选项拼成 prompt，读取所有选项 token 的 logits，加槽位偏置后做联合 softmax；用交叉熵拟合离线目标分布。训练时打乱选项顺序，推理时固定顺序；训练后在 1,293 个留出状态–目标对上校准共享温度 $T=1.829$。"
+            },
+            {
+              "title": "推理时逐步执行",
+              "text": "对当前图像和目标做一次前向，取概率最高的动作；如果是工具，就执行该工具并把输出作为下一张图，保持目标不变；如果是 Stop，或已做六次编辑，就返回当前图像。每一步只执行一个工具，不试跑候选。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$G_{g}(n,a)=\\max_{\\pi\\in\\Pi(n,a)}\\big[S_{g}(x_{n,\\pi})-c|\\pi|\\big]-S_{g}(x_{n})$",
+          "plain": "白话解释：$G_g(n,a)$ 是工具 $a$ 在节点 $n$、目标 $g$ 下的“净增益”。$\\Pi(n,a)$ 是以 $a$ 开头的所有已探索路径，$x_{n,\\pi}$ 是路径终点图像，$|\\pi|$ 是路径长度，$c$ 是每次操作的成本。取所有路径里“终点得分减去操作成本”的最大值，再减去当前节点得分，就是该工具相对于“现在停止”的价值。这样，一个立即收益小但能开启后续高收益路径的工具，也会得到高增益。"
+        },
+        {
+          "type": "formula",
+          "expression": "$p^{\\star}(a\\mid n,g)=q_{P}\\,r(a\\mid P),\\qquad a\\in P$",
+          "plain": "白话解释：目标分布不是对 24 个动作直接做一次 softmax，而是先按任务组 $P$（八类退化任务加 Stop 单例）取组内最高增益，做组间 softmax 得到组概率 $q_P$；再在组内按各工具增益做 softmax 得到条件概率 $r(a\\mid P)$。这样，一个类别里工具再多，也不会因为数量多而压过其他类别。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：暗光雨天图像先提亮还是先去雨",
+          "text": "论文图 4a 给出一张暗光雨天图像。在 balanced 目标下，当前状态得分是 0.70。直接去雨能把分数提到 1.52，立即收益看起来最大；Gamma 提亮只能到 1.02。但以 Gamma 开头的最佳序列在去雨后达到 2.23，四步后达到 2.31。按公式 3，取 $c=0.01$，Gamma 的净增益是 $2.31-0.70-0.04=1.57$，超过两个去雨工具的 1.56 和 1.54。因此多步监督会把“先提亮”排到第一，而不是“先去雨”。到了后续状态 $x_2$，最佳继续操作的净增益低于 balanced 停止阈值 0.08，Stop 排第一；但 $x_2$ 的增益仍会回传给更早的提亮 branch。这个例子说明：目标分布编码的是“以该工具开头的整条路径”的价值，而不是工具的单步效果。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在 MiO100 的 1,440 张图像上进行，分 A、B、C 三组，分别含两种或三种退化。RestoreJev 用单个 Qwen3.5-9B 模型联合微调三个目标，每张图最多六次决策，只改目标短语。对比对象包括六个 all-in-one 模型和五个 agent；基线分数取自各自论文，AgenticIR 和 4KAgent 在本地运行用于计时和图像对比。全参考指标为 PSNR、SSIM、LPIPS，无参考指标为 MANIQA、CLIP-IQA、MUSIQ，其中三个无参考指标不用于构造训练目标。"
+        },
+        {
+          "type": "table",
+          "caption": "MiO100 上的关键结果（数字取自材料表 4、表 5、§4.2）",
+          "headers": [
+            "设置",
+            "结果"
+          ],
+          "rows": [
+            [
+              "RestoreJev balanced，LPIPS（A/B/C）",
+              "0.247 / 0.229 / 0.318，三组均为最低"
+            ],
+            [
+              "RestoreJev perceptual，MANIQA（A/B/C）",
+              "0.450 / 0.451 / 0.444，三组最高"
+            ],
+            [
+              "RestoreJev perceptual，CLIP-IQA（A/B/C）",
+              "0.679 / 0.669 / 0.687，三组最高"
+            ],
+            [
+              "RestoreJev perceptual，MUSIQ（A/B/C）",
+              "69.95 / 70.30 / 69.54，三组最高"
+            ],
+            [
+              "RestoreJev fidelity，Y 通道 PSNR（A/B/C）",
+              "23.62 / 23.84 / 21.58 dB，三组最高"
+            ],
+            [
+              "RestoreJev fidelity，Y 通道 SSIM（A/B/C）",
+              "0.749 / 0.767 / 0.635，三组最高"
+            ],
+            [
+              "Group C RGB PSNR，fidelity",
+              "19.94 dB，高于 TIR-Agent 的 19.53 dB 和 AutoDIR 的 18.61 dB"
+            ],
+            [
+              "端到端时间，balanced（预加载，48 张图）",
+              "2.06 s/图；AgenticIR 30.96 s，4KAgent 123.45 s"
+            ],
+            [
+              "相对加速",
+              "约 15× 于 AgenticIR，约 60× 于 4KAgent"
+            ],
+            [
+              "同 23 工具下 balanced 对 4KAgent",
+              "32.1× 更快（66.06 s），RGB PSNR 21.63 vs 21.19 dB，LPIPS 0.239 vs 0.276，MUSIQ 73.45 vs 68.21"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：balanced 模式在三组都取得最低 LPIPS，同时 MANIQA、CLIP-IQA、MUSIQ 也领先其他 agent；perceptual 模式在三组都取得三个无参考指标的最高分。fidelity 模式在所有六个 all-in-one 模型报告的指标上都更好，并在每组取得最高的 Y 通道 PSNR 和 SSIM；但 RGB PSNR 在 A、B 组由 TIR-Agent 最高，只有 C 组 fidelity 领先。这说明“最高 PSNR”并不是 RestoreJev 在所有设置下的主张，它的强项是目标条件化的感知/平衡质量与延迟。"
+        },
+        {
+          "type": "p",
+          "text": "目标条件化的效果也有直接观察：只改目标短语，fidelity 到 perceptual 使 MUSIQ 从 53.18 升到 69.93，同时 RGB PSNR 从 21.42 降到 19.19 dB；balanced 在 20.02 dB 下保持 69.50 的 MUSIQ。fidelity 与 perceptual 在 97.0% 的图像上走不同序列，三个目标在 33.9% 的图像上给出互不相同的序列。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，表 4 的基线分数来自各自论文，RestoreJev 的 PSNR/SSIM 同时按 RGB/YIQ 和 YCbCr Y 两种约定报告，跨方法比较要注意约定。第二，速度数字是在一张 H200、模型预加载、48 张 MiO100 图像上测的；默认逐次加载时 AgenticIR 为 604.2 s、4KAgent 为 2,111.7 s，预加载后分别为 30.96 s 和 123.45 s。第三，4KAgent 的 123.45 s 使用其原始 55 工具；限制到同样 23 工具后为 66.06 s，此时 balanced RestoreJev 仍快 32.1×。第四，三个无参考指标不参与训练目标构造，但它们是论文选定的评估指标，不能外推到所有质量维度。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3",
+            "S4"
+          ],
+          "note": "支持主结果中的质量结论、目标条件化观察和速度结论。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "多步监督 vs 立即监督",
+              "setup": "同一 23 工具、同一默认停止规则；fidelity 目标下比较预训练模型、立即分组监督、多步分组监督（表 6）",
+              "result": "RGB PSNR 从预训练 18.97 dB 到立即监督 20.92 dB，再到多步监督 21.42 dB；多步监督在全部九个目标–组比较中提高 PSNR，并降低每个目标的平均 LPIPS",
+              "conclusion": "把后续操作影响编码进目标分布，对保真和感知指标都有正贡献；这是论文的核心设计",
+              "status": "reported"
+            },
+            {
+              "name": "分组目标 vs 扁平目标",
+              "setup": "多步监督下，比较按任务组分配概率与对 24 个动作直接 softmax（表 6、表 14a）",
+              "result": "联合训练 fidelity PSNR 21.42 vs 21.06 dB；仅 fidelity 训练 21.48 vs 21.15 dB；分组在联合和单目标训练下都提高 PSNR 和 SSIM",
+              "conclusion": "分组防止工具多的类别在软交叉熵中占优，对全参考指标有效；但仅 fidelity 训练时扁平目标在三个无参考指标上更高（表 14b），说明分组并非在所有指标上都占优",
+              "status": "reported"
+            },
+            {
+              "name": "动作概率与停止阈值敏感性",
+              "setup": "在 fidelity 模式回放 1,440 条轨迹，改变停止 margin $\\eta$；默认 argmax 对应 $\\eta=0$（图 7、表 13）",
+              "result": "概率低于 0.2 的所选工具中 62% 提高 PSNR，概率不低于 0.4 时为 95%；$\\eta=0.07$ 时平均 RGB PSNR 从 21.42 升到 21.57 dB，低于输入 PSNR 的输出比例从 12.8% 降到 7.6%；但 $\\eta=0.07$ 仍比 oracle 停止低 0.57 dB",
+              "conclusion": "模型概率与动作收益正相关；默认停止规则不是最优，存在可调的停止 margin，但论文主结果仍用默认 argmax，且停止决策尚未条件化于编辑历史",
+              "status": "reported"
+            },
+            {
+              "name": "同 23 工具下与 4KAgent 的对比",
+              "setup": "把预加载 4KAgent 限制到 RestoreJev 的 23 工具，在 48 张 MiO100 图像上比较（附录 D）",
+              "result": "4KAgent 调用从 10.54 降到 5.42 次/图，保留 1.94 次编辑；balanced RestoreJev 更快（32.1×），且 RGB PSNR、LPIPS、MUSIQ 更好",
+              "conclusion": "速度优势不只来自工具集更小；在相同工具集下，单次前向决策仍比文本计划加候选评估更省时",
+              "status": "reported"
+            },
+            {
+              "name": "工具集规模与工具增删的消融",
+              "setup": "论文没有报告在 23 工具基础上增删单个工具、或改变工具集规模的系统消融",
+              "result": "材料未提供",
+              "conclusion": "无法从现有材料判断每个工具对最终结果的边际贡献；论文自述增加工具需要重新评估其与现有工具的交互",
+              "status": "not_reported"
+            },
+            {
+              "name": "真实世界退化与更大工具集的验证",
+              "setup": "论文训练和评估使用合成退化与有限序列集合；材料没有提供真实世界退化基准或更大工具集上的实验",
+              "result": "材料未提供",
+              "conclusion": "论文自述这是局限，未来可用真实退化合成缩小差距；当前结论不能外推到真实世界输入",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的主线很清楚——多步监督是主要增益来源，分组目标主要改善全参考指标，停止阈值是一个可调但未纳入主结果的旋钮。需要区分“观察”和“推测”：论文观察到多步监督在九个目标–组比较中都提高 PSNR，并观察到 $\\eta=0.07$ 在回放中提高 PSNR、降低低于输入的输出比例；但论文没有报告把 $\\eta=0.07$ 用于主结果表 4，也没有报告停止决策条件化于编辑历史后的效果。关于“分组在无参考指标上可能不如扁平目标”的判断，材料只给出仅 fidelity 训练下的配对变化（MUSIQ $-0.63$），不能推广到所有目标。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "训练过程需要成对图像，并在合成退化上探索有限序列集合。",
+            "向当前 23 工具集增加工具，需要评估新工具与现有工具的交互。",
+            "停止敏感性分析中，fidelity 模式在 $\\eta=0.07$ 时平均比 oracle 停止低 0.57 dB。",
+            "未来工作可引入真实退化合成以缩小与真实世界输入的差距，并让停止决策条件化于编辑历史。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "把 agentic 图像修复重述为 Jev System One 范式下的目标条件序列决策：一次前向预测 23 个工具加 Stop 的分布，取 argmax 执行。",
+            "从离线轨迹构造目标条件监督：每个工具的价值是以它开头的所有已探索路径中扣除操作成本后的最高净增益；Stop 在继续收益低于阈值时排第一。",
+            "在 MiO100 三组上，balanced 模式取得最低 LPIPS，perceptual 模式取得三个无参考指标的最高分；fidelity 模式在六个 all-in-one 模型报告的指标上更好，并在每组取得最高 Y 通道 PSNR/SSIM。",
+            "预加载模型下，balanced RestoreJev 端到端约 2.06 s/图，比 AgenticIR 快约 15×、比 4KAgent 快约 60×；同 23 工具下比 4KAgent 快 32.1×。",
+            "只改目标短语会改变工具选择、执行顺序和停止点；多步监督和分组目标在消融中分别改善全参考指标。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "评估数据是 MiO100 的 1,440 张图像，含两到三种合成退化；训练轨迹来自 LSDIR 的合成退化组合。",
+            "工具集固定为 23 个冻结工具（20 个神经算子加 3 个经典提亮算子），每张图最多六次决策。",
+            "速度结论依赖模型预加载、单张 H200、48 张图像的计时设置；默认逐次加载时基线时间显著更高。",
+            "PSNR/SSIM 比较需注意 RGB/YIQ 与 YCbCr Y 两种约定；基线分数来自各自论文。",
+            "三个无参考指标不用于构造训练目标，但它们是论文选定的评估指标。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "真实世界退化输入上的表现：论文自述训练探索的是合成退化上的有限序列，未来才引入真实退化合成。",
+            "工具集增删或扩大后的行为：论文自述增加工具需要重新评估交互，材料没有提供相应消融。",
+            "停止决策条件化于编辑历史的效果：论文列为未来工作，当前停止只依赖当前图像和目标。",
+            "默认 argmax 停止规则与 $\\eta=0.07$ 回放结果之间的差距：主结果没有采用调优后的 margin，且 $\\eta=0.07$ 仍比 oracle 低 0.57 dB。",
+            "与其他同方向工作的相对位置：本篇材料只覆盖 RestoreJev 自身，需与其他篇的证据对照后再比较。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "RestoreJev 的贡献不是“更强的修复器”，而是把“下一步选哪个工具或停止”变成一次前向的类型化决策，并用离线多步轨迹监督把顺序与目标条件化；它的质量与速度结论在 MiO100 合成退化、23 工具、预加载计时这些条件下成立，真实世界与工具集扩展仍需验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要",
+      "quote": "Across all three MiO100 degradation groups, RestoreJev achieves the lowest LPIPS in balanced mode and the highest scores on all three no-reference metrics in perceptual mode among all compared methods.",
+      "supports": "主结果中 balanced 模式 LPIPS 最低、perceptual 模式三个无参考指标最高的结论。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要",
+      "quote": "With models preloaded, balanced RestoreJev delivers end-to-end speedups of about $60\\times$ over 4KAgent and $15\\times$ over AgenticIR.",
+      "supports": "预加载条件下 balanced RestoreJev 的端到端加速结论。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 Main Results，Effect of the restoration goal",
+      "quote": "Moving from fidelity to perceptual mode raises MUSIQ from 53.18 to 69.93 as RGB PSNR falls from 21.42 to 19.19 dB.",
+      "supports": "只改目标短语会改变质量权衡的观察。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.2 Main Results，Inference cost",
+      "quote": "Balanced RestoreJev makes 1.75 calls per image, keeps every result, and runs about $15\\times$ faster than AgenticIR (30.96 s) and $60\\times$ faster than 4KAgent (123.45 s).",
+      "supports": "balanced 模式调用次数、保留全部结果和相对加速的具体数字。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.1 Goal-Conditioned System One Decisions",
+      "quote": "Given the state $s_{t}=(x_{t},g)$ , RestoreJev predicts a distribution over $\\mathcal{A}=\\mathcal{T}\\cup\\{\\textup{{Stop}}\\}$ in one forward pass and selects the most probable action",
+      "supports": "方法中单次前向预测工具加 Stop 分布并取 argmax 的决策接口。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.2 From Trajectories to Goal-Conditioned Targets",
+      "quote": "We credit each tool with the largest net improvement among the sequences that use it next.",
+      "supports": "多步监督中工具价值定义为以它开头的路径最高净增益。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.3 Ablation Studies，Multi-step gains",
+      "quote": "Under the fidelity goal, RGB PSNR rises from 18.97 dB before fine-tuning to 20.92 dB with immediate supervision and 21.42 dB with multi-step supervision (Tab. 6).",
+      "supports": "多步监督相对立即监督和预训练模型的 PSNR 增益。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.3 Ablation Studies，Grouped training targets",
+      "quote": "With multi-step supervision, grouping improves fidelity PSNR over flat targets in joint training (21.42 vs. 21.06 dB) and fidelity-only training (21.48 vs. 21.15 dB, Tab. 14a).",
+      "supports": "分组目标相对扁平目标的 PSNR 改善。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.3 Ablation Studies，Action probabilities and stopping",
+      "quote": "At $\\eta=0.07$ , mean RGB PSNR rises from 21.42 to 21.57 dB and the share of outputs below input PSNR falls from 12.8% to 7.6% (Fig. 7b, Sec. E.2).",
+      "supports": "停止 margin 敏感性分析中 $\\eta=0.07$ 的回放结果。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5 Conclusion，Limitations and future work",
+      "quote": "Our training procedure requires paired images and explores a finite set of sequences on synthetic degradations.",
+      "supports": "论文自述的训练数据与合成退化局限。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5 Conclusion，Limitations and future work",
+      "quote": "Adding tools to the current set of 23 requires evaluating their interactions with existing tools.",
+      "supports": "论文自述的工具集扩展局限。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5 Conclusion，Limitations and future work",
+      "quote": "In the stopping sensitivity analysis, fidelity mode at $\\eta=0.07$ falls 0.57 dB short of oracle stopping on average (Sec. E.2).",
+      "supports": "停止决策与 oracle 停止之间仍有差距的自述。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.1 Experimental Setup",
+      "quote": "We compare RestoreJev with six all-in-one models and five agents on 1,440 MiO100 images [61] with two (A, B) or three (C) degradations.",
+      "supports": "主实验的数据规模与退化组设置。"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.2 Main Results，Inference cost",
+      "quote": "With their original toolboxes, AgenticIR and 4KAgent each retain 1.94 edits from 4.67 and 10.54 calls, discarding 58.5% and 81.6% of their outputs, respectively.",
+      "supports": "基线 agent 的候选试跑与输出丢弃比例。"
+    },
+    {
+      "id": "S15",
+      "locator": "附录 D Inference Cost",
+      "quote": "With the same 23 tools, balanced RestoreJev is $32.1\\times$ faster than 4KAgent (66.06 s) and leads in RGB PSNR, LPIPS, and MUSIQ (Appendix D).",
+      "supports": "同 23 工具下与 4KAgent 的速度和质量对比。"
+    }
+  ],
+  "limits": [
+    "训练过程需要成对图像，并在合成退化上探索有限序列集合。",
+    "向当前 23 工具集增加工具，需要评估新工具与现有工具的交互。",
+    "停止敏感性分析中，fidelity 模式在 $\\eta=0.07$ 时平均比 oracle 停止低 0.57 dB。",
+    "未来工作可引入真实退化合成以缩小与真实世界输入的差距，并让停止决策条件化于编辑历史。"
+  ],
+  "suggestedValidation": [
+    "在真实世界退化图像（非合成组合）上验证 RestoreJev 的目标条件化决策与停止行为，检验论文自述的合成退化局限是否影响结论。",
+    "对 23 工具集做增删或替换的消融，测量单个工具与工具交互对 PSNR、LPIPS 和延迟的边际贡献。",
+    "把停止决策条件化于编辑历史（例如加入已执行工具序列或剩余步数），并与当前仅依赖图像和目标的停止规则比较。",
+    "在更多退化组合和更多图像上复现 $\\eta=0.07$ 停止 margin 的收益，并检查其是否与主结果默认 argmax 规则冲突。",
+    "在相同硬件、相同预加载设置和相同工具集下，与其他 agentic 修复方法做统一计时与质量对照；本篇材料不足以完成跨论文排名。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49100.txt",
+    "materialChars": 61387,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 20848,
+      "completion_tokens": 8569,
+      "total_tokens": 29417
+    },
+    "generatedAt": "2026-12-31T07:14:11.546Z"
+  }
+}

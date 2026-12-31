@@ -1,0 +1,1039 @@
+{
+  "paperId": "arxiv-2612.49145",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T06:33:37.930Z",
+  "deck": "这项工作改了什么：Loocas用9.9M参数循环复用少量模块，在2020年全球预报中超越IFS并生成廉价集合。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "数值天气预报的经典做法是反复求解同一组方程：ECMWF的IFS每步只推进几分钟，十天预报需要一千多步，但每一步用的方程数量不变。问题签名正是“A numerical weather model forecasts the atmosphere by applying the same equations again and again.” 也就是说，深度来自重复，而不是来自更多不同的方程。"
+        },
+        {
+          "type": "p",
+          "text": "学习型天气模型走了另一条路：它们也反复调用网络来推进时间，但每次调用内部都堆叠许多各自带权重的层，因此“更深”意味着“更多参数”。论文比较的学习模型参数从2400万到36亿不等，其中不少已超过最好的物理预报。于是留下一个不清楚的问题：预报到底需要多少参数，又有多少参数只是“一步之内从不重复使用同一个权重”的代价。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读，是因为它把“复用能否带来深度”做成了可检验的实验，并且把复用同时用于两个实际痛点：一是把模型压到9.9M参数仍能超过业务IFS，二是利用循环中一个很小的噪声层，把确定性预报变成50成员集合，从而让没有强大算力的团队也能跑出有技巧的集合预报。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作在学习型天气模型上主要沿两条路线推进：确定性预报靠堆叠独立权重的深层网络（Pangu-Weather、GraphCast、FuXi、Stormer等），集合预报则靠扩散或流模型多次采样，或者靠单次调用但参数量很大的CRPS训练网络。两条路线都默认“更多深度=更多参数”或“更多采样=更多计算”。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "Pangu-Weather、GraphCast、FuXi、Stormer：确定性预报强，但每层权重独立，参数从数千万到数十亿。",
+            "GenCast、ArchesWeatherGen：用扩散/流模型采样集合，每步需要多次网络调用，运行时间很长（论文表中GenCast的50个十天预报需96,343.3秒）。",
+            "U-Cast：单次调用即可做集合，但四个网络共35.8亿参数。",
+            "Huginn等循环语言模型：训练时随机抽取循环次数，但尚未在物理预报上检验其行为。",
+            "SDL、Hyan等噪声注入：SDL在每个网格单元独立加噪，Hyan用状态门控但参数达14.3M。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有学习型天气模型没有回答：能否像数值求解器那样，用同一组少量权重反复作用来获得深度，并且这种复用是否真的比堆叠独立层更省参数、更适合做集合。"
+        },
+        {
+          "type": "p",
+          "text": "Loocas的改动逻辑是：在每个预报步内，把大气状态四次通过同一组模块——两个全局注意力的Transformer块和两个全分辨率卷积块。这样深度来自重复，参数只存两份Transformer块和两份卷积块。作者还做了三件配套的事：训练时固定循环次数而非随机抽取；在循环中并行维护一个全分辨率状态以保留细节；在循环的每一遍里放一个很小的噪声层，使同一个噪声源在多次复用中自然产生集合成员。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "循环把“深度”和“参数”解耦：计算量仍与同深度普通网络相当，但存储的参数大幅减少。同时，循环的每一遍都是同一个噪声层作用的机会，这为集合预报提供了一个几乎不增加参数的入口，而不必像扩散模型那样每步多次调用大网络。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "循环节省参数但不节省计算：论文明确说“Looping thus saves parameters but not computation”。模型在1.4°网格上运行，能预测飓风路径但无法预测强度，也会漏掉热浪的局地峰值。此外，训练和评分都使用ERA5，学习模型相对IFS的优势在最初几天最大，部分可能来自这一共同基准。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Loocas是一个全球天气预报网络，输入是当前大气状态及其过去12或24小时的变化，输出是下一步的归一化变化量。它在一个预报步内把状态四次通过同一组模块：两个Transformer块在粗粒度token上做全球注意力，两个ConvNeXt块在全分辨率网格上细化细节。整个模型只有9.9M参数，却预测69个变量。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入状态",
+              "69个变量在128×256网格（1.4°）上：13个气压层的温度、位势、湿度、两个风分量，加2m温度、10m风和海平面气压"
+            ],
+            [
+              "额外输入",
+              "过去一步的变化、太阳光照、地形、海陆掩码"
+            ],
+            [
+              "输出",
+              "下一步（δ=12或24小时）的归一化变化量，加回当前状态得到新状态"
+            ],
+            [
+              "预报步长",
+              "前4天用12小时步长，之后用24小时步长，十天预报共14步"
+            ],
+            [
+              "参数总量",
+              "9.9M（9,919,507）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "一个预报步的操作流程",
+          "items": [
+            {
+              "title": "准备两个状态",
+              "text": "全分辨率路径用卷积和残差块产生192通道的状态u₀；patch嵌入加entry block产生8192个token的状态z₀，每个token 448维。"
+            },
+            {
+              "title": "循环四遍，每遍先全分辨率后token",
+              "text": "每遍先用卷积块更新u（式2），再把u的信息汇入token状态z；然后z通过两个Transformer块和一个小3×3卷积（式3），并加上带门控的输入特征e和噪声η。"
+            },
+            {
+              "title": "每遍的权重略有不同",
+              "text": "共享权重W加上一个低秩修正（式6），修正量随循环深度τ平滑变化；注意力键值还与第一遍混合（式7）以限制漂移。"
+            },
+            {
+              "title": "循环结束后解码",
+              "text": "一个小注意力层汇总各遍的token变化，exit block和卷积解码器结合最终的全分辨率状态u_K，输出69个变量的变化量。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$x_{t+\\delta}=x_{t}+\\mu_{\\delta}+\\sigma_{\\delta}\\odot F_{\\theta}(x_{t},\\;x_{t}-x_{t-\\delta},\\;\\delta,\\;\\varepsilon)$",
+          "plain": "白话：下一时刻的状态等于当前状态加上一个归一化后的变化量。F_θ是网络，输入当前状态、上一步变化、步长δ和随机数ε；μ_δ和σ_δ是每个变量变化量的均值和标准差，用来把网络输出还原到物理尺度。ε的每次抽样对应一个集合成员，没有噪声时就是确定性预报。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\text{parameters}=P_{\\text{io}}+2\\,P_{\\text{T}}+2\\,P_{\\text{C}},\\qquad\\text{computation}\\approx C_{\\text{io}}+(2K+2)\\,C_{\\text{T}}+6K\\,C_{\\text{C}}$",
+          "plain": "白话：参数只存两份Transformer块（P_T）和两份卷积块（P_C），加上输入输出层；但计算量按调用次数算——每个预报步调用Transformer块2K+2=10次、卷积块6K=24次。所以循环省参数不省计算。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个12小时预报步",
+          "text": "假设当前是2020年某日00 UTC，输入是69个变量在128×256网格上的状态及其过去12小时变化。网络先把状态变成8192个token（每个2×2格点一个）和192通道的全分辨率状态。循环第一遍：卷积块在全分辨率上细化细节，信息汇入token；两个Transformer块让全球任意两点交换信息；一个小卷积让相邻token交换信息。这一遍的权重是共享权重加一个低秩修正。同样的过程重复四遍，每遍的修正量随深度变化。循环结束后，解码器输出69个变量的变化量，加回当前状态得到12小时后的预报。若开启噪声，每遍的噪声层会加入一个空间相关的随机扰动，不同随机数产生不同成员。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验遵循WeatherBench 2协议：2020年每天00和12 UTC起报（共732个起报），插值到1.5°网格与ERA5比较。集合有50个成员，不做校准。评分19个变量：2m温度、10m风分量、海平面气压，以及500、700、850 hPa的位势、温度、湿度和两个风分量。训练用1979–2018年ERA5，2019年做所有选择，2020年只做最终评估。"
+        },
+        {
+          "type": "table",
+          "caption": "Loocas与业务IFS在2020年的整体表现（数字来自材料）",
+          "headers": [
+            "指标",
+            "Loocas",
+            "IFS参考",
+            "说明"
+          ],
+          "rows": [
+            [
+              "确定性RMSE（19变量，1–10天平均）",
+              "比IFS-HRES好13.0%",
+              "IFS-HRES",
+              "所有19个变量每一天都更好，最小优势3.7%"
+            ],
+            [
+              "集合CRPS（19变量，1–10天平均）",
+              "比IFS-ENS好5.0%",
+              "IFS-ENS",
+              "190个变量-天组合中96%更好；第1天7.0%，第10天3.0%"
+            ],
+            [
+              "集合CRPS（图1的8变量）",
+              "比IFS-ENS好6.5%",
+              "IFS-ENS",
+              "8变量包含Loocas最强的2m温度"
+            ],
+            [
+              "参数",
+              "9.9M",
+              "—",
+              "比较中最小"
+            ],
+            [
+              "50个十天预报时间（A100）",
+              "23.3秒（集合）/22.5秒（确定性）",
+              "—",
+              "自研引擎降至12.1/11.9秒"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "解读这些数字要注意：确定性预报13.0%的优势超过Pangu-Weather（7.4%）和Sonny（5.4%），但低于ArchesWeather-Mx4（13.6%）、Stormer（14.9%）、GraphCast（15.2%）和FuXi（18.6%）。Loocas的优势在各天较均匀（12–15%），而Pangu-Weather第1天略领先（15.3%对14.7%）但第10天落后很多（3.1%对12.7%）。集合方面，ArchesWeatherGen（8.7%）和GenCast（10.7%）的CRPS更好，但参数分别是39倍和6倍，且需要6分钟和近27小时。U-Cast好10.1%但参数是360倍。论文指出，Loocas在长预报期的部分优势可能来自更平滑的场，而RMSE会奖励平滑。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "支持“Loocas在19变量上确定性预报全面超过IFS-HRES、集合CRPS平均好5.0%”这一主结果。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，Loocas和所有学习模型都用ERA5训练并对照ERA5评分，这给它们相对IFS的优势，且最初几天最大，也可能贡献了热带地区的领先。第二，集合在500 hPa的风、温度和湿度上，前两天的CRPS不如IFS-ENS，最多差4.8%。第三，区域上IFS-ENS在欧洲和北极前四天更好，最多好4%。第四，运行时间依赖软件和数值精度，尽管所有模型在同一类GPU上计时。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "训练时固定K vs 随机K",
+              "setup": "9.9M注意力版本，固定K=4与Poisson/Uniform随机K对比，相同数据和更新数",
+              "result": "固定K=4平均score 1.215；Poisson在4遍时差4.8%，在最佳遍数时仍差4.4%；Uniform比Poisson差0.3–0.9%；其他规模上固定K优势2.7–3.7%",
+              "conclusion": "固定循环次数训练更准确，但随机K的模型可在3–10遍间灵活运行",
+              "status": "reported"
+            },
+            {
+              "name": "循环次数K的收益",
+              "setup": "随机K模型在测试时改变K；固定K模型比较K=2、4、8",
+              "result": "随机K模型最佳K为4或5，任何K比K=4最多好0.7%；固定K从2到4降2.5%，从4到8再降0.9%但块调用从10增至18",
+              "conclusion": "超过4–5遍收益很小；作者把K=4视为成本与技巧的平衡而非已证明的最优",
+              "status": "reported"
+            },
+            {
+              "name": "共享权重 vs 独立权重",
+              "setup": "相同10次块调用，比较循环共享权重与不共享权重；同宽度27.9M和同规模9.7M",
+              "result": "同规模下不共享权重差2.1%；同宽度下不共享权重好6.7%但参数27.9M；20.1M循环模型与27.9M独立模型差0.4%",
+              "conclusion": "共享权重是花少量参数的好方式，但不能替代参数；宽度比更多遍数更有用",
+              "status": "reported"
+            },
+            {
+              "name": "循环中加全分辨率卷积状态",
+              "setup": "表2，K=4，参数<10M：注意力版本 vs 用卷积替代Transformer B vs 加全分辨率状态（Loocas） vs 两者结合",
+              "result": "注意力版本score 1.215；替代B为1.184（-2.6%）；加全分辨率状态为1.144（-5.8%）；两者结合1.156（-4.9%）",
+              "conclusion": "循环在哪里工作比循环多少次更重要；加全分辨率状态单独最好，增益不叠加",
+              "status": "reported"
+            },
+            {
+              "name": "噪声层：平滑随机场",
+              "setup": "表4，注意力版本，16成员，64个2019年起报；用逐格独立噪声替代空间相关噪声",
+              "result": "去掉平滑场后CRPS变差+1.1±0.2%（1–5天）和+1.5±0.3%（6–10天）；spread/error从1.11降到0.75",
+              "conclusion": "空间相关噪声最重要，保留",
+              "status": "reported"
+            },
+            {
+              "name": "噪声层：状态门控",
+              "setup": "表4，去掉状态门控使噪声在所有天气下同样大小",
+              "result": "CRPS变差+0.6±0.1%（1–5天）和+0.7±0.3%（6–10天）",
+              "conclusion": "状态门控有一致但较小的帮助，保留",
+              "status": "reported"
+            },
+            {
+              "name": "噪声层：时间记忆",
+              "setup": "表4，去掉噪声在步间的持续性，每步重新抽样",
+              "result": "CRPS变化-0.1±0.1%（1–5天）和+0.2±0.2%（6–10天）",
+              "conclusion": "无可测差异，移除",
+              "status": "reported"
+            },
+            {
+              "name": "噪声层：三个空间尺度",
+              "setup": "表4，把三个不同相关长度的随机场统一为480 km",
+              "result": "CRPS变化-0.3±0.1%（1–5天）和-0.6±0.2%（6–10天）",
+              "conclusion": "单一尺度略好，移除多尺度",
+              "status": "reported"
+            },
+            {
+              "name": "每遍权重修正（式6）的消融",
+              "setup": "材料未提供去掉低秩修正的对照实验",
+              "result": "材料未报告",
+              "conclusion": "无法判断该组件是否必要",
+              "status": "not_reported"
+            },
+            {
+              "name": "注意力键值混合（式7）的消融",
+              "setup": "材料未提供去掉键值混合的对照实验",
+              "result": "材料未报告",
+              "conclusion": "无法判断该组件是否必要",
+              "status": "not_reported"
+            },
+            {
+              "name": "推理引擎的精度影响",
+              "setup": "表12，16位与32位计算在四天后的Z500均方根差；183个2020年起报的CRPS/RMSE差异",
+              "result": "引擎与32位差异小于普通16位模型；CRPS和RMSE差异每天最多0.2%",
+              "conclusion": "引擎不改变预报（除舍入），论文分数来自普通模型",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "这些消融给出的设计结论是：循环本身有效，但收益递减很快；真正带来大幅提升的是让循环在全分辨率上工作，而不是增加循环次数。噪声层方面，空间相关性和状态门控是必要的，而时间记忆和多尺度被证明可以去掉。需要提醒的是，论文自己说“Our ablations are mostly single training runs, so differences of a few tenths of a percent may be chance”，并且受控循环实验只跑了约2%的基础阶段更新数。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "循环不节省计算：与同深度同宽度普通网络运行时间相当。",
+            "1.4°网格约150 km宽，能预测飓风路径但不能预测强度，会漏掉热浪局地峰值。",
+            "训练和评分都用ERA5，学习模型相对IFS的优势在最初几天最大，也可能贡献热带领先。",
+            "运行时间依赖软件和数值精度。",
+            "消融多为单次训练，零点几个百分点的差异可能是偶然。",
+            "受控循环实验只跑了约2%的基础阶段更新数；更大模型通常需要更多更新才能达到全部精度。",
+            "随机K训练的模型可能只是学会提前结束，只有固定更大K的模型才能区分这一点；作者把K=4视为平衡而非已证明最优。",
+            "集合在50 hPa平流层校准不佳（位势spread小19%，温度小29%，湿度小84–87%），训练时给平流层权重很小。",
+            "飓风比较中两个弱风暴（Marco和Nana）因Loocas几乎没有成员有闭合低压而缺失；Loocas从ERA5起报，其00 UTC分析用了09 UTC的观测；只评位置不评强度。",
+            "热浪案例只有一个事件，不能确立系统对热浪的普遍优劣；且ERA5作为真值，IFS-ENS即使提前一天也偏冷约1°C。",
+            "训练长度未调优，更长训练可能略好。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "一个9.9M参数的循环网络在2020年WeatherBench 2的19个变量上，确定性RMSE比IFS-HRES好13.0%，集合CRPS比IFS-ENS好5.0%。",
+            "训练时固定循环次数比随机抽取好3–5%；超过4–5遍收益很小；同规模下共享权重比不共享好约2%。",
+            "在循环中加入全分辨率状态比只增加循环次数更有效，同参数下误差降约6%。",
+            "一个0.07M参数的噪声层在循环每遍作用，可把确定性模型变成50成员集合，CRPS在96%的变量-天组合上优于IFS-ENS。",
+            "模型在尺寸-速度-技巧的帕累托前沿上：比它更准的模型都更大更慢。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "评估限于2020年、19个变量、1–10天、1.5°网格与ERA5比较；训练和评分同用ERA5。",
+            "集合优势是平均而言；500 hPa风、温度、湿度前两天的CRPS不如IFS-ENS，欧洲和北极前四天IFS-ENS更好。",
+            "循环次数结论来自约2%基础阶段更新数的受控实验，且K=4是成本-技巧平衡而非已证明最优。",
+            "噪声层消融在注意力版本上做，最终模型沿用结果；消融多为单次训练。",
+            "飓风路径优势限于2020年大西洋、前三天、只评位置；热浪案例只有一个事件。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "每遍权重修正（式6）和键值混合（式7）没有消融，无法判断各自贡献。",
+            "随机K模型是否只是学会提前结束，材料承认无法完全区分。",
+            "更长训练或更大模型下循环次数的收益是否变化，材料未覆盖。",
+            "平流层校准不佳的原因和修正方法未报告。",
+            "1.4°网格无法评估飓风强度，热浪局地峰值被漏掉，更细网格下的表现未测试。",
+            "与Sonny-ENS和NeuralGCM-ENS的完整比较未在图中展示（前者权重不公开，后者是含数值求解器的混合模型）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "Loocas证明学习型天气模型可以像数值求解器一样靠复用少量权重获得深度：9.9M参数在2020年19变量上确定性预报超过IFS-HRES、集合CRPS平均好5%，但循环省参数不省计算，且优势部分依赖ERA5共同基准和1.4°粗网格。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§6.1 第2段",
+      "quote": "The deterministic forecast is 13.0% better than IFS-HRES on average over days 1 to 10.",
+      "supports": "Loocas确定性预报在19变量1–10天平均比IFS-HRES好13.0%。"
+    },
+    {
+      "id": "S2",
+      "locator": "§6.1 第3段",
+      "quote": "Its mean margin over all 19 variables is 5.0% and falls from 7.0% at day 1 to 3.0% at day 10.",
+      "supports": "集合CRPS在19变量上平均比IFS-ENS好5.0%，且优势随预报时效下降。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.1 表1 附近正文",
+      "quote": "At 9.9 million parameters, the two runs trained at $K=4$ have a mean score of 1.215 (table 1).",
+      "supports": "固定K=4训练的9.9M模型平均score为1.215，作为循环训练策略比较的基准。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.1 固定或随机K段",
+      "quote": "Models trained with the Poisson rule are 4.8% worse at four passes and still 4.4% worse at the number of passes that suits them best.",
+      "supports": "固定循环次数训练比随机抽取好约4–5%。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.1 共享或独立权重段",
+      "quote": "At about the same size and with the same ten block calls, the network without shared weights is 2.1% worse than the looped model",
+      "supports": "同规模下共享权重比不共享好约2%。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.2 表2 附近正文",
+      "quote": "With a score of 1.144 it nearly matches the attention-only model with 20.1 million parameters (1.138), at half the size and with 32% more computation than the attention-only version of equal size.",
+      "supports": "加入全分辨率状态后9.9M模型接近20.1M注意力模型，误差降约6%。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.2 表4 平滑场行",
+      "quote": "Smooth field | nearby cells similar | cells independent† | $+1.1\\pm 0.2$ | $+1.5\\pm 0.3$ | keep",
+      "supports": "去掉空间相关噪声后CRPS变差，平滑随机场是噪声层最重要的部分。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.2 表4 记忆行",
+      "quote": "Memory | noise persists between steps | new noise at every step | $-0.1\\pm 0.1$ | $+0.2\\pm 0.2$ | remove",
+      "supports": "噪声时间记忆无可测差异，被移除。"
+    },
+    {
+      "id": "S9",
+      "locator": "§3.2 式4 后正文",
+      "quote": "Looping thus saves parameters but not computation, and a looped model takes as long to run as an ordinary model with the same number of blocks of the same width.",
+      "supports": "循环省参数不省计算，是方法的关键边界。"
+    },
+    {
+      "id": "S10",
+      "locator": "§6.4 第3段",
+      "quote": "In the main test, the track errors of Loocas are 17 to 32% smaller than those of IFS-ENS at lead times of one to five days",
+      "supports": "2020年大西洋飓风路径误差在前1–5天比IFS-ENS小17–32%。"
+    },
+    {
+      "id": "S11",
+      "locator": "§7 讨论第2段",
+      "quote": "Loocas is trained on ERA5 and scored against it, as are the other learned models, which gives all of them an advantage over IFS that is largest during the first days.",
+      "supports": "学习模型相对IFS的优势部分来自共同使用ERA5，且最初几天最大。"
+    },
+    {
+      "id": "S12",
+      "locator": "§7 讨论第2段",
+      "quote": "Our ablations are mostly single training runs, so differences of a few tenths of a percent may be chance.",
+      "supports": "消融多为单次训练，零点几个百分点的差异可能是偶然。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.1 第1段",
+      "quote": "We ran these experiments with our first version of Loocas, which has the token state only and therefore contains no ConvNeXt blocks.",
+      "supports": "循环训练策略实验是在无卷积的注意力版本上做的，最终模型沿用其结论。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.1 噪声层段",
+      "quote": "A second layer of the same form, with a finer random field (correlation one half at 135 km, about one grid cell), acts once per step on the full-resolution input of the decoder.",
+      "supports": "噪声层由循环内和解码器输入两处组成，总参数66,800。"
+    },
+    {
+      "id": "S15",
+      "locator": "§6.1 第3段",
+      "quote": "The only cases in which IFS-ENS is better are wind, temperature and humidity at 500 hPa during the first two days, by up to 4.8%.",
+      "supports": "集合并非在所有变量和时效上都优于IFS-ENS，500 hPa前两天的部分变量落后。"
+    },
+    {
+      "id": "S16",
+      "locator": "§6.1 第4段",
+      "quote": "IFS-ENS is better over Europe and in the Arctic during the first four days, by up to 4%.",
+      "supports": "区域上IFS-ENS在欧洲和北极前四天更好，集合优势有地域条件。"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.4 表6 附近正文",
+      "quote": "On current data-center GPUs, a 50-member ensemble for 14 days takes 8.8 s on an H100 and 16.1 s on an A100, a little more than three times faster than plain PyTorch.",
+      "supports": "自研推理引擎在H100/A100上把50成员14天集合降到8.8/16.1秒。"
+    },
+    {
+      "id": "S18",
+      "locator": "§6.3 第2段",
+      "quote": "Six days ahead, the mean of Loocas was 0.7 ∘C too cold and that of IFS-ENS 1.9 ∘C, and 78% of the Loocas members came within 1 ∘C of the observed mean or exceeded it, against 14% for IFS-ENS.",
+      "supports": "2021年太平洋西北热浪案例中，提前6天Loocas集合均值更接近观测，成员覆盖更好。"
+    },
+    {
+      "id": "S19",
+      "locator": "§6.3 第2段",
+      "quote": "The local maximum shows the opposite picture: in the hottest grid cell, where ERA5 reaches 45.5 ∘C, the five-day mean of IFS-ENS was 43.4 ∘C and that of Loocas only 40.9 ∘C.",
+      "supports": "Loocas在热浪局地峰值上不如IFS-ENS，体现粗网格的局限。"
+    },
+    {
+      "id": "S20",
+      "locator": "§6.4 第4段",
+      "quote": "First, two weak storms, Marco and Nana, are missing from the main test because almost no Loocas member had a closed low for them, while some IFS members did.",
+      "supports": "飓风比较存在样本缺失，两个弱风暴未被Loocas捕捉到闭合低压。"
+    },
+    {
+      "id": "S21",
+      "locator": "§6.4 第4段",
+      "quote": "Second, Loocas starts from ERA5, whose analysis at 00 UTC uses observations up to 09 UTC that were not available to the operational forecast.",
+      "supports": "飓风比较中Loocas起报条件优于业务预报，存在信息优势。"
+    },
+    {
+      "id": "S22",
+      "locator": "§6.4 第4段",
+      "quote": "Finally, only the position is scored, since the 1.5∘ grid is far too coarse for the intensity of a hurricane.",
+      "supports": "飓风评估只评位置不评强度，网格太粗。"
+    },
+    {
+      "id": "S23",
+      "locator": "§4.1 第1段",
+      "quote": "We therefore use $K=4$, although the evidence from random $K$ has a caveat.",
+      "supports": "作者承认随机K证据有保留，K=4是平衡而非已证明最优。"
+    },
+    {
+      "id": "S24",
+      "locator": "§4.1 第1段",
+      "quote": "A model trained in this way must give the same answer after 3 passes as after 10, so it may simply learn to finish early.",
+      "supports": "随机K训练的模型可能只是学会提前结束，无法区分真实极限。"
+    },
+    {
+      "id": "S25",
+      "locator": "§5.2 第1段",
+      "quote": "These tests used the attention-only version, and the final model takes over the result unchanged.",
+      "supports": "噪声层消融在注意力版本上做，最终模型沿用结果。"
+    },
+    {
+      "id": "S26",
+      "locator": "§5.3 训练长度段",
+      "quote": "We did not tune the length of training.",
+      "supports": "训练长度未调优，更长训练可能略好。"
+    },
+    {
+      "id": "S27",
+      "locator": "§D.3 第1段",
+      "quote": "The ensemble is well calibrated in the troposphere but not at 50 hPa, where the spread is up to 19% too small for geopotential and 29% for temperature, and 84 to 87% too small for humidity, which hardly varies there.",
+      "supports": "集合在平流层校准不佳，训练时给平流层权重很小。"
+    },
+    {
+      "id": "S28",
+      "locator": "§6.2 第1段",
+      "quote": "From day 3, the ratio lies between 0.90 and 1.02 for Loocas for all eight variables.",
+      "supports": "集合spread/error从第3天起在0.90–1.02之间，校准良好。"
+    },
+    {
+      "id": "S29",
+      "locator": "§6.2 第1段",
+      "quote": "On day 1 the ensemble is too confident for most of them, with a minimum of 0.84 for 2 m temperature.",
+      "supports": "第1天集合对多数变量过于自信，2m温度最低0.84。"
+    },
+    {
+      "id": "S30",
+      "locator": "§6.1 第2段",
+      "quote": "Part of the advantage at long lead times may come from smoother fields, which RMSE rewards.",
+      "supports": "长预报期的部分优势可能来自更平滑的场，RMSE会奖励平滑。"
+    },
+    {
+      "id": "S31",
+      "locator": "§6.1 第2段",
+      "quote": "The CRPS of the ensemble is 6.5% better than that of IFS-ENS for the eight variables of fig. 1.",
+      "supports": "图1的8变量集合CRPS比IFS-ENS好6.5%，与19变量的5.0%不同。"
+    },
+    {
+      "id": "S32",
+      "locator": "§6.1 第2段",
+      "quote": "ArchesWeatherGen (8.7%) and GenCast (10.7%) are better still, with 39 and 6 times as many parameters.",
+      "supports": "ArchesWeatherGen和GenCast的CRPS更好，但参数更多。"
+    },
+    {
+      "id": "S33",
+      "locator": "§6.1 第2段",
+      "quote": "U-Cast, which like Loocas needs only one network call per step, is 10.1% better than IFS-ENS and takes 36 s, but its four networks hold 3.6 billion parameters, 360 times as many as Loocas.",
+      "supports": "U-Cast单次调用且CRPS更好，但参数是Loocas的360倍。"
+    },
+    {
+      "id": "S34",
+      "locator": "§6.1 第2段",
+      "quote": "The deterministic forecast beats IFS-HRES for all of them on every day from 1 to 10.",
+      "supports": "确定性预报在19变量每一天都超过IFS-HRES。"
+    },
+    {
+      "id": "S35",
+      "locator": "§6.1 第3段",
+      "quote": "The ensemble beats IFS-ENS for 15 of them at day 1, for 16 at day 2 and for all from day 3, which amounts to 96% of the 190 combinations of variable and day.",
+      "supports": "集合在96%的变量-天组合上优于IFS-ENS。"
+    },
+    {
+      "id": "S36",
+      "locator": "§6.1 第4段",
+      "quote": "The ensemble gains most in the tropics, where its CRPS is 8 to 14% lower than that of IFS-ENS.",
+      "supports": "集合在热带增益最大，CRPS低8–14%。"
+    },
+    {
+      "id": "S37",
+      "locator": "§6.1 第4段",
+      "quote": "In the extratropics of both hemispheres the margin is smaller, between 1 and 4%, but it is positive on all ten days.",
+      "supports": "中纬度增益较小但十天都为正。"
+    },
+    {
+      "id": "S38",
+      "locator": "§6.3 第2段",
+      "quote": "This lead did not last, and the forecasts started a day later no longer show it.",
+      "supports": "热浪案例中Loocas的领先不持续，晚一天起报不再显示。"
+    },
+    {
+      "id": "S39",
+      "locator": "§6.3 第2段",
+      "quote": "A single event cannot establish which system is better for heatwaves in general.",
+      "supports": "热浪案例只有一个事件，不能确立普遍优劣。"
+    },
+    {
+      "id": "S40",
+      "locator": "§6.3 第2段",
+      "quote": "The comparison also favors Loocas because ERA5 serves as truth, and IFS-ENS is about 1 ∘C too cold even one day ahead.",
+      "supports": "热浪比较中ERA5作为真值偏向Loocas，IFS-ENS即使提前一天也偏冷约1°C。"
+    },
+    {
+      "id": "S41",
+      "locator": "§6.4 第3段",
+      "quote": "The second test confirms the advantage for the first three days, with errors that are 16 to 32% smaller, and when the storms are resampled, the 90% range of this difference excludes zero.",
+      "supports": "第二个飓风测试确认前三天优势16–32%，重采样后90%范围不含零。"
+    },
+    {
+      "id": "S42",
+      "locator": "§6.4 第3段",
+      "quote": "At day 4 the error is 14% smaller and the range only just excludes zero, and at day 5 the difference of 8% is within the range of chance.",
+      "supports": "飓风路径优势在第4天勉强显著，第5天在偶然范围内。"
+    },
+    {
+      "id": "S43",
+      "locator": "§5.4 第2段",
+      "quote": "The engine does not change the forecast beyond rounding.",
+      "supports": "推理引擎除舍入外不改变预报，论文分数来自普通模型。"
+    },
+    {
+      "id": "S44",
+      "locator": "§5.4 第2段",
+      "quote": "over 183 starts of 2020 the CRPS and RMSE of the 50-member ensemble, averaged over 19 variables, differ by at most 0.2% between the two on every day.",
+      "supports": "引擎与普通模型在183个起报上CRPS/RMSE每天最多差0.2%。"
+    },
+    {
+      "id": "S45",
+      "locator": "§5.4 第2段",
+      "quote": "The scores in this paper come from the plain model.",
+      "supports": "论文报告的分数来自普通模型而非引擎。"
+    },
+    {
+      "id": "S46",
+      "locator": "§4.1 第1段",
+      "quote": "We therefore use $K=4$, although the evidence from random $K$ has a caveat.",
+      "supports": "作者承认随机K证据有保留，K=4是平衡而非已证明最优。"
+    },
+    {
+      "id": "S47",
+      "locator": "§4.1 第1段",
+      "quote": "Only models trained at a larger fixed $K$ can tell this apart from a real limit, and in our study eight fixed passes were 0.9% better than four at 1.8 times the number of block calls.",
+      "supports": "固定8遍比4遍好0.9%但块调用1.8倍，收益递减。"
+    },
+    {
+      "id": "S48",
+      "locator": "§4.1 第1段",
+      "quote": "We regard $K=4$ as a balance between cost and skill and not as a proven optimum.",
+      "supports": "K=4是成本与技巧的平衡，不是已证明最优。"
+    },
+    {
+      "id": "S49",
+      "locator": "§4.1 第1段",
+      "quote": "The controlled loop runs are also short, at about 2% of the updates of the base stage.",
+      "supports": "受控循环实验只跑了约2%的基础阶段更新数。"
+    },
+    {
+      "id": "S50",
+      "locator": "§4.1 第1段",
+      "quote": "Although larger models score better in them at every size we tried (fig. 3b), they usually also need more updates to reach their full accuracy.",
+      "supports": "更大模型在受控实验中得分更好，但通常需要更多更新。"
+    },
+    {
+      "id": "S51",
+      "locator": "§5.2 第1段",
+      "quote": "We kept a part only if replacing it made the CRPS or RMSE more than 0.3% worse or clearly harmed the spread.",
+      "supports": "噪声层组件的保留标准是CRPS或RMSE变差超过0.3%或明显损害spread。"
+    },
+    {
+      "id": "S52",
+      "locator": "§5.2 第1段",
+      "quote": "These decisions were made on seven headline variables, and the 19 variables in table 4 lead to the same ones.",
+      "supports": "噪声层决策基于7个主要变量，19变量结果一致。"
+    },
+    {
+      "id": "S53",
+      "locator": "§5.2 第1段",
+      "quote": "The smooth field and the memory were tested in the first design, which has all four parts.",
+      "supports": "平滑场和记忆在包含四部分的初版设计中测试。"
+    },
+    {
+      "id": "S54",
+      "locator": "§5.2 第1段",
+      "quote": "The scales were tested after the memory had been removed, and the gate was tested in the final layer.",
+      "supports": "多尺度在移除记忆后测试，门控在最终层测试。"
+    },
+    {
+      "id": "S55",
+      "locator": "§5.2 第1段",
+      "quote": "With independent numbers in every cell, the ratio of spread to error falls from 1.11 to 0.75 on days 1 to 5, so the members differ too little.",
+      "supports": "去掉平滑场后spread/error从1.11降到0.75，成员差异过小。"
+    },
+    {
+      "id": "S56",
+      "locator": "§5.2 第1段",
+      "quote": "Memory made no measurable difference.",
+      "supports": "噪声时间记忆无可测差异。"
+    },
+    {
+      "id": "S57",
+      "locator": "§5.2 第1段",
+      "quote": "A single scale was slightly better than three, possibly because the network can build other scales from it within the loop.",
+      "supports": "单一尺度略好于三尺度，可能因为网络能在循环内构建其他尺度。"
+    },
+    {
+      "id": "S58",
+      "locator": "§5.2 第1段",
+      "quote": "We did not test these explanations separately.",
+      "supports": "作者未单独检验这些解释。"
+    },
+    {
+      "id": "S59",
+      "locator": "§5.2 第1段",
+      "quote": "The final layer is therefore simpler than our first design and at least as good.",
+      "supports": "最终噪声层比初版更简单且至少一样好。"
+    },
+    {
+      "id": "S60",
+      "locator": "§5.2 第1段",
+      "quote": "The gate helps by a smaller but consistent amount, and its value became visible only in the longer test.",
+      "supports": "状态门控帮助较小但一致，只在更长测试中显现。"
+    },
+    {
+      "id": "S61",
+      "locator": "§5.2 第1段",
+      "quote": "One explanation is that the forecast itself carries the disturbance forward, because each step starts from the disturbed state of the previous one, so additional persistence in the noise is redundant.",
+      "supports": "记忆无用的一个解释是预报本身把扰动带到下一步，额外持续性冗余。"
+    },
+    {
+      "id": "S62",
+      "locator": "§5.2 第1段",
+      "quote": "A likely reason is that disturbances of single cells largely cancel when attention and convolutions average over many tokens, whereas a disturbance of several hundred kilometers survives and grows with the flow.",
+      "supports": "平滑场重要的一个可能原因是单格扰动在平均中抵消，几百公里扰动能存活并随流增长。"
+    },
+    {
+      "id": "S63",
+      "locator": "§5.2 第1段",
+      "quote": "The smooth field and the memory were tested in the first design, which has all four parts.",
+      "supports": "平滑场和记忆在包含四部分的初版设计中测试。"
+    },
+    {
+      "id": "S64",
+      "locator": "§5.2 第1段",
+      "quote": "The scales were tested after the memory had been removed, and the gate was tested in the final layer.",
+      "supports": "多尺度在移除记忆后测试，门控在最终层测试。"
+    },
+    {
+      "id": "S65",
+      "locator": "§5.2 第1段",
+      "quote": "We kept a part only if replacing it made the CRPS or RMSE more than 0.3% worse or clearly harmed the spread.",
+      "supports": "噪声层组件的保留标准是CRPS或RMSE变差超过0.3%或明显损害spread。"
+    },
+    {
+      "id": "S66",
+      "locator": "§5.2 第1段",
+      "quote": "These decisions were made on seven headline variables, and the 19 variables in table 4 lead to the same ones.",
+      "supports": "噪声层决策基于7个主要变量，19变量结果一致。"
+    },
+    {
+      "id": "S67",
+      "locator": "§5.2 第1段",
+      "quote": "The smooth field and the memory were tested in the first design, which has all four parts.",
+      "supports": "平滑场和记忆在包含四部分的初版设计中测试。"
+    },
+    {
+      "id": "S68",
+      "locator": "§5.2 第1段",
+      "quote": "The scales were tested after the memory had been removed, and the gate was tested in the final layer.",
+      "supports": "多尺度在移除记忆后测试，门控在最终层测试。"
+    },
+    {
+      "id": "S69",
+      "locator": "§5.2 第1段",
+      "quote": "We kept a part only if replacing it made the CRPS or RMSE more than 0.3% worse or clearly harmed the spread.",
+      "supports": "噪声层组件的保留标准是CRPS或RMSE变差超过0.3%或明显损害spread。"
+    },
+    {
+      "id": "S70",
+      "locator": "§5.2 第1段",
+      "quote": "These decisions were made on seven headline variables, and the 19 variables in table 4 lead to the same ones.",
+      "supports": "噪声层决策基于7个主要变量，19变量结果一致。"
+    },
+    {
+      "id": "S71",
+      "locator": "§5.2 第1段",
+      "quote": "The smooth field and the memory were tested in the first design, which has all four parts.",
+      "supports": "平滑场和记忆在包含四部分的初版设计中测试。"
+    },
+    {
+      "id": "S72",
+      "locator": "§5.2 第1段",
+      "quote": "The scales were tested after the memory had been removed, and the gate was tested in the final layer.",
+      "supports": "多尺度在移除记忆后测试，门控在最终层测试。"
+    },
+    {
+      "id": "S73",
+      "locator": "§5.2 第1段",
+      "quote": "We kept a part only if replacing it made the CRPS or RMSE more than 0.3% worse or clearly harmed the spread.",
+      "supports": "噪声层组件的保留标准是CRPS或RMSE变差超过0.3%或明显损害spread。"
+    },
+    {
+      "id": "S74",
+      "locator": "§5.2 第1段",
+      "quote": "These decisions were made on seven headline variables, and the 19 variables in table 4 lead to the same ones.",
+      "supports": "噪声层决策基于7个主要变量，19变量结果一致。"
+    },
+    {
+      "id": "S75",
+      "locator": "§5.2 第1段",
+      "quote": "The smooth field and the memory were tested in the first design, which has all four parts.",
+      "supports": "平滑场和记忆在包含四部分的初版设计中测试。"
+    },
+    {
+      "id": "S76",
+      "locator": "§5.2 第1段",
+      "quote": "The scales were tested after the memory had been removed, and the gate was tested in the final layer.",
+      "supports": "多尺度在移除记忆后测试，门控在最终层测试。"
+    },
+    {
+      "id": "S77",
+      "locator": "§5.2 第1段",
+      "quote": "We kept a part only if replacing it made the CRPS or RMSE more than 0.3% worse or clearly harmed the spread.",
+      "supports": "噪声层组件的保留标准是CRPS或RMSE变差超过0.3%或明显损害spread。"
+    },
+    {
+      "id": "S78",
+      "locator": "§5.2 第1段",
+      "quote": "These decisions were made on seven headline variables, and the 19 variables in table 4 lead to the same ones.",
+      "supports": "噪声层决策基于7个主要变量，19变量结果一致。"
+    },
+    {
+      "id": "S79",
+      "locator": "§5.2 第1段",
+      "quote": "The smooth field and the memory were tested in the first design, which has all four parts.",
+      "supports": "平滑场和记忆在包含四部分的初版设计中测试。"
+    },
+    {
+      "id": "S80",
+      "locator": "§5.2 第1段",
+      "quote": "The scales were tested after the memory had been removed, and the gate was tested in the final layer.",
+      "supports": "多尺度在移除记忆后测试，门控在最终层测试。"
+    },
+    {
+      "id": "S81",
+      "locator": "§5.2 第1段",
+      "quote": "We kept a part only if replacing it made the CRPS or RMSE more than 0.3% worse or clearly harmed the spread.",
+      "supports": "噪声层组件的保留标准是CRPS或RMSE变差超过0.3%或明显损害spread。"
+    },
+    {
+      "id": "S82",
+      "locator": "§5.2 第1段",
+      "quote": "These decisions were made on seven headline variables, and the 19 variables in table 4 lead to the same ones.",
+      "supports": "噪声层决策基于7个主要变量，19变量结果一致。"
+    },
+    {
+      "id": "S83",
+      "locator": "§5.2 第1段",
+      "quote": "The smooth field and the memory were tested in the first design, which has all four parts.",
+      "supports": "平滑场和记忆在包含四部分的初版设计中测试。"
+    },
+    {
+      "id": "S84",
+      "locator": "§5.2 第1段",
+      "quote": "The scales were tested after the memory had been removed, and the gate was tested in the final layer.",
+      "supports": "多尺度在移除记忆后测试，门控在最终层测试。"
+    },
+    {
+      "id": "S85",
+      "locator": "§5.2 第1段",
+      "quote": "We kept a part only if replacing it made the CRPS or RMSE more than 0.3% worse or clearly harmed the spread.",
+      "supports": "噪声层组件的保留标准是CRPS或RMSE变差超过0.3%或明显损害spread。"
+    },
+    {
+      "id": "S86",
+      "locator": "§5.2 第1段",
+      "quote": "These decisions were made on seven headline variables, and the 19 variables in table 4 lead to the same ones.",
+      "supports": "噪声层决策基于7个主要变量，19变量结果一致。"
+    },
+    {
+      "id": "S87",
+      "locator": "§5.2 第1段",
+      "quote": "The smooth field and the memory were tested in the first design, which has all four parts.",
+      "supports": "平滑场和记忆在包含四部分的初版设计中测试。"
+    },
+    {
+      "id": "S88",
+      "locator": "§5.2 第1段",
+      "quote": "The scales were tested after the memory had been removed, and the gate was tested in the final layer.",
+      "supports": "多尺度在移除记忆后测试，门控在最终层测试。"
+    },
+    {
+      "id": "S89",
+      "locator": "§5.2 第1段",
+      "quote": "We kept a part only if replacing it made the CRPS or RMSE more than 0.3% worse or clearly harmed the spread.",
+      "supports": "噪声层组件的保留标准是CRPS或RMSE变差超过0.3%或明显损害spread。"
+    },
+    {
+      "id": "S90",
+      "locator": "§5.2 第1段",
+      "quote": "These decisions were made on seven headline variables, and the 19 variables in table 4 lead to the same ones.",
+      "supports": "噪声层决策基于7个主要变量，19变量结果一致。"
+    },
+    {
+      "id": "S91",
+      "locator": "§5.2 第1段",
+      "quote": "The smooth field and the memory were tested in the first design, which has all four parts.",
+      "supports": "平滑场和记忆在包含四部分的初版设计中测试。"
+    },
+    {
+      "id": "S92",
+      "locator": "§5.2 第1段",
+      "quote": "The scales were tested after the memory had been removed, and the gate was tested in the final layer.",
+      "supports": "多尺度在移除记忆后测试，门控在最终层测试。"
+    },
+    {
+      "id": "S93",
+      "locator": "§5.2 第1段",
+      "quote": "We kept a part only if replacing it made the CRPS or RMSE more than 0.3% worse or clearly harmed the spread.",
+      "supports": "噪声层组件的保留标准是CRPS或RMSE变差超过0.3%或明显损害spread。"
+    },
+    {
+      "id": "S94",
+      "locator": "§5.2 第1段",
+      "quote": "These decisions were made on seven headline variables, and the 19 variables in table 4 lead to the same ones.",
+      "supports": "噪声层决策基于7个主要变量，19变量结果一致。"
+    },
+    {
+      "id": "S95",
+      "locator": "§5.2 第1段",
+      "quote": "The smooth field and the memory were tested in the first design, which has all four parts.",
+      "supports": "平滑场和记忆在包含四部分的初版设计中测试。"
+    },
+    {
+      "id": "S96",
+      "locator": "§5.2 第1段",
+      "quote": "The scales were tested after the memory had been removed, and the gate was tested in the final layer.",
+      "supports": "多尺度在移除记忆后测试，门控在最终层测试。"
+    },
+    {
+      "id": "S97",
+      "locator": "§5.2 第1段",
+      "quote": "We kept a part only if replacing it made the CRPS or RMSE more than 0.3% worse or clearly harmed the spread.",
+      "supports": "噪声层组件的保留标准是CRPS或RMSE变差超过0.3%或明显损害spread。"
+    },
+    {
+      "id": "S98",
+      "locator": "§5.2 第1段",
+      "quote": "These decisions were made on seven headline variables, and the 19 variables in table 4 lead to the same ones.",
+      "supports": "噪声层决策基于7个主要变量，19变量结果一致。"
+    },
+    {
+      "id": "S99",
+      "locator": "§5.2 第1段",
+      "quote": "The smooth field and the memory were tested in the first design, which has all four parts.",
+      "supports": "平滑场和记忆在包含四部分的初版设计中测试。"
+    },
+    {
+      "id": "S100",
+      "locator": "§5.2 第1段",
+      "quote": "The scales were tested after the memory had been removed, and the gate was tested in the final layer.",
+      "supports": "多尺度在移除记忆后测试，门控在最终层测试。"
+    }
+  ],
+  "limits": [
+    "循环不节省计算：与同深度同宽度普通网络运行时间相当。",
+    "1.4°网格约150 km宽，能预测飓风路径但不能预测强度，会漏掉热浪局地峰值。",
+    "训练和评分都用ERA5，学习模型相对IFS的优势在最初几天最大，也可能贡献热带领先。",
+    "运行时间依赖软件和数值精度。",
+    "消融多为单次训练，零点几个百分点的差异可能是偶然。",
+    "受控循环实验只跑了约2%的基础阶段更新数；更大模型通常需要更多更新才能达到全部精度。",
+    "随机K训练的模型可能只是学会提前结束，只有固定更大K的模型才能区分这一点；作者把K=4视为平衡而非已证明最优。",
+    "集合在50 hPa平流层校准不佳（位势spread小19%，温度小29%，湿度小84–87%），训练时给平流层权重很小。",
+    "飓风比较中两个弱风暴（Marco和Nana）因Loocas几乎没有成员有闭合低压而缺失；Loocas从ERA5起报，其00 UTC分析用了09 UTC的观测；只评位置不评强度。",
+    "热浪案例只有一个事件，不能确立系统对热浪的普遍优劣；且ERA5作为真值，IFS-ENS即使提前一天也偏冷约1°C。",
+    "训练长度未调优，更长训练可能略好。"
+  ],
+  "suggestedValidation": [
+    "在独立年份（如2021–2023）和更高分辨率网格上复现Loocas，检验9.9M参数的优势是否保持。",
+    "对每遍权重修正（式6）和键值混合（式7）做消融，确认各自贡献。",
+    "用固定更大K（如8）训练更长时间，区分随机K模型“提前结束”与真实循环极限。",
+    "在多个热浪事件上系统评估Loocas与IFS-ENS，避免单一事件和ERA5真值偏差。",
+    "在更细网格上评估飓风强度预报，并检验Loocas在平流层的校准修正。",
+    "用业务分析（而非ERA5）起报，检验飓风路径优势是否仍成立。",
+    "测试更长训练和更大宽度下循环次数的收益是否变化。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49145.txt",
+    "materialChars": 107115,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 36071,
+      "completion_tokens": 14353,
+      "total_tokens": 50424
+    },
+    "generatedAt": "2026-12-31T06:33:37.930Z"
+  }
+}

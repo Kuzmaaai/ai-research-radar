@@ -1,0 +1,633 @@
+{
+  "paperId": "arxiv-2612.49085",
+  "mode": "series",
+  "seriesId": "series-2026-12-31-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T07:14:48.318Z",
+  "deck": "本篇主线：TRELLIS.3：无VAE、目标域条件流匹配，让同一3D模型在推理时被智能体自由组合成闭环工作流。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文开篇指出，3D 创作很少是一次性完成的：雕塑家先做粗坯，从不同视角检查，再逐步添加部件、修正比例、雕刻表面细节。多模态智能体也可以遵循类似的“生成—检查—修改”闭环：当出现局部缺陷或新的设计意图时，智能体应能检查中间几何并做定向编辑，而不是重新生成整个形状。"
+        },
+        {
+          "type": "p",
+          "text": "但现有 3D 生成系统通常围绕预定义工作流构建，每个阶段由专门训练的模型承担。例如 Trellis 和 Trellis.2 用一个网络预测粗体素占用、另一个网络在稀疏潜空间合成细粒度几何；形状补全、部件生成、局部编辑、细节精修等下游操作往往还需要额外的任务专用模型。这些模型预测的内容和条件方式不同，限制了跨任务、跨生成阶段的复用。"
+        },
+        {
+          "type": "p",
+          "text": "更关键的是，即使把模型串起来，在模型之间传递中间几何也常常需要把网格从一个潜空间解码、再通过预训练 3D VAE 重新编码到另一个潜空间。论文指出，反复转换会在编辑边界引入接缝，并在本应保持不变的区域累积重建误差。这正是“智能体时代”的 3D 创作需要解决的核心矛盾：工作流要灵活可组合，而模型却按固定阶段特化。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于 3D 生成基础模型与智能体工作流交叉的方向。它要完成的任务不是某一个固定子任务，而是把多种 3D 操作统一成一个可被智能体在推理时自由调用的生成原语。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "目标域 Ω（指定哪些空间块允许改变）、语义条件 C_sem（任务提示 + 文本/图像/部件裁剪等参考）、空间条件 C_spat（3D 配准的图像特征或点云）、几何上下文 C_geom（目标域外的干净场值）"
+            ],
+            [
+              "输出",
+              "目标域 Ω 内的表面位移场 G_Ω^out，可解码为网格；域外场值保持不变"
+            ],
+            [
+              "成功标准",
+              "同一模型通过改变 Ω、分辨率和条件，支持粗形状生成、表面细节精修、缺失区域补全、局部几何编辑、场景扩展、参考引导部件生成；并在单图到 3D 上达到有竞争力的质量"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文强调“解耦模型训练与工作流设计”：训练时只监督单个操作，推理时由人或智能体决定如何组合这些操作。因此它的成功标准有两层：单次调用在各自任务上有效，以及多次调用能无损地串成闭环工作流。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把现有做法的缺口归结为两点。第一是任务特化：粗结构发现和细节合成由不同网络承担，补全、编辑、部件生成等又各自需要专用模型，导致跨任务、跨阶段难以复用。第二是潜空间转换带来的漂移：中间几何在模型间传递时要经过 3D VAE 解码再编码，反复转换会在编辑边界产生接缝，并在未改动区域累积重建误差。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "Trellis / Trellis.2 式多阶段系统：一个网络预测粗体素占用，另一个在稀疏潜空间合成细粒度几何；下游操作需要额外任务专用模型，跨任务复用受限。",
+            "1D 潜 token 集路线（VecSets 等）：适合整体合成，但缺乏显式 3D 网格锚点，难以做局部空间寻址。",
+            "保留 3D 空间结构的路线（triplane、稀疏体素/八叉树、SLAT、O-Voxel 等）：仍受预训练 3D VAE 瓶颈限制，表面保真度、潜分辨率受限，多轮编辑会累积重编码漂移。",
+            "Direct3D-V3 等无 VAE 尝试：直接在 SDF 体素网格上做扩散 Transformer，但论文选择的是显式表面位移场路线。",
+            "现有 3D 智能体：多局限于编辑程序化 Blender 脚本或反复调用一次性 3D 生成器，缺少空间可寻址、零漂移的几何原语。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有 3D 生成系统按预定义工作流训练专用模型，中间几何经 3D VAE 反复编解码会引入接缝与漂移，无法支撑智能体在推理时自由组合的闭环创作。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文的改动逻辑是：不去为每个任务训练专用模型，也不去改进 VAE 的编解码质量，而是把“在哪里改、依据什么改、周围是什么”这三个问题从模型结构里拆出来，变成推理时可变的输入。具体来说，把各种 3D 操作统一表述为“在指定目标域 Ω 内做条件几何生成”，条件分为语义参考、3D 空间线索和干净几何上下文三路。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "如果所有操作都只是“在某个空间域内、按某些条件生成几何场”，那么任务差异就可以由 Ω 的范围、分辨率和条件组合来表达，而不需要任务专用网络或预测头。这样训练只需监督单个操作，工作流设计被推迟到推理时。"
+        },
+        {
+          "type": "p",
+          "text": "为了让“干净几何上下文”真正可用，模型必须直接操作一个可复用、可局部写入的显式几何场，而不是经过 VAE 的潜变量。论文因此选择表面位移场：每个体素中心存一个指向最近表面点的向量。它不需要内外符号，能表示开放薄片和非流形连接；在规则表面附近平滑过零，两个平行面的位移场取平均会得到中间面的位移场。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：无 VAE 的局部-全局 3D DiT 直接在显式场上做流匹配，目标域外的场值可以逐位保持不变，从而支持多轮编辑零漂移。代价：高分辨率下直接建模体素场需要大量 token 压缩，论文用宏块打包 + 局部跳跃连接来平衡全局注意力与块内细节；模型仍输出无纹理几何，稀疏 Marching Cubes 可能柔化细折痕。适用边界：需要智能体或人提供目标域、参考和空间线索；完整编辑轨迹的评估仍是开放问题。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法可以概括为“一个条件流匹配算子 + 一种显式几何表示 + 一个局部-全局 DiT + 多任务训练课程”。推理时，智能体只需决定目标域 Ω、分辨率和三路条件，就能用同一个 checkpoint 完成生成、精修、补全、编辑、扩展和部件生成。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出接口",
+          "headers": [
+            "信号",
+            "作用",
+            "典型来源"
+          ],
+          "rows": [
+            [
+              "Ω",
+              "指定允许改变的宏块集合",
+              "全包围体、局部部件盒、空腔、薄表面壳"
+            ],
+            [
+              "C_sem",
+              "指定生成什么",
+              "任务系统提示 + 文本/图像/部件裁剪"
+            ],
+            [
+              "C_spat",
+              "指定几何在空间中如何对齐",
+              "3D 配准的 DINOv3 图像块特征、点云"
+            ],
+            [
+              "C_geom",
+              "指定新表面如何与已有表面衔接",
+              "目标域外的干净场值 G_{Ω_ctx}"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "步骤 1：定义目标域 Ω",
+              "text": "把规范 R^3 体素网格划分为 16^3 体素的宏块，Ω 是目标宏块索引集合。全形状生成时 Ω 覆盖整个粗体积或细分辨率下的窄表面壳；局部编辑时 Ω 是局部盒、空腔或薄壳。"
+            },
+            {
+              "title": "步骤 2：准备三路条件",
+              "text": "语义条件 C_sem 由任务系统提示加参考（文本、图像、部件裁剪）组成，经冻结的 Qwen3-VL-2B-Instruct 和 DINOv3-ViT-L/16 编码后通过全局交叉注意力进入主干。空间条件 C_spat 把 DINOv3 图像块特征锚定到 3D 表面位置，或用 PointNet 编码点云，通过窗口化交叉注意力进入。几何上下文 C_geom 是目标域外宏块的干净场值，以 t=0 与噪声目标块拼成单一 token 流做联合自注意力。"
+            },
+            {
+              "title": "步骤 3：在表面位移场上做流匹配",
+              "text": "每个体素中心存一个指向最近表面点的位移向量，经球面参数化映射到单位 3-球 S^3，得到有界四通道场。训练时在干净目标场 G_Ω 与高斯噪声之间线性插值，网络直接预测干净位移场，再换算成速度；推理时从 t=1 到 0 用 Euler 步积分，结合 classifier-free guidance 和 layer-4 Internal Guidance。"
+            },
+            {
+              "title": "步骤 4：局部-全局 DiT 去噪",
+              "text": "每个 16^3 宏块先经 4×4×4 space-to-depth 分组和两层 SwiGLU 得到 4^3 个 384 维局部特征并保留为跳跃连接，再打包成一个 2048 维全局 token。32 层 DiT 主干做 3D RoPE 自注意力、并行语义/空间交叉注意力和 SwiGLU 前馈；解码器用全局 token 预测的 shift/scale/gate 调制局部跳跃特征，恢复全分辨率四通道场。"
+            },
+            {
+              "title": "步骤 5：写回与网格提取",
+              "text": "编辑时只把 Ω 内的预测场写回，Ω 外保持原值：G'(b)=G_Ω^out(b) 若 b∈Ω，否则 G(b)。连续编辑因此保证目标域并集之外的场逐位不变。最后反解球面映射得到位移向量，用稀疏 Marching Cubes 在小正等值面提取表面，并把顶点沿预测位移投影到表面。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "G_Ω^out = G_θ(Ω, C_sem, C_spat, C_geom)",
+          "plain": "白话解释：统一生成算子 G_θ 在目标域 Ω 内采样几何场；它读取三路条件——语义条件说明“生成什么”，空间条件说明“在 3D 中如何对齐”，几何上下文提供目标域外的干净场值说明“如何与已有表面衔接”。改变 Ω 和条件组合，就得到不同任务。"
+        },
+        {
+          "type": "formula",
+          "expression": "φ(p) = (u sin α(r), cos α(r)), α(r) = π tanh(z + 2z^3), z = r/τ, τ = 8 voxels",
+          "plain": "白话解释：把每个体素中心的位移向量编码到单位 3-球上。r 是以体素为单位的位移长度，u 是方向。前三个通道在表面附近近似线性变化、远处衰减到零；第四个通道在表面上等于 1、远处趋近 -1，用来区分“在表面上”和“远离表面”。τ=8 体素是带宽。"
+        },
+        {
+          "type": "formula",
+          "expression": "G_t = (1-t)G_Ω + t ε, Ĝ_Ω = f_θ(G_t, t; Ω, C), v* = ε - G_Ω, v̂_θ = (G_t - Ĝ_Ω)/t",
+          "plain": "白话解释：训练时在干净目标场 G_Ω 和高斯噪声 ε 之间按时间 t 线性插值；网络 f_θ 直接预测干净场 Ĝ_Ω，再换算成速度 v̂_θ 去拟合真实速度 v*。推理时从 t=1 的纯噪声积分到 t=0 得到采样场。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：把卡车改成餐车",
+          "text": "假设已有卡车网格，想清空货箱并改成餐车。智能体在 256^3 上选定覆盖货箱的编辑盒作为 Ω，把盒内场初始化为高斯噪声；盒外相邻宏块作为 C_geom 提供干净上下文，让新表面在边界处与车身衔接；一张编辑后的参考图作为 C_sem 说明要生成什么。模型在 Ω 内生成新几何，写回时只替换 Ω 内场值，车身其余部分逐位不变。若下一轮只想在车顶加设备，智能体再选一个只覆盖车顶的 Ω，上一轮改好的货箱不在新 Ω 内，因此保持不变。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文在 210 个单图生成案例、覆盖 14 个主题域上评估四阶段高分辨率图像到 3D 流水线，所有案例用同一个 700K 步 EMA checkpoint 生成 2048^3 形状，仅使用源 RGB 图像及其裁剪。基线包括 Trellis.2、Pixal3D、Hi3D 1.0 和 UltraShape，均在其最大支持容量下运行。"
+        },
+        {
+          "type": "table",
+          "caption": "自动指标对比（210 案例，Table 1）",
+          "headers": [
+            "方法",
+            "ULIP-2↑",
+            "Uni3D↑",
+            "DINO-align↑",
+            "A_b8 (%)",
+            "DQ_b8 (%)↑"
+          ],
+          "rows": [
+            [
+              "Trellis.2",
+              "0.417294",
+              "0.370709",
+              "0.671894",
+              "88.864",
+              "38.662"
+            ],
+            [
+              "Pixal3D",
+              "0.408312",
+              "0.361227",
+              "0.699599",
+              "91.534",
+              "37.523"
+            ],
+            [
+              "Hi3D 1.0",
+              "0.407827",
+              "0.358980",
+              "0.628232",
+              "88.862",
+              "31.667"
+            ],
+            [
+              "UltraShape",
+              "0.404217",
+              "0.357518",
+              "0.587232",
+              "84.688",
+              "34.218"
+            ],
+            [
+              "Trellis.3",
+              "0.417681",
+              "0.368503",
+              "0.704387",
+              "89.736",
+              "39.759"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "多模态几何评分（1–5 分，Table 2）",
+          "headers": [
+            "方法",
+            "Structure (S)↑",
+            "Fidelity (F)↑",
+            "Richness (R)↑",
+            "Cleanliness (C)↑"
+          ],
+          "rows": [
+            [
+              "Trellis.2",
+              "4.048",
+              "3.733",
+              "4.252",
+              "3.062"
+            ],
+            [
+              "Pixal3D",
+              "3.967",
+              "3.914",
+              "4.367",
+              "3.067"
+            ],
+            [
+              "Hi3D 1.0",
+              "4.590",
+              "3.281",
+              "4.233",
+              "3.695"
+            ],
+            [
+              "UltraShape",
+              "4.186",
+              "3.095",
+              "3.557",
+              "3.552"
+            ],
+            [
+              "Trellis.3",
+              "4.762",
+              "4.010",
+              "4.814",
+              "4.081"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "读数字：Trellis.3 在 ULIP-2 上排名第一（0.417681），Uni3D 排名第二（0.368503，略低于 Trellis.2 的 0.370709），DINO-align 最高（0.704387）。细节覆盖 A_b8 为 89.736%，低于 Pixal3D 的 91.534%；但方向组织 DQ_b8 最高（39.759%）。多模态评分四项均第一，其中组织化细节丰富度 4.814 对第二名 4.367、表面干净度 4.081 对第二名 3.695 的领先幅度最大。人类偏好研究中，Trellis.3 在 700 次比较中赢 599 次（85.6%），输 66 次、平 35 次；对 Pixal3D 偏好率 70.6%，对 UltraShape 96.1%。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持自动指标中 ULIP-2 第一、DINO-align 最高、DQ_b8 最高的判断；S2 支持多模态评分四项第一；S3 支持人类偏好 85.6% 的总体胜率。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些结果是在四阶段粗到细流水线、2048^3 输出、同一 700K 步 checkpoint 下取得的，且全局对齐指标对 Trellis.3 从预测表面端点采样、对基线从三角网格采样。多模态评分使用 GPT-6 Astra 作为裁判，报告均值包含五个早期非盲试点案例和两个无法确认运行时模型身份的保真度评估。人类偏好研究为 14 份问卷、每份 50 个案例，平局计入分母。这些条件限制了结论的外推范围。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "空间条件（3D 锚定 DINOv3 特征）",
+              "setup": "用 MoGe-2 深度估计把 DINOv3 图像块锚定到 3D，保持语义特征和引导不变，对比仅语义特征与加入空间锚点。",
+              "result": "仅语义特征时模型复现店面与书架但改变街道布局、图书馆远端开放；加入空间锚点后保留对角街道和带中央过道的封闭大厅。",
+              "conclusion": "空间条件有助于保持场景布局，但这是定性对比，论文未报告该分析的定量指标。",
+              "status": "reported"
+            },
+            {
+              "name": "Internal Guidance（w_ig=1.0 vs 2.5）",
+              "setup": "同一输入图像和采样调度下，比较无 Internal Guidance（w_ig=1.0）与有（w_ig=2.5）。",
+              "result": "Internal Guidance 增强局部细节而对整体形状改变很小：椅子纽扣周围褶皱加深，重叠装甲板边缘更清晰。",
+              "conclusion": "Internal Guidance 主要作用于表面细节锐化，不显著改变全局形状；论文未报告定量消融。",
+              "status": "reported"
+            },
+            {
+              "name": "未标定多视角条件",
+              "setup": "仅用语义分支，不提供视角标签或相机参数，比较仅正面图与加入侧面、背面图。",
+              "result": "仅正面图时模型在潜水员背上放了圆形背包；加入多视角后恢复圆柱形气瓶和软管，并复现玩偶背部的交叉绑带和两端开放的长电车车厢。",
+              "conclusion": "语义分支能在无显式 3D 配准下利用多视角消除背面歧义；这是定性观察。",
+              "status": "reported"
+            },
+            {
+              "name": "语义交叉注意力中的 3D–2D 对应与可见性门控",
+              "setup": "在 28 个留出对象上探测 32 层主干各头的 argmax 图像块匹配精度（PCK@2）和门控-可见性秩相关 ρ。",
+              "result": "层聚合 PCK@2 在 layer 10 达 70.4%，layer 11–13 超过 87%，layer 14 降至 19.0%；layer 11 平均 91.1%，L11/H3 单头 93.0%。最强可见性相关为 layer 12 的 ρ=0.57，最佳单头 ρ=0.59。",
+              "conclusion": "语义交叉注意力中涌现出可用的 3D–2D 对应和可见性信号，且最精确的匹配与最强的可见性信号出现在不同头。",
+              "status": "reported"
+            },
+            {
+              "name": "局部 O-Voxel 解码器",
+              "setup": "在 1024^3 真值 S^3 场的 5^3×4 邻域上训练五层 SiLU MLP（1.05M 参数）预测 O-Voxel 对偶顶点和边交叉。",
+              "result": "能恢复开放单层边缘、细链和锐折痕；但论文明确说明该解码器只在真值场上测试。",
+              "conclusion": "该分析验证了 S^3 场保留亚体素拓扑，但尚未在生成场上验证。",
+              "status": "reported"
+            },
+            {
+              "name": "各任务/各条件分支的定量消融",
+              "setup": "论文未报告按任务或按条件分支（语义/空间/几何上下文）逐一移除的定量消融表。",
+              "result": "材料中没有此类定量结果。",
+              "conclusion": "现有材料不足以判断各条件分支对最终指标的定量贡献；需等待补充材料或后续工作。",
+              "status": "not_reported"
+            },
+            {
+              "name": "3D VAE 组件消融",
+              "setup": "TRELLIS.3 本身是无 VAE 设计，不存在可移除的 3D VAE 组件。",
+              "result": "不适用。",
+              "conclusion": "该组件在本设定下不存在，谈不上组件消融；与 VAE 路线的对比体现在基线比较中。",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：论文的模型分析集中在推理时条件选择如何影响布局、表面细节和初始视角不可见的几何。空间条件帮助保持场景布局；Internal Guidance 主要锐化局部细节而不显著改变整体形状；未标定多视角能在无显式 3D 配准下补全背面。注意力探针进一步表明，语义交叉注意力中自发出现了 3D–2D 对应和可见性门控，这支撑了流水线中相机自标定的可行性。需要区分的是：这些分析多为定性对比或探针统计，论文没有给出按任务或按条件分支移除的定量消融表，因此不能从材料中读出各条件分支对最终指标的定量贡献。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "稀疏 Marching Cubes 可能柔化细折痕；局部 O-Voxel 解码器只在真值场上测试，尚未适配生成场的误差。",
+            "当前模型只产生无纹理几何，尚未扩展到基于物理的材质。",
+            "采样成本较高，论文建议用步数蒸馏或 Pyramid Flow 降低重复编辑的成本。",
+            "完整编辑轨迹的评估仍是开放问题：除最终形状质量和计算成本外，还需要衡量智能体在不撤销成功编辑的前提下检测和修复错误的可靠性。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "把多种 3D 操作统一为指定目标域 Ω 内的条件几何生成，用同一个模型支持全形状生成、细节精修、补全、局部编辑、场景扩展和参考引导部件生成。",
+            "无 VAE 的局部-全局 3D DiT 直接在表面位移场上做流匹配，目标域外的场值在连续编辑中逐位保持不变，避免重编码漂移。",
+            "在四阶段粗到细流水线下，单图到 3D 的 ULIP-2 排名第一、DINO-align 最高、DQ_b8 最高，多模态评分四项第一，人类偏好总体胜率 85.6%。",
+            "语义交叉注意力中涌现出可用的 3D–2D 对应（layer 11 平均 PCK@2 91.1%）和可见性门控（layer 12 ρ=0.57），支撑相机自标定。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "单图到 3D 结果依赖四阶段粗到细流水线、2048^3 输出和同一 700K 步 EMA checkpoint；全局对齐指标对 Trellis.3 从预测表面端点采样。",
+            "多模态评分使用 GPT-6 Astra 裁判，报告均值包含五个早期非盲试点案例和两个无法确认运行时模型身份的保真度评估。",
+            "人类偏好研究为 14 份问卷、每份 50 个案例，平局计入分母。",
+            "智能体工作流依赖外部 VLM 选择目标域、分辨率和条件，并依赖深度估计、分割、图像编辑等外部工具。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "论文未报告按任务或按条件分支移除的定量消融表，各条件分支对最终指标的定量贡献不明确。",
+            "局部 O-Voxel 解码器只在真值场上测试，尚未在生成场上验证。",
+            "模型只输出无纹理几何，材质与纹理生成未覆盖。",
+            "完整编辑轨迹的评估方法仍是开放问题，论文未给出轨迹级指标。",
+            "与其他同方向工作的比较需与其他篇的证据对照后再比较。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "TRELLIS.3 的核心不是某个单点指标，而是把“在哪里改、依据什么改、周围是什么”变成推理时可变的输入，并用无 VAE 的显式位移场保证域外零漂移，从而让同一个 3D 模型被智能体组合成闭环工作流。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2.3 表 1 后正文",
+      "quote": "Trellis.3 achieves competitive global alignment, ranking first on ULIP-2 and second on Uni3D, while attaining the highest local image alignment (DINO-align).",
+      "supports": "自动指标中 ULIP-2 第一、Uni3D 第二、DINO-align 最高的判断。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2.3 表 2 后正文",
+      "quote": "Trellis.3 ranks first on all four criteria, with the largest margins over the runner-up in organized detail richness ( $4.81$ vs. $4.37$ ) and surface cleanliness ( $4.08$ vs. $3.70$ ).",
+      "supports": "多模态评分四项第一，且丰富度与干净度领先幅度最大。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2.4 人类偏好研究正文",
+      "quote": "Overall, Trellis.3 won $599$ of $700$ comparisons ( $85.6\\%$ ), with $66$ losses and $35$ ties.",
+      "supports": "人类偏好总体胜率 85.6% 及胜负平计数。"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.1 统一目标域生成",
+      "quote": "Whether creating an asset from scratch or modifying a local part in a closed-loop workflow, diverse 3D generative operations reduce to a single problem: synthesizing geometry within a designated target domain $\\Omega$ .",
+      "supports": "多种 3D 操作统一为目标域内条件几何生成的核心表述。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.1 公式 (2) 后正文",
+      "quote": "Successive edits therefore preserve the field exactly outside the union of their target domains.",
+      "supports": "连续编辑在目标域并集之外逐位保持场值不变的结论。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.2 表面位移场",
+      "quote": "For two parallel planes, averaging their displacement fields gives the displacement field of the midway plane.",
+      "supports": "表面位移场在平行面之间可插值、能保留中间零交叉的性质。"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.3 局部-全局 3D DiT",
+      "quote": "We instantiate the denoiser $f_{\\theta}$ of the unified generative operator $\\mathcal{G}_{\\theta}$ as a single-stream 3D Diffusion Transformer [56] that couples a local–global voxel-field backbone with dedicated conditioning pathways (Figure 4).",
+      "supports": "去噪器是单流 3D DiT，耦合局部-全局体素场主干与专用条件通路。"
+    },
+    {
+      "id": "S8",
+      "locator": "§3.5 训练配置",
+      "quote": "All benchmarks, analyses, and agentic workflows use the same EMA checkpoint after $700\\text{K}$ steps.",
+      "supports": "所有基准、分析和智能体工作流使用同一个 700K 步 EMA checkpoint。"
+    },
+    {
+      "id": "S9",
+      "locator": "§6 空间条件分析",
+      "quote": "Spatial anchors help preserve the diagonal street and the enclosed hall with its central aisle.",
+      "supports": "空间条件有助于保持场景布局的定性结论。"
+    },
+    {
+      "id": "S10",
+      "locator": "§6 Internal Guidance 分析",
+      "quote": "Internal Guidance enhances local detail with little change to the overall shape.",
+      "supports": "Internal Guidance 主要锐化局部细节而不显著改变整体形状。"
+    },
+    {
+      "id": "S11",
+      "locator": "§6 未标定多视角条件分析",
+      "quote": "With the additional views, it recovers the cylindrical tank and hose.",
+      "supports": "未标定多视角能在无显式 3D 配准下补全背面几何。"
+    },
+    {
+      "id": "S12",
+      "locator": "Appendix E.2 对应分析",
+      "quote": "At layer $11$ , averaging over heads gives $91.1\\%$ PCK@2, while L11/H3 alone reaches $93.0\\%$ .",
+      "supports": "语义交叉注意力中涌现出高精度 3D–2D 对应。"
+    },
+    {
+      "id": "S13",
+      "locator": "Appendix E.2 可见性分析",
+      "quote": "The strongest layer-level correlation with visibility is $\\rho=0.57$ at layer $12$ .",
+      "supports": "门控激活与可见性存在中等强度秩相关。"
+    },
+    {
+      "id": "S14",
+      "locator": "§7 Limitations and future work",
+      "quote": "Sparse Marching Cubes can soften fine creases, and the local O-Voxel decoder in Figure 26 was tested on ground-truth fields.",
+      "supports": "论文自述的网格提取与局部解码器局限。"
+    },
+    {
+      "id": "S15",
+      "locator": "§7 Limitations and future work",
+      "quote": "The current model also produces untextured geometry.",
+      "supports": "模型只输出无纹理几何的自述局限。"
+    },
+    {
+      "id": "S16",
+      "locator": "§7 Limitations and future work",
+      "quote": "Evaluating complete editing trajectories is another open problem.",
+      "supports": "完整编辑轨迹评估仍是开放问题。"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.2.1 评估协议",
+      "quote": "For global alignment, we sample points from predicted surface endpoints for Trellis.3 and from triangle meshes for the baselines.",
+      "supports": "全局对齐指标对 Trellis.3 与基线采用不同采样来源的条件。"
+    },
+    {
+      "id": "S18",
+      "locator": "Appendix F.2 多模态评分",
+      "quote": "The reported means include five earlier unblinded pilot cases and two fidelity assessments for which we could not confirm the runtime model identity.",
+      "supports": "多模态评分均值包含早期非盲试点和无法确认模型身份的评估。"
+    },
+    {
+      "id": "S19",
+      "locator": "§3.4 多任务数据构建",
+      "quote": "We construct examples for five tasks: whole-shape generation, detail refinement, shape completion, spatial outpainting, and reference-guided part generation.",
+      "supports": "训练语料覆盖五类任务。"
+    },
+    {
+      "id": "S20",
+      "locator": "§3.5 渐进课程",
+      "quote": "For the first $460\\text{K}$ steps, we train exclusively on single-image whole-shape generation across resolutions from $128^{3}$ to $2048^{3}$ .",
+      "supports": "两阶段渐进训练课程的第一阶段设置。"
+    }
+  ],
+  "limits": [
+    "稀疏 Marching Cubes 可能柔化细折痕；局部 O-Voxel 解码器只在真值场上测试，尚未适配生成场的误差。",
+    "当前模型只产生无纹理几何，尚未扩展到基于物理的材质。",
+    "采样成本较高，论文建议用步数蒸馏或 Pyramid Flow 降低重复编辑的成本。",
+    "完整编辑轨迹的评估仍是开放问题：除最终形状质量和计算成本外，还需要衡量智能体在不撤销成功编辑的前提下检测和修复错误的可靠性。"
+  ],
+  "suggestedValidation": [
+    "在生成场上（而非仅真值场）验证局部 O-Voxel 解码器或 Faithful Contouring 对细折痕和开放薄片的恢复效果。",
+    "补充按任务和按条件分支（语义/空间/几何上下文）逐一移除的定量消融，量化各条件对最终指标的贡献。",
+    "设计轨迹级评估指标，衡量多轮编辑中错误检测与修复的可靠性，以及成功编辑是否被后续轮次意外撤销。",
+    "在更多单图到 3D 基准和不同 checkpoint/采样步数下复现主结果，检验结论对流水线配置和评估协议的敏感性。",
+    "验证步数蒸馏或 Pyramid Flow 在保持编辑质量的同时降低多轮编辑采样成本的效果。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49085.txt",
+    "materialChars": 125321,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 34635,
+      "completion_tokens": 8187,
+      "total_tokens": 42822
+    },
+    "generatedAt": "2026-12-31T07:14:48.318Z"
+  }
+}
