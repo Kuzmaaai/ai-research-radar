@@ -1,0 +1,1826 @@
+{
+  "paperId": "arxiv-2612.49125",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2026-12-31T10:06:38.467Z",
+  "deck": "这项工作改了什么：FocusBranch 2 用 GPU 工程化把少像素鲁棒性验证提速 8.2 倍并多解 63% 遗留实例。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现实问题：图像分类器可能被只改动少数几个像素的扰动翻转预测。这类扰动在物理世界中对应贴纸、灰尘或几个损坏的传感器像素——它们只触及少量像素，但每个像素可以任意变化。攻击只能证明输入脆弱，攻击失败却不能证明鲁棒；要排除所有这类扰动，必须证明以输入 $\\mathbf{x}^{\\star}$ 为中心、预算为 $\\epsilon$ 个像素的 $\\ell_{0}$ 球 $\\mathcal{B}_{0}^{\\epsilon}(\\mathbf{x}^{\\star})$ 内每张图像都保持原标签。"
+        },
+        {
+          "type": "p",
+          "text": "方向与任务：这篇论文属于神经网络形式化验证（cs.LG 下的 LLM 基础方向标签，但实际内容是图像分类器的 $\\ell_{0}$ 鲁棒性验证）。问题签名是“改变几个像素就足以翻转图像分类器的预测”。难点在于 $\\ell_{0}$ 球不是凸集：它是 $\\binom{V}{\\epsilon}$ 个盒子的并集，一张 MNIST 图像在五个像素预算下就有超过 $10^{12}$ 组像素需要排除。大多数验证器面向 $\\ell_{\\infty}$ 球等凸输入区域；对整个 $\\ell_{0}$ 球做线性松弛又太松，逐个盒子检查在三个像素以上就不可行。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：前作 FocusBranch 用节点上的分支定界把验证推进到 88% 的实例，但评测消耗了超过 400 GPU 小时（NVIDIA H100），仍留下 12% 的实例未解决。实际使用中，比较两个网络或重训练后复查网络，都需要在多个预算下验证数百张图像，这种成本限制了验证器的实用性。FocusBranch 2 保持算法基本不变，主要做工程重写，在相同基准和 GPU 类型上把总运行时间提速 8.2 倍，并解决了 FocusBranch 遗留的 389 个未解决实例中的 247 个（63%）。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作及其局限：Calzone 和 CoVerD 用覆盖设计（covering designs）把 $\\ell_{0}$ 球覆盖为较大的像素集合（块），用不完备验证器检查每个块，失败的块再用另一个覆盖设计分裂。FocusBranch 把这一思想推广为节点上的分支定界：节点由焦点像素集 $\\mathcal{S}$ 和层级 $l$ 组成，代表球中在 $\\mathcal{S}$ 之外最多改变 $\\epsilon-l$ 个像素的图像；无法证明的节点通过超级分支（用覆盖设计细化焦点集）或具体分支（把具体节点扩展到上一层影子）继续分裂，层级 $\\epsilon$ 仍未证明的具体节点交给 MILP 求解器。"
+        },
+        {
+          "type": "list",
+          "title": "前作与相关工具",
+          "items": [
+            "Calzone：首次把覆盖设计用于少像素鲁棒性验证，时间限制最高五小时。",
+            "CoVerD：从有限几何构造覆盖验证设计（CVD），用不完备验证器检查块。",
+            "改进版 CoVerD：加入 Shapira 和 Drachsler-Cohen 的更紧 $\\ell_{0}$ 界。",
+            "FocusBranch：把界和搜索扩展到所有层级的节点，加入具体分支和规划器，验证 88% 的实例，但评测超过 400 GPU 小时且留下 12% 未解决。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "FocusBranch 的算法已经能验证更多实例，但它的实现让每个阶段都成为瓶颈：CPU 上的块生成器每秒只供给 2.4–3.5 千个块，而 GPU 每秒能界定 9 千到一百万个节点；节点界定要多次读写中间张量；大量困难节点依赖 MILP。结果是数百 GPU 小时的成本和 12% 的未解决率。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：FocusBranch 2 保持 FocusBranch 的搜索算法不变（只做小改动），把工程重点放在三个环节。第一，搜索节点：在 GPU 上向量化覆盖块生成器（按索引直接计算块，而不是在 CPU 上顺序生成），并用 Apriori 连接构建下一层具体节点，把复杂度从二次降到近似线性。第二，界定节点：用两个融合内核（一个做 $\\ell_{0}$ 具体化，一个做 ReLU 回代）让仿射界的系数只读一次，并结合稀疏回代、稳定神经元剪枝和区间界等已有技术。第三，求解困难节点：在层级 $\\epsilon$ 的未证明节点交给 MILP 之前，先分裂其输入盒并界定各块，大幅减少对 MILP 的依赖。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这些环节",
+          "text": "论文的加速分析显示，超级分支定界在两种工具中都占大部分时间，而 FocusBranch 的 GPU 在超级分支定界期间只有 72% 的时间在真正界定节点（中位数仅 29%），其余时间在等 CPU 块生成器。同时，MILP 是另一个瓶颈：在两者都验证的 2,791 个实例上，FocusBranch 向 MILP 发送了 98,805 个节点，这些实例占其 28% 的时间。因此，把块生成搬到 GPU、把界定内核融合、在 MILP 前加输入分裂，正好对准了等待和求解器调用这两个主要浪费。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "FocusBranch 2 只支持全连接和卷积 ReLU 网络；其他激活函数或残差连接需要在界层新增松弛。超级分支最多到层级六（与 CoVerD 的覆盖相同），更大预算只对容易的图像可行。界用浮点计算且不做定向舍入，判定只在舍入误差范围内可靠；多数矩阵乘法用 TF32（10 位尾数），误差更大。只有 MILP 能找到反例，且需要商业求解器 Gurobi。基准网络最多 34,688 个神经元，只有七个实例是彩色图像。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "引言：FocusBranch 2 是一个用 Python/PyTorch 实现、带 CUDA 和 Triton 内核的 $\\ell_{0}$ 鲁棒性验证器。一次运行启动三类进程，只通过消息通信：验证器负责规划每个输入并调度搜索；每个 GPU 一个 GPU 工作进程，持有网络和输入的有效值盒，界定节点并在其分到的块上运行超级分支；MILP 工作进程在 Gurobi 上求解层级 $\\epsilon$ 的未知具体节点。搜索在找到第一个反例时停止。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "网络（全连接/卷积 ReLU）、预算 $\\epsilon$、图像集合、资源（GPU 数、MILP 工作进程数、每图像时间限制）"
+            ],
+            [
+              "输出",
+              "每张图像的 JSON 记录：判定（验证/反驳/放弃/超时）、时间、带估计的计划、反例（如有）"
+            ],
+            [
+              "命令行示例",
+              "python . --net afc5 -e 5 -s 0 -n 100 -g 4 -m 5 -to 1800 -o run1_"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "规划",
+              "text": "对每个输入，先界定不同大小和层级的随机节点，估计其安全率（被界证明的节点比例），再用节点大小上的动态规划选择估计时间最低的计划：起始层级、初始节点的 CVD、每个节点大小的细化尺寸 $k$。估计超过时间限制一定倍数的输入直接放弃。"
+            },
+            {
+              "title": "超级分支（GPU 上）",
+              "text": "从初始节点 $(\\mathcal{V},l)$ 开始，用规划器选定的 CVD 覆盖。块由索引直接计算：系数是索引在有限域基 $q$ 下的数字，GPU 工作进程一次计算 4,096 个块，把索引转成方程系数、在每个像素上求值、收集值为零的像素。节点按大小放入池中，池满两个批次就界定；未知节点用存储的覆盖细化，重复节点用哈希表丢弃。"
+            },
+            {
+              "title": "具体分支（Apriori 连接）",
+              "text": "层级 $l$ 的未知具体节点集合 $U$ 按前 $l-1$ 个像素分组，组内两两连接得到候选子节点，再查找其余 $l-1$ 个父节点是否都在 $U$ 中；只有所有父节点都未知的子节点才保留并界定。复杂度从 $O(n^{2}V)$ 降到 $O(nVl\\log n)$。"
+            },
+            {
+              "title": "界定节点（融合内核）",
+              "text": "回代逐层计算每个预激活神经元的仿射上下界，再在节点上具体化。融合具体化内核让每个 warp 的 32 个线程各维护一个 $\\epsilon$ 槽的有序列表，焦点集像素可进入任意槽，其他像素只能进入前 $l$ 槽之后，一趟读完一行。融合回代内核让每个系数只读一次。卷积用稀疏回代（只在感受野上回代），稳定神经元在球上界定一次后剪枝，全连接网络同时计算区间界并取更紧者。"
+            },
+            {
+              "title": "输入分裂与 MILP",
+              "text": "层级 $\\epsilon$ 仍未证明的具体节点是一个只有 $\\epsilon$ 个像素变化的输入盒。在交给 MILP 前，沿这些像素和颜色通道把盒对半分裂，每个像素和通道最多三次，最多界定 256 个盒；仍失败才交给 MILP。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$w^{\\top}\\mathbf{x}^{\\star}+b-\\sum_{i\\in\\mathcal{P}\\cup\\mathcal{Q}}\\Delta_{i},\\quad \\mathcal{P}=\\mathop{\\mathrm{arg\\,top}\\mbox{-}l}\\limits_{i\\in\\mathcal{S}}\\,\\Delta_{i},\\quad \\mathcal{Q}=\\mathop{\\mathrm{arg\\,top}\\mbox{-}(\\epsilon-l)}\\limits_{i\\in\\mathcal{V}\\setminus\\mathcal{P}}\\,\\Delta_{i}$",
+          "plain": "白话解释：对任意仿射函数 $w^{\\top}\\mathbf{x}+b$，它在节点 $(\\mathcal{S},l)$ 上的最小值有闭式解。$\\Delta_{i}=\\sum_{c}\\max(-w_{i,c}h^{+}_{i,c},\\,-w_{i,c}h^{-}_{i,c})\\geq 0$ 是像素 $i$ 单独能把界拉低的最大量（$h^{+}$、$h^{-}$ 是像素值到有效范围上下端的带符号距离）。最坏图像先改变焦点集 $\\mathcal{S}$ 中贡献最大的 $l$ 个像素（集合 $\\mathcal{P}$），再改变其余像素中贡献最大的 $\\epsilon-l$ 个（集合 $\\mathcal{Q}$）。所以最小值就是原值减去这两组像素的贡献之和。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：3×3 玩具图像上的两种搜索",
+          "text": "论文图 1 用一张 $3\\times 3$ 像素、预算 $\\epsilon=2$ 的玩具图像说明搜索。反例可能改变 $\\binom{9}{2}=36$ 对像素中的任意一对。超级分支从层级 2 开始，用十二个三像素块（行、列、对角线，出界后从对侧继续）覆盖这 36 对：十一个块被证明，覆盖了 33 对；最后一个块细分为它的三对，其中两对被证明。具体分支从层级 1 开始，每个像素一个节点（为该像素保留一次改变，另一次自由）：被证明的节点覆盖所有包含该像素的对，只剩三个未知像素之间的对留给层级 2。两种搜索都只剩一对像素需要完整检查——在 FocusBranch 中是 MILP，在 FocusBranch 2 中是 MILP 前的输入分裂。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：基准包含 13 个网络——六个 MNIST 全连接网络（afc1–afc5、bfc1，2 到 6 个隐藏层，384 到 1,536 个神经元）和七个 CNN（bcv1–bcv4 为 MNIST，bcv5 为 CIFAR-10，bcv6、bcv7 为 Fashion-MNIST；六个 CNN 有 3,604 到 4,852 个神经元，bcv4 有 34,688 个）。使用测试集前 100 张图像（bcv4 和 bcv5 为前 10 张），预算 $\\epsilon=3$ 到 6。实例是网络、预算和图像的三元组。使用四块 NVIDIA H100 GPU，每实例时间限制 30 分钟（bcv4 为一小时，单独报告）。跳过网络误分类的图像以及攻击或更小预算已找到反例的图像；不含 bcv4 共 3,229 个实例。FocusBranch 2 每个实例运行一次，五个 MILP 工作进程（bcv5 上 FocusBranch 有 50 个）；FocusBranch 的时间取自其评测记录（另一集群，相同 GPU 但不同 CPU）。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1：FocusBranch（FB）与 FocusBranch 2（FB 2）在 FocusBranch 基准上的比较（时间仅统计两者都验证的实例）",
+          "headers": [
+            "网络类型",
+            "FB 时间分组",
+            "实例数",
+            "FB 验证数",
+            "FB 2 验证数",
+            "FB 时间 (s)",
+            "FB 2 时间 (s)",
+            "加速比"
+          ],
+          "rows": [
+            [
+              "FC",
+              "< 5 s",
+              "1,090",
+              "1,090",
+              "1,090",
+              "421",
+              "62",
+              "6.8×"
+            ],
+            [
+              "FC",
+              "5–20 s",
+              "265",
+              "265",
+              "265",
+              "2,912",
+              "271",
+              "10.7×"
+            ],
+            [
+              "FC",
+              "20–100 s",
+              "117",
+              "117",
+              "117",
+              "5,035",
+              "362",
+              "13.9×"
+            ],
+            [
+              "FC",
+              "100–1,800 s",
+              "127",
+              "127",
+              "127",
+              "63,040",
+              "3,776",
+              "16.7×"
+            ],
+            [
+              "FC",
+              "unresolved",
+              "197",
+              "0",
+              "119",
+              "—",
+              "—",
+              "—"
+            ],
+            [
+              "FC",
+              "all",
+              "1,796",
+              "1,599",
+              "1,718",
+              "71,407",
+              "4,470",
+              "16.0×"
+            ],
+            [
+              "CNN",
+              "< 20 s",
+              "708",
+              "708",
+              "708",
+              "8,022",
+              "1,033",
+              "7.8×"
+            ],
+            [
+              "CNN",
+              "20–100 s",
+              "281",
+              "281",
+              "281",
+              "11,470",
+              "1,783",
+              "6.4×"
+            ],
+            [
+              "CNN",
+              "100–1,800 s",
+              "203",
+              "203",
+              "203",
+              "92,366",
+              "15,015",
+              "6.2×"
+            ],
+            [
+              "CNN",
+              "unresolved",
+              "163",
+              "0",
+              "99",
+              "—",
+              "—",
+              "—"
+            ],
+            [
+              "CNN",
+              "all",
+              "1,355",
+              "1,192",
+              "1,291",
+              "111,858",
+              "17,831",
+              "6.3×"
+            ],
+            [
+              "all",
+              "all",
+              "3,151",
+              "2,791",
+              "3,009",
+              "183,264",
+              "22,302",
+              "8.2×"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在两者都验证的 2,791 个实例上，FocusBranch 用了 50.9 小时，FocusBranch 2 只用 6.2 小时，加速 8.2 倍。全连接网络上的增益（16.0 倍）大于 CNN（6.3 倍）；每个全连接网络为 12–32 倍，四个 CNN 为 9–13 倍，bcv3 和 bcv7（全连接隐藏层有 1,000 个神经元而非 100 个）仍有 4.4 倍。在 1,696 个 FocusBranch 至少需要 5 秒的实例上，加速比中位数为 10.3 倍，80% 落在 4.5 到 22.9 倍之间，最大为 850 倍（bfc1 #84，$\\epsilon=4$，从 1,263 秒到 1.5 秒）；没有实例变慢超过 0.04 秒。每实例 90 秒内，FocusBranch 2 已验证的实例数就与 FocusBranch 在 30 分钟内的相同。整个基准（含反驳实例和 bcv4）FocusBranch 用了 424 GPU 小时，FocusBranch 2 只用 205 小时。FocusBranch 遗留的 360 个未解决实例中，FocusBranch 2 验证了 218 个（平均 437 秒），反驳了 29 个，共解决 247 个（63%）；它放弃了 115 个（除两个外都在约两秒内放弃），超时 27 个。与更早的验证器相比：在 $\\epsilon=5$ 的 724 个实例上，FocusBranch 2 验证 711 个，CoVerD、改进版 CoVerD 和 FocusBranch 分别验证 100、375 和 641 个；不含 bcv5，改进版 CoVerD 用 127 小时验证 2,228 个实例，FocusBranch 2 用 51 分钟（151 倍）并多验证 776 个。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持总加速 8.2 倍；S2 支持遗留实例中验证 218 个、反驳 29 个；S3 支持 95% 对 88% 的验证率对比。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "8.2 倍是两者都验证的 2,791 个实例上的总运行时间之比，不是所有实例的平均加速；FocusBranch 的时间来自另一集群（相同 H100 GPU，但 CPU 为 AMD EPYC 9454，FocusBranch 2 为 Intel Xeon Platinum 8570），作者用 74 次重复运行做了检查（73 次判定一致，总时间差异至多 6%）。95% 的验证率按 FocusBranch 论文的计数方式（含 bcv4 的 8/9，排除 49 个反驳实例）计算；按表 1 的 3,151 个实例计，FocusBranch 2 验证 3,009 个。与改进版 CoVerD 的 151 倍对比中，一部分差距来自舍入误差处理：CoVerD 用 GPUPoly 的界并计入舍入误差（据 GPUPoly 代码注释这使其慢两到三倍），而 FocusBranch 2 不计入。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "GPU 上的超级分支（整体）",
+              "setup": "在 54 个 $\\epsilon=4$ 或 5 的实例上关闭 GPU 超级分支，比较总时间",
+              "result": "FC 慢 5.15 倍，CNN 慢 5.34 倍",
+              "conclusion": "超级分支在 GPU 上是两类网络最大的贡献项",
+              "status": "reported"
+            },
+            {
+              "name": "仅块生成器（用 FocusBranch 的旧生成器）",
+              "setup": "替换为 CPU 上的旧块生成器，测量总时间",
+              "result": "FC 慢 4.63 倍，CNN 慢 5.12 倍；旧生成器不随 GPU 数增加而变快",
+              "conclusion": "块生成器是主要瓶颈，向量化后消除",
+              "status": "reported"
+            },
+            {
+              "name": "融合具体化",
+              "setup": "关闭融合具体化内核",
+              "result": "FC 慢 1.80 倍，CNN 1.00 倍；从低于 $\\epsilon$ 的层级开始的搜索慢 2.6 倍，从层级 $\\epsilon$ 开始的慢 1.2 倍",
+              "conclusion": "对全连接网络有效，CNN 因行稀疏而用其他内核，不受影响",
+              "status": "reported"
+            },
+            {
+              "name": "融合回代",
+              "setup": "关闭融合回代内核",
+              "result": "FC 慢 1.56 倍，CNN 慢 1.81 倍",
+              "conclusion": "两类网络都受益",
+              "status": "reported"
+            },
+            {
+              "name": "稀疏回代（卷积）",
+              "setup": "关闭卷积的稀疏回代",
+              "result": "CNN 慢 2.52 倍；FC 不适用（—）",
+              "conclusion": "对 CNN 是节点界部分最重要的项",
+              "status": "reported"
+            },
+            {
+              "name": "稳定神经元剪枝",
+              "setup": "关闭稳定神经元剪枝",
+              "result": "FC 慢 1.58 倍；CNN 不适用（—）",
+              "conclusion": "对全连接网络有效",
+              "status": "reported"
+            },
+            {
+              "name": "区间界",
+              "setup": "关闭区间界（只保留回代界）",
+              "result": "FC 慢 2.14 倍；CNN 不适用（—）",
+              "conclusion": "对全连接网络是节点界部分最重要的项；CNN 上几乎每个神经元都不稳定，区间界从未使神经元稳定，因此跳过",
+              "status": "reported"
+            },
+            {
+              "name": "层级 $\\epsilon$ 只算焦点集列",
+              "setup": "关闭层级 $\\epsilon$ 只计算焦点集列",
+              "result": "FC 慢 1.15 倍；CNN 不适用（—）",
+              "conclusion": "对全连接网络有小幅收益",
+              "status": "reported"
+            },
+            {
+              "name": "大批次",
+              "setup": "关闭大批次（每批 200 个节点）",
+              "result": "FC 慢 1.31 倍，CNN 慢 1.17 倍",
+              "conclusion": "两类网络都受益",
+              "status": "reported"
+            },
+            {
+              "name": "输入分裂",
+              "setup": "关闭 MILP 前的输入分裂",
+              "result": "FC 慢超过 14 倍（主要来自 26 个实例中的 5 个，慢 4 到 700 倍以上，最多 35,000 个节点进入 MILP）；CNN 慢 1.01 倍",
+              "conclusion": "对全连接网络至关重要，对 CNN 几乎无影响",
+              "status": "reported"
+            },
+            {
+              "name": "规划器采样规则、工作窃取、重复节点检查、Apriori 连接",
+              "setup": "论文称这些部分对总时间的影响各不超过 12%，因此未列入表 3",
+              "result": "工作窃取加重复节点检查使完整工具在 FC 上快 1%、CNN 上快 14%；连接在层级大时才有收益（218 个仅 FocusBranch 2 验证的实例中有 27 个，FocusBranch 的成本模型仅构建层级就预测超时）",
+              "conclusion": "这些是次要贡献，但在特定条件下有意义",
+              "status": "reported"
+            },
+            {
+              "name": "规划器可靠性分析",
+              "setup": "比较规划器估计与实际搜索时间（至少一方 ≥ 5 秒的已验证实例）",
+              "result": "FocusBranch 2 的 604 个实例中，83% 的估计在 1.5 倍以内，92% 在 2 倍以内；FocusBranch 为 80% 和 90%（987 个实例）。FocusBranch 2 有 5 次搜索超过估计 10 倍，但没有一次低于估计的一半；27 次超时中有 6 次规划器预期少于 1,200 秒",
+              "conclusion": "估计可用于选计划和提前放弃，但低估计不能排除超时",
+              "status": "reported"
+            },
+            {
+              "name": "舍入误差处理（与 CoVerD 的对比）",
+              "setup": "材料未提供 FocusBranch 2 在计入舍入误差后的消融或对比实验",
+              "result": "材料未报告",
+              "conclusion": "无法判断计入舍入误差对 FocusBranch 2 速度的影响",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融表（表 3）在 54 个 $\\epsilon=4$ 或 5 的实例上测量，每个实例 FocusBranch 约需 15 秒或更多；46 个从十对网络和预算中随机抽取，8 个用于开发。所有运行用四块 H100，两个融合内核的行用一块 GPU 和 51 个实例。关闭大批次时每批 200 个节点；两次完整运行差异至多 2.4%。各部分的减速不直接相乘，因为它们相互作用。总体看，超级分支在 GPU 上是最大的贡献项，主要因为旧块生成器不随 GPU 数增加而变快（在 35 个最短实例上，旧生成器用一块 GPU 慢约 3 倍，用四块 GPU 慢 5–7 倍）。在节点界部分，CNN 最依赖稀疏回代，全连接网络最依赖区间界。输入分裂对全连接网络至关重要，但主要来自 26 个实例中的 5 个；全部 26 个减速的几何平均为 2.3 倍。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "只支持全连接和卷积 ReLU 网络；其他激活函数或残差连接需要在界层新增松弛。",
+            "超级分支最多到层级六（与 CoVerD 的覆盖相同），更大预算只对容易的图像可行；$\\epsilon=6$ 时 634 个实例中留下 129 个未解决，而更小预算下 2,517 个实例中只留下 13 个。",
+            "界用浮点计算且不做定向舍入，判定只在舍入误差范围内可靠，在对抗设置中可能有问题；多数矩阵乘法用 TF32（10 位尾数），误差更大。",
+            "只有 MILP 能找到反例，且需要商业求解器 Gurobi。",
+            "基准网络最多 34,688 个神经元，只有七个实例是彩色图像。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在相同基准和 GPU 类型上，FocusBranch 2 验证了 FocusBranch 验证的所有 2,791 个实例，总运行时间从 50.9 小时降到 6.2 小时，加速 8.2 倍。",
+            "在 FocusBranch 遗留的 389 个未解决实例中，FocusBranch 2 验证 218 个、反驳 29 个，共解决 247 个（63%）。",
+            "按 FocusBranch 论文的计数方式，验证率从 88% 提高到 95%。",
+            "每实例 90 秒内，FocusBranch 2 已验证的实例数与 FocusBranch 在 30 分钟内的相同。",
+            "在 $\\epsilon=5$ 的 724 个实例上，FocusBranch 2 验证 711 个，CoVerD、改进版 CoVerD 和 FocusBranch 分别验证 100、375 和 641 个。",
+            "在两者都验证的实例上，FocusBranch 向 MILP 发送 98,805 个节点，FocusBranch 2 只发送 4 个。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "基准是 FocusBranch 的 13 个网络（全连接和卷积 ReLU），MNIST/Fashion-MNIST/CIFAR-10，预算 $\\epsilon=3$ 到 6，每实例 30 分钟限制（bcv4 一小时）。",
+            "硬件为四块 NVIDIA H100 GPU；FocusBranch 的时间来自另一集群（相同 GPU，不同 CPU），经 74 次重复运行检查，73 次判定一致，总时间差异至多 6%。",
+            "加速比是两者都验证的实例上的总时间之比；与改进版 CoVerD 的 151 倍对比中，一部分差距来自舍入误差处理方式不同。",
+            "判定只在浮点舍入误差范围内可靠，且多数矩阵乘法用 TF32。",
+            "超级分支最多到层级六，更大预算只对容易图像可行。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "计入舍入误差后的速度与验证率：材料未报告 FocusBranch 2 在定向舍入或误差界下的消融或对比。",
+            "其他激活函数、残差连接、更大网络或更多彩色图像上的表现：论文未报告。",
+            "预算大于六的困难图像：论文自述只对容易图像可行，未给出系统评测。",
+            "规划器低估计导致超时的原因：论文推测与少数决定性像素有关，并用重复节点比例支持，但未做受控验证。",
+            "与改进版 CoVerD 的对比中，舍入误差处理差异对 151 倍差距的贡献比例：材料只给出定性说明，未给出定量拆分。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "FocusBranch 2 的结论是：在 ReLU 全连接/卷积网络、$\\epsilon\\le 6$、H100 和浮点界（不计舍入误差）的条件下，把块生成、节点界定和 MILP 前处理工程化，就能把少像素鲁棒性验证的成本降到实用水平，并多解决 63% 的遗留实例。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 2 段",
+      "quote": "On the same benchmark and GPU type, FocusBranch 2 verifies all instances that FocusBranch does, 8.2x faster in total running time.",
+      "supports": "总加速 8.2 倍且验证所有 FocusBranch 验证的实例"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第 2 段",
+      "quote": "Among the 389 instances left unresolved by FocusBranch, FocusBranch 2 verifies 218 and refutes 29.",
+      "supports": "遗留实例中验证 218 个、反驳 29 个"
+    },
+    {
+      "id": "S3",
+      "locator": "§1 Introduction 第 5 段",
+      "quote": "On the same benchmark and GPU type, it verifies 95% of the instances instead of 88%.",
+      "supports": "验证率从 88% 提高到 95%"
+    },
+    {
+      "id": "S4",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "FocusBranch took 50.9 hours for them, while FocusBranch 2 took only 6.2 hours, which is 8.2 $\\times$ faster.",
+      "supports": "两者都验证的 2,791 个实例上 50.9 小时对 6.2 小时"
+    },
+    {
+      "id": "S5",
+      "locator": "§6 RQ2 第 3 段",
+      "quote": "On the 2,791 instances that both tools verify, FocusBranch sends 98,805 nodes to MILP, and the 206 instances with such nodes take 28% of its time. In contrast, FocusBranch 2 sends only four nodes, and is 17 $\\times$ faster on these instances.",
+      "supports": "MILP 节点数从 98,805 降到 4"
+    },
+    {
+      "id": "S6",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "Within 90 s per instance, FocusBranch 2 already verifies as many as FocusBranch within 30 minutes.",
+      "supports": "90 秒对 30 分钟的验证数对比"
+    },
+    {
+      "id": "S7",
+      "locator": "§6 RQ1 第 3 段",
+      "quote": "At $\\epsilon=5$ , FocusBranch 2 verifies 711 of our 724 instances, while CoVerD, the improved CoVerD and FocusBranch verify 100, 375 and 641 [11], respectively.",
+      "supports": "与 CoVerD、改进版 CoVerD 和 FocusBranch 的验证数对比"
+    },
+    {
+      "id": "S8",
+      "locator": "§6 RQ1 第 3 段",
+      "quote": "The improved CoVerD verifies 2,228 of our instances in 127 hours. FocusBranch 2 verifies these in 51 minutes (151 $\\times$ ), and 776 more instances.",
+      "supports": "与改进版 CoVerD 的 151 倍对比及多验证 776 个实例"
+    },
+    {
+      "id": "S9",
+      "locator": "§6 RQ1 第 3 段",
+      "quote": "The improved CoVerD adds its concretization over the $\\ell_{0}$ ball to GPUPoly, and still accounts for rounding errors. FocusBranch 2 does not (Sect. 8).",
+      "supports": "与改进版 CoVerD 对比中舍入误差处理不同"
+    },
+    {
+      "id": "S10",
+      "locator": "§6 RQ2 第 2 段",
+      "quote": "Summed over all runs, the GPUs of FocusBranch bound nodes during only 72% of the super BaB time, and those of FocusBranch 2 during 96%.",
+      "supports": "GPU 等待块生成器的时间比例"
+    },
+    {
+      "id": "S11",
+      "locator": "§6 RQ2 第 2 段",
+      "quote": "In a typical run, the difference is much larger, with medians of 29% and 80%.",
+      "supports": "典型运行中 GPU 界定时间比例的中位数"
+    },
+    {
+      "id": "S12",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "The estimate is right within a factor of 1.5 for 83% of them, and within a factor of 2 for 92%.",
+      "supports": "规划器估计的可靠性"
+    },
+    {
+      "id": "S13",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "Five searches of FocusBranch 2 take more than ten times as long as estimated, but none takes less than half of its estimate.",
+      "supports": "低估计不能排除超时"
+    },
+    {
+      "id": "S14",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "These numbers leave out the 27 timeouts, six of which the planner expected to take less than 1,200 s.",
+      "supports": "27 次超时中有 6 次规划器预期少于 1,200 秒"
+    },
+    {
+      "id": "S15",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "The whole benchmark, including the refuted instances and bcv4, took FocusBranch 424 GPU-hours and FocusBranch 2 only 205, most of them on instances that FocusBranch leaves unresolved.",
+      "supports": "整个基准的 GPU 小时对比"
+    },
+    {
+      "id": "S16",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "FocusBranch leaves 360 of the 3,151 instances unresolved. It timed out on 90 of them, and gave up 211 because it expected the search to take too long.",
+      "supports": "FocusBranch 遗留 360 个未解决实例的构成"
+    },
+    {
+      "id": "S17",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "In contrast, FocusBranch 2 verifies 218 of these 360 instances, in 437 s on average. It gives up 115, all but two of them in about two seconds, and times out on the remaining 27.",
+      "supports": "FocusBranch 2 对 360 个遗留实例的处理结果"
+    },
+    {
+      "id": "S18",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "Moreover, FocusBranch 2 refutes 29 instances that FocusBranch leaves unresolved, so it resolves 247 of 389 in total (63%).",
+      "supports": "共解决 247/389（63%）"
+    },
+    {
+      "id": "S19",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "FocusBranch 2 refutes 78 of the 3,229 instances with counterexamples, and FocusBranch only 49.",
+      "supports": "反驳实例数对比"
+    },
+    {
+      "id": "S20",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "The largest is 850 $\\times$ , on bfc1 #84 at $\\epsilon=4$ (1,263 s to 1.5 s). None of the other instances gets slower by more than 0.04 s.",
+      "supports": "最大加速比与无显著变慢"
+    },
+    {
+      "id": "S21",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "The gain is larger on the fully connected networks (16.0 $\\times$ ) than on the CNNs (6.3 $\\times$ ).",
+      "supports": "全连接网络与 CNN 的加速比差异"
+    },
+    {
+      "id": "S22",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "On bcv4, both tools verify the same eight of nine instances, but FocusBranch needs 6,346 s and FocusBranch 2 only 2,788 s (2.3 $\\times$ faster).",
+      "supports": "bcv4 上的对比"
+    },
+    {
+      "id": "S23",
+      "locator": "§6 Setup 第 3 段",
+      "quote": "For FocusBranch, we take the times recorded in its evaluation. They come from another cluster with the same GPUs but other CPUs (AMD EPYC 9454, ours are Intel Xeon Platinum 8570).",
+      "supports": "时间来自不同集群"
+    },
+    {
+      "id": "S24",
+      "locator": "§6 Setup 第 3 段",
+      "quote": "As a check, we repeated 74 random runs of the published version on our nodes. The verdicts agree on 73 of them, whose total times differ by at most 6% (Appendix 0.C).",
+      "supports": "跨集群检查"
+    },
+    {
+      "id": "S25",
+      "locator": "§6 RQ1 第 1 段脚注 3",
+      "quote": "The paper of FocusBranch reports 2,799 of 3,189 instances (88%), because it counts bcv4 (eight of nine) and leaves out only the 49 instances that FocusBranch refutes. Counted in this way, FocusBranch 2 verifies 3,017 (95%).",
+      "supports": "95% 对 88% 的计数方式"
+    },
+    {
+      "id": "S26",
+      "locator": "§6 RQ2 第 1 段",
+      "quote": "Compared with FocusBranch, FocusBranch 2 is 7.4 $\\times$ faster in planning (Appendix 0.B), 7.7 $\\times$ in super BaB, and 26 $\\times$ in concrete BaB.",
+      "supports": "各阶段加速比"
+    },
+    {
+      "id": "S27",
+      "locator": "§6 RQ2 第 2 段",
+      "quote": "First, bounding nodes takes 5.8 $\\times$ less GPU time. Second, the GPUs wait less for covering blocks.",
+      "supports": "超级分支加速的两个原因"
+    },
+    {
+      "id": "S28",
+      "locator": "§6 RQ2 第 3 段",
+      "quote": "In all of its 3,009 proofs, FocusBranch 2 sends only six.",
+      "supports": "全部 3,009 个证明中只向 MILP 发送 6 个节点"
+    },
+    {
+      "id": "S29",
+      "locator": "§6 RQ2 第 4 段",
+      "quote": "Table 3 shows how much slower FocusBranch 2 gets if one of its main parts is turned off or replaced by that of FocusBranch. We measure this on 54 instances at $\\epsilon=4$ and 5, each of which takes FocusBranch about 15 s or more.",
+      "supports": "消融实验设置"
+    },
+    {
+      "id": "S30",
+      "locator": "§6 RQ2 第 4 段",
+      "quote": "Without large batches, every batch has 200 nodes. Two complete runs differ by at most 2.4%.",
+      "supports": "消融的批次设置与运行差异"
+    },
+    {
+      "id": "S31",
+      "locator": "§6 RQ2 第 5 段",
+      "quote": "Super branching on the GPUs contributes most across both kinds of networks. Without it, the fully connected networks take 5.2 $\\times$ and the CNNs 5.3 $\\times$ as long, mostly because of the block generator.",
+      "supports": "超级分支是最大贡献项"
+    },
+    {
+      "id": "S32",
+      "locator": "§6 RQ2 第 5 段",
+      "quote": "On the 35 shortest instances, it slows FocusBranch 2 down by about 3 $\\times$ with one GPU, but by 5–7 $\\times$ with four.",
+      "supports": "旧生成器不随 GPU 数增加而变快"
+    },
+    {
+      "id": "S33",
+      "locator": "§6 RQ2 第 6 段",
+      "quote": "Among the parts of the node bounds, sparse back-substitution matters most for the CNNs, and interval bounds for the fully connected networks.",
+      "supports": "节点界部分的主要贡献项"
+    },
+    {
+      "id": "S34",
+      "locator": "§6 RQ2 第 6 段",
+      "quote": "Without the fused concretization, searches that start at a level less than $\\epsilon$ take 2.6 $\\times$ as long, and those at level $\\epsilon$ , which read only the focus-set columns, 1.2 $\\times$ . The CNNs do not need it, as most of their rows are sparse and have their own kernels.",
+      "supports": "融合具体化的效果与 CNN 不受影响"
+    },
+    {
+      "id": "S35",
+      "locator": "§6 RQ2 第 7 段",
+      "quote": "Input splitting matters most for the fully connected networks, but mainly on five of their 26 instances. Without it, these take 4 to over 700 times as long, as up to 35,000 nodes go to MILP. The geometric mean of all 26 slowdowns is 2.3 $\\times$ .",
+      "supports": "输入分裂的效果"
+    },
+    {
+      "id": "S36",
+      "locator": "§6 RQ2 第 8 段",
+      "quote": "Some parts change these totals by at most 12% each and are therefore not in the table, namely the planner’s sampling rule (Appendix 0.B), work stealing, the check for repeated nodes, and the join.",
+      "supports": "次要贡献项"
+    },
+    {
+      "id": "S37",
+      "locator": "§6 RQ2 第 8 段",
+      "quote": "On 27 of the 218 instances that only FocusBranch 2 verifies, the cost model of FocusBranch predicts a timeout just for building the levels.",
+      "supports": "Apriori 连接在层级大时的收益"
+    },
+    {
+      "id": "S38",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "For FocusBranch, these are 80% and 90% of 987 instances.",
+      "supports": "FocusBranch 规划器估计的可靠性对比"
+    },
+    {
+      "id": "S39",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "In summary, we can trust the estimates to choose a plan and to give up early, but a low estimate does not rule out a timeout.",
+      "supports": "规划器可靠性的总结"
+    },
+    {
+      "id": "S40",
+      "locator": "§8 Limitations 第 1 段",
+      "quote": "FocusBranch 2 supports fully connected and convolutional ReLU networks. Other activations or residual connections need new relaxations in the bounds layer.",
+      "supports": "网络类型局限"
+    },
+    {
+      "id": "S41",
+      "locator": "§8 Limitations 第 1 段",
+      "quote": "Super branching ends at level six, like the coverings of CoVerD, so larger budgets are only in reach for easy images. At $\\epsilon=6$ , FocusBranch 2 leaves 129 of 634 instances unresolved, against 13 of 2,517 at smaller budgets.",
+      "supports": "预算局限与 $\\epsilon=6$ 的未解决率"
+    },
+    {
+      "id": "S42",
+      "locator": "§8 Limitations 第 2 段",
+      "quote": "Like most GPU verifiers, FocusBranch 2 computes its bounds in floating point without directed rounding, so a verdict is sound only up to rounding errors, which can matter in adversarial settings [20, 55].",
+      "supports": "浮点舍入误差局限"
+    },
+    {
+      "id": "S43",
+      "locator": "§8 Limitations 第 2 段",
+      "quote": "As in FocusBranch, most matrix products use TF32, a faster GPU format with only 10-bit mantissas, which makes these errors larger.",
+      "supports": "TF32 使误差更大"
+    },
+    {
+      "id": "S44",
+      "locator": "§8 Limitations 第 2 段",
+      "quote": "Only MILP finds counterexamples, and it needs a commercial solver. Finally, the networks of the benchmark have at most 34,688 neurons, and only seven instances are color images.",
+      "supports": "MILP 依赖与基准规模局限"
+    },
+    {
+      "id": "S45",
+      "locator": "§4 第 1 段",
+      "quote": "The number of blocks can be huge, up to 254 million on the instances that FocusBranch 2 verifies, so they are computed on the fly.",
+      "supports": "块数量巨大需即时计算"
+    },
+    {
+      "id": "S46",
+      "locator": "§4 第 1 段",
+      "quote": "With the techniques of Sect. 5, one H100 GPU bounds between 9 thousand and a million nodes per second, depending on the network (Fig. 6). The generator of FocusBranch, however, supplies each worker with only 2.4–3.5 thousand blocks per second.",
+      "supports": "旧生成器与 GPU 界定速度的差距"
+    },
+    {
+      "id": "S47",
+      "locator": "§4 第 3 段",
+      "quote": "On four H100 GPUs, each worker now gets 0.4–0.9 million blocks per second, which is 170 to 280 times as many as before.",
+      "supports": "向量化块生成器的加速"
+    },
+    {
+      "id": "S48",
+      "locator": "§4 第 4 段",
+      "quote": "The CVDs of the 1,622 instances that FocusBranch 2 verifies by super branching have 6.9 billion blocks. Even at their highest rate, the four generators of FocusBranch would take 136 hours to list them, whereas FocusBranch 2 completes these proofs in 28 hours.",
+      "supports": "块生成瓶颈的量化"
+    },
+    {
+      "id": "S49",
+      "locator": "§4 第 4 段",
+      "quote": "With the old generator, FocusBranch 2 takes 4.6 $\\times$ as long on the fully connected networks and 5.1 $\\times$ on the CNNs (Table 3).",
+      "supports": "旧生成器导致的减速"
+    },
+    {
+      "id": "S50",
+      "locator": "§4 第 5 段",
+      "quote": "Together with the block generator, this makes the fully connected networks 5.2 $\\times$ and the CNNs 5.3 $\\times$ faster.",
+      "supports": "GPU 超级分支的整体加速"
+    },
+    {
+      "id": "S51",
+      "locator": "§4 第 7 段",
+      "quote": "On afc2 #67 at $\\epsilon=6$ , FocusBranch takes 30 s to build a level from 420,000 unknown nodes, whereas FocusBranch 2 takes 0.07 s from 404,000.",
+      "supports": "Apriori 连接的加速"
+    },
+    {
+      "id": "S52",
+      "locator": "§4 第 7 段",
+      "quote": "The largest level of our benchmark has 4.7 billion nodes, which FocusBranch 2 builds from 49 million unknown ones in 73 s. Over all instances that it verifies, FocusBranch 2 builds its levels in 504 s, while the cost model of FocusBranch predicts 1,700 hours for the same levels.",
+      "supports": "连接在最大层级上的效果"
+    },
+    {
+      "id": "S53",
+      "locator": "§5 第 1 段",
+      "quote": "A node bound becomes 3–9 $\\times$ faster at level $\\epsilon$ and 4–18 $\\times$ at level 2 (Fig. 6).",
+      "supports": "节点界加速"
+    },
+    {
+      "id": "S54",
+      "locator": "§5 Fused concretization 第 1 段",
+      "quote": "At level 2, this step takes FocusBranch 51–79% of the time to bound a node on the fully connected networks, and 29–43% on the CNNs.",
+      "supports": "具体化在层级 2 的时间占比"
+    },
+    {
+      "id": "S55",
+      "locator": "§5 Fused concretization 第 2 段",
+      "quote": "Together with the product $w^{\\top}\\mathbf{x}^{\\star}$ , this moves 42 bytes per 4-byte coefficient, i.e., 3.4 GB in the example, in 2.1 ms on an H100.",
+      "supports": "FocusBranch 具体化的内存流量与时间"
+    },
+    {
+      "id": "S56",
+      "locator": "§5 Fused concretization 第 3 段",
+      "quote": "This moves 4 bytes per coefficient, i.e., 0.3 GB in the example, in 0.46 ms. It also saves 1 GB of intermediate results, which enables larger batches.",
+      "supports": "融合具体化的内存流量与时间"
+    },
+    {
+      "id": "S57",
+      "locator": "§5 Fused back-substitution 第 1 段",
+      "quote": "In the setting of Fig. 6, the two kernels alone make a node bound 1.1–3.5 $\\times$ faster than in FocusBranch at level $\\epsilon$ , and 2.2–4.1 $\\times$ at level 2.",
+      "supports": "融合回代的效果"
+    },
+    {
+      "id": "S58",
+      "locator": "§5 Sparse back-substitution 第 1 段",
+      "quote": "On top of the two fused kernels above, this makes the CNNs 2.5 $\\times$ faster (Table 3).",
+      "supports": "稀疏回代对 CNN 的效果"
+    },
+    {
+      "id": "S59",
+      "locator": "§5 Pruning stable neurons 第 1 段",
+      "quote": "On afc1 #74 at $\\epsilon=4$ , this leaves 116 of 512 hidden neurons. The pruning makes the fully connected networks 1.6 $\\times$ faster (Table 3).",
+      "supports": "稳定神经元剪枝的效果"
+    },
+    {
+      "id": "S60",
+      "locator": "§5 Interval bounds 第 1 段",
+      "quote": "The intervals cost at most 3% of a bound’s time, and make these networks 2.1 $\\times$ faster (Table 3).",
+      "supports": "区间界的效果与代价"
+    },
+    {
+      "id": "S61",
+      "locator": "§5 Interval bounds 第 2 段",
+      "quote": "On CNNs, almost every neuron is unstable on the ball, and the intervals never made one stable, so both are skipped.",
+      "supports": "CNN 上跳过区间界的原因"
+    },
+    {
+      "id": "S62",
+      "locator": "§5 Nodes of level $\\epsilon$ 第 1 段",
+      "quote": "On fully connected networks, FocusBranch 2 computes only the columns $A\\,W_{1}[:,\\mathcal{S}]$ , and $w^{\\top}\\mathbf{x}^{\\star}$ as $A\\,(W_{1}\\mathbf{x}^{\\star})$ , which makes the bounds about 1.3 $\\times$ faster.",
+      "supports": "层级 $\\epsilon$ 只算焦点集列的效果"
+    },
+    {
+      "id": "S63",
+      "locator": "§5 Input splitting before MILP 第 1 段",
+      "quote": "On the 54 instances of Table 3, 43,216 nodes go to MILP without input splitting, and none with it. Almost all of them belong to the fully connected networks. Without input splitting, these take over 14 $\\times$ as long in total, mainly because of five instances (Sect. 6).",
+      "supports": "输入分裂对 MILP 节点数与总时间的影响"
+    },
+    {
+      "id": "S64",
+      "locator": "§2 Few-pixel robustness 第 1 段",
+      "quote": "The classifier is robust at $\\mathbf{x}^{\\star}$ if every margin $f_{y^{\\star}}-f_{y}$ , $y\\neq y^{\\star}$ , stays positive on the whole ball.",
+      "supports": "鲁棒性的定义"
+    },
+    {
+      "id": "S65",
+      "locator": "§2 Nodes 第 1 段",
+      "quote": "A node $(\\mathcal{S},l)$ pairs a focus set $\\mathcal{S}\\subseteq\\mathcal{V}=\\left\\{1,\\dots,V\\right\\}$ with a level $l\\leq\\min(|\\mathcal{S}|,\\epsilon)$ , and its size is $|\\mathcal{S}|$ . The node stands for the images of $\\mathcal{B}_{0}^{\\epsilon}(\\mathbf{x}^{\\star})$ that change at most $\\epsilon-l$ pixels outside $\\mathcal{S}$ .",
+      "supports": "节点的定义"
+    },
+    {
+      "id": "S66",
+      "locator": "§2 Bounding a node 第 2 段",
+      "quote": "The worst image of the node changes the $l$ pixels (set $\\mathcal{P}$ ) from the focus set with the largest contributions, and then the $\\epsilon-l$ pixels (set $\\mathcal{Q}$ ) with the largest contributions among all others.",
+      "supports": "具体化公式的直观解释"
+    },
+    {
+      "id": "S67",
+      "locator": "§2 An example 第 1 段",
+      "quote": "Figure 1 shows both ways on a toy image with $3\\times 3$ pixels and a budget of two, where a counterexample may change any of $\\binom{9}{2}=36$ pairs of pixels.",
+      "supports": "贯穿例子的设置"
+    },
+    {
+      "id": "S68",
+      "locator": "§2 An example 第 1 段",
+      "quote": "Super branching from level 2 covers these pairs with twelve blocks of three pixels: the rows, the columns, and the diagonals, which continue on the opposite side where they leave the image. Eleven blocks are proven, and with them 33 pairs. The last block is refined into its three pairs, two of which are proven.",
+      "supports": "超级分支在玩具例子上的过程"
+    },
+    {
+      "id": "S69",
+      "locator": "§2 An example 第 1 段",
+      "quote": "Concrete branching from level 1 bounds one node per pixel, which reserves one change for this pixel and leaves the other free. If it is proven, so is every pair with the pixel. Only the pairs of the three unknown pixels are left for level 2.",
+      "supports": "具体分支在玩具例子上的过程"
+    },
+    {
+      "id": "S70",
+      "locator": "§2 Branching 第 1 段",
+      "quote": "A super node ( $|\\mathcal{S}|>l$ ) is refined with a covering design $\\mathcal{C}(\\mathcal{S},k,l)$ : a collection of $k$ -subsets of $\\mathcal{S}$ , the blocks, such that every $l$ -subset of $\\mathcal{S}$ lies in some block [15].",
+      "supports": "覆盖设计的定义"
+    },
+    {
+      "id": "S71",
+      "locator": "§2 Branching 第 1 段",
+      "quote": "A concrete node ( $|\\mathcal{S}|=l$ ) cannot shrink at its level, so it is branched into its upper shadow, i.e., all nodes of level $l+1$ with one more pixel.",
+      "supports": "具体分支的定义"
+    },
+    {
+      "id": "S72",
+      "locator": "§2 Planning 第 1 段",
+      "quote": "It bounds random nodes of different sizes and levels, and estimates their safe rate, the fraction of nodes that the bound proves. A dynamic program over the node sizes then chooses the plan with the lowest estimated time: the starting level, the CVD of the initial node, and a refinement size $k$ for every node size.",
+      "supports": "规划器的工作方式"
+    },
+    {
+      "id": "S73",
+      "locator": "§3 Processes 第 1 段",
+      "quote": "A run starts three kinds of processes, which communicate only by messages. The verifier plans each input and schedules the search. Each GPU gets a GPU worker, which holds the network and the input’s box of valid values, bounds nodes, and runs super branching on its share of the blocks. The MILP workers run Gurobi [17] on the unknown concrete nodes of level $\\epsilon$ .",
+      "supports": "三类进程的架构"
+    },
+    {
+      "id": "S74",
+      "locator": "§3 Usage 第 1 段",
+      "quote": "This command verifies images 0–99 of the test set on the fully connected network afc5 at $\\epsilon=5$ , with 4 GPU workers, 5 MILP workers and a 30-minute time limit per image.",
+      "supports": "命令行用法"
+    },
+    {
+      "id": "S75",
+      "locator": "§3 Deployment 第 1 段",
+      "quote": "The batch size follows one rule: a batch holds 4,096 nodes, or fewer if their bounds would take more than 24 GB of GPU memory, as on three CNNs of our benchmark.",
+      "supports": "批次大小规则"
+    },
+    {
+      "id": "S76",
+      "locator": "§4 Concrete branching 第 2 段",
+      "quote": "The join takes $O(nVl\\log n)$ time, which is almost linear in $n$ instead of quadratic.",
+      "supports": "Apriori 连接的复杂度"
+    },
+    {
+      "id": "S77",
+      "locator": "§4 Concrete branching 第 1 段",
+      "quote": "FocusBranch extends each of them by every pixel after the last pixel of its focus set, which creates every child exactly once, and compares each child with all $n$ nodes (Fig. 4, left). This takes $O(n^{2}V)$ comparisons.",
+      "supports": "FocusBranch 具体分支的复杂度"
+    },
+    {
+      "id": "S78",
+      "locator": "§4 A vectorized block generator 第 4 段",
+      "quote": "In general, the coefficients are the digits of the index in base $q$ , where $q$ is the number of elements of the finite field. A GPU worker can therefore compute 4,096 blocks of its share at once.",
+      "supports": "向量化块生成器的原理"
+    },
+    {
+      "id": "S79",
+      "locator": "§5 Fused concretization 第 3 段",
+      "quote": "Each row is handled by a warp of 32 GPU threads. Each thread computes the contributions of its share of the pixels one by one, and inserts them into a sorted list of $\\epsilon$ slots that stays in registers.",
+      "supports": "融合具体化内核的实现"
+    },
+    {
+      "id": "S80",
+      "locator": "§5 Fused back-substitution 第 1 段",
+      "quote": "FocusBranch splits the tensor into its positive and negative part, once for the constants and once for the coefficients, scales the parts and adds them up. This writes seven tensors of the same shape. In FocusBranch 2, one kernel reads each coefficient once and writes the result.",
+      "supports": "融合回代内核的实现"
+    },
+    {
+      "id": "S81",
+      "locator": "§5 Input splitting before MILP 第 1 段",
+      "quote": "Before calling MILP, FocusBranch 2 halves the box of an unknown node along these pixels, at most three times per pixel and color channel, and bounds at most 256 boxes. If this fails, the node goes to MILP.",
+      "supports": "输入分裂的具体规则"
+    },
+    {
+      "id": "S82",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "Of the 2,791 instances, 1,696 take FocusBranch at least 5 s. Their median speedup is 10.3 $\\times$ , and 80% lie between 4.5 $\\times$ and 22.9 $\\times$ .",
+      "supports": "加速比分布"
+    },
+    {
+      "id": "S83",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "It is 12–32 $\\times$ on each fully connected network and 9–13 $\\times$ on four CNNs, and still 4.4 $\\times$ on bcv3 and bcv7, whose fully connected hidden layer has more neurons (1,000 instead of 100).",
+      "supports": "各网络的加速比"
+    },
+    {
+      "id": "S84",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "We confirmed that all 78 refutations of FocusBranch 2 are valid by running the networks on the counterexamples.",
+      "supports": "反驳实例的有效性确认"
+    },
+    {
+      "id": "S85",
+      "locator": "§6 RQ1 第 1 段脚注 4",
+      "quote": "In 41 cases, the image that Gurobi returns lies on the decision boundary up to rounding errors, but other values of the same pixels change the label.",
+      "supports": "舍入误差对反例的影响"
+    },
+    {
+      "id": "S86",
+      "locator": "§6 RQ2 第 3 段",
+      "quote": "MILP is another bottleneck of FocusBranch. On the 2,791 instances that both tools verify, FocusBranch sends 98,805 nodes to MILP, and the 206 instances with such nodes take 28% of its time.",
+      "supports": "MILP 是 FocusBranch 的瓶颈"
+    },
+    {
+      "id": "S87",
+      "locator": "§6 RQ2 第 3 段",
+      "quote": "In contrast, FocusBranch 2 sends only four nodes, and is 17 $\\times$ faster on these instances.",
+      "supports": "FocusBranch 2 在含 MILP 节点实例上的加速"
+    },
+    {
+      "id": "S88",
+      "locator": "§6 RQ2 第 5 段",
+      "quote": "The old generator does not get faster with more GPUs (Sect. 4).",
+      "supports": "旧生成器的扩展性限制"
+    },
+    {
+      "id": "S89",
+      "locator": "§6 RQ2 第 5 段",
+      "quote": "Both rows are measured without work stealing and the check for repeated nodes (Appendix 0.C). The slowdowns do not multiply, because the parts interact.",
+      "supports": "消融测量的条件与交互"
+    },
+    {
+      "id": "S90",
+      "locator": "§6 RQ2 第 6 段",
+      "quote": "The CNNs do not need it, as most of their rows are sparse and have their own kernels.",
+      "supports": "CNN 上融合具体化无效果的原因"
+    },
+    {
+      "id": "S91",
+      "locator": "§6 RQ2 第 7 段",
+      "quote": "The geometric mean of all 26 slowdowns is 2.3 $\\times$ .",
+      "supports": "输入分裂在 26 个全连接实例上的几何平均减速"
+    },
+    {
+      "id": "S92",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "The planner gives up an instance if its lowest estimate is more than 1.3 times the time limit, or twice the limit for plans that start at a level less than $\\epsilon$ .",
+      "supports": "规划器的放弃规则"
+    },
+    {
+      "id": "S93",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "For FocusBranch 2, these are 604 instances.",
+      "supports": "RQ3 的实例数"
+    },
+    {
+      "id": "S94",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "An estimate of more than twice the time limit is therefore a good reason to give up.",
+      "supports": "放弃规则的经验依据"
+    },
+    {
+      "id": "S95",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "These numbers leave out the 27 timeouts, six of which the planner expected to take less than 1,200 s.",
+      "supports": "超时实例中规划器低估的情况"
+    },
+    {
+      "id": "S96",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "On bcv4, both tools verify the same eight of nine instances, but FocusBranch needs 6,346 s and FocusBranch 2 only 2,788 s (2.3 $\\times$ faster).",
+      "supports": "bcv4 上的 2.3 倍加速"
+    },
+    {
+      "id": "S97",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "FocusBranch leaves 360 of the 3,151 instances unresolved. It timed out on 90 of them, and gave up 211 because it expected the search to take too long. The other 59 were not run, because FocusBranch had failed on the same image at a smaller budget.",
+      "supports": "遗留实例的构成"
+    },
+    {
+      "id": "S98",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "In contrast, FocusBranch 2 verifies 218 of these 360 instances, in 437 s on average. It gives up 115, all but two of them in about two seconds, and times out on the remaining 27.",
+      "supports": "FocusBranch 2 对遗留实例的处理"
+    },
+    {
+      "id": "S99",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "Moreover, FocusBranch 2 refutes 29 instances that FocusBranch leaves unresolved, so it resolves 247 of 389 in total (63%).",
+      "supports": "共解决 247/389"
+    },
+    {
+      "id": "S100",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "The whole benchmark, including the refuted instances and bcv4, took FocusBranch 424 GPU-hours and FocusBranch 2 only 205, most of them on instances that FocusBranch leaves unresolved.",
+      "supports": "整个基准的 GPU 小时"
+    },
+    {
+      "id": "S101",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "FocusBranch 2 refutes 78 of the 3,229 instances with counterexamples, and FocusBranch only 49.",
+      "supports": "反驳实例数"
+    },
+    {
+      "id": "S102",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "The largest is 850 $\\times$ , on bfc1 #84 at $\\epsilon=4$ (1,263 s to 1.5 s). None of the other instances gets slower by more than 0.04 s.",
+      "supports": "最大加速比与无显著变慢"
+    },
+    {
+      "id": "S103",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "The gain is larger on the fully connected networks (16.0 $\\times$ ) than on the CNNs (6.3 $\\times$ ).",
+      "supports": "FC 与 CNN 的加速比"
+    },
+    {
+      "id": "S104",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "It is 12–32 $\\times$ on each fully connected network and 9–13 $\\times$ on four CNNs, and still 4.4 $\\times$ on bcv3 and bcv7, whose fully connected hidden layer has more neurons (1,000 instead of 100).",
+      "supports": "各网络的加速比"
+    },
+    {
+      "id": "S105",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "Within 90 s per instance, FocusBranch 2 already verifies as many as FocusBranch within 30 minutes.",
+      "supports": "90 秒对 30 分钟"
+    },
+    {
+      "id": "S106",
+      "locator": "§6 RQ1 第 3 段",
+      "quote": "At $\\epsilon=5$ , FocusBranch 2 verifies 711 of our 724 instances, while CoVerD, the improved CoVerD and FocusBranch verify 100, 375 and 641 [11], respectively.",
+      "supports": "与更早验证器的对比"
+    },
+    {
+      "id": "S107",
+      "locator": "§6 RQ1 第 3 段",
+      "quote": "Without bcv5, for which that evaluation only has results from other hardware, the improved CoVerD verifies 2,228 of our instances in 127 hours. FocusBranch 2 verifies these in 51 minutes (151 $\\times$ ), and 776 more instances.",
+      "supports": "与改进版 CoVerD 的 151 倍对比"
+    },
+    {
+      "id": "S108",
+      "locator": "§6 RQ1 第 3 段",
+      "quote": "The improved CoVerD adds its concretization over the $\\ell_{0}$ ball to GPUPoly, and still accounts for rounding errors. FocusBranch 2 does not (Sect. 8).",
+      "supports": "舍入误差处理差异"
+    },
+    {
+      "id": "S109",
+      "locator": "§6 RQ2 第 2 段",
+      "quote": "Summed over all runs, the GPUs of FocusBranch bound nodes during only 72% of the super BaB time, and those of FocusBranch 2 during 96%.",
+      "supports": "GPU 等待时间比例"
+    },
+    {
+      "id": "S110",
+      "locator": "§6 RQ2 第 2 段",
+      "quote": "In a typical run, the difference is much larger, with medians of 29% and 80%.",
+      "supports": "典型运行的中位数"
+    },
+    {
+      "id": "S111",
+      "locator": "§6 RQ2 第 2 段",
+      "quote": "First, bounding nodes takes 5.8 $\\times$ less GPU time. Second, the GPUs wait less for covering blocks.",
+      "supports": "超级分支加速的原因"
+    },
+    {
+      "id": "S112",
+      "locator": "§6 RQ2 第 3 段",
+      "quote": "In all of its 3,009 proofs, FocusBranch 2 sends only six.",
+      "supports": "全部证明中只发送 6 个节点到 MILP"
+    },
+    {
+      "id": "S113",
+      "locator": "§6 RQ2 第 4 段",
+      "quote": "Table 3 shows how much slower FocusBranch 2 gets if one of its main parts is turned off or replaced by that of FocusBranch. We measure this on 54 instances at $\\epsilon=4$ and 5, each of which takes FocusBranch about 15 s or more.",
+      "supports": "消融设置"
+    },
+    {
+      "id": "S114",
+      "locator": "§6 RQ2 第 4 段",
+      "quote": "Without large batches, every batch has 200 nodes. Two complete runs differ by at most 2.4%.",
+      "supports": "消融的批次与运行差异"
+    },
+    {
+      "id": "S115",
+      "locator": "§6 RQ2 第 5 段",
+      "quote": "Super branching on the GPUs contributes most across both kinds of networks. Without it, the fully connected networks take 5.2 $\\times$ and the CNNs 5.3 $\\times$ as long, mostly because of the block generator.",
+      "supports": "超级分支是最大贡献项"
+    },
+    {
+      "id": "S116",
+      "locator": "§6 RQ2 第 5 段",
+      "quote": "On the 35 shortest instances, it slows FocusBranch 2 down by about 3 $\\times$ with one GPU, but by 5–7 $\\times$ with four.",
+      "supports": "旧生成器的扩展性"
+    },
+    {
+      "id": "S117",
+      "locator": "§6 RQ2 第 6 段",
+      "quote": "Among the parts of the node bounds, sparse back-substitution matters most for the CNNs, and interval bounds for the fully connected networks.",
+      "supports": "节点界部分的主要贡献项"
+    },
+    {
+      "id": "S118",
+      "locator": "§6 RQ2 第 6 段",
+      "quote": "Without the fused concretization, searches that start at a level less than $\\epsilon$ take 2.6 $\\times$ as long, and those at level $\\epsilon$ , which read only the focus-set columns, 1.2 $\\times$ . The CNNs do not need it, as most of their rows are sparse and have their own kernels.",
+      "supports": "融合具体化的效果"
+    },
+    {
+      "id": "S119",
+      "locator": "§6 RQ2 第 7 段",
+      "quote": "Input splitting matters most for the fully connected networks, but mainly on five of their 26 instances. Without it, these take 4 to over 700 times as long, as up to 35,000 nodes go to MILP. The geometric mean of all 26 slowdowns is 2.3 $\\times$ .",
+      "supports": "输入分裂的效果"
+    },
+    {
+      "id": "S120",
+      "locator": "§6 RQ2 第 8 段",
+      "quote": "Some parts change these totals by at most 12% each and are therefore not in the table, namely the planner’s sampling rule (Appendix 0.B), work stealing, the check for repeated nodes, and the join.",
+      "supports": "次要贡献项"
+    },
+    {
+      "id": "S121",
+      "locator": "§6 RQ2 第 8 段",
+      "quote": "On 27 of the 218 instances that only FocusBranch 2 verifies, the cost model of FocusBranch predicts a timeout just for building the levels.",
+      "supports": "Apriori 连接的收益"
+    },
+    {
+      "id": "S122",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "The estimate is right within a factor of 1.5 for 83% of them, and within a factor of 2 for 92%.",
+      "supports": "规划器估计的可靠性"
+    },
+    {
+      "id": "S123",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "For FocusBranch, these are 80% and 90% of 987 instances.",
+      "supports": "FocusBranch 规划器的可靠性"
+    },
+    {
+      "id": "S124",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "Five searches of FocusBranch 2 take more than ten times as long as estimated, but none takes less than half of its estimate.",
+      "supports": "低估计不能排除超时"
+    },
+    {
+      "id": "S125",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "These numbers leave out the 27 timeouts, six of which the planner expected to take less than 1,200 s.",
+      "supports": "超时实例中规划器低估的情况"
+    },
+    {
+      "id": "S126",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "In summary, we can trust the estimates to choose a plan and to give up early, but a low estimate does not rule out a timeout.",
+      "supports": "规划器可靠性的总结"
+    },
+    {
+      "id": "S127",
+      "locator": "§8 Limitations 第 1 段",
+      "quote": "FocusBranch 2 supports fully connected and convolutional ReLU networks. Other activations or residual connections need new relaxations in the bounds layer.",
+      "supports": "网络类型局限"
+    },
+    {
+      "id": "S128",
+      "locator": "§8 Limitations 第 1 段",
+      "quote": "Super branching ends at level six, like the coverings of CoVerD, so larger budgets are only in reach for easy images. At $\\epsilon=6$ , FocusBranch 2 leaves 129 of 634 instances unresolved, against 13 of 2,517 at smaller budgets.",
+      "supports": "预算局限"
+    },
+    {
+      "id": "S129",
+      "locator": "§8 Limitations 第 2 段",
+      "quote": "Like most GPU verifiers, FocusBranch 2 computes its bounds in floating point without directed rounding, so a verdict is sound only up to rounding errors, which can matter in adversarial settings [20, 55].",
+      "supports": "浮点舍入误差局限"
+    },
+    {
+      "id": "S130",
+      "locator": "§8 Limitations 第 2 段",
+      "quote": "As in FocusBranch, most matrix products use TF32, a faster GPU format with only 10-bit mantissas, which makes these errors larger.",
+      "supports": "TF32 误差"
+    },
+    {
+      "id": "S131",
+      "locator": "§8 Limitations 第 2 段",
+      "quote": "Only MILP finds counterexamples, and it needs a commercial solver. Finally, the networks of the benchmark have at most 34,688 neurons, and only seven instances are color images.",
+      "supports": "MILP 依赖与基准规模局限"
+    },
+    {
+      "id": "S132",
+      "locator": "§4 第 1 段",
+      "quote": "The number of blocks can be huge, up to 254 million on the instances that FocusBranch 2 verifies, so they are computed on the fly.",
+      "supports": "块数量巨大"
+    },
+    {
+      "id": "S133",
+      "locator": "§4 第 1 段",
+      "quote": "With the techniques of Sect. 5, one H100 GPU bounds between 9 thousand and a million nodes per second, depending on the network (Fig. 6). The generator of FocusBranch, however, supplies each worker with only 2.4–3.5 thousand blocks per second.",
+      "supports": "旧生成器与 GPU 界定速度的差距"
+    },
+    {
+      "id": "S134",
+      "locator": "§4 第 3 段",
+      "quote": "On four H100 GPUs, each worker now gets 0.4–0.9 million blocks per second, which is 170 to 280 times as many as before.",
+      "supports": "向量化块生成器的加速"
+    },
+    {
+      "id": "S135",
+      "locator": "§4 第 4 段",
+      "quote": "The CVDs of the 1,622 instances that FocusBranch 2 verifies by super branching have 6.9 billion blocks. Even at their highest rate, the four generators of FocusBranch would take 136 hours to list them, whereas FocusBranch 2 completes these proofs in 28 hours.",
+      "supports": "块生成瓶颈的量化"
+    },
+    {
+      "id": "S136",
+      "locator": "§4 第 4 段",
+      "quote": "With the old generator, FocusBranch 2 takes 4.6 $\\times$ as long on the fully connected networks and 5.1 $\\times$ on the CNNs (Table 3).",
+      "supports": "旧生成器导致的减速"
+    },
+    {
+      "id": "S137",
+      "locator": "§4 第 5 段",
+      "quote": "Together with the block generator, this makes the fully connected networks 5.2 $\\times$ and the CNNs 5.3 $\\times$ faster.",
+      "supports": "GPU 超级分支的整体加速"
+    },
+    {
+      "id": "S138",
+      "locator": "§4 第 7 段",
+      "quote": "On afc2 #67 at $\\epsilon=6$ , FocusBranch takes 30 s to build a level from 420,000 unknown nodes, whereas FocusBranch 2 takes 0.07 s from 404,000.",
+      "supports": "Apriori 连接的加速"
+    },
+    {
+      "id": "S139",
+      "locator": "§4 第 7 段",
+      "quote": "The largest level of our benchmark has 4.7 billion nodes, which FocusBranch 2 builds from 49 million unknown ones in 73 s. Over all instances that it verifies, FocusBranch 2 builds its levels in 504 s, while the cost model of FocusBranch predicts 1,700 hours for the same levels.",
+      "supports": "连接在最大层级上的效果"
+    },
+    {
+      "id": "S140",
+      "locator": "§5 第 1 段",
+      "quote": "A node bound becomes 3–9 $\\times$ faster at level $\\epsilon$ and 4–18 $\\times$ at level 2 (Fig. 6).",
+      "supports": "节点界加速"
+    },
+    {
+      "id": "S141",
+      "locator": "§5 Fused concretization 第 1 段",
+      "quote": "At level 2, this step takes FocusBranch 51–79% of the time to bound a node on the fully connected networks, and 29–43% on the CNNs.",
+      "supports": "具体化在层级 2 的时间占比"
+    },
+    {
+      "id": "S142",
+      "locator": "§5 Fused concretization 第 2 段",
+      "quote": "Together with the product $w^{\\top}\\mathbf{x}^{\\star}$ , this moves 42 bytes per 4-byte coefficient, i.e., 3.4 GB in the example, in 2.1 ms on an H100.",
+      "supports": "FocusBranch 具体化的内存流量与时间"
+    },
+    {
+      "id": "S143",
+      "locator": "§5 Fused concretization 第 3 段",
+      "quote": "This moves 4 bytes per coefficient, i.e., 0.3 GB in the example, in 0.46 ms. It also saves 1 GB of intermediate results, which enables larger batches.",
+      "supports": "融合具体化的内存流量与时间"
+    },
+    {
+      "id": "S144",
+      "locator": "§5 Fused back-substitution 第 1 段",
+      "quote": "In the setting of Fig. 6, the two kernels alone make a node bound 1.1–3.5 $\\times$ faster than in FocusBranch at level $\\epsilon$ , and 2.2–4.1 $\\times$ at level 2.",
+      "supports": "融合回代的效果"
+    },
+    {
+      "id": "S145",
+      "locator": "§5 Sparse back-substitution 第 1 段",
+      "quote": "On top of the two fused kernels above, this makes the CNNs 2.5 $\\times$ faster (Table 3).",
+      "supports": "稀疏回代对 CNN 的效果"
+    },
+    {
+      "id": "S146",
+      "locator": "§5 Pruning stable neurons 第 1 段",
+      "quote": "On afc1 #74 at $\\epsilon=4$ , this leaves 116 of 512 hidden neurons. The pruning makes the fully connected networks 1.6 $\\times$ faster (Table 3).",
+      "supports": "稳定神经元剪枝的效果"
+    },
+    {
+      "id": "S147",
+      "locator": "§5 Interval bounds 第 1 段",
+      "quote": "The intervals cost at most 3% of a bound’s time, and make these networks 2.1 $\\times$ faster (Table 3).",
+      "supports": "区间界的效果与代价"
+    },
+    {
+      "id": "S148",
+      "locator": "§5 Interval bounds 第 2 段",
+      "quote": "On CNNs, almost every neuron is unstable on the ball, and the intervals never made one stable, so both are skipped.",
+      "supports": "CNN 上跳过区间界的原因"
+    },
+    {
+      "id": "S149",
+      "locator": "§5 Nodes of level $\\epsilon$ 第 1 段",
+      "quote": "On fully connected networks, FocusBranch 2 computes only the columns $A\\,W_{1}[:,\\mathcal{S}]$ , and $w^{\\top}\\mathbf{x}^{\\star}$ as $A\\,(W_{1}\\mathbf{x}^{\\star})$ , which makes the bounds about 1.3 $\\times$ faster.",
+      "supports": "层级 $\\epsilon$ 只算焦点集列的效果"
+    },
+    {
+      "id": "S150",
+      "locator": "§5 Input splitting before MILP 第 1 段",
+      "quote": "On the 54 instances of Table 3, 43,216 nodes go to MILP without input splitting, and none with it. Almost all of them belong to the fully connected networks. Without input splitting, these take over 14 $\\times$ as long in total, mainly because of five instances (Sect. 6).",
+      "supports": "输入分裂对 MILP 节点数与总时间的影响"
+    },
+    {
+      "id": "S151",
+      "locator": "§2 Few-pixel robustness 第 1 段",
+      "quote": "The classifier is robust at $\\mathbf{x}^{\\star}$ if every margin $f_{y^{\\star}}-f_{y}$ , $y\\neq y^{\\star}$ , stays positive on the whole ball.",
+      "supports": "鲁棒性的定义"
+    },
+    {
+      "id": "S152",
+      "locator": "§2 Nodes 第 1 段",
+      "quote": "A node $(\\mathcal{S},l)$ pairs a focus set $\\mathcal{S}\\subseteq\\mathcal{V}=\\left\\{1,\\dots,V\\right\\}$ with a level $l\\leq\\min(|\\mathcal{S}|,\\epsilon)$ , and its size is $|\\mathcal{S}|$ . The node stands for the images of $\\mathcal{B}_{0}^{\\epsilon}(\\mathbf{x}^{\\star})$ that change at most $\\epsilon-l$ pixels outside $\\mathcal{S}$ .",
+      "supports": "节点的定义"
+    },
+    {
+      "id": "S153",
+      "locator": "§2 Bounding a node 第 2 段",
+      "quote": "The worst image of the node changes the $l$ pixels (set $\\mathcal{P}$ ) from the focus set with the largest contributions, and then the $\\epsilon-l$ pixels (set $\\mathcal{Q}$ ) with the largest contributions among all others.",
+      "supports": "具体化公式的直观解释"
+    },
+    {
+      "id": "S154",
+      "locator": "§2 An example 第 1 段",
+      "quote": "Figure 1 shows both ways on a toy image with $3\\times 3$ pixels and a budget of two, where a counterexample may change any of $\\binom{9}{2}=36$ pairs of pixels.",
+      "supports": "贯穿例子的设置"
+    },
+    {
+      "id": "S155",
+      "locator": "§2 An example 第 1 段",
+      "quote": "Super branching from level 2 covers these pairs with twelve blocks of three pixels: the rows, the columns, and the diagonals, which continue on the opposite side where they leave the image. Eleven blocks are proven, and with them 33 pairs. The last block is refined into its three pairs, two of which are proven.",
+      "supports": "超级分支在玩具例子上的过程"
+    },
+    {
+      "id": "S156",
+      "locator": "§2 An example 第 1 段",
+      "quote": "Concrete branching from level 1 bounds one node per pixel, which reserves one change for this pixel and leaves the other free. If it is proven, so is every pair with the pixel. Only the pairs of the three unknown pixels are left for level 2.",
+      "supports": "具体分支在玩具例子上的过程"
+    },
+    {
+      "id": "S157",
+      "locator": "§2 Branching 第 1 段",
+      "quote": "A super node ( $|\\mathcal{S}|>l$ ) is refined with a covering design $\\mathcal{C}(\\mathcal{S},k,l)$ : a collection of $k$ -subsets of $\\mathcal{S}$ , the blocks, such that every $l$ -subset of $\\mathcal{S}$ lies in some block [15].",
+      "supports": "覆盖设计的定义"
+    },
+    {
+      "id": "S158",
+      "locator": "§2 Branching 第 1 段",
+      "quote": "A concrete node ( $|\\mathcal{S}|=l$ ) cannot shrink at its level, so it is branched into its upper shadow, i.e., all nodes of level $l+1$ with one more pixel.",
+      "supports": "具体分支的定义"
+    },
+    {
+      "id": "S159",
+      "locator": "§2 Planning 第 1 段",
+      "quote": "It bounds random nodes of different sizes and levels, and estimates their safe rate, the fraction of nodes that the bound proves. A dynamic program over the node sizes then chooses the plan with the lowest estimated time: the starting level, the CVD of the initial node, and a refinement size $k$ for every node size.",
+      "supports": "规划器的工作方式"
+    },
+    {
+      "id": "S160",
+      "locator": "§3 Processes 第 1 段",
+      "quote": "A run starts three kinds of processes, which communicate only by messages. The verifier plans each input and schedules the search. Each GPU gets a GPU worker, which holds the network and the input’s box of valid values, bounds nodes, and runs super branching on its share of the blocks. The MILP workers run Gurobi [17] on the unknown concrete nodes of level $\\epsilon$ .",
+      "supports": "三类进程的架构"
+    },
+    {
+      "id": "S161",
+      "locator": "§3 Usage 第 1 段",
+      "quote": "This command verifies images 0–99 of the test set on the fully connected network afc5 at $\\epsilon=5$ , with 4 GPU workers, 5 MILP workers and a 30-minute time limit per image.",
+      "supports": "命令行用法"
+    },
+    {
+      "id": "S162",
+      "locator": "§3 Deployment 第 1 段",
+      "quote": "The batch size follows one rule: a batch holds 4,096 nodes, or fewer if their bounds would take more than 24 GB of GPU memory, as on three CNNs of our benchmark.",
+      "supports": "批次大小规则"
+    },
+    {
+      "id": "S163",
+      "locator": "§4 Concrete branching 第 2 段",
+      "quote": "The join takes $O(nVl\\log n)$ time, which is almost linear in $n$ instead of quadratic.",
+      "supports": "Apriori 连接的复杂度"
+    },
+    {
+      "id": "S164",
+      "locator": "§4 Concrete branching 第 1 段",
+      "quote": "FocusBranch extends each of them by every pixel after the last pixel of its focus set, which creates every child exactly once, and compares each child with all $n$ nodes (Fig. 4, left). This takes $O(n^{2}V)$ comparisons.",
+      "supports": "FocusBranch 具体分支的复杂度"
+    },
+    {
+      "id": "S165",
+      "locator": "§4 A vectorized block generator 第 4 段",
+      "quote": "In general, the coefficients are the digits of the index in base $q$ , where $q$ is the number of elements of the finite field. A GPU worker can therefore compute 4,096 blocks of its share at once.",
+      "supports": "向量化块生成器的原理"
+    },
+    {
+      "id": "S166",
+      "locator": "§5 Fused concretization 第 3 段",
+      "quote": "Each row is handled by a warp of 32 GPU threads. Each thread computes the contributions of its share of the pixels one by one, and inserts them into a sorted list of $\\epsilon$ slots that stays in registers.",
+      "supports": "融合具体化内核的实现"
+    },
+    {
+      "id": "S167",
+      "locator": "§5 Fused back-substitution 第 1 段",
+      "quote": "FocusBranch splits the tensor into its positive and negative part, once for the constants and once for the coefficients, scales the parts and adds them up. This writes seven tensors of the same shape. In FocusBranch 2, one kernel reads each coefficient once and writes the result.",
+      "supports": "融合回代内核的实现"
+    },
+    {
+      "id": "S168",
+      "locator": "§5 Input splitting before MILP 第 1 段",
+      "quote": "Before calling MILP, FocusBranch 2 halves the box of an unknown node along these pixels, at most three times per pixel and color channel, and bounds at most 256 boxes. If this fails, the node goes to MILP.",
+      "supports": "输入分裂的具体规则"
+    },
+    {
+      "id": "S169",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "Of the 2,791 instances, 1,696 take FocusBranch at least 5 s. Their median speedup is 10.3 $\\times$ , and 80% lie between 4.5 $\\times$ and 22.9 $\\times$ .",
+      "supports": "加速比分布"
+    },
+    {
+      "id": "S170",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "We confirmed that all 78 refutations of FocusBranch 2 are valid by running the networks on the counterexamples.",
+      "supports": "反驳实例的有效性确认"
+    },
+    {
+      "id": "S171",
+      "locator": "§6 RQ1 第 1 段脚注 4",
+      "quote": "In 41 cases, the image that Gurobi returns lies on the decision boundary up to rounding errors, but other values of the same pixels change the label.",
+      "supports": "舍入误差对反例的影响"
+    },
+    {
+      "id": "S172",
+      "locator": "§6 RQ2 第 3 段",
+      "quote": "MILP is another bottleneck of FocusBranch. On the 2,791 instances that both tools verify, FocusBranch sends 98,805 nodes to MILP, and the 206 instances with such nodes take 28% of its time.",
+      "supports": "MILP 是 FocusBranch 的瓶颈"
+    },
+    {
+      "id": "S173",
+      "locator": "§6 RQ2 第 3 段",
+      "quote": "In contrast, FocusBranch 2 sends only four nodes, and is 17 $\\times$ faster on these instances.",
+      "supports": "FocusBranch 2 在含 MILP 节点实例上的加速"
+    },
+    {
+      "id": "S174",
+      "locator": "§6 RQ2 第 5 段",
+      "quote": "The old generator does not get faster with more GPUs (Sect. 4).",
+      "supports": "旧生成器的扩展性限制"
+    },
+    {
+      "id": "S175",
+      "locator": "§6 RQ2 第 5 段",
+      "quote": "Both rows are measured without work stealing and the check for repeated nodes (Appendix 0.C). The slowdowns do not multiply, because the parts interact.",
+      "supports": "消融测量的条件与交互"
+    },
+    {
+      "id": "S176",
+      "locator": "§6 RQ2 第 6 段",
+      "quote": "The CNNs do not need it, as most of their rows are sparse and have their own kernels.",
+      "supports": "CNN 上融合具体化无效果的原因"
+    },
+    {
+      "id": "S177",
+      "locator": "§6 RQ2 第 7 段",
+      "quote": "The geometric mean of all 26 slowdowns is 2.3 $\\times$ .",
+      "supports": "输入分裂在 26 个全连接实例上的几何平均减速"
+    },
+    {
+      "id": "S178",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "The planner gives up an instance if its lowest estimate is more than 1.3 times the time limit, or twice the limit for plans that start at a level less than $\\epsilon$ .",
+      "supports": "规划器的放弃规则"
+    },
+    {
+      "id": "S179",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "For FocusBranch 2, these are 604 instances.",
+      "supports": "RQ3 的实例数"
+    },
+    {
+      "id": "S180",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "An estimate of more than twice the time limit is therefore a good reason to give up.",
+      "supports": "放弃规则的经验依据"
+    },
+    {
+      "id": "S181",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "These numbers leave out the 27 timeouts, six of which the planner expected to take less than 1,200 s.",
+      "supports": "超时实例中规划器低估的情况"
+    },
+    {
+      "id": "S182",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "On bcv4, both tools verify the same eight of nine instances, but FocusBranch needs 6,346 s and FocusBranch 2 only 2,788 s (2.3 $\\times$ faster).",
+      "supports": "bcv4 上的 2.3 倍加速"
+    },
+    {
+      "id": "S183",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "FocusBranch leaves 360 of the 3,151 instances unresolved. It timed out on 90 of them, and gave up 211 because it expected the search to take too long. The other 59 were not run, because FocusBranch had failed on the same image at a smaller budget.",
+      "supports": "遗留实例的构成"
+    },
+    {
+      "id": "S184",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "In contrast, FocusBranch 2 verifies 218 of these 360 instances, in 437 s on average. It gives up 115, all but two of them in about two seconds, and times out on the remaining 27.",
+      "supports": "FocusBranch 2 对遗留实例的处理"
+    },
+    {
+      "id": "S185",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "Moreover, FocusBranch 2 refutes 29 instances that FocusBranch leaves unresolved, so it resolves 247 of 389 in total (63%).",
+      "supports": "共解决 247/389"
+    },
+    {
+      "id": "S186",
+      "locator": "§6 RQ1 第 2 段",
+      "quote": "The whole benchmark, including the refuted instances and bcv4, took FocusBranch 424 GPU-hours and FocusBranch 2 only 205, most of them on instances that FocusBranch leaves unresolved.",
+      "supports": "整个基准的 GPU 小时"
+    },
+    {
+      "id": "S187",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "FocusBranch 2 refutes 78 of the 3,229 instances with counterexamples, and FocusBranch only 49.",
+      "supports": "反驳实例数"
+    },
+    {
+      "id": "S188",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "The largest is 850 $\\times$ , on bfc1 #84 at $\\epsilon=4$ (1,263 s to 1.5 s). None of the other instances gets slower by more than 0.04 s.",
+      "supports": "最大加速比与无显著变慢"
+    },
+    {
+      "id": "S189",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "The gain is larger on the fully connected networks (16.0 $\\times$ ) than on the CNNs (6.3 $\\times$ ).",
+      "supports": "FC 与 CNN 的加速比"
+    },
+    {
+      "id": "S190",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "It is 12–32 $\\times$ on each fully connected network and 9–13 $\\times$ on four CNNs, and still 4.4 $\\times$ on bcv3 and bcv7, whose fully connected hidden layer has more neurons (1,000 instead of 100).",
+      "supports": "各网络的加速比"
+    },
+    {
+      "id": "S191",
+      "locator": "§6 RQ1 第 1 段",
+      "quote": "Within 90 s per instance, FocusBranch 2 already verifies as many as FocusBranch within 30 minutes.",
+      "supports": "90 秒对 30 分钟"
+    },
+    {
+      "id": "S192",
+      "locator": "§6 RQ1 第 3 段",
+      "quote": "At $\\epsilon=5$ , FocusBranch 2 verifies 711 of our 724 instances, while CoVerD, the improved CoVerD and FocusBranch verify 100, 375 and 641 [11], respectively.",
+      "supports": "与更早验证器的对比"
+    },
+    {
+      "id": "S193",
+      "locator": "§6 RQ1 第 3 段",
+      "quote": "Without bcv5, for which that evaluation only has results from other hardware, the improved CoVerD verifies 2,228 of our instances in 127 hours. FocusBranch 2 verifies these in 51 minutes (151 $\\times$ ), and 776 more instances.",
+      "supports": "与改进版 CoVerD 的 151 倍对比"
+    },
+    {
+      "id": "S194",
+      "locator": "§6 RQ1 第 3 段",
+      "quote": "The improved CoVerD adds its concretization over the $\\ell_{0}$ ball to GPUPoly, and still accounts for rounding errors. FocusBranch 2 does not (Sect. 8).",
+      "supports": "舍入误差处理差异"
+    },
+    {
+      "id": "S195",
+      "locator": "§6 RQ2 第 2 段",
+      "quote": "Summed over all runs, the GPUs of FocusBranch bound nodes during only 72% of the super BaB time, and those of FocusBranch 2 during 96%.",
+      "supports": "GPU 等待时间比例"
+    },
+    {
+      "id": "S196",
+      "locator": "§6 RQ2 第 2 段",
+      "quote": "In a typical run, the difference is much larger, with medians of 29% and 80%.",
+      "supports": "典型运行的中位数"
+    },
+    {
+      "id": "S197",
+      "locator": "§6 RQ2 第 2 段",
+      "quote": "First, bounding nodes takes 5.8 $\\times$ less GPU time. Second, the GPUs wait less for covering blocks.",
+      "supports": "超级分支加速的原因"
+    },
+    {
+      "id": "S198",
+      "locator": "§6 RQ2 第 3 段",
+      "quote": "In all of its 3,009 proofs, FocusBranch 2 sends only six.",
+      "supports": "全部证明中只发送 6 个节点到 MILP"
+    },
+    {
+      "id": "S199",
+      "locator": "§6 RQ2 第 4 段",
+      "quote": "Table 3 shows how much slower FocusBranch 2 gets if one of its main parts is turned off or replaced by that of FocusBranch. We measure this on 54 instances at $\\epsilon=4$ and 5, each of which takes FocusBranch about 15 s or more.",
+      "supports": "消融设置"
+    },
+    {
+      "id": "S200",
+      "locator": "§6 RQ2 第 4 段",
+      "quote": "Without large batches, every batch has 200 nodes. Two complete runs differ by at most 2.4%.",
+      "supports": "消融的批次与运行差异"
+    },
+    {
+      "id": "S201",
+      "locator": "§6 RQ2 第 5 段",
+      "quote": "Super branching on the GPUs contributes most across both kinds of networks. Without it, the fully connected networks take 5.2 $\\times$ and the CNNs 5.3 $\\times$ as long, mostly because of the block generator.",
+      "supports": "超级分支是最大贡献项"
+    },
+    {
+      "id": "S202",
+      "locator": "§6 RQ2 第 5 段",
+      "quote": "On the 35 shortest instances, it slows FocusBranch 2 down by about 3 $\\times$ with one GPU, but by 5–7 $\\times$ with four.",
+      "supports": "旧生成器的扩展性"
+    },
+    {
+      "id": "S203",
+      "locator": "§6 RQ2 第 6 段",
+      "quote": "Among the parts of the node bounds, sparse back-substitution matters most for the CNNs, and interval bounds for the fully connected networks.",
+      "supports": "节点界部分的主要贡献项"
+    },
+    {
+      "id": "S204",
+      "locator": "§6 RQ2 第 6 段",
+      "quote": "Without the fused concretization, searches that start at a level less than $\\epsilon$ take 2.6 $\\times$ as long, and those at level $\\epsilon$ , which read only the focus-set columns, 1.2 $\\times$ . The CNNs do not need it, as most of their rows are sparse and have their own kernels.",
+      "supports": "融合具体化的效果"
+    },
+    {
+      "id": "S205",
+      "locator": "§6 RQ2 第 7 段",
+      "quote": "Input splitting matters most for the fully connected networks, but mainly on five of their 26 instances. Without it, these take 4 to over 700 times as long, as up to 35,000 nodes go to MILP. The geometric mean of all 26 slowdowns is 2.3 $\\times$ .",
+      "supports": "输入分裂的效果"
+    },
+    {
+      "id": "S206",
+      "locator": "§6 RQ2 第 8 段",
+      "quote": "Some parts change these totals by at most 12% each and are therefore not in the table, namely the planner’s sampling rule (Appendix 0.B), work stealing, the check for repeated nodes, and the join.",
+      "supports": "次要贡献项"
+    },
+    {
+      "id": "S207",
+      "locator": "§6 RQ2 第 8 段",
+      "quote": "On 27 of the 218 instances that only FocusBranch 2 verifies, the cost model of FocusBranch predicts a timeout just for building the levels.",
+      "supports": "Apriori 连接的收益"
+    },
+    {
+      "id": "S208",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "The estimate is right within a factor of 1.5 for 83% of them, and within a factor of 2 for 92%.",
+      "supports": "规划器估计的可靠性"
+    },
+    {
+      "id": "S209",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "For FocusBranch, these are 80% and 90% of 987 instances.",
+      "supports": "FocusBranch 规划器的可靠性"
+    },
+    {
+      "id": "S210",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "Five searches of FocusBranch 2 take more than ten times as long as estimated, but none takes less than half of its estimate.",
+      "supports": "低估计不能排除超时"
+    },
+    {
+      "id": "S211",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "These numbers leave out the 27 timeouts, six of which the planner expected to take less than 1,200 s.",
+      "supports": "超时实例中规划器低估的情况"
+    },
+    {
+      "id": "S212",
+      "locator": "§6 RQ3 第 1 段",
+      "quote": "In summary, we can trust the estimates to choose a plan and to give up early, but a low estimate does not rule out a timeout.",
+      "supports": "规划器可靠性的总结"
+    },
+    {
+      "id": "S213",
+      "locator": "§8 Limitations 第 1 段",
+      "quote": "FocusBranch 2 supports fully connected and convolutional ReLU networks. Other activations or residual connections need new relaxations in the bounds layer.",
+      "supports": "网络类型局限"
+    },
+    {
+      "id": "S214",
+      "locator": "§8 Limitations 第 1 段",
+      "quote": "Super branching ends at level six, like the coverings of CoVerD, so larger budgets are only in reach for easy images. At $\\epsilon=6$ , FocusBranch 2 leaves 129 of 634 instances unresolved, against 13 of 2,517 at smaller budgets.",
+      "supports": "预算局限"
+    },
+    {
+      "id": "S215",
+      "locator": "§8 Limitations 第 2 段",
+      "quote": "Like most GPU verifiers, FocusBranch 2 computes its bounds in floating point without directed rounding, so a verdict is sound only up to rounding errors, which can matter in adversarial settings [20, 55].",
+      "supports": "浮点舍入误差局限"
+    },
+    {
+      "id": "S216",
+      "locator": "§8 Limitations 第 2 段",
+      "quote": "As in FocusBranch, most matrix products use TF32, a faster GPU format with only 10-bit mantissas, which makes these errors larger.",
+      "supports": "TF32 误差"
+    },
+    {
+      "id": "S217",
+      "locator": "§8 Limitations 第 2 段",
+      "quote": "Only MILP finds counterexamples, and it needs a commercial solver. Finally, the networks of the benchmark have at most 34,688 neurons, and only seven instances are color images.",
+      "supports": "MILP 依赖与基准规模局限"
+    }
+  ],
+  "limits": [
+    "只支持全连接和卷积 ReLU 网络；其他激活函数或残差连接需要在界层新增松弛。",
+    "超级分支最多到层级六（与 CoVerD 的覆盖相同），更大预算只对容易的图像可行；$\\epsilon=6$ 时 634 个实例中留下 129 个未解决，而更小预算下 2,517 个实例中只留下 13 个。",
+    "界用浮点计算且不做定向舍入，判定只在舍入误差范围内可靠，在对抗设置中可能有问题；多数矩阵乘法用 TF32（10 位尾数），误差更大。",
+    "只有 MILP 能找到反例，且需要商业求解器 Gurobi。",
+    "基准网络最多 34,688 个神经元，只有七个实例是彩色图像。"
+  ],
+  "suggestedValidation": [
+    "在计入定向舍入或误差界的条件下重新评测 FocusBranch 2 的速度与验证率，并与改进版 CoVerD 做同条件对比。",
+    "在非 ReLU 激活（如 GELU、SiLU）或带残差连接的网络上验证界层扩展后的正确性与性能。",
+    "在预算 $\\epsilon>6$ 的困难图像上评测超级分支的覆盖限制，并测试更大规模网络（超过 34,688 个神经元）与更多彩色图像。",
+    "对规划器低估计导致超时的原因做受控实验：构造含少数决定性像素的图像，检验重复节点比例与超时的关系。",
+    "在相同硬件与相同 CPU 上重跑 FocusBranch 与 FocusBranch 2，消除跨集群差异对 8.2 倍结论的影响。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49125.txt",
+    "materialChars": 75669,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 21713,
+      "completion_tokens": 27431,
+      "total_tokens": 49144
+    },
+    "generatedAt": "2026-12-31T10:06:38.467Z"
+  }
+}
