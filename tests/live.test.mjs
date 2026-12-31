@@ -825,6 +825,15 @@ test('HTML 正文提取：取 article 正文、剥离脚本/导航、保留公�
   assert.ok(!text.includes('SHOULD_NOT_APPEAR'), '脚本与站点导航不应进入正文');
   assert.ok(!text.includes('color: red'));
   assert.ok(text.length > 300);
+
+  // 数学 alttext 里的 < / > 先转义，去标签时不会把后文吞掉（2026-12-31 49125 正文缺句回归）
+  const lessThanHtml =
+    '<article><p>(where <math alttext="|\\mathcal{S}^{\\prime}|&lt;|\\mathcal{S}|"><semantics><annotation encoding="application/x-tex">|\\mathcal{S}^{\\prime}|&lt;|\\mathcal{S}|</annotation></semantics></math>), together cover the parent’s images and nothing else. A <em>concrete node</em> (<math alttext="|\\mathcal{S}|=l"><semantics></semantics></math>) cannot shrink at its level.</p></article>';
+  const lessText = htmlToText(lessThanHtml);
+  assert.ok(lessText.includes('$|\\mathcal{S}^{\\prime}|<|\\mathcal{S}|$'));
+  assert.ok(
+    lessText.includes('together cover the parent’s images and nothing else. A concrete node ( $|\\mathcal{S}|=l$ ) cannot shrink at its level.'),
+  );
 });
 
 test('PDF 文本提取：ObjStm 压缩对象流、FlateDecode、ToUnicode bfrange/bfchar、Type0 双字节与 TJ 间距', () => {

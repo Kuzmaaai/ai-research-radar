@@ -331,7 +331,10 @@ function commonPrefixLengthAt(haystack, quote, pos) {
 function tableQuoteCells(rawQuote) {
   const raw = String(rawQuote ?? '');
   if (!raw.includes('|')) return [];
-  const cells = raw
+  // 只去掉数学公式（$...$ / $$...$$）内部的竖线，避免把 |\mathcal{S}| 这类绝对值/集合势误判成表格行
+  const safe = raw.replace(/\$\$[\s\S]*?\$\$|\$[^$\n]*?\$/g, (span) => span.replace(/\|/g, ' '));
+  if (!safe.includes('|')) return [];
+  const cells = safe
     .split('|')
     .map((cell) => normalizeForGrounding(cell))
     .filter((cell) => cell.length > 0);

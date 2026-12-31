@@ -220,15 +220,21 @@ function replaceMath(html) {
     const attrMatch = /\balttext\s*=\s*("([^"]*)"|'([^']*)')/i.exec(attrs);
     if (attrMatch) {
       const tex = decodeEntities(attrMatch[2] !== undefined ? attrMatch[2] : attrMatch[3]).trim();
-      if (tex) return ` $${tex}$ `;
+      // 数学式里的 < / > 再插入 HTML 前先转义成实体，否则后续去标签会把 < 当成标签起点吞掉后文
+      // （2026-12-31：$|\mathcal{S}^{\prime}|<|\mathcal{S}|$ 导致 49125 正文缺句）；末尾 decodeEntities 会还原
+      if (tex) return ` $${escapeMathForHtml(tex)}$ `;
     }
     const annotation = /<annotation[^>]*encoding\s*=\s*["']application\/x-tex["'][^>]*>([\s\S]*?)<\/annotation>/i.exec(inner);
     if (annotation) {
       const tex = decodeEntities(annotation[1]).trim();
-      if (tex) return ` $${tex}$ `;
+      if (tex) return ` $${escapeMathForHtml(tex)}$ `;
     }
     return ' ';
   });
+}
+
+function escapeMathForHtml(tex) {
+  return tex.replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 export function htmlToText(html, { maxChars = 0 } = {}) {

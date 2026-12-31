@@ -1035,6 +1035,14 @@ test('表格引文容错：PDF 提取把表格拆成多行时按单元格局部�
   assert.match(repair, /表格类引文/);
   assert.match(repair, /不要自己加竖线或合并两行/);
   assert.match(buildSystemPrompt(), /不要把相邻两行拼成一行/);
+
+  // 5) 数学公式里的竖线（集合势/绝对值）不当作表格行，不应给出“表格原文”提示
+  const mathQuote = 'A concrete node ( $|\\mathcal{S}|=l$ ) cannot shrink at its level';
+  const mathMaterial = 'Only a plain sentence without the claimed node.';
+  assert.equal(tableQuoteGrounded(normalizeForGrounding(mathMaterial), mathQuote), false);
+  const mathErrors = groundingErrors({ evidence: [{ id: 'S4', quote: mathQuote }] }, mathMaterial);
+  assert.equal(mathErrors.length, 1);
+  assert.ok(!mathErrors[0].includes('表格原文如下'));
 });
 
 test('阅读器默认参数：修复轮次 3 轮、材料截断上限 150000 字符（代码默认与配置一致）', async () => {
