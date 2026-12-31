@@ -16,6 +16,7 @@ import {
   groundingErrors,
   nearestMaterialSnippet,
   normalizeForGrounding,
+  tableQuoteGrounded,
 } from '../src/pipeline/readers/protocol.mjs';
 import { buildRepairMessage, buildSystemPrompt } from '../src/pipeline/readers/prompts.mjs';
 import { resolveLlmConfig } from '../src/pipeline/readers/chat-client.mjs';
@@ -993,6 +994,47 @@ test('引文归一化：忽略 LaTeX 数学/表格排版符号，改写引文仍
   const truncatedRepair = buildRepairMessage(['输出不是合法 JSON 对象（输出可能因长度上限被截断，finish_reason=length）']);
   assert.match(truncatedRepair, /压缩篇幅/);
   assert.match(truncatedRepair, /确保 JSON 完整闭合/);
+});
+
+test('表格引文容错：PDF 提取把表格拆成多行时按单元格局部顺序核对，编造数字仍被拦下并回填正确表格块', async () => {
+  const material = [
+    'Predictor | Start | limit | motor | error',
+    '',
+    'Timing alone | Gentle ramp | 0.523 | 0.518 | 0.526',
+    '',
+    '| Fast ramp | 0.774 | 0.738 | 0.767',
+    '',
+    '| Step | 0.882 | 0.889 | 0.893',
+    '',
+    'Full model | Gentle ramp | 0.662 | 0.646 | 0.678',
+    '',
+    'Appendix table: Timing alone, step $-$ 2.0 | $+0.108$ | $+0.151$',
+    'On unseen robots an ordinary step to 0.5 m/s ranked conditions at 0.884, 0.895 and 0.890.',
+  ].join('\n');
+
+  // 1) 模型把拆行表格的两行拼成一行：单元格都在原表局部窗口内按顺序出现 → 视为有原文依据
+  const merged = '| Timing alone | Step | 0.882 | 0.889 | 0.893 |';
+  assert.deepEqual(groundingErrors({ evidence: [{ id: 'S1', quote: merged }] }, material), []);
+
+  // 2) 改掉其中一个数字：临时编造，严格拦截并回填正确的表格块（而不是附录里相似的表格）
+  const fabricated = '| Timing alone | Step | 0.999 | 0.889 | 0.893 |';
+  assert.equal(tableQuoteGrounded(normalizeForGrounding(material), fabricated), false);
+  const errors = groundingErrors({ evidence: [{ id: 'S2', quote: fabricated }] }, material);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /表格原文如下/);
+  assert.match(errors[0], /Timing alone \| Gentle ramp \| 0\.523/);
+  assert.match(errors[0], /\| Step \| 0\.882 \| 0\.889 \| 0\.893/);
+  assert.ok(!errors[0].includes('Appendix table'));
+
+  // 3) 正文句子仍按严格子串核对
+  const bodyQuote = 'an ordinary step to 0.5 m/s ranked conditions at 0.884, 0.895 and 0.890';
+  assert.deepEqual(groundingErrors({ evidence: [{ id: 'S3', quote: bodyQuote }] }, material), []);
+
+  // 4) 提示词明确说明表格引文只能照抄连续一段
+  const repair = buildRepairMessage(errors);
+  assert.match(repair, /表格类引文/);
+  assert.match(repair, /不要自己加竖线或合并两行/);
+  assert.match(buildSystemPrompt(), /不要把相邻两行拼成一行/);
 });
 
 test('阅读器默认参数：修复轮次 3 轮、材料截断上限 150000 字符（代码默认与配置一致）', async () => {

@@ -324,15 +324,135 @@ function commonPrefixLengthAt(haystack, quote, pos) {
 }
 
 /**
+ * 表格型引文拆出的单元格（已归一化）。
+ * PDF/HTML 提取出的表格经常被拆成多行碎片（表头与各行之间夹空行、竖线时有时无），
+ * 模型很容易把相邻两行拼成一行，导致严格子串匹配失败。
+ */
+function tableQuoteCells(rawQuote) {
+  const raw = String(rawQuote ?? '');
+  if (!raw.includes('|')) return [];
+  const cells = raw
+    .split('|')
+    .map((cell) => normalizeForGrounding(cell))
+    .filter((cell) => cell.length > 0);
+  return cells.length >= 3 ? cells : [];
+}
+
+/** 所有单元格是否都在 anchor 附近的窗口内按原顺序出现（容许表格被拆行，但不容许凭空造词） */
+function cellsAppearInOrderNear(text, cells, anchorPos, anchorLen, radius = 320) {
+  const windowStart = Math.max(0, anchorPos - radius);
+  const windowEnd = Math.min(text.length, anchorPos + anchorLen + radius);
+  let cursor = windowStart;
+  let firstPos = -1;
+  let lastEnd = -1;
+  for (const cell of cells) {
+    const idx = text.indexOf(cell, cursor);
+    if (idx < 0 || idx + cell.length > windowEnd) return false;
+    if (firstPos < 0) firstPos = idx;
+    lastEnd = idx + cell.length;
+    cursor = lastEnd;
+  }
+  // 要求所有单元格在局部窗口内，避免把整篇论文里分散出现的词拼成一条"引文"
+  return lastEnd - firstPos <= radius * 2;
+}
+
+/** anchor 附近窗口里出现了多少个引文单元格（用于给候选表格位置打分） */
+function cellsPresentNear(text, cells, anchorPos, anchorLen, radius = 320) {
+  const windowStart = Math.max(0, anchorPos - radius);
+  const windowEnd = Math.min(text.length, anchorPos + anchorLen + radius);
+  const windowText = text.slice(windowStart, windowEnd);
+  let count = 0;
+  for (const cell of cells) {
+    if (windowText.includes(cell)) count += 1;
+  }
+  return count;
+}
+
+/**
+ * 表格行容错核对：引文是带竖线的表格行时，允许单元格在材料表格局部窗口内按顺序出现，
+ * 以兼容 PDF 提取造成的行错位/缺竖线。至少要有 1 个数字单元格，且所有单元格都必须命中。
+ */
+export function tableQuoteGrounded(haystackText, rawQuote) {
+  const cells = tableQuoteCells(rawQuote);
+  if (cells.length < 3) return false;
+  if (!cells.some((cell) => /\d/.test(cell))) return false;
+  const anchor = cells.reduce((a, b) => (b.length > a.length ? b : a));
+  if (anchor.length < 2) return false;
+  let from = 0;
+  for (let count = 0; count < 80; count += 1) {
+    const pos = haystackText.indexOf(anchor, from);
+    if (pos < 0) break;
+    if (cellsAppearInOrderNear(haystackText, cells, pos, anchor.length)) return true;
+    from = pos + 1;
+  }
+  return false;
+}
+
+/** 从材料里截出 anchor 所在的表格块（前后各取若干非空行，保留换行），给模型一个可逐行照抄的片段 */
+function tableSnippetAround(source, origPos) {
+  const lineStart = Math.max(0, source.lastIndexOf('\n', origPos) + 1);
+  const lineEndIdx = source.indexOf('\n', origPos);
+  const lineEnd = lineEndIdx < 0 ? source.length : lineEndIdx;
+  const lines = [];
+  // 向上取 2 个非空行（表头/前一行），向下取 2 个非空行
+  const beforeStart = Math.max(0, lineStart - 320);
+  const before = source.slice(beforeStart, lineStart).split('\n');
+  let taken = 0;
+  for (let k = before.length - 1; k >= 0 && taken < 2; k -= 1) {
+    const line = before[k].replace(/\s+/g, ' ').trim();
+    if (!line) continue;
+    lines.unshift(line);
+    taken += 1;
+  }
+  const anchorLine = source.slice(lineStart, lineEnd).replace(/\s+/g, ' ').trim();
+  if (anchorLine) lines.push(anchorLine);
+  const afterEnd = Math.min(source.length, lineEnd + 420);
+  const after = source.slice(lineEnd, afterEnd).split('\n');
+  taken = 0;
+  for (let k = 0; k < after.length && taken < 2; k += 1) {
+    const line = after[k].replace(/\s+/g, ' ').trim();
+    if (!line) continue;
+    lines.push(line);
+    taken += 1;
+  }
+  const snippet = lines.join('\n');
+  return snippet.length > 480 ? snippet.slice(0, 480).trim() : snippet;
+}
+
+/**
  * 引文核对失败时，从材料原文里找出与引文最接近的连续片段（按最长公共前缀定位），
  * 回填到修复提示里，帮助模型按原文逐字复制，而不是继续猜。
  */
-export function nearestMaterialSnippet(materialText, normalizedQuote, haystack = null) {
+export function nearestMaterialSnippet(materialText, normalizedQuote, haystack = null, rawQuote = '') {
   const source = String(materialText ?? '');
   const norm = haystack || normalizeForGroundingWithMap(source);
   const { text, map } = norm;
   const quote = String(normalizedQuote ?? '');
   if (!quote || text.length === 0 || map.length !== text.length) return '';
+
+  // 表格型引文：用最长单元格（通常是数字）定位，返回原文里的表格块，避免被附录里相似的表格带偏
+  const cells = tableQuoteCells(rawQuote);
+  if (cells.length >= 3) {
+    const anchor = cells.reduce((a, b) => (b.length > a.length ? b : a));
+    if (anchor.length >= 2) {
+      let bestPos = -1;
+      let bestPresent = 0;
+      let from = 0;
+      for (let count = 0; count < 80; count += 1) {
+        const pos = text.indexOf(anchor, from);
+        if (pos < 0) break;
+        let present = cellsPresentNear(text, cells, pos, anchor.length);
+        if (cellsAppearInOrderNear(text, cells, pos, anchor.length)) present = cells.length;
+        if (present > bestPresent) {
+          bestPresent = present;
+          bestPos = pos;
+        }
+        from = pos + 1;
+      }
+      // 即便引文里有编造/错位的单元格，也选“命中单元格最多”的那处表格回填，而不是退回到别处的相似表
+      if (bestPos >= 0 && bestPresent >= 2) return tableSnippetAround(source, map[bestPos]);
+    }
+  }
 
   let lo = 0;
   let hi = quote.length;
@@ -403,9 +523,14 @@ export function groundingErrors(reading, materialText) {
       errors.push(`证据 ${item.id || '?'} 的引文（quote）太短或为空，必须是从材料中逐字摘录的原文片段`);
       continue;
     }
-    if (!haystack.text.includes(quote)) {
-      const snippet = nearestMaterialSnippet(materialText, quote, haystack);
-      const hint = snippet ? `；材料中最接近的原文片段是：“${snippet}”，请按原文逐字复制（公式与表格符号保持原样）` : '';
+    if (!haystack.text.includes(quote) && !tableQuoteGrounded(haystack.text, item.quote)) {
+      const snippet = nearestMaterialSnippet(materialText, quote, haystack, item.quote);
+      const isTable = snippet.includes('\n');
+      const hint = snippet
+        ? isTable
+          ? `；材料中对应的表格原文如下（被提取成多行）：“${snippet}”，请只照抄其中连续的一行或一段，不要自行合并两行或补竖线`
+          : `；材料中最接近的原文片段是：“${snippet}”，请按原文逐字复制（公式与表格符号保持原样）`
+        : '';
       errors.push(
         `证据 ${item.id || '?'} 的引文未在论文材料中找到原文（不得改写或编造）：“${String(item.quote).slice(0, 48)}”${hint}`,
       );
