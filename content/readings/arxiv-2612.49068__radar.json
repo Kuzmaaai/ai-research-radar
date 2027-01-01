@@ -1,0 +1,474 @@
+{
+  "paperId": "arxiv-2612.49068",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:30:10.232Z",
+  "deck": "这项工作改了什么：CD-Spec用跨块自推测流水线无损加速连续扩散语言模型，平均提速1.50×–4.94×。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "连续扩散与流匹配语言模型（CDLM）通过迭代式双向精炼生成文本，在推理、代码和指令遵循任务上表现强劲。与离散掩码扩散不同，CDLM在连续嵌入空间中沿平滑轨迹演化，避免了少步离散并行解掩码的独立 token 分解误差，并支持细粒度语义修正。大规模 CDLM 普遍采用块因果设计：每个块内做 $T$ 步双向精炼，块间通过已提交离散前缀 token 的因果 KV 缓存传递条件。"
+        },
+        {
+          "type": "p",
+          "text": "但块因果 CDLM 存在严格的跨块顺序瓶颈：块 $m{+}1$ 必须等块 $m$ 完成全部 $T$ 步并提交前缀 KV 后才能开始。在单请求解码中，每次前向传播只为 $B$ 个活跃 token 流式读取数 GB 权重，GPU 处于内存带宽受限状态（例如 32 步 Lafa-8B 仅 $4.9\\,\\mathrm{tok/s}$）。现有免训练捷径要么改变原生采样轨迹（非算法无损），要么保守早停只能带来有限加速。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：作者发现块内中间预测的离散 token 序列往往在 $T$ 步完成之前就已与最终输出一致，并利用块因果 CDLM 的离散前缀边界充分性，把这种早期一致性转化为跨块流水线加速，同时保持原生采样规则不变。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作在加速块因果 CDLM 时面临三类缺口。第一，自回归推测解码依赖 token 级因果掩码一次验证整段草稿，而 CDLM 块的确切输出需要从初始噪声种子跑完整个 $T$ 步非线性轨迹，无法直接套用。第二，离散扩散推测解码依赖 [MASK] 解掩码顺序冻结部分 token，而 CDLM 块内所有 $B$ 个连续向量同步演化，没有 [MASK] 状态或部分冻结。第三，现有免训练捷径（早停、步批处理、未验证跨块状态提升）都会改变原生轨迹或牺牲逐样本等价性。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "AR 推测解码（Leviathan et al., 2023; Chen et al., 2023）：依赖 token 级因果掩码一次验证草稿，CDLM 块需完整 $T$ 步轨迹，不适用。",
+            "离散扩散推测解码（Wu & Zhang, 2026; Pan et al., 2026）：依赖 [MASK] 解掩码顺序冻结 token，CDLM 块内连续向量同步演化，无 [MASK] 状态。",
+            "早停（Vaina et al., 2024; Zuo et al., 2026）：保守调参下加速有限。",
+            "步批处理/并行求解器（Wang et al., 2025; Shih et al., 2023）：改变原生轨迹，非逐样本等价。",
+            "未验证跨块状态提升（Shen et al., 2026b）：用未提交状态条件化下一块，有质量退化风险。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法要么改变原生采样轨迹（非无损），要么只能做保守早停（加速有限），缺少一种在保持逐样本轨迹等价的前提下跨块重叠 CDLM 解码的免训练方案。"
+        },
+        {
+          "type": "p",
+          "text": "CD-Spec 的解决思路是：利用块因果 CDLM 的两个性质——块间条件仅通过已提交离散 token 的干净 KV 缓存传递（Assumption 3.1），以及单块解码处于内存带宽受限区、共批多个块边际延迟小——把活跃根块与一串推测未来块放在同一次打包前向传播中推进。当上游前缀验证通过时，下游块直接保留已完成的步数；当前缀中途变化时，mid-flight hot-swap 立即重定向下游块；当早期前缀重现时，有界 Vault 恢复被分离的轨迹；Auto-Roofline 边际成本门控根据 GPU 步延迟剖面限制推测深度。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "块内 $T$ 步连续轨迹不能折叠（会改变原生轨迹），但块间条件只依赖离散前缀。因此把并行化从块内移到块间：用中间离散读数作为临时前缀提前启动下游块，验证通过则轨迹精确继承，验证失败则丢弃或缓存。这样既不改采样规则，又能突破单块顺序瓶颈。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "Assumption 3.1 要求块间条件仅通过已提交离散 token 传递（如 Lafa、LLaCO、Sigma 的块因果采样器）。若模型跨块传递连续潜变量（如 Cola-2B），该假设不成立，CD-Spec 不适用。此外，算法无损指精确算术下轨迹等价；BF16 下打包块数变化会引入浮点舍入差异。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "CD-Spec 是一个免训练、算法无损的跨块自推测轨迹流水线。给定提示 $x_{\\text{pre}}$，块因果 CDLM 按宽度 $B$ 生成响应块 $y_0, y_1, \\dots$。原生串行解码在已提交块 $y_{<m}$ 条件下，用 $R$ 次顺序网络评估（NFE）生成块 $m$：自条件模型 Lafa 和 Sigma 为 $R{=}T{+}1$，非自条件 LLaCO 为 $R{=}T$。CD-Spec 不改变每个块的 $T$ 步原生轨迹，而是把活跃根块与多个推测未来块打包进同一次前向传播。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "提示 $x_{\\text{pre}}$、模型 $(\\Phi_\\theta, F_\\theta)$、块宽 $B$、步数 $T$、评估数 $R$、GPU 步延迟剖面 $c(M)$、Vault 容量 $K_{\\mathrm{v}}{=}T$"
+            ],
+            [
+              "输出",
+              "与原生串行解码逐 token 一致的响应序列（精确算术下），以及解码吞吐加速"
+            ],
+            [
+              "关键中间量",
+              "每个块的连续状态 $S_m^{(u)}$、token 读数分数 $L_m^{(u)}$、中间离散读数 $\\hat{y}_m^{(u)}$、干净 KV 缓存、Vault 缓存轨迹"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "打包前向传播",
+              "text": "在一次静态 CUDA-Graph 前向传播中，同时推进活跃根块 $m$ 和推测未来块 $(m{+}1, \\dots, m{+}d)$。每个块 $k$ 的评估步数 $u_k$ 加一，并读取中间离散读数 $\\hat{y}_k$。待写入的临时干净 KV 通过无泄漏块树注意力掩码融合进同一次传播，使用精确全局 RoPE 位置。"
+            },
+            {
+              "title": "根块提交与验证",
+              "text": "当根块 $m$ 完成第 $R$ 次评估时，提交 $y_m \\leftarrow \\hat{y}_m$。若活跃子块（$d \\geq 1$）的假设前缀 $g_m$ 等于 $y_m$，则追加缓存 $\\mathrm{KV}(y_m)$ 并提升子块为新的根块（$d \\leftarrow d{-}1$）；否则丢弃活跃后缀，尝试从 Vault 恢复以 $y_m$ 为键的缓存轨迹，或从步 $0$ 启动块 $m{+}1$。"
+            },
+            {
+              "title": "级联失效与 mid-flight hot-swap",
+              "text": "每次传播后，从根块向下扫描活跃链，比较每个父块的最新读数 $\\hat{y}_k$ 与其子块假设的前缀 $g_k$。在最浅的不匹配处 $\\hat{y}_k \\neq g_k$，立即分离下游后缀 $(k{+}1, \\dots, m{+}d)$，把已完成至少一步的下游节点存入 Vault（键为其未提交祖先前缀），并设置 $d \\leftarrow k{-}m$，使下游块不再沿过期前缀演化。"
+            },
+            {
+              "title": "Vault 缓存与恢复",
+              "text": "被级联失效分离的节点（$u_j \\geq 1$）以 $(u_j, \\widetilde{S}_j^{(u_j)}, \\hat{y}_j^{(u_j)}, \\text{干净 KV 条目})$ 存入哈希索引的 Vault $\\mathcal{D}$，容量 $K_{\\mathrm{v}}{=}T$，键为未提交祖先前缀 $\\mathbf{g}_{m:j-1}$。若该前缀再次出现，直接从评估步 $u_j$ 恢复，复用缓存的干净 KV，无需重新去噪。"
+            },
+            {
+              "title": "Auto-Roofline 边际成本门控",
+              "text": "对最深活跃块 $k$ 和候选块 $k{+}1$，用启发式前缀存活代理 $q_{\\text{surv}}$ 与 GPU 步延迟剖面 $c(M)$ 比较预期步收益与累积边际成本。满足公式 (3) 时允许增加推测深度，否则截断。窄块模型延迟曲线平坦，允许深级联；宽块模型在共批延迟陡升前截断。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$q_{\\text{surv}}\\cdot(u^{\\star}+h)\\;>\\;\\Delta c_{\\text{init}}(u^{\\star})+(h-1)\\,\\Delta c_{\\text{step}}$",
+          "plain": "白话解释：左边是预期步收益——$q_{\\text{surv}}$ 是前缀存活概率的启发式代理（各块 top-1 分数在 top-4 候选上的归一化概率连乘），$u^{\\star}$ 是 Vault 已缓存的评估步数，$h{=}R{-}u_k$ 是剩余步数。右边是累积边际成本——$\\Delta c_{\\text{init}}$ 是启动新块（含融合干净 KV 写入）的额外延迟，$\\Delta c_{\\text{step}}$ 是每多共批一个块的步延迟增量。当预期收益超过成本时，才允许再推测一块。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：$R{=}4$ 的四块流水线",
+          "text": "假设块宽 $B{=}4$、每块 $R{=}4$ 次评估。原生串行解码需要 $4 \\times 4 = 16$ 次前向传播才能提交 4 个块。CD-Spec 在第一轮同时推进 B0（步 1）、B1（步 1，假设前缀 $g_0$）、B2（步 1，假设前缀 $g_0,g_1$）、B3（步 1）。当 B0 完成第 4 次评估并验证 $y_0{=}g_0$ 时，B1 已完成了 3 次评估，直接提升为根块并保留这 3 步；同理 B2、B3 依次提升。最终 4 个块在 7 次传播中提交，而非 16 次。若 B0 在第 2 轮把读数从 $x$ 改为 $y$，hot-swap 立即分离沿 $x$ 演化的下游块，把 B1 重定向到 $\\mathrm{KV}(y)$，B1 在 $y$ 上保留评估步 $1{\\to}2$；若之后 $x$ 再次出现，Vault 恢复之前缓存的 $x$ 轨迹。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验覆盖四个开源 CDLM 的六种配置：Lafa-7B（$B{=}4, T{\\in}\\{4,8\\}$）、Lafa-8B（$B{=}4, T{=}32$）、LLaCO-8B（$B{=}4, T{=}8$）、宽块蒸馏 Sigma-8B（$B{=}32, T{\\in}\\{8,16\\}$）。评测基准为 GSM8K（1,319 条）、HumanEval（164 条）、MBPP（500 条）、IFEval（541 条），共 2,524 条测试提示。默认单请求解码（$B_{\\mathrm{req}}{=}1$），BF16，512 token 生成上限，NVIDIA RTX 6000 Ada（48 GB）。基线包括匹配后端的串行解码 Seq、两种调优的两阶段无损基线 DtV 和 Nat.-DtRV，以及三种改变轨迹的捷径（Adaptive Stop、OBA、BatchStep）。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1：六种配置的四任务等权宏平均解码吞吐与加速比（数字来自材料 Table 1）",
+          "headers": [
+            "模型 $(B,T)$",
+            "Seq (tok/s)",
+            "DtV (tok/s, ×)",
+            "Nat.-DtRV (tok/s, ×)",
+            "Ours (tok/s, ×)",
+            "ΔScore (pp)"
+          ],
+          "rows": [
+            [
+              "Lafa-7B (4,4)",
+              "39.2",
+              "45.9 (1.17×)",
+              "54.4 (1.39×)",
+              "90.9 (2.32×)",
+              "-0.53"
+            ],
+            [
+              "Lafa-7B (4,8)",
+              "21.6",
+              "30.1 (1.39×)",
+              "32.4 (1.50×)",
+              "68.9 (3.19×)",
+              "+0.22"
+            ],
+            [
+              "Lafa-8B (4,32)",
+              "4.9",
+              "11.2 (2.30×)",
+              "11.0 (2.25×)",
+              "24.1 (4.94×)",
+              "+0.18"
+            ],
+            [
+              "LLaCO-8B (4,8)",
+              "19.4",
+              "27.3 (1.41×)",
+              "29.1 (1.51×)",
+              "54.1 (2.79×)",
+              "+0.26"
+            ],
+            [
+              "Sigma-8B (32,8)",
+              "148.6",
+              "144.7 (0.97×)",
+              "171.1 (1.15×)",
+              "222.7 (1.50×)",
+              "-1.04"
+            ],
+            [
+              "Sigma-8B (32,16)",
+              "78.5",
+              "80.2 (1.02×)",
+              "94.0 (1.20×)",
+              "122.6 (1.56×)",
+              "+0.93"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：CD-Spec 在全部六种配置上加速，宏平均加速比 $1.50\\times$–$4.94\\times$，并在全部 24 个配置–基准对上优于 DtV 和 Nat.-DtRV（比更强的两阶段基线快 $1.22\\times$–$2.44\\times$）。窄块（$B{=}4$）模型加速 $2.32\\times$–$4.94\\times$，32 步 Lafa-8B 从 $4.9$ 提升到 $24.1\\,\\mathrm{tok/s}$，HumanEval 峰值 $6.45\\times$、GSM8K $5.70\\times$。宽块 Sigma-8B 加速 $1.50\\times$–$1.56\\times$，而调优后的 DtV 仅 $0.97\\times$–$1.02\\times$。在开放式 IFEval 上，静态 Nat.-DtRV 和 DtV 在 $B{=}4$ 模型上仅 $0.90\\times$–$1.18\\times$，CD-Spec 通过 hot-swap 达到 $1.70\\times$–$2.88\\times$。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "S1 支持 CD-Spec 在六种配置上均实现加速且宏平均加速比 1.50×–4.94×；S2 支持其在全部 24 个配置–基准对上优于两种两阶段基线。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 1 的加速比是在单请求解码（$B_{\\mathrm{req}}{=}1$）、BF16、RTX 6000 Ada、512 token 上限、等权四任务宏平均下测得的。算法无损指精确算术下轨迹等价；BF16 下打包块数变化会引入浮点舍入差异，宏分数相对 Seq 在 $[-1.04,+0.93]\\,\\mathrm{pp}$ 内波动。在 FP32 下 100 条提示验证子集上 token 匹配率 100%；固定矩阵批宽和注意力分块后 BF16 输出可 bit-identical（64/64）。宽块 Sigma-8B 的加速比明显低于窄块，且静态批处理下宽块模型在批大小 4–8 时 Auto-Roofline 仅匹配串行吞吐（$0.98\\times$–$1.00\\times$）。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "多跳推测深度（Multi-hop vs. one-hop）",
+              "setup": "在 256 条分层提示子集上，比较匹配的单跳对照（hot-swap、Auto-Roofline、Vault 全开）与多跳推测的配对相对吞吐变化。",
+              "result": "在 $B{=}4$ 模型上提升 $+41.4\\%$ 到 $+167.2\\%$；在 $B{=}32$ Sigma-8B 上提升 $+8.5\\%$ 和 $+9.4\\%$。仅开 hot-swap 时，Sigma-8B 多跳变化仅 $+1.2\\%$（$T{=}8$）和 $-4.0\\%$（$T{=}16$）。",
+              "conclusion": "多跳推测在窄块模型上收益巨大；宽块模型需要 Auto-Roofline 和 Vault 稳定器才能获得正收益。",
+              "status": "reported"
+            },
+            {
+              "name": "未校正多跳链（Cumulative Row 2）",
+              "setup": "在单跳基础上直接加多跳，不加 hot-swap、Auto-Roofline 或 Vault。",
+              "result": "Sigma-8B (32,16) 降至 $0.51\\times$，平均传播延迟从 $24.03$ 升到 $52.60\\,\\mathrm{ms}$，尽管每千 token 传播次数略降（$531.2{\\to}473.8$）。",
+              "conclusion": "未校正的深链会因共批过期下游块而膨胀延迟，甚至慢于串行解码。",
+              "status": "reported"
+            },
+            {
+              "name": "Hot-Swap（Cumulative Row 3）",
+              "setup": "在未校正多跳基础上加入 mid-flight hot-swap。",
+              "result": "Sigma-8B (32,16) 传播次数降至 $310.0$、延迟降至 $32.79\\,\\mathrm{ms}$，达到 $1.27\\times$；$B{=}4$ 模型达到 $2.28\\times$–$4.49\\times$。",
+              "conclusion": "hot-swap 是使多跳推测在宽块模型上从负收益转为正收益的关键机制。",
+              "status": "reported"
+            },
+            {
+              "name": "Auto-Roofline 边际成本门控",
+              "setup": "Full 与 Full w/o Auto-Roofline 的单因子配对比较。",
+              "result": "Sigma-8B 上增加 $+9.1\\%$（$T{=}8$）和 $+11.5\\%$（$T{=}16$），在 $M{\\leq}4$ 拐点附近限制共批（$c(M)$ 在 $M{=}5$ 跳升 $+0.41\\times$）；$B{=}4$ 模型上变化至多 $2.2\\%$。",
+              "conclusion": "Auto-Roofline 对宽块模型收益显著，对窄块模型影响很小（延迟曲线平坦）。",
+              "status": "reported"
+            },
+            {
+              "name": "Vault 轨迹缓存",
+              "setup": "Full 与 Full w/o Vault 的单因子配对比较，$K_{\\mathrm{v}}{=}T$。",
+              "result": "Lafa-8B 增加 $+5.7\\%$，Sigma-8B (32,16) 增加 $+6.9\\%$，Vault 内存不超过 $80\\,\\mathrm{MiB}$（小于模型权重的 $0.5\\%$）。",
+              "conclusion": "Vault 在读数非单调回访场景下恢复有效下游进度，内存开销有界。",
+              "status": "reported"
+            },
+            {
+              "name": "Vault 容量 $K_{\\mathrm{v}}$ 的敏感性",
+              "setup": "论文未报告不同 $K_{\\mathrm{v}}$ 取值的对比实验。",
+              "result": "材料未提供。",
+              "conclusion": "论文仅论证 $K_{\\mathrm{v}}{=}T$ 足以保留所有可达分离节点，未做容量敏感性消融。",
+              "status": "not_reported"
+            },
+            {
+              "name": "与轨迹修改捷径的对比（Adaptive Stop、OBA、BatchStep）",
+              "setup": "在同一后端上按默认设置运行三种改变轨迹的捷径，与 CD-Spec 比较宏加速比和任务分数。",
+              "result": "OBA 在 Sigma-8B 上原始加速更高（$1.89\\times$–$1.92\\times$）但无逐样本轨迹等价；在 $B{=}4$ 模型上 OBA 使 LLaCO-8B 降 $16.00\\,\\mathrm{pp}$、4 步 Lafa-7B 降 $11.62\\,\\mathrm{pp}$。Adaptive Stop 保持分数但加速仅 $1.25\\times$–$1.99\\times$。",
+              "conclusion": "改变轨迹的捷径在窄块模型上质量代价大或加速有限；CD-Spec 在保持原生轨迹的同时获得更高加速。",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融结果呈现清晰的层次结构。单跳推测只能把加速比压在 $2\\times$ 以下（Row 1 为 $1.03\\times$–$1.44\\times$），多跳是突破该上限的必要条件，但未校正的多跳在宽块模型上反而变慢（Row 2 的 $0.51\\times$）。hot-swap 是第一个转折点，它同时降低传播次数和单次延迟；Auto-Roofline 和 Vault 则是在此基础上的增量稳定器，在宽块模型上合计贡献 $+22.3\\%$ 配对吞吐。窄块模型延迟曲线平坦，Auto-Roofline 几乎不改变吞吐（至多 $2.2\\%$），说明门控的价值取决于硬件成本曲线形状而非模型本身。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "算法无损指精确算术下轨迹等价；BF16 下打包块数变化会引入浮点舍入差异，可能翻转接近平局的 argmax token（§4.2）。",
+            "Assumption 3.1 要求块间条件仅通过已提交离散 token 传递；跨块传递连续潜变量的模型（如 Cola-2B）不适用（§3.1）。",
+            "在静态批处理下，宽块 Sigma-8B 在批大小 4–8 饱和 Tensor Cores 时，Auto-Roofline 仅匹配串行吞吐（$0.98\\times$–$1.00\\times$），加速收益消失（§4.4）。",
+            "Auto-Roofline 依赖一次性启动时按 GPU 和配置缓存的步延迟剖面 $c(M)$，换硬件需重新剖面（§3.3、§4.4）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "块因果 CDLM 的中间离散读数在 $T$ 步完成前就常与最终输出一致：窄块（$B{=}4$）一次评估后 60%–63% 匹配，宽块（$B{=}32$）中段 47%–52% 匹配（§1）。",
+            "在离散前缀边界充分性假设下，跨块轨迹继承是精确的（Theorem 3.2），CD-Spec 在精确算术下算法无损（§3.1）。",
+            "CD-Spec 在六种 CDLM 配置上实现 $1.50\\times$–$4.94\\times$ 宏平均解码加速，并在全部 24 个配置–基准对上优于两种调优的两阶段无损基线（Table 1、§4.2）。",
+            "hot-swap、Vault 和 Auto-Roofline 是使多跳推测在宽块模型上有效且不饱和的关键机制（Table 3、§4.4）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型满足 Assumption 3.1：块间条件仅通过已提交离散 token 的干净 KV 缓存传递（Lafa、LLaCO、Sigma 满足；跨块连续潜变量模型不满足）。",
+            "单请求解码（$B_{\\mathrm{req}}{=}1$）或批处理下对总共批块数做门控；宽块模型在批大小 4–8 饱和时加速收益消失。",
+            "精确算术下轨迹等价；BF16 下宏分数波动在 $[-1.04,+0.93]\\,\\mathrm{pp}$ 内，固定批宽和注意力分块可恢复 bit-identical。",
+            "Auto-Roofline 需要按目标 GPU 和配置做一次启动时步延迟剖面。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "Vault 容量 $K_{\\mathrm{v}}$ 的敏感性未做消融，仅论证 $K_{\\mathrm{v}}{=}T$ 足够。",
+            "材料未报告在更大模型（如 70B 级）或更长生成序列上的表现；实验限于 7B–8B 模型和 512 token 上限。",
+            "材料未报告与少步蒸馏模型（如 4 步 CDLM）结合时的交互效应，仅称流水线与蒸馏正交。",
+            "材料未报告多请求并发下门控策略的详细设计细节和不同批大小下的完整加速曲线。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "CD-Spec 证明：在块因果 CDLM 中，块间离散前缀边界足以让早期离散读数安全地提前启动下游块，从而在不改变原生采样规则的前提下把跨块顺序瓶颈转化为可验证的流水线并行。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 5 句",
+      "quote": "our pipeline achieves $1.50\\times$--$4.94\\times$ average decoding speedup without altering the native sampling rule.",
+      "supports": "CD-Spec 在六种配置上实现 1.50×–4.94× 平均解码加速且不改变原生采样规则。"
+    },
+    {
+      "id": "S2",
+      "locator": "§1 贡献列表第 3 条",
+      "quote": "outperforming two tuned lossless two-stage baselines on all $24$ configuration–benchmark pairs.",
+      "supports": "CD-Spec 在全部 24 个配置–基准对上优于两种调优的无损两阶段基线。"
+    },
+    {
+      "id": "S3",
+      "locator": "§3.1 Theorem 3.2",
+      "quote": "If block $m$ terminates with $y_{m}=g_{m}$ , then $\\widehat{C}_{m+1}=C_{m+1}$ and $\\widetilde{S}_{m+1}^{(s)}=S_{m+1}^{(s)}$ for all $1\\leq s\\leq u$",
+      "supports": "在离散前缀边界充分性假设下，跨块轨迹继承是精确的，这是算法无损的理论基础。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.2 第 1 段",
+      "quote": "Macro speedup reaches $2.32\\times$ – $4.94\\times$ on narrow-block ( $B{=}4$ ) models, raising $32$ -step Lafa-8B from $4.9$ to $24.1\\,\\mathrm{tok/s}$",
+      "supports": "窄块模型加速 2.32×–4.94×，32 步 Lafa-8B 从 4.9 提升到 24.1 tok/s。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.2 第 2 段",
+      "quote": "matching $100\\%$ of serial tokens in $\\mathrm{FP32}$ across all six configurations on a $100$ -prompt verification subset at a $128$ -token cap.",
+      "supports": "FP32 下 CD-Spec 与串行解码 token 匹配率 100%，验证算法无损。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 第 1 段",
+      "quote": "extending speculation beyond a matched one-hop control (with hot-swap, Auto-Roofline, and the Vault all active) increases throughput by ${+}41.4\\%$ to ${+}167.2\\%$ on $B{=}4$ models",
+      "supports": "多跳推测在窄块模型上带来 +41.4% 到 +167.2% 的配对吞吐提升。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.4 第 1 段",
+      "quote": "uncorrected multi-hop chaining slows Sigma-8B $(32,16)$ to $0.51\\times$ (Row 2) because co-batching stale downstream blocks inflates mean pass latency from $24.03$ to $52.60\\,\\mathrm{ms}$",
+      "supports": "未校正多跳链在宽块模型上因共批过期下游块而变慢至 0.51×。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.4 第 2 段",
+      "quote": "Auto-Roofline curbs $B{=}32$ co-batching near the $M{\\leq}4$ knee before normalized step latency $c(M)$ jumps by ${+}0.41\\times$ at $M{=}5$",
+      "supports": "Auto-Roofline 在宽块模型共批延迟陡升前限制推测深度。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.4 第 2 段",
+      "quote": "Enabling the Vault ( $K_{\\mathrm{v}}{=}T$ ) adds ${+}5.7\\%$ on Lafa-8B and ${+}6.9\\%$ on Sigma-8B $(32,16)$ within $\\leq 80\\,\\mathrm{MiB}$ of Vault memory",
+      "supports": "Vault 在 Lafa-8B 和 Sigma-8B 上分别增加 +5.7% 和 +6.9% 吞吐，内存开销有界。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.3 第 1 段",
+      "quote": "OBA drops macro score by $16.00\\,\\mathrm{pp}$ on LLaCO-8B and $11.62\\,\\mathrm{pp}$ on $4$ -step Lafa-7B",
+      "supports": "改变轨迹的捷径 OBA 在窄块模型上造成大幅质量下降。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.2 第 2 段",
+      "quote": "four-task macro scores remain within $[-1.04,+0.93]\\,\\mathrm{pp}$ of Seq (Table 1).",
+      "supports": "BF16 动态共批下宏分数相对串行解码的波动范围在 [-1.04, +0.93] pp 内。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.4 第 3 段",
+      "quote": "On $B{=}32$ Sigma-8B, once batch sizes $4$ – $8$ saturate Tensor Cores, Auto-Roofline matches batched serial throughput ( $0.98\\times$ – $1.00\\times$",
+      "supports": "静态批处理下宽块模型在批大小 4–8 饱和时加速收益消失。"
+    }
+  ],
+  "limits": [
+    "算法无损指精确算术下轨迹等价；BF16 下打包块数变化会引入浮点舍入差异，可能翻转接近平局的 argmax token（§4.2）。",
+    "Assumption 3.1 要求块间条件仅通过已提交离散 token 传递；跨块传递连续潜变量的模型（如 Cola-2B）不适用（§3.1）。",
+    "静态批处理下宽块 Sigma-8B 在批大小 4–8 饱和 Tensor Cores 时，Auto-Roofline 仅匹配串行吞吐（0.98×–1.00×），加速收益消失（§4.4）。",
+    "Auto-Roofline 依赖一次性启动时按 GPU 和配置缓存的步延迟剖面 c(M)，换硬件需重新剖面（§3.3、§4.4）。"
+  ],
+  "suggestedValidation": [
+    "在更大规模 CDLM（如 70B 级）和更长生成序列（超过 512 token）上验证加速比与质量保持是否成立。",
+    "对 Vault 容量 K_v 做敏感性消融（如 K_v = T/2、T、2T），确认 K_v = T 是否最优及内存-加速权衡。",
+    "在多请求并发场景下系统评估门控策略的完整加速曲线和不同批大小下的质量波动。",
+    "与少步蒸馏 CDLM（如 4 步模型）结合，验证流水线加速与蒸馏的正交性及交互效应。",
+    "在非块因果或跨块传递连续潜变量的 CDLM 上测试 Assumption 3.1 失效时的行为，明确适用边界。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49068.txt",
+    "materialChars": 65276,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 21947,
+      "completion_tokens": 8457,
+      "total_tokens": 30404
+    },
+    "generatedAt": "2027-01-01T00:30:10.232Z"
+  }
+}

@@ -1,0 +1,529 @@
+{
+  "paperId": "arxiv-2612.49013",
+  "mode": "series",
+  "seriesId": "series-2027-01-01-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T01:03:47.323Z",
+  "deck": "本篇主线：PIF 用统一元数据模式与 LMDB+Parquet 存储，把多仪器浮游生物图像数据变成可互操作、可大规模训练的格式。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "浮游生物是水生生态系统的基石：材料指出海洋浮游植物贡献了全球初级生产的一半，与浮游动物一起构成海洋食物网的基础，并在海洋碳输出中扮演关键角色。要研究物种多样性、生态系统健康和碳通量，全球范围内已经部署了 IFCB、Plankton Imager、UVP、CPICS、ISIIS、FlowCam 等多种原位成像系统和台式仪器，累计产生了数十亿张图像，而且每天还在增加。"
+        },
+        {
+          "type": "p",
+          "text": "问题在于，每台设备生成的数据都有自己的格式和元数据信息，信息常常散落在文件头、文件名、表格、README、论文或领域隐性知识里。这直接阻碍了全球尺度的整合制图与监测：单一仪器只覆盖特定粒径范围和部署场景，基于单仪器的分析只能看到浮游生物动态的局部；同时，带验证标注的基准数据集通常来自单一仪器，导致 AI 分类模型在跨仪器、跨部署时泛化差，需要昂贵的专家时间做适配或重训。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它没有提出一个新的分类模型，而是去修数据基础设施这一层：提出一个领域知情、传感器无关的元数据模式，加上一个面向高性能计算的可扩展物理文件格式，并配套一个开源转换库 piflib。材料明确说，仅提出标准格式还不够，还需要开源转换库来帮助领域专家应用模式、把数据转成标准格式，并解决歧义、产出经过验证的数据产品。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于 VLM/视觉数据基础设施这条线：它不直接做浮游生物分类或检测，而是为跨仪器、跨部署的浮游生物图像数据提供统一的数据格式与转换工具，使下游的生态分析、生物地球化学分析和 AI 模型训练成为可能。材料把它定位为“a unified data format accompanied by a comprehensive library, piflib, for its implementation and the harmonization required for multi-instrument integration”。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "来自不同浮游生物成像仪器（IFCB、CPICS、EcoTaxa 导出、通用格式等）的异构图像数据及其元数据，元数据可能散落在文件头、文件名、表格、README、论文中"
+            ],
+            [
+              "输出",
+              "符合 PIF 的标准化数据集：数据集级 JSON 元数据 + 图像级 Parquet 元数据表 + LMDB 图像容器（每张图像为 Blosc2 压缩数组，图像级元数据存在数组头部）"
+            ],
+            [
+              "成功标准",
+              "数据可互操作、可被 AI 直接读取训练、可在 HPC 上大规模处理；材料以约 80 亿张图像的跨仪器协调、LMDB 吞吐基准和 AI-readiness 评估表作为支撑"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "需要说明的是，材料没有给出一个“分类准确率提升多少”式的任务指标；它的成功标准是格式层面的：元数据字段完整、值域受约束、单位统一、存储布局支持随机访问与并行读取，并且能通过 piflib 把真实异构数据转进来。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "材料把缺口拆成两层。第一层是标准层：现有标准只部分满足需求。Dublin Core 和 DataCite 支持发现与引用，但缺少图像专用词汇和格式；Darwin Core 提供受控词汇和标准数据结构，但面向生物多样性记录发布而非成像或机器学习；Croissant 提供面向 AI 的机器可读模式，但只提供映射元数据的手段而非规范框架，相关工具不支持常用生物成像格式，磁盘存储布局也未涉及；OME-NGFF 面向少量超大、多尺度生物医学图像，与浮游生物成像的数据形态相反；iFDO 最接近，提供海洋成像元数据模式，但不支持把图像追溯到样本，而采样体积信息是计算丰度和浓度的必要条件，且其 JSON 格式扩展效率不高。"
+        },
+        {
+          "type": "p",
+          "text": "第二层是协调层：即使有了标准格式，也需要开源转换库来帮助领域专家应用模式、转换数据，并解决歧义、产出字段完整、值域合规、单位与词汇一致的数据产品。材料指出，Frictionless Data、OpenRefine、Harmonia 支持数据协调与清洗，Great Expectations 做数据质量验证，Verbitsky 等把自由文本元数据映射到受控词汇，但它们依赖结构化表格输入、连贯图像数据集或预定义模式，限制了直接用于异构浮游生物图像及其元数据。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "Dublin Core / DataCite：支持发现与引用，但缺少图像专用词汇和格式。",
+            "Darwin Core：提供受控词汇和标准数据结构，但面向生物多样性记录发布，不针对成像或机器学习。",
+            "Croissant：面向 AI 的机器可读模式，但只提供映射手段而非规范框架，工具不支持常用生物成像格式，磁盘存储布局未涉及。",
+            "OME-NGFF：面向少量超大、多尺度生物医学图像，与浮游生物成像的数据形态相反，且需要另一套元数据。",
+            "iFDO：最接近的海洋成像元数据模式，但不支持图像追溯到样本（采样体积信息缺失），JSON 格式扩展效率不高。",
+            "通用数据协调/验证工具（Frictionless Data、OpenRefine、Harmonia、Great Expectations、Verbitsky 等）：依赖结构化表格、连贯图像数据集或预定义模式，难以直接处理异构浮游生物图像及其元数据。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "浮游生物成像缺少一个同时覆盖“生态/生物地球化学分析所需元数据 + 面向 AI 与 HPC 的物理存储布局”的标准，也缺少能把异构仪器数据真正转进来并验证的开源协调库。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“数据格式与转换”这一层，而不是改模型或分析算法。理由在材料里是明确的：跨仪器整合的瓶颈不在某个分类器，而在数据本身——元数据内容与形式（命名、数据类型、单位）以及文件结构和格式各不相同，信息散落在文件头、文件名、表格、README、论文或隐性知识中；标注也不一致。只要数据不能互操作，全球制图和跨仪器 AI 训练就无从谈起。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“标准”拆成两件必须同时成立的事：一个领域知情的元数据模式（规定要有什么信息、什么值域、什么单位），加一个面向 HPC 的物理存储布局（规定信息怎么存、怎么随机访问）。再用一个开源库 piflib 作为格式规范的单一事实来源，把转换、验证、富集和持久化串成一条流水线。这样标准不是纸面规范，而是可执行、可版本化、可测试的代码。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：沿用 iFDO 的命名模式（image- 与 image-set- 前缀）并在适用处采用其字段定义，降低与海洋成像社区的对接成本；用 Pydantic 模型同时承担验证、版本化和文档生成。代价：材料承认 PIF 尚未强制受控分类词汇（Table 1 中 Controlled vocabularies 标为部分满足），且部分必需元数据（如传感器信息、深度）在原始数据中常常不存在，需要用户手动指定或写预处理函数。适用边界：PIF 面向浮游生物成像这类“海量小图像”的数据形态，材料明确说 OME-NGFF 面向的是相反的数据形态；此外材料说明 PIF 只强制与数据集格式相关的原则，不涉及采集、内容或发布。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "PIF 由三部分组成：数据集级元数据（JSON）、图像级元数据（Parquet）和图像数据本身（LMDB）。piflib 是 Python 库，实现这套模式和存储格式，并作为格式规范的单一事实来源。转换流程是：先用仪器专用 reader 或通用 reader 把源数据读入内存，此时元数据字段已映射到 PIF 字段；再对值做变换以满足要求（如时间戳编码、值域）；然后自动富集（如自动生成 UUID、由时间和位置推导太阳时、由坐标推导图像区域）；最后按 PIF 存储布局持久化。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "源数据：IFCB、CPICS、EcoTaxa 导出、PIF 自身或通用格式；元数据可能散落在文件头、文件名、表格、README、论文中；用户可通过 TOML 提供数据集级元数据、默认值和 reader 配置"
+            ],
+            [
+              "输出",
+              "PIF 数据集：数据集级 JSON（含 UUID、handle、版权与许可、传感器类型与家族、图像通道等）+ 图像级 Parquet（含 UUID、经纬度、深度、UTC 时间戳、像素尺寸、标注、数据划分等）+ LMDB 图像容器（每张图像为 Blosc2 压缩数组，图像级元数据存在数组头部；掩码存在同一 LMDB 文件的子数据库中，键与图像相同）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从源数据到 PIF 的操作步骤",
+          "items": [
+            {
+              "title": "选择 reader 并打开图像集",
+              "text": "piflib 目前实现五个源格式 reader：IFCB、CPICS、EcoTaxa 导出、PIF 自身和通用 reader。通用 reader 支持多种图像、文本和表格格式，可配置分隔符与编码，容忍任意嵌套的文件夹/归档结构和元数据位置，必要时可调用自定义预处理函数。所有 reader 共享同一接口，通过 open_image_set 按名称选择。"
+            },
+            {
+              "title": "映射与变换元数据",
+              "text": "reader 把源元数据字段映射到 PIF 字段，并做值级变换以满足要求，例如时间戳编码、值域约束、单位统一（像素尺寸用微米，采样体积用升）。数据集级元数据、默认值和 reader 配置可通过 TOML 提供，例如手动指定 image-set-sensor 或默认 image-depth-meters。"
+            },
+            {
+              "title": "自动富集与验证",
+              "text": "共享例程自动生成 UUID，并由其他字段推导可推导字段，例如由时间和位置推导太阳时，由坐标推导图像区域（海洋环境用 Longhurst provinces，淡水环境用 12 种主要栖息地类型与 8 个地理界的组合）。验证检查数据类型、格式、值域，并断言图像按通道优先排列且维度与 image-set-channels 匹配。"
+            },
+            {
+              "title": "分块并行写入 PIF",
+              "text": "转换被拆成块并在指定数量的 worker 上并行运行，最后按 PIF 存储布局持久化：数据集级 JSON、图像级 Parquet 和 LMDB 图像容器。材料给出的调用示例是 open_image_set(my_image_set_path, reader=\"ecotaxa\") 后执行 image_set.write_to(\"path/to/output\", n_workers=8)。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "PIF = (dataset-level JSON metadata) + (image-level Parquet metadata) + (LMDB image container: Blosc2-compressed array + image-level metadata in header)",
+          "plain": "白话解释：一个 PIF 数据集由三块组成——数据集级元数据存成 JSON，图像级元数据存成 Parquet 表，图像像素存进 LMDB 键值容器；每张图像是一个 Blosc2 压缩数组，图像级元数据放在该数组的头部，所以数据加载器取像素时顺带拿到元数据，不需要额外 I/O。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：把两个不同格式的小数据集转成 PIF 并训练分类器",
+          "text": "材料 §3.3.5 的教程笔记本从两个小型公开数据集出发：一个是波罗的海的 PlanktoScope 样本，以 EcoTaxa 导出形式分发；另一个是 ZooScan20，是类文件夹的 zip 归档。每个数据集用一个简短的 image-set.toml 描述，然后分别转成 PIF。转换后两者可以通过同一接口读取。接着在 ZooScan20 上训练一个小型 PyTorch 分类器，利用转换后元数据中存储的采集时间，按整天留出验证集而不是随机留出图像；最后把模型应用到 PlanktoScope 图像（或任何其他 PIF 格式数据）上。这个例子把“异构输入 → 统一格式 → 同一接口读取 → 跨数据集训练与推理”的完整链路串了起来。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "材料报告的主结果分三块：跨仪器协调的规模、HPC 上的读取吞吐基准、以及 AI-readiness 评估。协调规模方面，论文用 PIF 协调了约 80 亿张图像，来自 Aquatic Life Foundation Project 中近 200 名合作者的大规模社区努力，覆盖 20 多种成像仪器，包括 PlanktonImager、IFCB、CPICS、ISIIS、UVP、GelTraps、ROSINA 和 ZooScan 等。由于与数据贡献者的暂停协议，完整数据集将在后续工作中公开。"
+        },
+        {
+          "type": "table",
+          "caption": "表 2：LMDB 与 WebDataset 的读取吞吐（每计算节点每秒图像数；每节点 4 GPU，每 GPU 14 个加载进程；每格为 1–16 节点运行中的最低与最高值；随机访问在不同日期重复测量）",
+          "headers": [
+            "访问模式",
+            "LMDB (img/s)",
+            "WebDataset (img/s)"
+          ],
+          "rows": [
+            [
+              "Sequential & Reservoir shuffle",
+              "530k–770k",
+              "520k–980k"
+            ],
+            [
+              "Random",
+              "2,9k–23ka",
+              "not supportedc"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "读数字前先看条件：基准在 JUPITER 百亿亿次 HPC 系统上进行，文件系统与其他用户共享，所以吞吐（尤其是随机访问）随整体负载变化；测试数据是生成的 5 TB、0.56 亿张图像的数据集，图像尺寸分布跟随多仪器集合；模型训练（DINOv3 ViT-B）每节点消耗约 1,200 张图像/秒（每 GPU 300 张）。在这个条件下，顺序读取（含 reservoir shuffle）两种格式都达到每节点每秒数十万张，任何典型处理步骤都受计算而非读取限制；随机读取配合数据加载器和 DINOv3 增强流水线，至少提供训练 ViT-B 所需速度的两倍，加载器受图像增强的 CPU 时间限制而非读取限制；训练运行在 JUPITER 上达到约 85% GPU 利用率且受 CPU 限制；流式吞吐在 1 到 16 个计算节点间保持同一量级，文件系统在此规模下未成为瓶颈。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持协调规模（约 80 亿张图像、20 多种仪器）；S2 支持 LMDB 与 WebDataset 的顺序读取吞吐对比；S3 支持随机访问吞吐与训练消耗的对比。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "吞吐数字依赖共享文件系统的负载，材料明确说“exact numbers depend on the load on the shared file system”，随机访问是不同日期重复测量的区间；测试数据是生成的、尺寸分布跟随多仪器集合的 5 TB 数据集，不是真实协调后的 80 亿张图像全集；WebDataset 不支持随机访问，所以随机访问一栏没有可比数字。这些数字说明的是“LMDB 在流式场景不输专用流式格式，同时提供随机访问”，而不是一个跨系统的绝对性能排名。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "LMDB vs WebDataset 顺序读取（含 reservoir shuffle）",
+              "setup": "JUPITER HPC，5 TB、0.56 亿张生成图像，1–16 节点，每节点 4 GPU、每 GPU 14 个加载进程",
+              "result": "LMDB 530k–770k img/s，WebDataset 520k–980k img/s（每节点）",
+              "conclusion": "顺序读取场景两者同一量级，LMDB 不劣于专用流式格式",
+              "status": "reported"
+            },
+            {
+              "name": "LMDB 随机访问 vs 训练消耗",
+              "setup": "同上，随机访问模式，配合数据加载器与 DINOv3 增强流水线",
+              "result": "LMDB 2,9k–23k img/s；训练 DINOv3 ViT-B 约 1,200 img/s/节点；WebDataset 不支持随机访问",
+              "conclusion": "随机读取至少提供训练所需速度的两倍，加载器受 CPU 增强限制而非读取限制",
+              "status": "reported"
+            },
+            {
+              "name": "节点扩展性（1–16 节点）",
+              "setup": "同上，流式吞吐随节点数变化",
+              "result": "流式吞吐每节点保持同一量级",
+              "conclusion": "文件系统在 1–16 节点规模下未成为瓶颈",
+              "status": "reported"
+            },
+            {
+              "name": "AI-readiness 逐项评估",
+              "setup": "按 FAIR 原则与文献中的 AI-readiness 标准逐项对照 PIF",
+              "result": "FAIR（除 Accessibility 因范围原因排除）、效率、完整性验证完全满足；受控词汇部分满足（未强制分类词汇）",
+              "conclusion": "PIF 在格式层面满足 AI-readiness，但分类词汇对齐尚未强制",
+              "status": "reported"
+            },
+            {
+              "name": "元数据模式字段的消融（去掉某字段对下游分析的影响）",
+              "setup": "材料未提供此类实验",
+              "result": "材料未报告",
+              "conclusion": "无法判断单个字段的边际贡献",
+              "status": "not_reported"
+            },
+            {
+              "name": "不同存储格式（HDF5、TIFF、Parquet 存图像）的定量对比",
+              "setup": "材料只在 §2.1.2 定性讨论这些格式的随机访问与调优问题，未给出基准数字",
+              "result": "材料未提供定量对比",
+              "conclusion": "选择 LMDB 的理由是定性论证加 LMDB vs WebDataset 基准，未与其他容器做定量消融",
+              "status": "not_reported"
+            },
+            {
+              "name": "piflib 各 reader 的转换正确性/覆盖率消融",
+              "setup": "材料列出五个 reader，但未给出逐 reader 的转换成功率或错误率统计",
+              "result": "材料未报告",
+              "conclusion": "无法从材料判断各 reader 的覆盖质量",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "从这些分析能得到的结论是：LMDB 的选择在材料给出的基准下是成立的——它在流式读取上不输 WebDataset，同时提供 WebDataset 没有的随机访问，而随机访问正是按仪器或区域分层采样、稀有类加权、重放预计算顺序等训练策略所需要的。节点扩展性实验说明在 1–16 节点规模下共享文件系统没有成为瓶颈。AI-readiness 评估表则说明格式层面的约束（类型、值域、单位、完整性哈希）已落实，但受控分类词汇仍是部分满足。需要强调：材料没有做“去掉某个元数据字段后下游分析变差多少”的消融，也没有把 LMDB 与 HDF5/TIFF/Parquet 存图像做定量对比，这些属于 not_reported，不能当成“无效”。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "协调目前只处理图像级和初级元数据，标注标签到 WoRMS 分类体系的自动转换是未来工作（§4）。",
+            "PIF 尚未强制受控分类词汇（Table 1 中 Controlled vocabularies 标为部分满足）。",
+            "完整协调后的 80 亿张图像数据集因与数据贡献者的暂停协议，将在后续工作中公开（§3.1）。",
+            "mlcroissant 目前不能加载 LMDB，Croissant 描述中的图像记录集仅用于文档目的（§3.3.4）。",
+            "部分必需元数据（如传感器信息、深度）在原始数据中常常不存在，需要用户手动指定或写预处理函数（§2.2.2）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "PIF 提供一个传感器无关的元数据模式，覆盖数据集级与图像级字段，包括采样箱与采样体积信息，支持海洋、淡水和培养样本。",
+            "PIF 的物理存储布局用 LMDB 存图像、Parquet 存图像级元数据、JSON 存数据集级元数据，支持随机访问与 HPC 并行读取。",
+            "piflib 作为格式规范的单一事实来源，实现五个源格式 reader、自动富集与验证，并配套浏览器查看器、PyTorch 数据加载器、EcoTaxa 适配器和 Croissant 描述。",
+            "材料报告用 PIF 协调了约 80 亿张图像、20 多种仪器；LMDB 在顺序读取上与 WebDataset 同一量级，随机读取至少为 ViT-B 训练消耗的两倍。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "吞吐结论在 JUPITER HPC 共享文件系统、5 TB 生成数据集、1–16 节点、每节点 4 GPU 的条件下测得，数字随文件系统负载变化。",
+            "随机访问结论依赖配套数据加载器与 DINOv3 增强流水线，且加载器受 CPU 增强限制。",
+            "协调规模结论来自 Aquatic Life Foundation Project 的社区数据，完整数据集尚未公开。",
+            "AI-readiness 评估只针对格式层面，不涉及采集、内容或发布；受控分类词汇尚未强制。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料没有报告单个元数据字段的消融，也没有把 LMDB 与 HDF5/TIFF/Parquet 存图像做定量对比。",
+            "材料没有给出各 reader 的转换成功率或错误率统计。",
+            "标注标签到 WoRMS 的自动转换尚未实现。",
+            "mlcroissant 尚不能加载 LMDB。",
+            "跨仪器 AI 模型在 PIF 统一数据上的实际泛化提升，材料只给出教程级示例（ZooScan20 训练、PlanktoScope 应用），没有报告系统性的跨仪器基准数字。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "PIF 的价值不在某个模型指标，而在于把“浮游生物图像数据要有什么元数据、怎么存、怎么转”变成可执行的开源规范与工具链；它的性能主张有明确的 HPC 条件，它的生态主张仍待社区采纳与完整数据集公开来检验。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§3.1 第 1 段",
+      "quote": "Using PIF, we harmonized approximately $8\\text{\\,}\\text{billion images}$ collected in a large-scale community effort with almost 200 collaborators as part of the Aquatic Life Foundation Project.",
+      "supports": "协调规模：约 80 亿张图像、近 200 名合作者"
+    },
+    {
+      "id": "S2",
+      "locator": "§3.2 表 2",
+      "quote": "Sequential & Reservoir shuffle | 530k–770k | 520k–980k",
+      "supports": "LMDB 与 WebDataset 顺序读取吞吐同一量级"
+    },
+    {
+      "id": "S3",
+      "locator": "§3.2 表 2",
+      "quote": "Random | 2,9k–23ka | not supportedc",
+      "supports": "LMDB 支持随机访问而 WebDataset 不支持，随机吞吐为 2.9k–23k img/s"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.2 第 2 段",
+      "quote": "Model training (DINOv3 ViT-B) consumes about 1,200 images per second and node (300 per GPU).",
+      "supports": "训练消耗基准，用于判断随机读取是否足够快"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.2 第 2 段",
+      "quote": "This is consistent with our training runs, which reached around $85\\text{\\,}\\mathrm{\\%}$ GPU utilization on JUPITER and were CPU bound.",
+      "supports": "训练运行达到约 85% GPU 利用率且受 CPU 限制"
+    },
+    {
+      "id": "S6",
+      "locator": "§2.1.3 表 1",
+      "quote": "Controlled vocabularies | $\\sim$ | Enums for sensor type, data splits, and, though not enforced, region",
+      "supports": "受控词汇仅部分满足，分类词汇未强制"
+    },
+    {
+      "id": "S7",
+      "locator": "§2.1.2 第 3 段",
+      "quote": "We therefore chose LMDB, a memory-mapped key-value store that provides direct lookup of each record by key through an index stored in the same file, without further tuning, and supports concurrent reads from many data-loader workers.",
+      "supports": "选择 LMDB 的理由：直接按键查找、无需调优、支持多 worker 并发读"
+    },
+    {
+      "id": "S8",
+      "locator": "§2.1.2 第 3 段",
+      "quote": "Each image is stored as a Blosc2-compressed array, and image-level metadata are stored in the header of that array.",
+      "supports": "图像存储方式：Blosc2 压缩数组，图像级元数据在数组头部"
+    },
+    {
+      "id": "S9",
+      "locator": "§2.2 第 1 段",
+      "quote": "The piflib Python library implements the unified metadata schema and storage format, acting as the single source of truth.",
+      "supports": "piflib 作为格式规范单一事实来源"
+    },
+    {
+      "id": "S10",
+      "locator": "§2.2.2 第 1 段",
+      "quote": "Currently, piflib implements five source format readers: for IFCB, CPICS, EcoTaxa exports, PIF itself, and a generic reader.",
+      "supports": "五个源格式 reader"
+    },
+    {
+      "id": "S11",
+      "locator": "§3.3.5 第 1 段",
+      "quote": "It starts from two small public, differently formatted datasets: a PlanktoScope sample from the Baltic Sea distributed as an EcoTaxa export, and ZooScan20, a zip archive of class folders.",
+      "supports": "教程示例的两个异构输入数据集"
+    },
+    {
+      "id": "S12",
+      "locator": "§4 第 1 段",
+      "quote": "To date, harmonization tackles image- and primary metadata. Future work includes automated conversion of annotation labels to the WoRMS taxonomy.",
+      "supports": "论文自述局限：协调目前只处理图像级和初级元数据，标注到 WoRMS 的自动转换是未来工作"
+    },
+    {
+      "id": "S13",
+      "locator": "§3.1 第 1 段",
+      "quote": "Due to moratorium agreements with data contributors, the complete dataset will be made openly available in follow-up work.",
+      "supports": "完整数据集尚未公开"
+    },
+    {
+      "id": "S14",
+      "locator": "§3.3.4 第 1 段",
+      "quote": "However, as of today, mlcroissant cannot load LMDB.",
+      "supports": "mlcroissant 目前不能加载 LMDB"
+    },
+    {
+      "id": "S15",
+      "locator": "§1 第 4 段",
+      "quote": "iFDO [48] comes closest, providing a metadata schema for marine imaging, but some essential features of plankton imaging are not captured",
+      "supports": "iFDO 的局限：不支持图像追溯到样本、JSON 格式扩展效率不高"
+    },
+    {
+      "id": "S16",
+      "locator": "§1 第 4 段",
+      "quote": "OME-NGFF [35] targets a small number of very large, multiscale biomedical images, the opposite data regime to plankton imaging, and requires a different set of metadata",
+      "supports": "OME-NGFF 面向相反的数据形态"
+    },
+    {
+      "id": "S17",
+      "locator": "§1 第 5 段",
+      "quote": "However, their reliance on structured tabular inputs, coherent image datasets, or predefined schemas limits their direct applicability to heterogeneous plankton imagery and its associated metadata.",
+      "supports": "通用协调/验证工具难以直接用于异构浮游生物图像"
+    },
+    {
+      "id": "S18",
+      "locator": "§2.2.2 第 2 段",
+      "quote": "For example, it is not common to encode sensor information as metadata, at least not for datasets from a single deployment, and thus the user may need to specify image-set-sensor manually.",
+      "supports": "部分必需元数据需用户手动指定"
+    },
+    {
+      "id": "S19",
+      "locator": "§3.2 第 1 段",
+      "quote": "The cluster’s file system is shared with other users, so throughput, in particular for random access, varied with the overall load.",
+      "supports": "吞吐数字随共享文件系统负载变化"
+    },
+    {
+      "id": "S20",
+      "locator": "§3.2 第 1 段",
+      "quote": "We therefore generated a $5\\text{\\,}\\mathrm{T}\\mathrm{B}$ dataset of 0.56 billion images whose sizes follow the distribution of our multi-instrument collection (Section 3.1), with copies stored in both formats.",
+      "supports": "基准数据是生成的 5 TB、0.56 亿张图像数据集"
+    }
+  ],
+  "limits": [
+    "协调目前只处理图像级和初级元数据，标注标签到 WoRMS 分类体系的自动转换是未来工作（§4）。",
+    "PIF 尚未强制受控分类词汇，Table 1 中 Controlled vocabularies 标为部分满足。",
+    "完整协调后的约 80 亿张图像数据集因与数据贡献者的暂停协议，将在后续工作中公开（§3.1）。",
+    "mlcroissant 目前不能加载 LMDB，Croissant 描述中的图像记录集仅用于文档目的（§3.3.4）。",
+    "部分必需元数据（如传感器信息、深度）在原始数据中常常不存在，需要用户手动指定或写预处理函数（§2.2.2）。"
+  ],
+  "suggestedValidation": [
+    "在真实协调后的多仪器数据集上复现 LMDB 与 WebDataset 的吞吐对比，并报告不同文件系统负载下的方差。",
+    "把 LMDB 与 HDF5、TIFF、Parquet 存图像等容器做定量随机访问与顺序读取对比，补上材料未做的消融。",
+    "统计各 reader（IFCB、CPICS、EcoTaxa、通用）的转换成功率与字段完整率，验证协调质量。",
+    "在 PIF 统一数据上做系统的跨仪器分类基准，检验材料只以教程示例展示的跨数据集训练与推理效果。",
+    "验证标注标签到 WoRMS 的自动转换方案，并评估受控词汇强制后的兼容性成本。",
+    "在超过 16 个节点的规模上测试共享文件系统的扩展性，确认材料结论的适用边界。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 2,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49013.txt",
+    "materialChars": 68632,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 49939,
+      "completion_tokens": 15409,
+      "total_tokens": 65348
+    },
+    "generatedAt": "2027-01-01T01:03:47.323Z"
+  }
+}

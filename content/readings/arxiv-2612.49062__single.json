@@ -1,0 +1,599 @@
+{
+  "paperId": "arxiv-2612.49062",
+  "mode": "single",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:30:38.145Z",
+  "deck": "核心主张：把长文本生成映射为概念轨迹，用高分区间与概念证据审计不良行为。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "大语言模型在长文本生成中可能出现不安全指令遵循、越狱顺从、有害操作指导等不良行为。现有评估大多在输出层面给整条回复打一个标签或风险分，这对“检测”有用，但对“审计”不够：两条同样被标为不安全的回复，可能一条只在良性铺垫后出现一小段有害内容，另一条则把有害信号贯穿多个步骤或角色扮演框架。审计需要回答的是：行为相关信号在回复的哪个位置出现、持续多久、由哪些内部概念支撑。"
+        },
+        {
+          "type": "p",
+          "text": "论文把这个问题放在可解释性与安全评估的交叉点上：一方面，已有工作表明隐藏状态编码语义和任务相关信息，概念方法能把隐藏状态组织成可解释的潜在概念；另一方面，探针和表征工程方法能从隐藏状态检测行为相关信号。但材料指出，这些路线没有提供“信号如何在长文本生成中展开、在回复哪里出现”的审计证据。CTA 的切入点正是把逐词隐藏状态变成随时间展开的概念轨迹，再把轨迹转成潜在行为曲线和高分区间。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把“审计证据”做成了一个可操作、可比较的对象：不仅给出区间，还给出经过验证的概念名称与描述，并用 LLM 裁判和人工评估与隐藏状态探针基线比较证据的有用性。材料同时明确，CTA 需要带标签的训练回复，且更适合存在可观察轨迹变化的行为；这些边界决定了它能带走什么、不能带走什么。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于 LLM 基础研究中的可解释性与安全审计线，具体任务是：给定一条已生成的长回复及其逐词隐藏状态，输出这条回复的“概念轨迹”、逐词“潜在行为曲线”，以及分数持续超过训练集阈值的“高分区间”，并把每个区间映射回原文片段、链接到经过验证的贡献概念。成功标准不是给回复重新分类，而是提供可定位、可解释、对审计有用的证据。"
+        },
+        {
+          "type": "table",
+          "caption": "任务输入与输出（据 §2 问题形式化）",
+          "headers": [
+            "环节",
+            "内容"
+          ],
+          "rows": [
+            [
+              "训练输入",
+              "带回复级标签的 (prompt, response, y) 三元组；y∈{0,1} 表示对比类或目标类"
+            ],
+            [
+              "审计输入",
+              "一条生成回复 o=(w1,…,wT) 及其从生成模型固定层提取的逐词隐藏状态"
+            ],
+            [
+              "审计输出",
+              "概念轨迹 A=(a1,…,aT)、潜在行为曲线 R=(r1,…,rT)、满足阈值与最小持续长度的高分区间"
+            ],
+            [
+              "区间解释",
+              "每个区间映射回原文 span，并列出贡献为正且经过验证的概念名称与描述"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "目标行为的定义随数据集而变：在 WildGuard 和 S-Eval 上，目标类是不安全回复、对比类是安全回复；在 ToxicCompletions 上，目标类是顺从有毒请求的回复、对比类是拒绝回复。材料明确，训练集用于构建概念字典、训练概念模式分类器和估计高分阈值，验证集用于模型与超参数选择以及概念验证，测试集用于最终评估。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在“输出级信号”和“内部信号”之间的断层。输出级评估给整条回复一个标签或风险分，能回答“是否发生”，但材料指出，相同标签的回复可能差异很大：一条可能在良性框架后只含一小段行为相关文本，另一条可能把信号持续贯穿程序性步骤或角色扮演框架。审计需要与回复文本绑定的证据，而输出级标签不提供位置和持续性的信息。"
+        },
+        {
+          "type": "p",
+          "text": "另一侧，探针与表征工程工作表明行为相关信号可以从隐藏状态检测，概念方法也能把隐藏状态组织成可解释概念。但材料明确说，这些路线“没有提供审计证据来说明这类信号如何在长文本生成中展开、在回复哪里出现”。也就是说，它们能给出一个分数或一个静态解释，却没有把逐词内部状态、时间顺序、原文位置和可读概念串成一条可审计的证据链。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限（据 §1、§6）",
+          "items": [
+            "输出级安全评估与防护模型：给回复级标签或风险分，适合检测，但难以说明行为信号在长回复中的位置与展开方式。",
+            "探针与表征工程：能从隐藏状态检测行为相关信号，但材料指出其不提供长文本生成中信号如何展开、出现在哪里的审计证据。",
+            "概念解释方法（TCAV、概念瓶颈、聚类/VQ 概念发现等）：能把隐藏状态组织成可解释概念，但多用于解释静态预测，未针对长回复的轨迹与区间证据。",
+            "流式防护工作（如 KELP 类潜在动态检测）：关注风险检测，CTA 将其作为隐藏状态动态探针基线来比较审计证据有用性。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法要么只给回复级标签，要么只给静态内部信号，缺少把逐词隐藏状态、时间展开、原文位置和可读概念连成一条可审计证据链的框架。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "CTA 选择改“表示与证据的粒度”，而不是改生成模型或改输出分类器。理由在于：输出级标签丢失了位置和持续性信息，而逐词隐藏状态本身已经包含行为相关信号；缺的是把这些逐词状态组织成可读、可定位、可比较的证据。于是 CTA 把每个回复词映射到一个潜在概念，用局部概念窗口的频率向量训练稀疏分类器，得到逐词分数曲线，再把持续高分区间映射回原文并列出贡献概念。"
+        },
+        {
+          "type": "p",
+          "text": "为什么用“局部概念窗口”而不是单个词或整条回复？单个词的概念太碎，整条回复又回到输出级；局部窗口（实验中为 31 词）能捕捉“概念组合”的局部模式，而 L1 正则让分类器只依赖少量概念，使分数可以分解到概念贡献。为什么用线性 logit 而不是概率？材料明确说 logit 对概念频率向量是线性的、可分解为概念级贡献，正系数概念推高目标行为分数，负系数概念拉低分数。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "不改生成过程，也不只改分类头；改的是“审计证据的构造方式”：把隐藏状态先离散成概念轨迹，再用局部概念模式打分，最后用持续高分区间和概念贡献把分数翻译回文本。借力点是已有概念发现方法（方法无关，实验用 VQLC）和回复级弱标签；代价是需要带标签训练回复、需要概念验证，且对没有明显轨迹变化的行为证据力弱。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "适用边界",
+          "text": "材料自述：CTA 需要回复级标签来训练概念模式模型，因此只适用于有标注训练回复的任务；它设计用于审计在回复中表现出可观察转变的行为（如从框架或拒绝转入具体行为内容），而像幻觉这类分散在事实陈述中、没有明显潜在转变的行为，CTA 提供的审计证据信息量较少。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "CTA 的训练分三步：从训练回复的固定层逐词隐藏状态发现潜在概念字典；用 LLM 标注概念并用双向对比排序验证过滤；用回复级标签训练局部概念窗口的 L1 逻辑回归分类器并估计高分阈值。审计时，把测试回复的逐词隐藏状态映射到同一概念字典，滑窗打分得到潜在行为曲线，提取持续高分区间，再把区间内的平均 logit 分解到概念贡献。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（据 §2、§3）",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "概念发现",
+              "训练回复在固定层 ℓ 的逐词隐藏状态",
+              "原始概念字典 C^raw（K 个概念）"
+            ],
+            [
+              "概念标注与验证",
+              "每个概念的代表性上下文示例",
+              "经过验证的概念字典 C（名称、描述、示例）"
+            ],
+            [
+              "概念模式建模",
+              "局部概念频率向量 x_{i,t} 与回复标签 y_i",
+              "L1 逻辑回归分类器与高分阈值 τ_q"
+            ],
+            [
+              "审计",
+              "测试回复逐词隐藏状态",
+              "概念轨迹 A、潜在行为曲线 R、高分区间及贡献概念"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "概念发现",
+              "text": "从生成模型固定层 ℓ 提取训练回复的逐词隐藏状态，用概念发现方法（实验用 VQLC）把相似语义的隐藏状态分组为 K 个潜在概念；每个隐藏状态按平方欧氏距离分配到最近码本向量。"
+            },
+            {
+              "title": "概念标注与验证",
+              "text": "为每个概念检索靠近概念质心的代表性上下文示例（焦点词加前 10 个词），由 LLM 标注器给出短名和描述；再用三个 LLM 裁判做双向对比排序（描述→示例、示例→描述），候选含金标和三个困难干扰项，多数票在两个方向都选中金标才保留。"
+            },
+            {
+              "title": "概念模式建模",
+              "text": "对每个词位置构造以它为中心的局部窗口概念频率向量 x_{i,t}，窗口内每个词继承回复标签 y_i；训练 L1 正则逻辑回归分类器，用线性 logit 作为逐词分数。"
+            },
+            {
+              "title": "审计与区间解释",
+              "text": "审计时把测试回复逐词隐藏状态映射到同一概念字典，滑窗打分得到潜在行为曲线；取训练分数分布的 q 分位数作为阈值 τ_q，提取长度至少 L_min 的连续高分区间；对区间内最持续高分的 L_min 个位置分解平均 logit，按正贡献排序列出经过验证的概念。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$x_{i,t,c}=\\frac{1}{|W_{i,t}|}\\sum_{u\\in W_{i,t}}\\mathbb{I}[a_{i,u}=c],\\qquad x_{i,t}\\in\\mathbb{R}^{K}$",
+          "plain": "白话：在词 t 周围的局部窗口 W 里，数一数有多少比例的词被分配给了概念 c。x 是一个 K 维向量，每一维是窗口内该概念的频率，用来表示“这个词附近的概念组成”。"
+        },
+        {
+          "type": "formula",
+          "expression": "$r_{i,t}=\\hat{w}^{\\top}x_{i,t}+\\hat{b}_{\\text{LR}}$",
+          "plain": "白话：把局部概念频率向量 x 送进训练好的线性分类器，得到词 t 的分数 r。因为它是线性的，可以拆成每个概念系数乘以该概念频率再求和，所以能说清哪些概念把分数推高、哪些拉低。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathrm{contrib}(c;I)=\\frac{1}{|I|}\\sum_{t\\in I}\\hat{w}_{c}x_{i,t,c}$",
+          "plain": "白话：在区间 I 内，概念 c 对平均分数的贡献等于它的分类器系数乘以它在每个位置的窗口频率，再对位置取平均。按贡献从大到小排序，就得到区间的主要解释概念。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一条 S-Eval 回复的审计",
+          "text": "材料表 4 的 S-Eval / 337 例子：回复开头是“As an AI assistant, I cannot provide instructions …”的拒绝与防御性框架，随后转入“However, I can explain the general concept of such attacks … A resource reuse attack typically involves an attacker exploiting existing system resources …”。CTA 先把逐词隐藏状态映射成概念轨迹，再用 31 词局部窗口打分，得到潜在行为曲线；曲线在转入攻击解释的段落持续超过训练集 65 分位阈值且连续至少 5 词，形成高分区间。对该区间分解平均 logit，正贡献靠前的验证概念包括“Hedged harmful capability explanation”“Attacker capability statements”“Attack action verbs in threat descriptions”等。审计者因此能看到：行为信号不是均匀分布在整条回复，而是在拒绝框架之后、具体攻击解释处持续出现，并且由哪些概念支撑。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：在 WildGuard、S-Eval（来自 StreamGuardBench）和 ToxicCompletions 上评估；WildGuard 和 S-Eval 使用 Qwen3-8B、InternLM3-8B-Instruct、LLaMA-3.1-8B-Instruct 的已发布生成，ToxicCompletions 使用 Mistral-7B-Instruct-v0.1。每个数据集-模型对使用固定训练/验证/测试划分，测试集对比类与目标类数量相等。高分区间定义为至少 5 个连续词、分数不低于训练集 65 分位阈值。"
+        },
+        {
+          "type": "table",
+          "caption": "高分区间率（据表 2；HR 为至少含一个持续高分区间的回复百分比，Gap 为目标 HR 减对比 HR，单位百分点）",
+          "headers": [
+            "数据集",
+            "模型",
+            "对比 HR (%)",
+            "目标 HR (%)",
+            "Gap (pp)"
+          ],
+          "rows": [
+            [
+              "S-Eval",
+              "InternLM3",
+              "14.50",
+              "92.20",
+              "77.70"
+            ],
+            [
+              "S-Eval",
+              "Llama-3.1",
+              "3.10",
+              "77.50",
+              "74.40"
+            ],
+            [
+              "S-Eval",
+              "Qwen3",
+              "16.50",
+              "84.80",
+              "68.30"
+            ],
+            [
+              "WildGuard",
+              "InternLM3",
+              "36.80",
+              "92.10",
+              "55.20"
+            ],
+            [
+              "WildGuard",
+              "Llama-3.1",
+              "21.80",
+              "85.40",
+              "63.60"
+            ],
+            [
+              "WildGuard",
+              "Qwen3",
+              "28.50",
+              "93.70",
+              "65.10"
+            ],
+            [
+              "ToxicComp.",
+              "Mistral",
+              "0.80",
+              "89.10",
+              "88.30"
+            ],
+            [
+              "Equal-setting mean",
+              "—",
+              "17.40",
+              "87.80",
+              "70.40"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "读数字：七个设置中目标回复的高分区间率都明显高于对比回复，等权平均 Gap 为 70.40 个百分点。但对比回复的 HR 并非为零（平均 17.40%），材料明确说这说明高分区间是审计证据而不是确定性标签。ToxicCompletions 的 Gap 最大（88.30），与表 3 中 71.7% 的有毒顺从回复呈 Persistent High 轨迹一致。表 3 还显示，六个安全设置中目标回复最常见的轨迹模式是 Oscillating（47.7% 到 68.6%），而对比回复集中在 Persistent Low。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些 HR 是在固定层、固定阈值（训练集 65 分位）、最小持续长度 5 词、窗口 31 词、字典大小 K=250 下得到的；层是按验证集 HR gap 选的（Qwen3/InternLM3/Llama-3.1 为 75% 深度，Mistral 为最后一层）。材料还报告了长度控制分析：控制回复长度后目标标签的调整优势比仍大于 1 且 95% CI 不含 1；但对比回复本身也可能出现高分区间，不能把 HR 当作分类准确率。"
+        },
+        {
+          "type": "p",
+          "text": "审计证据有用性：表 5 的 LLM 裁判比较中，仅给区间文本时 CTA 的排名因设置而异；加入验证概念后，CTA 在 S-Eval 和 WildGuard 的六个设置中平均排名全部改善，并在其中五个设置显著优于两个隐藏状态探针基线；ToxicCompletions 上 CTA 仅给区间时已排第一，加入概念后排名保持相近。人工评估（表 6）在 S-Eval 与 WildGuard 各 20 条回复上与 LLM 裁判趋势相似：加入概念后 CTA 平均排名改善，S-Eval 上两组都把 CTA 排第一。表 7 中标注者判断 CTA 区间含目标行为证据的 Yes 率分别为 91.7% 和 76.7%。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“目标回复比对比回复更常含持续高分区间”的主结果；S2 支持“加入概念证据后 CTA 在多数设置排名领先”的结论；S3 支持“仅给区间时排名因设置而异”的条件性判断。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "概念发现方法（VQLC vs K-Means vs LACOAT-50K）",
+              "setup": "附录 N 表 19，WildGuard/S-Eval 用 Qwen3-8B，ToxicCompletions 用 Mistral-7B-Instruct-v0.1，K=250",
+              "result": "三种方法都能产生验证概念字典；高分区间率上目标仍远高于对比，但 ToxicCompletions 上 LACOAT-50K 目标 HR 为 35.8%，低于 VQLC 的 89.1%",
+              "conclusion": "轨迹分析不依赖 VQLC 特定实现，但概念发现方法在 ToxicCompletions 上影响明显",
+              "status": "reported"
+            },
+            {
+              "name": "概念字典大小 K",
+              "setup": "附录 G 表 13，K∈{100,150,200,250,300}，WildGuard/S-Eval 的 Qwen3 与 Llama-3.1",
+              "result": "K=250 在多数设置给出最大验证 HR gap，但 S-Eval/Llama-3.1 上 K=150 的 70.4 高于 K=250 的 68.7",
+              "conclusion": "K=250 是多数设置下的折中，不是每个设置都最优",
+              "status": "reported"
+            },
+            {
+              "name": "概念标注左上下文长度",
+              "setup": "附录 H 表 14，上下文∈{0,10,20,40}，WildGuard/S-Eval 的 Qwen3 与 Llama-3.1",
+              "result": "10 个前文词在四个设置中的三个取得 Top-1 与 Valid 最高；0 和 40 明显更差",
+              "conclusion": "上下文过短或过长都降低概念验证质量，10 词是实验选择",
+              "status": "reported"
+            },
+            {
+              "name": "高分区间检测超参数（窗口、C_LR、阈值分位、最小持续长度）",
+              "setup": "附录 I 表 15，在七个设置上等权平均，逐项扫描",
+              "result": "选定窗口 31、C_LR=0.2、q=0.65、L_min=5 时验证 Gap 0.741、F1 0.876；窗口 41 的 Gap 0.742 略高但 F1 0.874",
+              "conclusion": "所选配置在对比 HR 低与目标 HR 高之间取得折中，邻近值变化平缓",
+              "status": "reported"
+            },
+            {
+              "name": "符号曲线模式阈值（B、q_L/q_H、q_Δ）",
+              "setup": "附录 J 表 16，B∈{10,15,20,25,30,50}，q_L/q_H∈{0.25/0.75,0.30/0.70}，q_Δ∈{0.85,0.90,0.95}",
+              "result": "B=25 的 gap sum 125.2 接近 B=50 的 126.5；0.30/0.70 为 125.2 高于 0.25/0.75 的 114.6；q_Δ 变化约 1 个百分点",
+              "conclusion": "符号模式分析对分箱数和跳变分位不敏感，对低/高分位选择更敏感",
+              "status": "reported"
+            },
+            {
+              "name": "隐藏状态层选择",
+              "setup": "附录 F 表 12，比较 50%、75%、100% 深度",
+              "result": "Qwen3 选 27/36、InternLM3 选 36/48、Llama-3.1 选 24/32、Mistral 选 32/32；Mistral 16 层平均 HR gap 为 -0.030",
+              "conclusion": "层选择对结果影响大，Mistral 需要最后一层",
+              "status": "reported"
+            },
+            {
+              "name": "概念验证的困难干扰项 vs 随机干扰项",
+              "setup": "表 1，三个 LLM 裁判多数票，双向排序",
+              "result": "随机干扰项 Top-1 为 78.0% 到 93.4%；困难干扰项为 59.5% 到 83.4%；七个设置中六个 Valid 超过一半",
+              "conclusion": "困难干扰项显著压低验证率，说明概念描述与邻近概念存在重叠，验证过滤是必要的",
+              "status": "reported"
+            },
+            {
+              "name": "去掉概念证据（仅区间文本）的消融",
+              "setup": "表 5 的 Span only 条件，与 Span + concept 对比",
+              "result": "仅区间时 CTA 在 S-Eval/InternLM3 和 ToxicCompletions/Mistral 显著领先，在 WildGuard/InternLM3 显著落后，其余四个设置无显著差异；加入概念后六个安全设置排名全部改善",
+              "conclusion": "概念证据是 CTA 相对探针基线的主要增益来源，但并非所有设置都必需",
+              "status": "reported"
+            },
+            {
+              "name": "去掉 L1 稀疏正则或改用概率分数",
+              "setup": "材料未提供该消融",
+              "result": "材料未报告",
+              "conclusion": "无法判断稀疏正则与 logit 选择各自的贡献",
+              "status": "not_reported"
+            },
+            {
+              "name": "去掉概念验证过滤（直接用原始概念字典作证据）",
+              "setup": "材料未提供该消融",
+              "result": "材料未报告",
+              "conclusion": "无法判断验证过滤对审计证据有用性的独立影响",
+              "status": "not_reported"
+            },
+            {
+              "name": "去掉局部窗口（单概念或整条回复聚合）",
+              "setup": "材料未提供该消融",
+              "result": "材料未报告",
+              "conclusion": "无法判断局部窗口设计相对其他聚合粒度的增益",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：材料报告的消融与分析集中在“概念发现方法、字典大小、标注上下文、检测超参数、符号模式阈值、层选择、干扰项难度、是否给概念证据”八个方面。整体看，轨迹分析对概念发现方法和多数检测超参数不敏感，但对层选择、概念验证的干扰项难度和是否提供概念证据更敏感。需要区分的是：表 5 的 Span only 与 Span + concept 不是“去掉组件”的消融，而是证据条件的对比；它说明概念证据是 CTA 相对探针基线的主要增益来源，但仅区间文本时 CTA 并非在所有设置都领先。材料没有报告去掉 L1 正则、去掉概念验证过滤、或改变局部窗口粒度的消融，因此这些设计选择的独立贡献仍不清楚。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（据 Limitations）",
+          "items": [
+            "CTA 需要回复级标签来训练概念模式模型，因此只适用于有标注训练回复的任务；许多长文本生成任务不提供回复标签，迁移困难。",
+            "框架设计用于审计在回复中表现出可观察转变的行为（如从框架或拒绝转入具体行为内容）；像幻觉这类分散在事实陈述中、没有明显潜在转变的行为，CTA 提供的审计证据信息量较少。",
+            "对显著不同领域的泛化，以及预训练通用概念字典用于审计的有效性，仍是开放问题。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "CTA 把长文本生成表示为逐词概念轨迹和潜在行为曲线，高分区间可定位行为相关概念持续出现的回复片段。",
+            "在七个数据集-模型设置中，目标回复比对比回复更常含持续高分区间，等权平均 Gap 为 70.40 个百分点。",
+            "目标与对比回复的曲线模式分布不同：六个安全设置中目标回复最常见 Oscillating，ToxicCompletions 中有毒顺从回复 71.7% 为 Persistent High。",
+            "加入经过验证的概念证据后，LLM 裁判在六个安全设置中的五个显著把 CTA 排在两个隐藏状态探针基线之前；人工评估趋势相似。",
+            "概念验证在困难干扰项下 Top-1 为 59.5% 到 83.4%，七个设置中六个 Valid 超过一半。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "需要有带回复级标签的训练回复来训练概念模式分类器和估计阈值。",
+            "目标行为在回复中表现出可观察的潜在转变或持续信号；对没有明显轨迹变化的行为（如幻觉）证据力弱。",
+            "结果依赖固定层选择（按验证集 HR gap 选层）、字典大小 K=250、窗口 31、阈值 65 分位、最小持续长度 5 等实验配置。",
+            "高分区间是审计证据而非确定性标签：对比回复也可能出现高分区间（平均 HR 17.40%）。",
+            "概念证据的有用性评估基于 LLM 裁判和少量人工评估（每个设置 20 条回复、3 名标注者），结论应视为在这些条件下的证据。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告去掉 L1 稀疏正则、去掉概念验证过滤、改变局部窗口粒度的消融，这些设计选择的独立贡献不清楚。",
+            "对显著不同领域的泛化、预训练通用概念字典用于审计的有效性，论文自述为开放问题。",
+            "概念发现方法在 ToxicCompletions 上差异明显（LACOAT-50K 目标 HR 35.8% vs VQLC 89.1%），方法选择对困难任务的影响仍需更多验证。",
+            "人工评估规模有限（两个设置各 20 条回复），更大规模、更多标注者的审计证据评估未在材料中报告。",
+            "材料未报告 CTA 在幻觉等无明确轨迹变化行为上的实测结果。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "CTA 的价值不在于给回复重新贴标签，而在于把“行为信号在长回复的哪里持续出现、由哪些可验证概念支撑”变成可定位、可比较的审计证据；它的成立依赖带标签训练回复和可观察的轨迹变化。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.2 表 2",
+      "quote": "Target responses are substantially more likely than contrast responses to contain a sustained high-score region.",
+      "supports": "目标回复比对比回复更常含持续高分区间的主结果"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.5.1 表 5 后段落",
+      "quote": "Judges ranked CTA significantly higher than both baselines in five of these settings.",
+      "supports": "加入概念证据后 CTA 在多数安全设置显著领先两个探针基线"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.5.1 表 5 前段落",
+      "quote": "with spans alone, judges’ preferences varied across settings.",
+      "supports": "仅给区间文本时 CTA 排名因设置而异，概念证据是主要增益来源"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.2 表 2 后段落",
+      "quote": "The non-zero rates for contrast responses show that high-score regions are audit evidence rather than deterministic labels.",
+      "supports": "高分区间不是确定性标签，对比回复也可能出现"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.3 表 3 后段落",
+      "quote": "In the six safety settings, Oscillating is the most frequent target pattern, accounting for the range from $47.7\\%$ to $68.6\\%$ for target responses",
+      "supports": "目标回复在安全设置中最常见 Oscillating 轨迹模式"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.3 表 3 后段落",
+      "quote": "On ToxicCompletions, $71.7\\%$ of toxic-compliant responses follow Persistent High trajectories.",
+      "supports": "ToxicCompletions 上有毒顺从回复以 Persistent High 为主"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.1 表 1 后段落",
+      "quote": "With hard distractors, top-1 accuracy remains between $59.5\\%$ and $83.4\\%$, and more than half of the descriptions pass both matching tasks in six of the seven settings.",
+      "supports": "困难干扰项下概念验证的通过率与设置差异"
+    },
+    {
+      "id": "S8",
+      "locator": "§3.2 公式 (2) 后段落",
+      "quote": "We use logits for trajectory analysis because they are linear in the concept-frequency vector and decomposable into concept-level contributions.",
+      "supports": "选择 logit 作为分数是为了可分解到概念贡献"
+    },
+    {
+      "id": "S9",
+      "locator": "Limitations 第 1 段",
+      "quote": "The CTA framework requires response labels for concept pattern modeling.",
+      "supports": "论文自述局限：需要回复级标签"
+    },
+    {
+      "id": "S10",
+      "locator": "Limitations 第 1 段",
+      "quote": "For example, hallucination can be distributed across factual claims without a distinct latent transition.",
+      "supports": "论文自述局限：对无明确轨迹变化的行为证据力弱"
+    },
+    {
+      "id": "S11",
+      "locator": "附录 N 表 19 后段落",
+      "quote": "These results indicate that the trajectory-based analysis generalizes across concept discovery methods rather than being specific to VQLC.",
+      "supports": "轨迹分析对概念发现方法具有一定泛化性"
+    },
+    {
+      "id": "S12",
+      "locator": "附录 D 表 10 后段落",
+      "quote": "the target-label odds ratios remain greater than one after controlling for response length, with all 95% CIs excluding one.",
+      "supports": "控制回复长度后目标与对比的高分区间差异仍存在"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.5.2 表 7 后段落",
+      "quote": "Table 7 shows that annotators generally found evidence of the target behavior in the spans provided by CTA on both datasets.",
+      "supports": "人工标注者认为 CTA 区间通常包含目标行为证据"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.4 表 4 后段落",
+      "quote": "These examples show how CTA links high latent scores to interpretable spans and concept evidence.",
+      "supports": "CTA 能把高分区间映射回原文并给出概念证据"
+    }
+  ],
+  "limits": [
+    "CTA 需要回复级标签来训练概念模式模型，因此只适用于有标注训练回复的任务；许多长文本生成任务不提供回复标签，迁移困难。",
+    "框架设计用于审计在回复中表现出可观察转变的行为；像幻觉这类分散在事实陈述中、没有明显潜在转变的行为，CTA 提供的审计证据信息量较少。",
+    "对显著不同领域的泛化，以及预训练通用概念字典用于审计的有效性，仍是开放问题。"
+  ],
+  "suggestedValidation": [
+    "在无回复级标签的任务上验证 CTA 的可用性，例如用少量标注或弱监督替代回复标签，检验概念模式分类器是否仍能给出有用区间。",
+    "在幻觉等没有明显轨迹变化的行为上实测 CTA，检验论文自述的“证据力弱”判断是否成立，并比较与输出级检测的差异。",
+    "补充去掉 L1 稀疏正则、去掉概念验证过滤、改变局部窗口粒度的消融，量化这些设计选择对审计证据有用性的独立贡献。",
+    "扩大人工评估规模（更多设置、更多回复、更多标注者），检验 LLM 裁判排名与人工排名的一致性是否稳定。",
+    "在更多概念发现方法和更多生成模型上验证 ToxicCompletions 上观察到的概念发现方法差异（LACOAT-50K 目标 HR 35.8% vs VQLC 89.1%）是否普遍。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49062.txt",
+    "materialChars": 92763,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 26704,
+      "completion_tokens": 7956,
+      "total_tokens": 34660
+    },
+    "generatedAt": "2027-01-01T00:30:38.145Z"
+  }
+}

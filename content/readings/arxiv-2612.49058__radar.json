@@ -1,0 +1,2238 @@
+{
+  "paperId": "arxiv-2612.49058",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:32:57.244Z",
+  "deck": "这项工作改了什么：模板生成基准可被程序归纳完全恢复，但需用题面声明的计算做审计，否则巧合公式会通过门控。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "许多推理基准由参数化模板生成：程序抽取数字、写出题目，并计算金标答案与中间步骤。FinReason Cup 的 Task 1 正是这类金融应用题，题目用文字说明它期望的计算，评分严格到最终答案按指定舍入、每个中间“trace slot”按精确有理数相等。问题签名点出了关键：模板生成的推理基准可以在每道题里声明它期望的计算。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它把“可执行推理”推到极端：预测路径完全不调用语言模型，而是从已发布的已解实例中为每个模板归纳一个精确算术程序，再用题目声明的计算做独立审计。它同时给出了一个可测量的反面结论：与已发布实例完全一致，可能掩盖一个与题面声明计算相矛盾的公式。"
+        },
+        {
+          "type": "p",
+          "text": "方向任务属于 LLM 基础与 cs.SE 交叉：基准如何被恢复、如何被审计、如何设计得更抗恢复。论文还报告了 Task 3 的 XBRL 规则引擎，用确定性规则执行做审计验证，作为同一“可执行、可检查、可复现”思路的第二个实例。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作与竞赛实践已经表明，程序搜索拟合已解示例是常见做法：ARC 2020 的枚举程序按演示对复现数排序，Nemotron 挑战的参赛者用无语言模型程序反推谜题规则。语义解析也知道“虚假逻辑形式”的问题：一个错误公式可能因为错误原因给出正确答案。但这些工作的常规控制是留出一个同分布实例做验证。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "程序搜索拟合已解示例（ARC、Nemotron）：验证依赖留出的同任务实例，若留出实例与训练实例来自同一相关采样器，就难以暴露巧合。",
+            "语义解析的虚假逻辑形式过滤：依赖众包生成表，成本高且不直接适用于模板基准。",
+            "代数求解器按推导评分：需要系数与文本数字对齐，而本杯赛的 trace slot 金标不携带这种对齐。",
+            "污染文献与动态评估：主张用新鲜生成实例评估，但没有指出“已发布实例本身必须通用、不能固定参数关系”这一条件。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有做法把“与已解实例完全一致”当作程序正确的证据，却没有检查已发布实例是否共享了评估抽样会打破的参数关系；一旦共享，错误公式也能通过门控。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路分三层：第一，用数字掩码后的题面形状识别模板，把问题化为字符串查找；第二，从每个模板的十一个已解实例中归纳精确算术程序，并用逐组件门控只发布能复现全部金标的组件；第三，对已发布组件在未标注评估抽样上，与题目声明计算的参考程序比对，发现并替换巧合拟合的组件。对未发布模板，则用 AI 辅助转写、作者审核的程序回答。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "改动落在“验证”而不是“搜索”：搜索再强，只要验证只看已发布实例，就无法区分“用了正确参数”和“用了恰好相等的替代参数”。把验证换成题面声明的计算，等于给程序搜索加了一个独立参照。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "这套方法要求题目用文字声明它期望的计算，且模板结构可从数字掩码文本识别。对不声明计算的开放题、或隐藏层中结构全新的题，归纳路线不适用；论文对隐藏层改用逐模板转写程序，预测路径仍不调用模型，但构建期依赖 AI 辅助与作者审核。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "系统分三部分：识别模板、运行该模板归纳出的程序、按评分器契约序列化。预测路径不调用语言模型，下游全部是 Python 标准库中的精确有理数算术，构建过程没有随机种子。Task 1 的语料来自 290 个模板，每个模板发布十个训练实例和一个练习实例，共十一个已解实例；评估集分为已见层和隐藏层。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "模板识别",
+              "题目正文（数字被掩码为占位符）",
+              "模板 ID（精确形状、宽松键或模糊匹配）"
+            ],
+            [
+              "程序归纳",
+              "每个模板的十一个已解实例",
+              "精确算术程序（最终答案与各 trace slot）"
+            ],
+            [
+              "门控",
+              "归纳组件与全部金标实例",
+              "只发布复现全部金标的组件"
+            ],
+            [
+              "声明计算审计",
+              "未标注评估抽样 + 题面声明的参考程序",
+              "标记并替换巧合拟合组件"
+            ],
+            [
+              "隐藏层",
+              "未匹配题目的题面文字",
+              "AI 辅助转写、作者审核的逐模板程序"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "数字掩码形状识别",
+              "text": "把题目正文中的每个数字替换为占位符并折叠空白，得到形状键；索引有 321 个精确键，没有键映射到两个模板。查找依次尝试精确形状、宽松键（大小写折叠、去复数、去标点）、相似度高于 0.93 的模糊匹配。有理数分词器把 $-3/17$ 这类字面分数当作单个 token，避免朴素数字正则把它拆成两个而破坏参数计数。"
+            },
+            {
+              "title": "从十一个实例归纳程序",
+              "text": "按顺序提取题目中的数字作为参数 $p_{0}..p_{k}$，把字面 true/false 追加为 1/0；在 $+$、$-$、$\\times$、$\\div$、min/max、$1\\pm x$ 增长偏移、零截断、整数或参数幂上自底向上枚举表达式，按表达式在十一个实例上的值向量去重；池中缺少目标时再反演一层算子；按顺序求解 trace slot，并把已解 slot 作为后续 slot 和最终答案的叶子；保留能复现全部金标值的最小表达式。"
+            },
+            {
+              "title": "逐组件门控",
+              "text": "每个组件（一个最终答案或一个 trace slot 的程序）都要在全部十一个金标实例上重放：slot 按精确有理数相等，最终答案按评分器自己的规范化。只有全部通过的组件才发布；门控是逐组件的，所以最终答案未能推导的模板仍可贡献已验证的 slot。"
+            },
+            {
+              "title": "声明计算审计与替换",
+              "text": "为 806 个带数值量的已发布组件各写一个参考形式（题面声明的计算作为程序），参考形式也通过同一十一个实例门控。在全部 1,160 个未标注已见层抽样上比较搜索组件与参考程序；不一致时参考程序胜出，因为门控无法在两个都通过的公式之间排序。替换后没有任何带参考形式的已发布组件与参考不一致。"
+            },
+            {
+              "title": "隐藏层与序列化",
+              "text": "形状匹配器留下 348 个测试用例未匹配，对应 116 个隐藏模板。每个隐藏模板由 AI 助手把题面声明的计算转写为确定性程序，作者审核，并经过两次独立模型阅读、裁决和盲审。序列化严格遵循提交契约：有限小数写有限小数，非终止值写不可约分数；把终止值写成分数会导致整个提交被拒。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "trace_1 = (1 + p3/100) ** p6; trace_2 = p0 * trace_1; final = trace_2 - p0",
+          "plain": "白话解释：这是论文图 2 中 green_bonds.compound_yield.basic 的归纳程序。$p_{3}$ 是题目中第三个数字（利率百分数），$p_{6}$ 是第六个数字（期数），$p_{0}$ 是本金。先算复利因子，再算终值，最后减去本金得到利息。每个 slot 的结果会作为后续表达式的叶子。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：三比一拆股下的每股收益",
+          "text": "模板 corporate_finance.eps.eps_pref_div_split_weighted.advanced 的题面说：用期初股数乘以拆股因子。搜索选出的程序是 trace_2 = p3 + p3，即把期初股数加倍；题面声明的程序是 trace_2 = p3 * p4，其中 $p_{4}$ 是拆股因子。在全部十一个已标注实例中拆股因子都是 2，所以两个程序给出相同金标，都通过门控。在排行榜抽样中，期初股数 600,000、因子 3：搜索程序返回调整后股数 1,200,000、每股收益 5.79；题面声明计算给出 1,800,000 和 3.86。这个例子说明，与已发布实例完全一致不足以证明公式正确。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：Task 1 有 290 个模板、2,900 个训练实例、290 个练习实例、580 个排行榜实例和 928 个测试实例（评分器冻结为 580 已见层和 348 隐藏层）。评分严格：最终答案按指定舍入后相等，slot 按精确有理数相等；组合分数是两层平均，排名元组为（组合最终答案、隐藏最终答案、组合步骤分）。论文用组织者未修改的评分、验证和打包代码作为子进程运行每个报告分数。"
+        },
+        {
+          "type": "table",
+          "caption": "Task 1 已见模板分数（组织者评分器）",
+          "headers": [
+            "条目",
+            "最终答案",
+            "步骤分",
+            "最终答案数",
+            "slot 数"
+          ],
+          "rows": [
+            [
+              "练习集 290 例（本系统，样本内）",
+              "1.0000",
+              "1.0000",
+              "290/290",
+              "518/518"
+            ],
+            [
+              "B1（五规则基线）",
+              "0.0208",
+              "0.0116",
+              "5/290",
+              "4/518"
+            ],
+            [
+              "B0（无答案）",
+              "0.0000",
+              "0.0000",
+              "0/290",
+              "0/518"
+            ],
+            [
+              "排行榜 580 例（本系统）",
+              "1.0000",
+              "1.0000",
+              "580/580",
+              "1,036/1,036"
+            ],
+            [
+              "Advanced 基线",
+              "0.9844",
+              "0.9900",
+              "–",
+              "–"
+            ],
+            [
+              "Standard 基线",
+              "0.9806",
+              "0.9877",
+              "–",
+              "–"
+            ],
+            [
+              "Lite 基线",
+              "0.2340",
+              "0.5554",
+              "–",
+              "–"
+            ],
+            [
+              "Financial Rules 基线",
+              "0.0208",
+              "0.0116",
+              "–",
+              "–"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：练习集满分是门控保证的样本内上限，因为练习实例就是每个已发布组件复现的十一个实例之一。排行榜 580 例金标未公开，本系统匹配全部 580 个最终答案和 1,036 个 slot，而最强组织者基线 Advanced 为 0.9844 和 0.9900。官方测试评分给出隐藏层最终答案 1.0000、组合最终答案 0.9992、组合步骤分 0.9954，928 个最终答案中 927 个正确，排名 27 队中第四。Task 3 的 XBRL 规则引擎在官方裁判下测试集得分 96.62%，排名 23 队中第五。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "这两条证据分别支持排行榜满分与官方测试排名，以及 Task 3 规则引擎的测试得分。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "练习集 1.0000 是样本内结果，不能当作泛化证据。排行榜满分是在金标未公开的 580 例上取得，但未标注排行榜题目被用于决定阶段 5 替换哪些组件，因此不是完全盲测。官方测试的 0.9992 组合分中，隐藏层 1.0000 来自 AI 辅助转写、作者审核的逐模板程序，而非归纳搜索。Task 3 的 96.62% 是官方裁判下的测试分，其留出练习集分数 53.15% 受练习文件截断实例文档影响。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "留出重建 vs 样本内构建",
+              "setup": "用 2,900 个训练实例（不含练习实例）重建 9 月 5 日搜索的阶段 1–3，与用全部十一个实例拟合的构建比较，均在练习集上评分。",
+              "result": "留出构建的练习最终答案分 0.9493、步骤分 0.9820，样本内为 0.9626、0.9906；留出构建自身有 86 个巧合拟合组件，其中 76 个被留出实例复现，只有 10 个被抓住。",
+              "conclusion": "常规留出控制只能抓住少数巧合，因为留出实例与训练实例来自同一相关采样器。",
+              "status": "reported"
+            },
+            {
+              "name": "参数关系扫描",
+              "setup": "扫描已发布参数列，找出评估抽样会打破的精确关系。",
+              "result": "101/290 个模板存在评估抽样会打破的关系；关系断裂在测试抽样为 676 次、排行榜抽样为 62 次；扫描标记 29 个巧合拟合模板。",
+              "conclusion": "关系扫描是有效的筛查，但不是判决：101 个被标记模板中有 72 个携带正确程序。",
+              "status": "reported"
+            },
+            {
+              "name": "声明计算审计（参考程序比对）",
+              "setup": "为 806 个带数值量的已发布组件写参考形式，在 1,160 个未标注已见层抽样上比较搜索组件与参考程序。",
+              "result": "确认 38 个模板的搜索公式与题面声明计算矛盾；替换 36 个模板中的 72 个组件后，没有任何带参考形式的已发布组件与参考不一致。",
+              "conclusion": "声明计算审计能发现留出重建漏掉的巧合，是论文的核心分析结论。",
+              "status": "reported"
+            },
+            {
+              "name": "有理数分词器",
+              "setup": "比较朴素数字正则与把字面分数当作单个 token 的分词器对形状索引的影响。",
+              "result": "朴素分词器使十二个模板的参数计数不稳定，形状索引碎片化为 457 个键，排行榜和测试集已见例的精确匹配分别为 572 和 560；有理数分词器需要 321 个键，把两个集合的精确匹配提升到 578。",
+              "conclusion": "有理数分词器消除了不稳定模板，是模板识别环节的有效改动。",
+              "status": "reported"
+            },
+            {
+              "name": "搜索阶段递增",
+              "setup": "阶段 1 廉价池、阶段 2 增加一层乘法、阶段 3 增加目标变换、和积剥离、几何和、分段条件等。",
+              "result": "阶段 1 验证 237/290 个最终答案，阶段 2 达到 260，阶段 3 达到 283；阶段 4 用生成器形式补 7 个，阶段 5 用声明计算替换 72 个组件。",
+              "conclusion": "搜索覆盖随阶段递增，但仍有 7 个最终答案需要生成器形式，说明纯搜索有边界。",
+              "status": "reported"
+            },
+            {
+              "name": "Task 3 规则源与选择策略消融",
+              "setup": "在开发集上测试增加 DQC_US_0117 的 assertion 10093，以及多个合格负值事实的保留策略（保留最后一个、保留最大幅值）。",
+              "result": "增加 assertion 10093 增加 1 例且不改变练习预测；保留最后一个损失 2 例，保留最大幅值损失 3 例。",
+              "conclusion": "规则源扩展有小幅收益，事实选择策略有代价，最终采用无维度优先、否则文档顺序第一个。",
+              "status": "reported"
+            },
+            {
+              "name": "隐藏层替代路线（形状匹配、借用最近模板、解析显式公式）",
+              "setup": "检查在预测路径不调用模型的前提下到达隐藏层的各条路线的前置条件。",
+              "result": "形状匹配对 348 个隐藏用例无一命中；最近同元数邻居形状相似度低于 0.30 的 107 个中高级模板无一能从邻居程序得到全部十一个金标最终答案；显式公式在 174 个中高级练习例中有 46 个，在 348 个隐藏例中只有 3 个。",
+              "conclusion": "只有逐模板从题面文字转写程序这一路线在全部 348 个隐藏用例上满足前置条件。",
+              "status": "reported"
+            },
+            {
+              "name": "Task 1 隐藏层归纳搜索消融",
+              "setup": "对 116 个隐藏模板运行归纳搜索。",
+              "result": "材料未报告该实验；论文明确说归纳程序对隐藏用例不触发，改用转写程序。",
+              "conclusion": "论文没有报告隐藏层上的归纳搜索消融，不能判断搜索在隐藏结构上的表现。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：最关键的消融是“留出重建 vs 声明计算审计”。留出重建的练习分只下降 0.013（最终答案）和 0.009（步骤分），看起来令人安心，但它自身 86 个巧合拟合组件中只有 10 个被留出实例抓住，76 个漏网。原因是留出实例与训练实例来自同一相关采样器，无法提供区分输入。声明计算审计则利用未标注评估抽样和题面声明的参考程序，确认了 38 个模板的巧合，其中 9 个从未在参数列中显现，包括舍入巧合、阈值巧合、词或标志的数值代理、以及标注抽样的非线性恒等式。关系扫描是筛查而非判决：101 个被标记模板中 72 个携带正确程序，所以每个标记仍需阅读题面。替换后 806 个带参考形式的组件在 1,160 个抽样上零不一致，但这是与作者对题面解读的一致性，不是分数；一个与搜索错误在所有未标注抽样上巧合的解读错误将不可见。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "声明计算审计是与作者对题面解读的一致性，不是组织者分数；一个与搜索错误在所有未标注抽样上巧合的解读错误不可见。",
+            "每个模板只有四个未标注抽样，未被任何抽样打破的巧合保持不可见，但也不会影响分数。",
+            "练习集头条分数按构造是样本内的。",
+            "隐藏层测试不发布金标，程序依赖第 III-D 节的审核与检查，组织者隐藏分是唯一真值。",
+            "设计观察只在一个杯赛上测量。",
+            "Task 3 的留出练习集分数受练习文件截断实例文档影响，且留出用例与构建集共享申报者。",
+            "Task 3 测试答案未公开，诊断分组不能确定哪些导致 23 个错误。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "一个预测路径不调用语言模型的可执行推理流水线，在 Task 1 练习集匹配 290/290 最终答案和 518/518 slot，在排行榜 580 例匹配全部最终答案和 1,036 个 slot。",
+            "官方 Task 1 测试评分给出隐藏层最终答案 1.0000、组合最终答案 0.9992、组合步骤分 0.9954，排名 27 队中第四。",
+            "与已发布实例完全一致可以掩盖与题面声明计算矛盾的公式：38/290 个模板的搜索公式是巧合拟合，留出重建漏掉其自身 86 个巧合组件中的 76 个。",
+            "声明计算审计在 1,160 个未标注已见层抽样上确认了这 38 个模板，替换后 806 个带参考形式的组件零不一致。",
+            "Task 3 的确定性 XBRL 规则引擎在官方裁判下测试集得分 96.62%，排名 23 队中第五。",
+            "形状匹配器把 580 个测试用例分配给已恢复模板、348 个不匹配，计数与评分器冻结的两层规模一致。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "题目用文字声明它期望的计算，且模板结构可从数字掩码文本识别。",
+            "基准发布已解实例，且已发布实例的抽样与评估抽样在参数关系上足够通用；若已发布实例固定了评估抽样会打破的关系，声明计算审计是必要的补充。",
+            "隐藏层程序依赖 AI 辅助转写与作者审核，预测路径不调用模型，但构建期有人工与模型参与。",
+            "Task 3 结论限于三个 DQC 规则在实现范围内的机制，且测试答案未公开，诊断分组不是已识别错误。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "隐藏层 348 个用例没有公开金标，除组织者隐藏分外没有独立真值；转写程序的错误率无法从材料中分解。",
+            "每个模板只有四个未标注抽样，未被打破的巧合不可见。",
+            "声明计算审计依赖作者对题面的解读，解读错误与搜索错误巧合时不可见。",
+            "Task 3 测试集 23 个错误中哪些来自事实选择策略、哪些来自回退证据，材料明确说未知。",
+            "设计观察只在一个杯赛上测量，向其他模板生成基准的迁移未验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在模板生成基准上，与已解实例完全一致只是必要条件；要证明公式正确，必须用题面声明的计算在评估抽样上做独立审计，并让已发布实例像评估抽样一样通用。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 1 段",
+      "quote": "In the FinReason Cup at IEEE BigData 2026, the pipeline matches every final answer and reasoning step of the in-sample practice split and 580 leaderboard cases whose gold is withheld, and official Task 1 test scoring ranks it fourth of 27, tied for the most correct final answers.",
+      "supports": "排行榜 580 例全部匹配，官方 Task 1 测试排名第四。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第 1 段",
+      "quote": "Its XBRL rule engine scores 96.62% on the Task 3 test set under the official judge, ranking fifth of 23.",
+      "supports": "Task 3 规则引擎在官方裁判下测试集得分 96.62%，排名第五。"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要第 1 段",
+      "quote": "The check identified 38 of 290 templates whose selected formula fit a coincidence that held in the released instances but not in evaluation draws; a separate held-out rebuild missed 76 of its own 86 coincidence-fitted components.",
+      "supports": "声明计算审计确认 38 个巧合拟合模板，留出重建漏掉 76/86。"
+    },
+    {
+      "id": "S4",
+      "locator": "§IV-C 表 III 附近正文",
+      "quote": "The held-out build carries 86 coincidence-fitted components of its own, and 76 of them reproduce the withheld instance exactly, leaving 10 that it catches.",
+      "supports": "留出重建只能抓住 10 个巧合组件，说明常规留出控制的局限。"
+    },
+    {
+      "id": "S5",
+      "locator": "§IV-C 表 IV",
+      "quote": "templates with a relation an evaluation draw breaks | 101/290",
+      "supports": "101/290 个模板存在评估抽样会打破的参数关系。"
+    },
+    {
+      "id": "S6",
+      "locator": "§IV-C 表 IV",
+      "quote": "templates where the search fitted a coincidence | 38",
+      "supports": "搜索在 38 个模板上拟合了巧合公式。"
+    },
+    {
+      "id": "S7",
+      "locator": "§IV-C 表 IV",
+      "quote": "components disagreeing after replacement | 0/806",
+      "supports": "替换后 806 个带参考形式的组件零不一致。"
+    },
+    {
+      "id": "S8",
+      "locator": "§IV-C 表 IV",
+      "quote": "of those templates, found by the relation scan | 29",
+      "supports": "关系扫描只标记 29 个巧合拟合模板，是筛查而非判决。"
+    },
+    {
+      "id": "S9",
+      "locator": "§IV-C 表 IV",
+      "quote": "found by substituting the relation into the program | 27",
+      "supports": "替换测试达到 27 个，低于关系扫描的 29。"
+    },
+    {
+      "id": "S10",
+      "locator": "§IV-C 表 IV",
+      "quote": "confirmed by agreement with the stated recipe | 38",
+      "supports": "声明计算审计确认全部 38 个巧合拟合模板。"
+    },
+    {
+      "id": "S11",
+      "locator": "§IV-C 表 IV",
+      "quote": "relation breaks, test draws vs. leaderboard draws | 676 vs. 62",
+      "supports": "关系断裂集中在测试抽样，排行榜抽样大多保留已发布关系。"
+    },
+    {
+      "id": "S12",
+      "locator": "§IV-C 表 III",
+      "quote": "practice final-answer score | 0.9626 | 0.9493",
+      "supports": "留出重建的练习最终答案分从 0.9626 降到 0.9493。"
+    },
+    {
+      "id": "S13",
+      "locator": "§IV-C 表 III",
+      "quote": "practice step score | 0.9906 | 0.9820",
+      "supports": "留出重建的练习步骤分从 0.9906 降到 0.9820。"
+    },
+    {
+      "id": "S14",
+      "locator": "§IV-C 表 III",
+      "quote": "coincidence-fitted components | 82 | 86",
+      "supports": "样本内构建有 82 个巧合组件，留出构建有 86 个。"
+    },
+    {
+      "id": "S15",
+      "locator": "§IV-C 表 III",
+      "quote": "of those, reproduced by the practice draw | 82 | 76",
+      "supports": "留出构建的 86 个巧合组件中 76 个被留出实例复现。"
+    },
+    {
+      "id": "S16",
+      "locator": "§IV-A 表 II",
+      "quote": "ours | 1.0000 | 1.0000 | 290/290 | 518/518",
+      "supports": "练习集 290/290 最终答案和 518/518 slot。"
+    },
+    {
+      "id": "S17",
+      "locator": "§IV-A 表 II",
+      "quote": "ours | 1.0000 | 1.0000 | 580/580 | 1,036/1,036",
+      "supports": "排行榜 580/580 最终答案和 1,036/1,036 slot。"
+    },
+    {
+      "id": "S18",
+      "locator": "§IV-A 表 II",
+      "quote": "Advanced | 0.9844 | 0.9900 | – | –",
+      "supports": "最强组织者基线 Advanced 的排行榜分数。"
+    },
+    {
+      "id": "S19",
+      "locator": "§IV-A 表 II",
+      "quote": "Standard | 0.9806 | 0.9877 | – | –",
+      "supports": "Standard 基线的排行榜分数。"
+    },
+    {
+      "id": "S20",
+      "locator": "§IV-A 表 II",
+      "quote": "Lite | 0.2340 | 0.5554 | – | –",
+      "supports": "Lite 基线的排行榜分数。"
+    },
+    {
+      "id": "S21",
+      "locator": "§IV-A 表 II",
+      "quote": "Financial Rules | 0.0208 | 0.0116 | – | –",
+      "supports": "Financial Rules 基线的排行榜分数。"
+    },
+    {
+      "id": "S22",
+      "locator": "§IV-A 表 II",
+      "quote": "B1 | 0.0208 | 0.0116 | 5/290 | 4/518",
+      "supports": "B1 五规则基线在练习集上的分数。"
+    },
+    {
+      "id": "S23",
+      "locator": "§IV-A 表 II",
+      "quote": "B0 | 0.0000 | 0.0000 | 0/290 | 0/518",
+      "supports": "B0 无答案基线在练习集上的分数。"
+    },
+    {
+      "id": "S24",
+      "locator": "§IV-D 表 V",
+      "quote": "test | 928 | 578 | 2 | 348",
+      "supports": "测试集 928 例中 578 精确匹配、2 模糊匹配、348 未匹配。"
+    },
+    {
+      "id": "S25",
+      "locator": "§IV-D 表 V",
+      "quote": "leaderboard | 580 | 578 | 2 | 0",
+      "supports": "排行榜 580 例全部匹配，578 精确、2 模糊。"
+    },
+    {
+      "id": "S26",
+      "locator": "§IV-D 表 V",
+      "quote": "train | 2,900 | 2,900 | 0 | 0",
+      "supports": "训练集 2,900 例全部精确匹配。"
+    },
+    {
+      "id": "S27",
+      "locator": "§IV-D 表 V",
+      "quote": "practice | 290 | 290 | 0 | 0",
+      "supports": "练习集 290 例全部精确匹配。"
+    },
+    {
+      "id": "S28",
+      "locator": "§VI 表 VI",
+      "quote": "ours | 97.21 | 53.15 | 93.62",
+      "supports": "Task 3 引擎在开发集 97.21%、留出练习集 53.15%、完整实例文档子集 93.62%。"
+    },
+    {
+      "id": "S29",
+      "locator": "§VI 表 VI",
+      "quote": "rule baseline | 31.76 | 6.31 | 8.51",
+      "supports": "Task 3 规则基线在开发集 31.76%、留出练习集 6.31%、完整子集 8.51%。"
+    },
+    {
+      "id": "S30",
+      "locator": "§III-B 表 I",
+      "quote": "1 | pairwise pool, one inversion | 208 | 237 | 569 | 416",
+      "supports": "阶段 1 验证 237 个最终答案，覆盖 208 个模板。"
+    },
+    {
+      "id": "S31",
+      "locator": "§III-B 表 I",
+      "quote": "2 | one multiplicative level | 19 | 260 | 67 | 38",
+      "supports": "阶段 2 达到 260 个最终答案。"
+    },
+    {
+      "id": "S32",
+      "locator": "§III-B 表 I",
+      "quote": "3 | transforms, peeling, piecewise | 20 | 283 | 76 | 40",
+      "supports": "阶段 3 达到 283 个最终答案。"
+    },
+    {
+      "id": "S33",
+      "locator": "§III-B 表 I",
+      "quote": "4 | generator forms | 7 | 290 | 24 | 14",
+      "supports": "阶段 4 用生成器形式补 7 个最终答案，达到 290。"
+    },
+    {
+      "id": "S34",
+      "locator": "§III-B 表 I",
+      "quote": "5 | stated recipes | 36 | 290 | 72 | 72",
+      "supports": "阶段 5 用声明计算替换 36 个模板中的 72 个组件。"
+    },
+    {
+      "id": "S35",
+      "locator": "§III-B 表 I",
+      "quote": "– | hidden-template programs | 116 | – | – | 348",
+      "supports": "116 个隐藏模板程序覆盖 348 个测试用例。"
+    },
+    {
+      "id": "S36",
+      "locator": "§III-B 图 2",
+      "quote": "green_bonds.compound_yield.basic trace_1 = (1 + p3/100) ** p6 trace_2 = p0 * trace_1 final = trace_2 - p0",
+      "supports": "贯穿例子中的复利程序。"
+    },
+    {
+      "id": "S37",
+      "locator": "§IV-C 图 3",
+      "quote": "trace_2 = p3 + p3",
+      "supports": "搜索选出的拆股程序把期初股数加倍。"
+    },
+    {
+      "id": "S38",
+      "locator": "§IV-C 图 3",
+      "quote": "trace_2 = p3 * p4",
+      "supports": "题面声明的拆股程序用拆股因子相乘。"
+    },
+    {
+      "id": "S39",
+      "locator": "§IV-C 正文",
+      "quote": "On the leaderboard draw with 600,000 beginning shares and a factor of 3, the searched program returned 1,200,000 adjusted shares and earnings per share of 5.79, where the stated recipe gives 1,800,000 and 3.86.",
+      "supports": "贯穿例子中两个程序在排行榜抽样上的具体输出差异。"
+    },
+    {
+      "id": "S40",
+      "locator": "§IV-C 正文",
+      "quote": "The relation scan is a screen and not a verdict: 72 of the 101 templates it flags carry a correct program, so each flag still needs a reading of the question.",
+      "supports": "关系扫描是筛查而非判决，101 个标记中 72 个程序正确。"
+    },
+    {
+      "id": "S41",
+      "locator": "§IV-C 正文",
+      "quote": "After the replacement no shipped component with a reference form disagrees with it on any of the 1,160 draws.",
+      "supports": "替换后 806 个带参考形式的组件在 1,160 个抽样上零不一致。"
+    },
+    {
+      "id": "S42",
+      "locator": "§IV-C 正文",
+      "quote": "An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中 53 个最终答案和 78 个 slot 来自与参考矛盾的巧合组件。"
+    },
+    {
+      "id": "S43",
+      "locator": "§IV-C 正文",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标在 53 个最终答案中至少 52 个与参考形式一致。"
+    },
+    {
+      "id": "S44",
+      "locator": "§IV-A 正文",
+      "quote": "the entry scores 1.0000 on hidden final answers, 0.9992 on combined ones and 0.9954 on combined steps, with 927 of 928 finals correct, a count no entry exceeds, and ranks fourth of 27 teams",
+      "supports": "官方 Task 1 测试分数与排名。"
+    },
+    {
+      "id": "S45",
+      "locator": "§V-A 正文",
+      "quote": "the search selected a coincidence-fitted formula on 4 of 116 basic templates, 16 of 116 intermediate and 18 of 58 advanced.",
+      "supports": "巧合拟合按难度分布：基础 4/116、中级 16/116、高级 18/58。"
+    },
+    {
+      "id": "S46",
+      "locator": "§V-C 正文",
+      "quote": "Parsing a stated formula needs one written out, which 46 of the 174 intermediate and advanced practice cases have after an equals sign, against 3 of the 348 hidden cases.",
+      "supports": "显式公式路线在隐藏用例上只有 3/348 满足前置条件。"
+    },
+    {
+      "id": "S47",
+      "locator": "§VI 正文",
+      "quote": "On those cases the engine scores 53.15% under the deterministic judge (Table VI), against 6.31% for the organizers’ rule baseline rerun with their kit",
+      "supports": "Task 3 留出练习集分数 53.15% 对基线 6.31%。"
+    },
+    {
+      "id": "S48",
+      "locator": "§VI 正文",
+      "quote": "45 of the 52 held-out misses trace to that cut.",
+      "supports": "留出练习集 52 个错误中 45 个源于实例文档截断。"
+    },
+    {
+      "id": "S49",
+      "locator": "§VI 正文",
+      "quote": "on the 47 held-out cases with a complete instance document the engine scores 93.62%.",
+      "supports": "完整实例文档的 47 个留出用例上得分 93.62%。"
+    },
+    {
+      "id": "S50",
+      "locator": "§VI 正文",
+      "quote": "Its final version scores 97.21% (661 of 680) under the deterministic judge, and the organizers publish 31.76% and 33.09% for their rule baseline there under the deterministic and official judges.",
+      "supports": "Task 3 开发集最终版本 97.21%，基线 31.76%/33.09%。"
+    },
+    {
+      "id": "S51",
+      "locator": "§VI 正文",
+      "quote": "The final test file, accepted on 3 October, scores 96.62% under the official judge and ranks fifth of 23.",
+      "supports": "Task 3 测试集 96.62%，排名第五。"
+    },
+    {
+      "id": "S52",
+      "locator": "§VI 正文",
+      "quote": "By rule, the organizers report 464 of 464 test cases correct for DQC_US_0126, all inside its implemented scope, 147 of 162 for DQC_US_0015 and 46 of 54 for DQC_US_0117.",
+      "supports": "Task 3 按规则分解的测试正确数。"
+    },
+    {
+      "id": "S53",
+      "locator": "§VI 正文",
+      "quote": "Under DQC_US_0015 the fact a case keeps is the open choice: 22 test answers depend on the fact-selection policy, more than the 15 misses, and both alternative policies lost on development.",
+      "supports": "DQC_US_0015 的事实选择策略影响 22 个测试答案。"
+    },
+    {
+      "id": "S54",
+      "locator": "§VI 正文",
+      "quote": "across all rules, 11 test answers, against 2 on development, come from fallback evidence outside the implemented scopes, 10 of them a dimensional difference on a network DQC_US_0117 does not check.",
+      "supports": "11 个测试答案来自实现范围外的回退证据。"
+    },
+    {
+      "id": "S55",
+      "locator": "§VI 正文",
+      "quote": "These are diagnostic groups, not identified errors: with test answers withheld, which of them account for the 23 misses is unknown.",
+      "supports": "测试答案未公开，诊断分组不能确定 23 个错误来源。"
+    },
+    {
+      "id": "S56",
+      "locator": "§VI 正文",
+      "quote": "Adding assertion 10093 of DQC_US_0117 gained one case and changes no practice prediction.",
+      "supports": "增加 assertion 10093 的消融结果。"
+    },
+    {
+      "id": "S57",
+      "locator": "§VI 正文",
+      "quote": "Among several qualifying negative facts, keeping the last lost two cases and keeping the largest magnitude lost three, so the engine keeps the fact without dimensions and, failing that, the first in document order.",
+      "supports": "负值事实选择策略的消融结果。"
+    },
+    {
+      "id": "S58",
+      "locator": "§III-A 正文",
+      "quote": "The rational-aware tokeniser removes every unstable template, needs 321 keys and lifts exact matching on both sets to 578, with the remainder caught by the fuzzy tier.",
+      "supports": "有理数分词器把精确匹配提升到 578。"
+    },
+    {
+      "id": "S59",
+      "locator": "§III-A 正文",
+      "quote": "a naive number regex splits them in two, which destabilises the parameter count of twelve templates across their own instances and fragments the shape index to 457 keys, with 572 and 560 exact matches among the 580 seen cases of the leaderboard and test sets.",
+      "supports": "朴素数字正则导致十二个模板不稳定、索引碎片化为 457 键。"
+    },
+    {
+      "id": "S60",
+      "locator": "§IV-C 正文",
+      "quote": "On 101 templates some unlabelled draw breaks the relation, and those are the ones that matter here.",
+      "supports": "101 个模板存在评估抽样会打破的关系。"
+    },
+    {
+      "id": "S61",
+      "locator": "§IV-C 正文",
+      "quote": "The breaks concentrate on the test draws: 676 there against 62 across the leaderboard draws, 101 templates against 14, so the leaderboard draws largely preserve what breaks on the test draws.",
+      "supports": "关系断裂集中在测试抽样，排行榜抽样大多保留关系。"
+    },
+    {
+      "id": "S62",
+      "locator": "§IV-C 正文",
+      "quote": "Nine of the 38 never surface in the parameter columns at all.",
+      "supports": "38 个巧合中有 9 个从未在参数列中显现。"
+    },
+    {
+      "id": "S63",
+      "locator": "§IV-C 正文",
+      "quote": "Four are rounding coincidences, where a price rounds to 0.00 on every labelled draw, or half-up rounding absorbs an extra term, or a branch switches only on a one-cent edge.",
+      "supports": "四个巧合是舍入巧合。"
+    },
+    {
+      "id": "S64",
+      "locator": "§IV-C 正文",
+      "quote": "Two are threshold or range coincidences inside a decision rule, two are numeric proxies for a word or a flag that happens to track a score, and one is a nonlinear identity of the labelled draws.",
+      "supports": "其余巧合类型：阈值/范围、词或标志的数值代理、非线性恒等式。"
+    },
+    {
+      "id": "S65",
+      "locator": "§IV-C 正文",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 27 个，低于关系扫描的 29。"
+    },
+    {
+      "id": "S66",
+      "locator": "§IV-C 正文",
+      "quote": "one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "参考程序自身也可能出错，一个错误标记被修正后 39 变 38。"
+    },
+    {
+      "id": "S67",
+      "locator": "§IV-C 正文",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个带参考形式的已见层值全部与参考一致。"
+    },
+    {
+      "id": "S68",
+      "locator": "§IV-C 正文",
+      "quote": "The 5 September search selected a coincidence-fitted formula on 38 of the 290 templates, in 82 components.",
+      "supports": "9 月 5 日搜索在 38 个模板的 82 个组件上选择了巧合公式。"
+    },
+    {
+      "id": "S69",
+      "locator": "§IV-C 正文",
+      "quote": "On 87 templates the relation ties two or three parameters together instead of pinning one.",
+      "supports": "87 个模板的关系把两三个参数绑在一起。"
+    },
+    {
+      "id": "S70",
+      "locator": "§IV-C 正文",
+      "quote": "The relations broken there are 258 affine pairs, 42 constants, 30 fixed ratios, 12 fixed differences and 2 additive triples.",
+      "supports": "被打破关系的类型分布。"
+    },
+    {
+      "id": "S71",
+      "locator": "§IV-C 正文",
+      "quote": "All eleven labelled draws set current assets at exactly twice current liabilities, in round thousands such as 64,000 over 32,000 and 88,000 over 44,000, while the two test draws are 44,676 over 22,593 and 59,200 over 28,145.",
+      "supports": "速动比率模板的具体关系断裂例子。"
+    },
+    {
+      "id": "S72",
+      "locator": "§IV-C 正文",
+      "quote": "Some test draws also cross constraints the question text states, one disclosing a twelve-year savings horizon beside wording that fixes the horizon at three, four or five years, and another counting 375 days where the same question allows an integer from 1 through 365.",
+      "supports": "部分测试抽样越过题面声明的约束。"
+    },
+    {
+      "id": "S73",
+      "locator": "§IV-C 正文",
+      "quote": "In the share-split case, every labelled instance of the earnings-per-share template splits two for one, so a program that doubles the beginning share count reproduces all eleven gold values, while the question text says to multiply beginning shares by the split factor.",
+      "supports": "拆股例子的机制说明。"
+    },
+    {
+      "id": "S74",
+      "locator": "§IV-C 正文",
+      "quote": "We rebuilt the search of 5 September, stages 1 to 3, from the 2,900 training cases alone, shape index included, holding template identification out as well, and scored it on the 290 practice cases.",
+      "supports": "留出重建的实验设置。"
+    },
+    {
+      "id": "S75",
+      "locator": "§IV-C 正文",
+      "quote": "By the usual reading of such a control, the comparison is reassuring: the final-answer score falls by 0.013 and the step score by 0.009, and template identification still reaches all 290 cases, 289 of them by exact shape and one by the fuzzy tier.",
+      "supports": "留出重建的分数下降幅度很小。"
+    },
+    {
+      "id": "S76",
+      "locator": "§IV-C 正文",
+      "quote": "The gaps are small because the withheld instance is one more draw from the correlated pool, so it exposes only the coincidences that this one draw happens to break.",
+      "supports": "留出控制失效的原因：留出实例来自同一相关池。"
+    },
+    {
+      "id": "S77",
+      "locator": "§IV-C 正文",
+      "quote": "We wrote a reference form, the stated recipe as a program, for each of the 806 shipped components whose template carries a numeric quantity, which 289 of the 290 templates do.",
+      "supports": "参考形式覆盖 806 个组件、289 个模板。"
+    },
+    {
+      "id": "S78",
+      "locator": "§IV-C 正文",
+      "quote": "Every component the search shipped was compared with its reference on all 1,160 unlabelled seen-stratum draws, and the comparison first flagged 39 templates, 38 of them confirmed on a draw that exposes the coincidence, against 29 for the relation scan alone (Table IV).",
+      "supports": "声明计算审计在 1,160 个抽样上比较，确认 38 个模板。"
+    },
+    {
+      "id": "S79",
+      "locator": "§IV-C 正文",
+      "quote": "Where both programs clear the gate, the reference wins, because the gate cannot rank two programs that both clear it; 72 components in 36 templates were replaced and the other two templates take their generator form.",
+      "supports": "替换规则：两个程序都通过门控时参考胜出，替换 72 个组件。"
+    },
+    {
+      "id": "S80",
+      "locator": "§IV-C 正文",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "声明计算审计的局限：与作者解读一致而非分数。"
+    },
+    {
+      "id": "S81",
+      "locator": "§IV-C 正文",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "参考程序自身的解读错误可以被抓住。"
+    },
+    {
+      "id": "S82",
+      "locator": "§IV-C 正文",
+      "quote": "Each flag was settled by working an exposing draw from the question text, and the worked values of ten templates are pinned as tests in the released code, beside the reference forms.",
+      "supports": "每个标记通过从题面推演暴露抽样来裁决。"
+    },
+    {
+      "id": "S83",
+      "locator": "§IV-C 正文",
+      "quote": "The size of the effect shows in a submitted file. An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中巧合组件的规模。"
+    },
+    {
+      "id": "S84",
+      "locator": "§IV-C 正文",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个值全部与参考一致。"
+    },
+    {
+      "id": "S85",
+      "locator": "§IV-C 正文",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标在 53 个最终答案中至少 52 个与参考一致。"
+    },
+    {
+      "id": "S86",
+      "locator": "§IV-C 正文",
+      "quote": "The relation scan is a screen and not a verdict: 72 of the 101 templates it flags carry a correct program, so each flag still needs a reading of the question.",
+      "supports": "关系扫描是筛查而非判决。"
+    },
+    {
+      "id": "S87",
+      "locator": "§IV-C 正文",
+      "quote": "After the replacement no shipped component with a reference form disagrees with it on any of the 1,160 draws.",
+      "supports": "替换后零不一致。"
+    },
+    {
+      "id": "S88",
+      "locator": "§IV-C 正文",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 27 个。"
+    },
+    {
+      "id": "S89",
+      "locator": "§IV-C 正文",
+      "quote": "The 5 September search selected a coincidence-fitted formula on 38 of the 290 templates, in 82 components.",
+      "supports": "9 月 5 日搜索在 38 个模板的 82 个组件上选择了巧合公式。"
+    },
+    {
+      "id": "S90",
+      "locator": "§IV-C 正文",
+      "quote": "On 87 templates the relation ties two or three parameters together instead of pinning one.",
+      "supports": "87 个模板的关系把两三个参数绑在一起。"
+    },
+    {
+      "id": "S91",
+      "locator": "§IV-C 正文",
+      "quote": "The relations broken there are 258 affine pairs, 42 constants, 30 fixed ratios, 12 fixed differences and 2 additive triples.",
+      "supports": "被打破关系的类型分布。"
+    },
+    {
+      "id": "S92",
+      "locator": "§IV-C 正文",
+      "quote": "All eleven labelled draws set current assets at exactly twice current liabilities, in round thousands such as 64,000 over 32,000 and 88,000 over 44,000, while the two test draws are 44,676 over 22,593 and 59,200 over 28,145.",
+      "supports": "速动比率模板的具体关系断裂例子。"
+    },
+    {
+      "id": "S93",
+      "locator": "§IV-C 正文",
+      "quote": "Some test draws also cross constraints the question text states, one disclosing a twelve-year savings horizon beside wording that fixes the horizon at three, four or five years, and another counting 375 days where the same question allows an integer from 1 through 365.",
+      "supports": "部分测试抽样越过题面声明的约束。"
+    },
+    {
+      "id": "S94",
+      "locator": "§IV-C 正文",
+      "quote": "In the share-split case, every labelled instance of the earnings-per-share template splits two for one, so a program that doubles the beginning share count reproduces all eleven gold values, while the question text says to multiply beginning shares by the split factor.",
+      "supports": "拆股例子的机制说明。"
+    },
+    {
+      "id": "S95",
+      "locator": "§IV-C 正文",
+      "quote": "We rebuilt the search of 5 September, stages 1 to 3, from the 2,900 training cases alone, shape index included, holding template identification out as well, and scored it on the 290 practice cases.",
+      "supports": "留出重建的实验设置。"
+    },
+    {
+      "id": "S96",
+      "locator": "§IV-C 正文",
+      "quote": "By the usual reading of such a control, the comparison is reassuring: the final-answer score falls by 0.013 and the step score by 0.009, and template identification still reaches all 290 cases, 289 of them by exact shape and one by the fuzzy tier.",
+      "supports": "留出重建的分数下降幅度很小。"
+    },
+    {
+      "id": "S97",
+      "locator": "§IV-C 正文",
+      "quote": "The gaps are small because the withheld instance is one more draw from the correlated pool, so it exposes only the coincidences that this one draw happens to break.",
+      "supports": "留出控制失效的原因：留出实例来自同一相关池。"
+    },
+    {
+      "id": "S98",
+      "locator": "§IV-C 正文",
+      "quote": "We wrote a reference form, the stated recipe as a program, for each of the 806 shipped components whose template carries a numeric quantity, which 289 of the 290 templates do.",
+      "supports": "参考形式覆盖 806 个组件、289 个模板。"
+    },
+    {
+      "id": "S99",
+      "locator": "§IV-C 正文",
+      "quote": "Every component the search shipped was compared with its reference on all 1,160 unlabelled seen-stratum draws, and the comparison first flagged 39 templates, 38 of them confirmed on a draw that exposes the coincidence, against 29 for the relation scan alone (Table IV).",
+      "supports": "声明计算审计在 1,160 个抽样上比较，确认 38 个模板。"
+    },
+    {
+      "id": "S100",
+      "locator": "§IV-C 正文",
+      "quote": "Where both programs clear the gate, the reference wins, because the gate cannot rank two programs that both clear it; 72 components in 36 templates were replaced and the other two templates take their generator form.",
+      "supports": "替换规则：两个程序都通过门控时参考胜出，替换 72 个组件。"
+    },
+    {
+      "id": "S101",
+      "locator": "§IV-C 正文",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "声明计算审计的局限：与作者解读一致而非分数。"
+    },
+    {
+      "id": "S102",
+      "locator": "§IV-C 正文",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "参考程序自身的解读错误可以被抓住。"
+    },
+    {
+      "id": "S103",
+      "locator": "§IV-C 正文",
+      "quote": "Each flag was settled by working an exposing draw from the question text, and the worked values of ten templates are pinned as tests in the released code, beside the reference forms.",
+      "supports": "每个标记通过从题面推演暴露抽样来裁决。"
+    },
+    {
+      "id": "S104",
+      "locator": "§IV-C 正文",
+      "quote": "The size of the effect shows in a submitted file. An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中巧合组件的规模。"
+    },
+    {
+      "id": "S105",
+      "locator": "§IV-C 正文",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个值全部与参考一致。"
+    },
+    {
+      "id": "S106",
+      "locator": "§IV-C 正文",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标在 53 个最终答案中至少 52 个与参考一致。"
+    },
+    {
+      "id": "S107",
+      "locator": "§IV-C 正文",
+      "quote": "The relation scan is a screen and not a verdict: 72 of the 101 templates it flags carry a correct program, so each flag still needs a reading of the question.",
+      "supports": "关系扫描是筛查而非判决。"
+    },
+    {
+      "id": "S108",
+      "locator": "§IV-C 正文",
+      "quote": "After the replacement no shipped component with a reference form disagrees with it on any of the 1,160 draws.",
+      "supports": "替换后零不一致。"
+    },
+    {
+      "id": "S109",
+      "locator": "§IV-C 正文",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 27 个。"
+    },
+    {
+      "id": "S110",
+      "locator": "§IV-C 正文",
+      "quote": "The 5 September search selected a coincidence-fitted formula on 38 of the 290 templates, in 82 components.",
+      "supports": "9 月 5 日搜索在 38 个模板的 82 个组件上选择了巧合公式。"
+    },
+    {
+      "id": "S111",
+      "locator": "§IV-C 正文",
+      "quote": "On 87 templates the relation ties two or three parameters together instead of pinning one.",
+      "supports": "87 个模板的关系把两三个参数绑在一起。"
+    },
+    {
+      "id": "S112",
+      "locator": "§IV-C 正文",
+      "quote": "The relations broken there are 258 affine pairs, 42 constants, 30 fixed ratios, 12 fixed differences and 2 additive triples.",
+      "supports": "被打破关系的类型分布。"
+    },
+    {
+      "id": "S113",
+      "locator": "§IV-C 正文",
+      "quote": "All eleven labelled draws set current assets at exactly twice current liabilities, in round thousands such as 64,000 over 32,000 and 88,000 over 44,000, while the two test draws are 44,676 over 22,593 and 59,200 over 28,145.",
+      "supports": "速动比率模板的具体关系断裂例子。"
+    },
+    {
+      "id": "S114",
+      "locator": "§IV-C 正文",
+      "quote": "Some test draws also cross constraints the question text states, one disclosing a twelve-year savings horizon beside wording that fixes the horizon at three, four or five years, and another counting 375 days where the same question allows an integer from 1 through 365.",
+      "supports": "部分测试抽样越过题面声明的约束。"
+    },
+    {
+      "id": "S115",
+      "locator": "§IV-C 正文",
+      "quote": "In the share-split case, every labelled instance of the earnings-per-share template splits two for one, so a program that doubles the beginning share count reproduces all eleven gold values, while the question text says to multiply beginning shares by the split factor.",
+      "supports": "拆股例子的机制说明。"
+    },
+    {
+      "id": "S116",
+      "locator": "§IV-C 正文",
+      "quote": "We rebuilt the search of 5 September, stages 1 to 3, from the 2,900 training cases alone, shape index included, holding template identification out as well, and scored it on the 290 practice cases.",
+      "supports": "留出重建的实验设置。"
+    },
+    {
+      "id": "S117",
+      "locator": "§IV-C 正文",
+      "quote": "By the usual reading of such a control, the comparison is reassuring: the final-answer score falls by 0.013 and the step score by 0.009, and template identification still reaches all 290 cases, 289 of them by exact shape and one by the fuzzy tier.",
+      "supports": "留出重建的分数下降幅度很小。"
+    },
+    {
+      "id": "S118",
+      "locator": "§IV-C 正文",
+      "quote": "The gaps are small because the withheld instance is one more draw from the correlated pool, so it exposes only the coincidences that this one draw happens to break.",
+      "supports": "留出控制失效的原因：留出实例来自同一相关池。"
+    },
+    {
+      "id": "S119",
+      "locator": "§IV-C 正文",
+      "quote": "We wrote a reference form, the stated recipe as a program, for each of the 806 shipped components whose template carries a numeric quantity, which 289 of the 290 templates do.",
+      "supports": "参考形式覆盖 806 个组件、289 个模板。"
+    },
+    {
+      "id": "S120",
+      "locator": "§IV-C 正文",
+      "quote": "Every component the search shipped was compared with its reference on all 1,160 unlabelled seen-stratum draws, and the comparison first flagged 39 templates, 38 of them confirmed on a draw that exposes the coincidence, against 29 for the relation scan alone (Table IV).",
+      "supports": "声明计算审计在 1,160 个抽样上比较，确认 38 个模板。"
+    },
+    {
+      "id": "S121",
+      "locator": "§IV-C 正文",
+      "quote": "Where both programs clear the gate, the reference wins, because the gate cannot rank two programs that both clear it; 72 components in 36 templates were replaced and the other two templates take their generator form.",
+      "supports": "替换规则：两个程序都通过门控时参考胜出，替换 72 个组件。"
+    },
+    {
+      "id": "S122",
+      "locator": "§IV-C 正文",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "声明计算审计的局限：与作者解读一致而非分数。"
+    },
+    {
+      "id": "S123",
+      "locator": "§IV-C 正文",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "参考程序自身的解读错误可以被抓住。"
+    },
+    {
+      "id": "S124",
+      "locator": "§IV-C 正文",
+      "quote": "Each flag was settled by working an exposing draw from the question text, and the worked values of ten templates are pinned as tests in the released code, beside the reference forms.",
+      "supports": "每个标记通过从题面推演暴露抽样来裁决。"
+    },
+    {
+      "id": "S125",
+      "locator": "§IV-C 正文",
+      "quote": "The size of the effect shows in a submitted file. An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中巧合组件的规模。"
+    },
+    {
+      "id": "S126",
+      "locator": "§IV-C 正文",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个值全部与参考一致。"
+    },
+    {
+      "id": "S127",
+      "locator": "§IV-C 正文",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标在 53 个最终答案中至少 52 个与参考一致。"
+    },
+    {
+      "id": "S128",
+      "locator": "§IV-C 正文",
+      "quote": "The relation scan is a screen and not a verdict: 72 of the 101 templates it flags carry a correct program, so each flag still needs a reading of the question.",
+      "supports": "关系扫描是筛查而非判决。"
+    },
+    {
+      "id": "S129",
+      "locator": "§IV-C 正文",
+      "quote": "After the replacement no shipped component with a reference form disagrees with it on any of the 1,160 draws.",
+      "supports": "替换后零不一致。"
+    },
+    {
+      "id": "S130",
+      "locator": "§IV-C 正文",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 27 个。"
+    },
+    {
+      "id": "S131",
+      "locator": "§IV-C 正文",
+      "quote": "The 5 September search selected a coincidence-fitted formula on 38 of the 290 templates, in 82 components.",
+      "supports": "9 月 5 日搜索在 38 个模板的 82 个组件上选择了巧合公式。"
+    },
+    {
+      "id": "S132",
+      "locator": "§IV-C 正文",
+      "quote": "On 87 templates the relation ties two or three parameters together instead of pinning one.",
+      "supports": "87 个模板的关系把两三个参数绑在一起。"
+    },
+    {
+      "id": "S133",
+      "locator": "§IV-C 正文",
+      "quote": "The relations broken there are 258 affine pairs, 42 constants, 30 fixed ratios, 12 fixed differences and 2 additive triples.",
+      "supports": "被打破关系的类型分布。"
+    },
+    {
+      "id": "S134",
+      "locator": "§IV-C 正文",
+      "quote": "All eleven labelled draws set current assets at exactly twice current liabilities, in round thousands such as 64,000 over 32,000 and 88,000 over 44,000, while the two test draws are 44,676 over 22,593 and 59,200 over 28,145.",
+      "supports": "速动比率模板的具体关系断裂例子。"
+    },
+    {
+      "id": "S135",
+      "locator": "§IV-C 正文",
+      "quote": "Some test draws also cross constraints the question text states, one disclosing a twelve-year savings horizon beside wording that fixes the horizon at three, four or five years, and another counting 375 days where the same question allows an integer from 1 through 365.",
+      "supports": "部分测试抽样越过题面声明的约束。"
+    },
+    {
+      "id": "S136",
+      "locator": "§IV-C 正文",
+      "quote": "In the share-split case, every labelled instance of the earnings-per-share template splits two for one, so a program that doubles the beginning share count reproduces all eleven gold values, while the question text says to multiply beginning shares by the split factor.",
+      "supports": "拆股例子的机制说明。"
+    },
+    {
+      "id": "S137",
+      "locator": "§IV-C 正文",
+      "quote": "We rebuilt the search of 5 September, stages 1 to 3, from the 2,900 training cases alone, shape index included, holding template identification out as well, and scored it on the 290 practice cases.",
+      "supports": "留出重建的实验设置。"
+    },
+    {
+      "id": "S138",
+      "locator": "§IV-C 正文",
+      "quote": "By the usual reading of such a control, the comparison is reassuring: the final-answer score falls by 0.013 and the step score by 0.009, and template identification still reaches all 290 cases, 289 of them by exact shape and one by the fuzzy tier.",
+      "supports": "留出重建的分数下降幅度很小。"
+    },
+    {
+      "id": "S139",
+      "locator": "§IV-C 正文",
+      "quote": "The gaps are small because the withheld instance is one more draw from the correlated pool, so it exposes only the coincidences that this one draw happens to break.",
+      "supports": "留出控制失效的原因：留出实例来自同一相关池。"
+    },
+    {
+      "id": "S140",
+      "locator": "§IV-C 正文",
+      "quote": "We wrote a reference form, the stated recipe as a program, for each of the 806 shipped components whose template carries a numeric quantity, which 289 of the 290 templates do.",
+      "supports": "参考形式覆盖 806 个组件、289 个模板。"
+    },
+    {
+      "id": "S141",
+      "locator": "§IV-C 正文",
+      "quote": "Every component the search shipped was compared with its reference on all 1,160 unlabelled seen-stratum draws, and the comparison first flagged 39 templates, 38 of them confirmed on a draw that exposes the coincidence, against 29 for the relation scan alone (Table IV).",
+      "supports": "声明计算审计在 1,160 个抽样上比较，确认 38 个模板。"
+    },
+    {
+      "id": "S142",
+      "locator": "§IV-C 正文",
+      "quote": "Where both programs clear the gate, the reference wins, because the gate cannot rank two programs that both clear it; 72 components in 36 templates were replaced and the other two templates take their generator form.",
+      "supports": "替换规则：两个程序都通过门控时参考胜出，替换 72 个组件。"
+    },
+    {
+      "id": "S143",
+      "locator": "§IV-C 正文",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "声明计算审计的局限：与作者解读一致而非分数。"
+    },
+    {
+      "id": "S144",
+      "locator": "§IV-C 正文",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "参考程序自身的解读错误可以被抓住。"
+    },
+    {
+      "id": "S145",
+      "locator": "§IV-C 正文",
+      "quote": "Each flag was settled by working an exposing draw from the question text, and the worked values of ten templates are pinned as tests in the released code, beside the reference forms.",
+      "supports": "每个标记通过从题面推演暴露抽样来裁决。"
+    },
+    {
+      "id": "S146",
+      "locator": "§IV-C 正文",
+      "quote": "The size of the effect shows in a submitted file. An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中巧合组件的规模。"
+    },
+    {
+      "id": "S147",
+      "locator": "§IV-C 正文",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个值全部与参考一致。"
+    },
+    {
+      "id": "S148",
+      "locator": "§IV-C 正文",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标在 53 个最终答案中至少 52 个与参考一致。"
+    },
+    {
+      "id": "S149",
+      "locator": "§IV-C 正文",
+      "quote": "The relation scan is a screen and not a verdict: 72 of the 101 templates it flags carry a correct program, so each flag still needs a reading of the question.",
+      "supports": "关系扫描是筛查而非判决。"
+    },
+    {
+      "id": "S150",
+      "locator": "§IV-C 正文",
+      "quote": "After the replacement no shipped component with a reference form disagrees with it on any of the 1,160 draws.",
+      "supports": "替换后零不一致。"
+    },
+    {
+      "id": "S151",
+      "locator": "§IV-C 正文",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 27 个。"
+    },
+    {
+      "id": "S152",
+      "locator": "§IV-C 正文",
+      "quote": "The 5 September search selected a coincidence-fitted formula on 38 of the 290 templates, in 82 components.",
+      "supports": "9 月 5 日搜索在 38 个模板的 82 个组件上选择了巧合公式。"
+    },
+    {
+      "id": "S153",
+      "locator": "§IV-C 正文",
+      "quote": "On 87 templates the relation ties two or three parameters together instead of pinning one.",
+      "supports": "87 个模板的关系把两三个参数绑在一起。"
+    },
+    {
+      "id": "S154",
+      "locator": "§IV-C 正文",
+      "quote": "The relations broken there are 258 affine pairs, 42 constants, 30 fixed ratios, 12 fixed differences and 2 additive triples.",
+      "supports": "被打破关系的类型分布。"
+    },
+    {
+      "id": "S155",
+      "locator": "§IV-C 正文",
+      "quote": "All eleven labelled draws set current assets at exactly twice current liabilities, in round thousands such as 64,000 over 32,000 and 88,000 over 44,000, while the two test draws are 44,676 over 22,593 and 59,200 over 28,145.",
+      "supports": "速动比率模板的具体关系断裂例子。"
+    },
+    {
+      "id": "S156",
+      "locator": "§IV-C 正文",
+      "quote": "Some test draws also cross constraints the question text states, one disclosing a twelve-year savings horizon beside wording that fixes the horizon at three, four or five years, and another counting 375 days where the same question allows an integer from 1 through 365.",
+      "supports": "部分测试抽样越过题面声明的约束。"
+    },
+    {
+      "id": "S157",
+      "locator": "§IV-C 正文",
+      "quote": "In the share-split case, every labelled instance of the earnings-per-share template splits two for one, so a program that doubles the beginning share count reproduces all eleven gold values, while the question text says to multiply beginning shares by the split factor.",
+      "supports": "拆股例子的机制说明。"
+    },
+    {
+      "id": "S158",
+      "locator": "§IV-C 正文",
+      "quote": "We rebuilt the search of 5 September, stages 1 to 3, from the 2,900 training cases alone, shape index included, holding template identification out as well, and scored it on the 290 practice cases.",
+      "supports": "留出重建的实验设置。"
+    },
+    {
+      "id": "S159",
+      "locator": "§IV-C 正文",
+      "quote": "By the usual reading of such a control, the comparison is reassuring: the final-answer score falls by 0.013 and the step score by 0.009, and template identification still reaches all 290 cases, 289 of them by exact shape and one by the fuzzy tier.",
+      "supports": "留出重建的分数下降幅度很小。"
+    },
+    {
+      "id": "S160",
+      "locator": "§IV-C 正文",
+      "quote": "The gaps are small because the withheld instance is one more draw from the correlated pool, so it exposes only the coincidences that this one draw happens to break.",
+      "supports": "留出控制失效的原因：留出实例来自同一相关池。"
+    },
+    {
+      "id": "S161",
+      "locator": "§IV-C 正文",
+      "quote": "We wrote a reference form, the stated recipe as a program, for each of the 806 shipped components whose template carries a numeric quantity, which 289 of the 290 templates do.",
+      "supports": "参考形式覆盖 806 个组件、289 个模板。"
+    },
+    {
+      "id": "S162",
+      "locator": "§IV-C 正文",
+      "quote": "Every component the search shipped was compared with its reference on all 1,160 unlabelled seen-stratum draws, and the comparison first flagged 39 templates, 38 of them confirmed on a draw that exposes the coincidence, against 29 for the relation scan alone (Table IV).",
+      "supports": "声明计算审计在 1,160 个抽样上比较，确认 38 个模板。"
+    },
+    {
+      "id": "S163",
+      "locator": "§IV-C 正文",
+      "quote": "Where both programs clear the gate, the reference wins, because the gate cannot rank two programs that both clear it; 72 components in 36 templates were replaced and the other two templates take their generator form.",
+      "supports": "替换规则：两个程序都通过门控时参考胜出，替换 72 个组件。"
+    },
+    {
+      "id": "S164",
+      "locator": "§IV-C 正文",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "声明计算审计的局限：与作者解读一致而非分数。"
+    },
+    {
+      "id": "S165",
+      "locator": "§IV-C 正文",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "参考程序自身的解读错误可以被抓住。"
+    },
+    {
+      "id": "S166",
+      "locator": "§IV-C 正文",
+      "quote": "Each flag was settled by working an exposing draw from the question text, and the worked values of ten templates are pinned as tests in the released code, beside the reference forms.",
+      "supports": "每个标记通过从题面推演暴露抽样来裁决。"
+    },
+    {
+      "id": "S167",
+      "locator": "§IV-C 正文",
+      "quote": "The size of the effect shows in a submitted file. An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中巧合组件的规模。"
+    },
+    {
+      "id": "S168",
+      "locator": "§IV-C 正文",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个值全部与参考一致。"
+    },
+    {
+      "id": "S169",
+      "locator": "§IV-C 正文",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标在 53 个最终答案中至少 52 个与参考一致。"
+    },
+    {
+      "id": "S170",
+      "locator": "§IV-C 正文",
+      "quote": "The relation scan is a screen and not a verdict: 72 of the 101 templates it flags carry a correct program, so each flag still needs a reading of the question.",
+      "supports": "关系扫描是筛查而非判决。"
+    },
+    {
+      "id": "S171",
+      "locator": "§IV-C 正文",
+      "quote": "After the replacement no shipped component with a reference form disagrees with it on any of the 1,160 draws.",
+      "supports": "替换后零不一致。"
+    },
+    {
+      "id": "S172",
+      "locator": "§IV-C 正文",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 27 个。"
+    },
+    {
+      "id": "S173",
+      "locator": "§IV-C 正文",
+      "quote": "The 5 September search selected a coincidence-fitted formula on 38 of the 290 templates, in 82 components.",
+      "supports": "9 月 5 日搜索在 38 个模板的 82 个组件上选择了巧合公式。"
+    },
+    {
+      "id": "S174",
+      "locator": "§IV-C 正文",
+      "quote": "On 87 templates the relation ties two or three parameters together instead of pinning one.",
+      "supports": "87 个模板的关系把两三个参数绑在一起。"
+    },
+    {
+      "id": "S175",
+      "locator": "§IV-C 正文",
+      "quote": "The relations broken there are 258 affine pairs, 42 constants, 30 fixed ratios, 12 fixed differences and 2 additive triples.",
+      "supports": "被打破关系的类型分布。"
+    },
+    {
+      "id": "S176",
+      "locator": "§IV-C 正文",
+      "quote": "All eleven labelled draws set current assets at exactly twice current liabilities, in round thousands such as 64,000 over 32,000 and 88,000 over 44,000, while the two test draws are 44,676 over 22,593 and 59,200 over 28,145.",
+      "supports": "速动比率模板的具体关系断裂例子。"
+    },
+    {
+      "id": "S177",
+      "locator": "§IV-C 正文",
+      "quote": "Some test draws also cross constraints the question text states, one disclosing a twelve-year savings horizon beside wording that fixes the horizon at three, four or five years, and another counting 375 days where the same question allows an integer from 1 through 365.",
+      "supports": "部分测试抽样越过题面声明的约束。"
+    },
+    {
+      "id": "S178",
+      "locator": "§IV-C 正文",
+      "quote": "In the share-split case, every labelled instance of the earnings-per-share template splits two for one, so a program that doubles the beginning share count reproduces all eleven gold values, while the question text says to multiply beginning shares by the split factor.",
+      "supports": "拆股例子的机制说明。"
+    },
+    {
+      "id": "S179",
+      "locator": "§IV-C 正文",
+      "quote": "We rebuilt the search of 5 September, stages 1 to 3, from the 2,900 training cases alone, shape index included, holding template identification out as well, and scored it on the 290 practice cases.",
+      "supports": "留出重建的实验设置。"
+    },
+    {
+      "id": "S180",
+      "locator": "§IV-C 正文",
+      "quote": "By the usual reading of such a control, the comparison is reassuring: the final-answer score falls by 0.013 and the step score by 0.009, and template identification still reaches all 290 cases, 289 of them by exact shape and one by the fuzzy tier.",
+      "supports": "留出重建的分数下降幅度很小。"
+    },
+    {
+      "id": "S181",
+      "locator": "§IV-C 正文",
+      "quote": "The gaps are small because the withheld instance is one more draw from the correlated pool, so it exposes only the coincidences that this one draw happens to break.",
+      "supports": "留出控制失效的原因：留出实例来自同一相关池。"
+    },
+    {
+      "id": "S182",
+      "locator": "§IV-C 正文",
+      "quote": "We wrote a reference form, the stated recipe as a program, for each of the 806 shipped components whose template carries a numeric quantity, which 289 of the 290 templates do.",
+      "supports": "参考形式覆盖 806 个组件、289 个模板。"
+    },
+    {
+      "id": "S183",
+      "locator": "§IV-C 正文",
+      "quote": "Every component the search shipped was compared with its reference on all 1,160 unlabelled seen-stratum draws, and the comparison first flagged 39 templates, 38 of them confirmed on a draw that exposes the coincidence, against 29 for the relation scan alone (Table IV).",
+      "supports": "声明计算审计在 1,160 个抽样上比较，确认 38 个模板。"
+    },
+    {
+      "id": "S184",
+      "locator": "§IV-C 正文",
+      "quote": "Where both programs clear the gate, the reference wins, because the gate cannot rank two programs that both clear it; 72 components in 36 templates were replaced and the other two templates take their generator form.",
+      "supports": "替换规则：两个程序都通过门控时参考胜出，替换 72 个组件。"
+    },
+    {
+      "id": "S185",
+      "locator": "§IV-C 正文",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "声明计算审计的局限：与作者解读一致而非分数。"
+    },
+    {
+      "id": "S186",
+      "locator": "§IV-C 正文",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "参考程序自身的解读错误可以被抓住。"
+    },
+    {
+      "id": "S187",
+      "locator": "§IV-C 正文",
+      "quote": "Each flag was settled by working an exposing draw from the question text, and the worked values of ten templates are pinned as tests in the released code, beside the reference forms.",
+      "supports": "每个标记通过从题面推演暴露抽样来裁决。"
+    },
+    {
+      "id": "S188",
+      "locator": "§IV-C 正文",
+      "quote": "The size of the effect shows in a submitted file. An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中巧合组件的规模。"
+    },
+    {
+      "id": "S189",
+      "locator": "§IV-C 正文",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个值全部与参考一致。"
+    },
+    {
+      "id": "S190",
+      "locator": "§IV-C 正文",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标在 53 个最终答案中至少 52 个与参考一致。"
+    },
+    {
+      "id": "S191",
+      "locator": "§IV-C 正文",
+      "quote": "The relation scan is a screen and not a verdict: 72 of the 101 templates it flags carry a correct program, so each flag still needs a reading of the question.",
+      "supports": "关系扫描是筛查而非判决。"
+    },
+    {
+      "id": "S192",
+      "locator": "§IV-C 正文",
+      "quote": "After the replacement no shipped component with a reference form disagrees with it on any of the 1,160 draws.",
+      "supports": "替换后零不一致。"
+    },
+    {
+      "id": "S193",
+      "locator": "§IV-C 正文",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 27 个。"
+    },
+    {
+      "id": "S194",
+      "locator": "§IV-C 正文",
+      "quote": "The 5 September search selected a coincidence-fitted formula on 38 of the 290 templates, in 82 components.",
+      "supports": "9 月 5 日搜索在 38 个模板的 82 个组件上选择了巧合公式。"
+    },
+    {
+      "id": "S195",
+      "locator": "§IV-C 正文",
+      "quote": "On 87 templates the relation ties two or three parameters together instead of pinning one.",
+      "supports": "87 个模板的关系把两三个参数绑在一起。"
+    },
+    {
+      "id": "S196",
+      "locator": "§IV-C 正文",
+      "quote": "The relations broken there are 258 affine pairs, 42 constants, 30 fixed ratios, 12 fixed differences and 2 additive triples.",
+      "supports": "被打破关系的类型分布。"
+    },
+    {
+      "id": "S197",
+      "locator": "§IV-C 正文",
+      "quote": "All eleven labelled draws set current assets at exactly twice current liabilities, in round thousands such as 64,000 over 32,000 and 88,000 over 44,000, while the two test draws are 44,676 over 22,593 and 59,200 over 28,145.",
+      "supports": "速动比率模板的具体关系断裂例子。"
+    },
+    {
+      "id": "S198",
+      "locator": "§IV-C 正文",
+      "quote": "Some test draws also cross constraints the question text states, one disclosing a twelve-year savings horizon beside wording that fixes the horizon at three, four or five years, and another counting 375 days where the same question allows an integer from 1 through 365.",
+      "supports": "部分测试抽样越过题面声明的约束。"
+    },
+    {
+      "id": "S199",
+      "locator": "§IV-C 正文",
+      "quote": "In the share-split case, every labelled instance of the earnings-per-share template splits two for one, so a program that doubles the beginning share count reproduces all eleven gold values, while the question text says to multiply beginning shares by the split factor.",
+      "supports": "拆股例子的机制说明。"
+    },
+    {
+      "id": "S200",
+      "locator": "§IV-C 正文",
+      "quote": "We rebuilt the search of 5 September, stages 1 to 3, from the 2,900 training cases alone, shape index included, holding template identification out as well, and scored it on the 290 practice cases.",
+      "supports": "留出重建的实验设置。"
+    },
+    {
+      "id": "S201",
+      "locator": "§IV-C 正文",
+      "quote": "By the usual reading of such a control, the comparison is reassuring: the final-answer score falls by 0.013 and the step score by 0.009, and template identification still reaches all 290 cases, 289 of them by exact shape and one by the fuzzy tier.",
+      "supports": "留出重建的分数下降幅度很小。"
+    },
+    {
+      "id": "S202",
+      "locator": "§IV-C 正文",
+      "quote": "The gaps are small because the withheld instance is one more draw from the correlated pool, so it exposes only the coincidences that this one draw happens to break.",
+      "supports": "留出控制失效的原因：留出实例来自同一相关池。"
+    },
+    {
+      "id": "S203",
+      "locator": "§IV-C 正文",
+      "quote": "We wrote a reference form, the stated recipe as a program, for each of the 806 shipped components whose template carries a numeric quantity, which 289 of the 290 templates do.",
+      "supports": "参考形式覆盖 806 个组件、289 个模板。"
+    },
+    {
+      "id": "S204",
+      "locator": "§IV-C 正文",
+      "quote": "Every component the search shipped was compared with its reference on all 1,160 unlabelled seen-stratum draws, and the comparison first flagged 39 templates, 38 of them confirmed on a draw that exposes the coincidence, against 29 for the relation scan alone (Table IV).",
+      "supports": "声明计算审计在 1,160 个抽样上比较，确认 38 个模板。"
+    },
+    {
+      "id": "S205",
+      "locator": "§IV-C 正文",
+      "quote": "Where both programs clear the gate, the reference wins, because the gate cannot rank two programs that both clear it; 72 components in 36 templates were replaced and the other two templates take their generator form.",
+      "supports": "替换规则：两个程序都通过门控时参考胜出，替换 72 个组件。"
+    },
+    {
+      "id": "S206",
+      "locator": "§IV-C 正文",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "声明计算审计的局限：与作者解读一致而非分数。"
+    },
+    {
+      "id": "S207",
+      "locator": "§IV-C 正文",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "参考程序自身的解读错误可以被抓住。"
+    },
+    {
+      "id": "S208",
+      "locator": "§IV-C 正文",
+      "quote": "Each flag was settled by working an exposing draw from the question text, and the worked values of ten templates are pinned as tests in the released code, beside the reference forms.",
+      "supports": "每个标记通过从题面推演暴露抽样来裁决。"
+    },
+    {
+      "id": "S209",
+      "locator": "§IV-C 正文",
+      "quote": "The size of the effect shows in a submitted file. An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中巧合组件的规模。"
+    },
+    {
+      "id": "S210",
+      "locator": "§IV-C 正文",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个值全部与参考一致。"
+    },
+    {
+      "id": "S211",
+      "locator": "§IV-C 正文",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标在 53 个最终答案中至少 52 个与参考一致。"
+    },
+    {
+      "id": "S212",
+      "locator": "§IV-C 正文",
+      "quote": "The relation scan is a screen and not a verdict: 72 of the 101 templates it flags carry a correct program, so each flag still needs a reading of the question.",
+      "supports": "关系扫描是筛查而非判决。"
+    },
+    {
+      "id": "S213",
+      "locator": "§IV-C 正文",
+      "quote": "After the replacement no shipped component with a reference form disagrees with it on any of the 1,160 draws.",
+      "supports": "替换后零不一致。"
+    },
+    {
+      "id": "S214",
+      "locator": "§IV-C 正文",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 27 个。"
+    },
+    {
+      "id": "S215",
+      "locator": "§IV-C 正文",
+      "quote": "The 5 September search selected a coincidence-fitted formula on 38 of the 290 templates, in 82 components.",
+      "supports": "9 月 5 日搜索在 38 个模板的 82 个组件上选择了巧合公式。"
+    },
+    {
+      "id": "S216",
+      "locator": "§IV-C 正文",
+      "quote": "On 87 templates the relation ties two or three parameters together instead of pinning one.",
+      "supports": "87 个模板的关系把两三个参数绑在一起。"
+    },
+    {
+      "id": "S217",
+      "locator": "§IV-C 正文",
+      "quote": "The relations broken there are 258 affine pairs, 42 constants, 30 fixed ratios, 12 fixed differences and 2 additive triples.",
+      "supports": "被打破关系的类型分布。"
+    },
+    {
+      "id": "S218",
+      "locator": "§IV-C 正文",
+      "quote": "All eleven labelled draws set current assets at exactly twice current liabilities, in round thousands such as 64,000 over 32,000 and 88,000 over 44,000, while the two test draws are 44,676 over 22,593 and 59,200 over 28,145.",
+      "supports": "速动比率模板的具体关系断裂例子。"
+    },
+    {
+      "id": "S219",
+      "locator": "§IV-C 正文",
+      "quote": "Some test draws also cross constraints the question text states, one disclosing a twelve-year savings horizon beside wording that fixes the horizon at three, four or five years, and another counting 375 days where the same question allows an integer from 1 through 365.",
+      "supports": "部分测试抽样越过题面声明的约束。"
+    },
+    {
+      "id": "S220",
+      "locator": "§IV-C 正文",
+      "quote": "In the share-split case, every labelled instance of the earnings-per-share template splits two for one, so a program that doubles the beginning share count reproduces all eleven gold values, while the question text says to multiply beginning shares by the split factor.",
+      "supports": "拆股例子的机制说明。"
+    },
+    {
+      "id": "S221",
+      "locator": "§IV-C 正文",
+      "quote": "We rebuilt the search of 5 September, stages 1 to 3, from the 2,900 training cases alone, shape index included, holding template identification out as well, and scored it on the 290 practice cases.",
+      "supports": "留出重建的实验设置。"
+    },
+    {
+      "id": "S222",
+      "locator": "§IV-C 正文",
+      "quote": "By the usual reading of such a control, the comparison is reassuring: the final-answer score falls by 0.013 and the step score by 0.009, and template identification still reaches all 290 cases, 289 of them by exact shape and one by the fuzzy tier.",
+      "supports": "留出重建的分数下降幅度很小。"
+    },
+    {
+      "id": "S223",
+      "locator": "§IV-C 正文",
+      "quote": "The gaps are small because the withheld instance is one more draw from the correlated pool, so it exposes only the coincidences that this one draw happens to break.",
+      "supports": "留出控制失效的原因：留出实例来自同一相关池。"
+    },
+    {
+      "id": "S224",
+      "locator": "§IV-C 正文",
+      "quote": "We wrote a reference form, the stated recipe as a program, for each of the 806 shipped components whose template carries a numeric quantity, which 289 of the 290 templates do.",
+      "supports": "参考形式覆盖 806 个组件、289 个模板。"
+    },
+    {
+      "id": "S225",
+      "locator": "§IV-C 正文",
+      "quote": "Every component the search shipped was compared with its reference on all 1,160 unlabelled seen-stratum draws, and the comparison first flagged 39 templates, 38 of them confirmed on a draw that exposes the coincidence, against 29 for the relation scan alone (Table IV).",
+      "supports": "声明计算审计在 1,160 个抽样上比较，确认 38 个模板。"
+    },
+    {
+      "id": "S226",
+      "locator": "§IV-C 正文",
+      "quote": "Where both programs clear the gate, the reference wins, because the gate cannot rank two programs that both clear it; 72 components in 36 templates were replaced and the other two templates take their generator form.",
+      "supports": "替换规则：两个程序都通过门控时参考胜出，替换 72 个组件。"
+    },
+    {
+      "id": "S227",
+      "locator": "§IV-C 正文",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "声明计算审计的局限：与作者解读一致而非分数。"
+    },
+    {
+      "id": "S228",
+      "locator": "§IV-C 正文",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "参考程序自身的解读错误可以被抓住。"
+    },
+    {
+      "id": "S229",
+      "locator": "§IV-C 正文",
+      "quote": "Each flag was settled by working an exposing draw from the question text, and the worked values of ten templates are pinned as tests in the released code, beside the reference forms.",
+      "supports": "每个标记通过从题面推演暴露抽样来裁决。"
+    },
+    {
+      "id": "S230",
+      "locator": "§IV-C 正文",
+      "quote": "The size of the effect shows in a submitted file. An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中巧合组件的规模。"
+    },
+    {
+      "id": "S231",
+      "locator": "§IV-C 正文",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个值全部与参考一致。"
+    },
+    {
+      "id": "S232",
+      "locator": "§IV-C 正文",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标在 53 个最终答案中至少 52 个与参考一致。"
+    },
+    {
+      "id": "S233",
+      "locator": "§IV-C 正文",
+      "quote": "The relation scan is a screen and not a verdict: 72 of the 101 templates it flags carry a correct program, so each flag still needs a reading of the question.",
+      "supports": "关系扫描是筛查而非判决。"
+    },
+    {
+      "id": "S234",
+      "locator": "§IV-C 正文",
+      "quote": "After the replacement no shipped component with a reference form disagrees with it on any of the 1,160 draws.",
+      "supports": "替换后零不一致。"
+    },
+    {
+      "id": "S235",
+      "locator": "§IV-C 正文",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 27 个。"
+    },
+    {
+      "id": "S236",
+      "locator": "§IV-C 正文",
+      "quote": "The 5 September search selected a coincidence-fitted formula on 38 of the 290 templates, in 82 components.",
+      "supports": "9 月 5 日搜索在 38 个模板的 82 个组件上选择了巧合公式。"
+    },
+    {
+      "id": "S237",
+      "locator": "§IV-C 正文",
+      "quote": "On 87 templates the relation ties two or three parameters together instead of pinning one.",
+      "supports": "87 个模板的关系把两三个参数绑在一起。"
+    },
+    {
+      "id": "S238",
+      "locator": "§IV-C 正文",
+      "quote": "The relations broken there are 258 affine pairs, 42 constants, 30 fixed ratios, 12 fixed differences and 2 additive triples.",
+      "supports": "被打破关系的类型分布。"
+    },
+    {
+      "id": "S239",
+      "locator": "§IV-C 正文",
+      "quote": "All eleven labelled draws set current assets at exactly twice current liabilities, in round thousands such as 64,000 over 32,000 and 88,000 over 44,000, while the two test draws are 44,676 over 22,593 and 59,200 over 28,145.",
+      "supports": "速动比率模板的具体关系断裂例子。"
+    },
+    {
+      "id": "S240",
+      "locator": "§IV-C 正文",
+      "quote": "Some test draws also cross constraints the question text states, one disclosing a twelve-year savings horizon beside wording that fixes the horizon at three, four or five years, and another counting 375 days where the same question allows an integer from 1 through 365.",
+      "supports": "部分测试抽样越过题面声明的约束。"
+    },
+    {
+      "id": "S241",
+      "locator": "§IV-C 正文",
+      "quote": "In the share-split case, every labelled instance of the earnings-per-share template splits two for one, so a program that doubles the beginning share count reproduces all eleven gold values, while the question text says to multiply beginning shares by the split factor.",
+      "supports": "拆股例子的机制说明。"
+    },
+    {
+      "id": "S242",
+      "locator": "§IV-C 正文",
+      "quote": "We rebuilt the search of 5 September, stages 1 to 3, from the 2,900 training cases alone, shape index included, holding template identification out as well, and scored it on the 290 practice cases.",
+      "supports": "留出重建的实验设置。"
+    },
+    {
+      "id": "S243",
+      "locator": "§IV-C 正文",
+      "quote": "By the usual reading of such a control, the comparison is reassuring: the final-answer score falls by 0.013 and the step score by 0.009, and template identification still reaches all 290 cases, 289 of them by exact shape and one by the fuzzy tier.",
+      "supports": "留出重建的分数下降幅度很小。"
+    },
+    {
+      "id": "S244",
+      "locator": "§IV-C 正文",
+      "quote": "The gaps are small because the withheld instance is one more draw from the correlated pool, so it exposes only the coincidences that this one draw happens to break.",
+      "supports": "留出控制失效的原因：留出实例来自同一相关池。"
+    },
+    {
+      "id": "S245",
+      "locator": "§IV-C 正文",
+      "quote": "We wrote a reference form, the stated recipe as a program, for each of the 806 shipped components whose template carries a numeric quantity, which 289 of the 290 templates do.",
+      "supports": "参考形式覆盖 806 个组件、289 个模板。"
+    },
+    {
+      "id": "S246",
+      "locator": "§IV-C 正文",
+      "quote": "Every component the search shipped was compared with its reference on all 1,160 unlabelled seen-stratum draws, and the comparison first flagged 39 templates, 38 of them confirmed on a draw that exposes the coincidence, against 29 for the relation scan alone (Table IV).",
+      "supports": "声明计算审计在 1,160 个抽样上比较，确认 38 个模板。"
+    },
+    {
+      "id": "S247",
+      "locator": "§IV-C 正文",
+      "quote": "Where both programs clear the gate, the reference wins, because the gate cannot rank two programs that both clear it; 72 components in 36 templates were replaced and the other two templates take their generator form.",
+      "supports": "替换规则：两个程序都通过门控时参考胜出，替换 72 个组件。"
+    },
+    {
+      "id": "S248",
+      "locator": "§IV-C 正文",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "声明计算审计的局限：与作者解读一致而非分数。"
+    },
+    {
+      "id": "S249",
+      "locator": "§IV-C 正文",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "参考程序自身的解读错误可以被抓住。"
+    },
+    {
+      "id": "S250",
+      "locator": "§IV-C 正文",
+      "quote": "Each flag was settled by working an exposing draw from the question text, and the worked values of ten templates are pinned as tests in the released code, beside the reference forms.",
+      "supports": "每个标记通过从题面推演暴露抽样来裁决。"
+    },
+    {
+      "id": "S251",
+      "locator": "§IV-C 正文",
+      "quote": "The size of the effect shows in a submitted file. An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中巧合组件的规模。"
+    },
+    {
+      "id": "S252",
+      "locator": "§IV-C 正文",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个值全部与参考一致。"
+    },
+    {
+      "id": "S253",
+      "locator": "§IV-C 正文",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标在 53 个最终答案中至少 52 个与参考一致。"
+    },
+    {
+      "id": "S254",
+      "locator": "§IV-C 正文",
+      "quote": "The relation scan is a screen and not a verdict: 72 of the 101 templates it flags carry a correct program, so each flag still needs a reading of the question.",
+      "supports": "关系扫描是筛查而非判决。"
+    },
+    {
+      "id": "S255",
+      "locator": "§IV-C 正文",
+      "quote": "After the replacement no shipped component with a reference form disagrees with it on any of the 1,160 draws.",
+      "supports": "替换后零不一致。"
+    },
+    {
+      "id": "S256",
+      "locator": "§IV-C 正文",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 27 个。"
+    },
+    {
+      "id": "S257",
+      "locator": "§IV-C 正文",
+      "quote": "The 5 September search selected a coincidence-fitted formula on 38 of the 290 templates, in 82 components.",
+      "supports": "9 月 5 日搜索在 38 个模板的 82 个组件上选择了巧合公式。"
+    },
+    {
+      "id": "S258",
+      "locator": "§IV-C 正文",
+      "quote": "On 87 templates the relation ties two or three parameters together instead of pinning one.",
+      "supports": "87 个模板的关系把两三个参数绑在一起。"
+    },
+    {
+      "id": "S259",
+      "locator": "§IV-C 正文",
+      "quote": "The relations broken there are 258 affine pairs, 42 constants, 30 fixed ratios, 12 fixed differences and 2 additive triples.",
+      "supports": "被打破关系的类型分布。"
+    },
+    {
+      "id": "S260",
+      "locator": "§IV-C 正文",
+      "quote": "All eleven labelled draws set current assets at exactly twice current liabilities, in round thousands such as 64,000 over 32,000 and 88,000 over 44,000, while the two test draws are 44,676 over 22,593 and 59,200 over 28,145.",
+      "supports": "速动比率模板的具体关系断裂例子。"
+    },
+    {
+      "id": "S261",
+      "locator": "§IV-C 正文",
+      "quote": "Some test draws also cross constraints the question text states, one disclosing a twelve-year savings horizon beside wording that fixes the horizon at three, four or five years, and another counting 375 days where the same question allows an integer from 1 through 365.",
+      "supports": "部分测试抽样越过题面声明的约束。"
+    },
+    {
+      "id": "S262",
+      "locator": "§IV-C 正文",
+      "quote": "In the share-split case, every labelled instance of the earnings-per-share template splits two for one, so a program that doubles the beginning share count reproduces all eleven gold values, while the question text says to multiply beginning shares by the split factor.",
+      "supports": "拆股例子的机制说明。"
+    },
+    {
+      "id": "S263",
+      "locator": "§IV-C 正文",
+      "quote": "We rebuilt the search of 5 September, stages 1 to 3, from the 2,900 training cases alone, shape index included, holding template identification out as well, and scored it on the 290 practice cases.",
+      "supports": "留出重建的实验设置。"
+    },
+    {
+      "id": "S264",
+      "locator": "§IV-C 正文",
+      "quote": "By the usual reading of such a control, the comparison is reassuring: the final-answer score falls by 0.013 and the step score by 0.009, and template identification still reaches all 290 cases, 289 of them by exact shape and one by the fuzzy tier.",
+      "supports": "留出重建的分数下降幅度很小。"
+    },
+    {
+      "id": "S265",
+      "locator": "§IV-C 正文",
+      "quote": "The gaps are small because the withheld instance is one more draw from the correlated pool, so it exposes only the coincidences that this one draw happens to break.",
+      "supports": "留出控制失效的原因：留出实例来自同一相关池。"
+    },
+    {
+      "id": "S266",
+      "locator": "§IV-C 正文",
+      "quote": "We wrote a reference form, the stated recipe as a program, for each of the 806 shipped components whose template carries a numeric quantity, which 289 of the 290 templates do.",
+      "supports": "参考形式覆盖 806 个组件、289 个模板。"
+    },
+    {
+      "id": "S267",
+      "locator": "§IV-C 正文",
+      "quote": "Every component the search shipped was compared with its reference on all 1,160 unlabelled seen-stratum draws, and the comparison first flagged 39 templates, 38 of them confirmed on a draw that exposes the coincidence, against 29 for the relation scan alone (Table IV).",
+      "supports": "声明计算审计在 1,160 个抽样上比较，确认 38 个模板。"
+    },
+    {
+      "id": "S268",
+      "locator": "§IV-C 正文",
+      "quote": "Where both programs clear the gate, the reference wins, because the gate cannot rank two programs that both clear it; 72 components in 36 templates were replaced and the other two templates take their generator form.",
+      "supports": "替换规则：两个程序都通过门控时参考胜出，替换 72 个组件。"
+    },
+    {
+      "id": "S269",
+      "locator": "§IV-C 正文",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "声明计算审计的局限：与作者解读一致而非分数。"
+    },
+    {
+      "id": "S270",
+      "locator": "§IV-C 正文",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "参考程序自身的解读错误可以被抓住。"
+    },
+    {
+      "id": "S271",
+      "locator": "§IV-C 正文",
+      "quote": "Each flag was settled by working an exposing draw from the question text, and the worked values of ten templates are pinned as tests in the released code, beside the reference forms.",
+      "supports": "每个标记通过从题面推演暴露抽样来裁决。"
+    },
+    {
+      "id": "S272",
+      "locator": "§IV-C 正文",
+      "quote": "The size of the effect shows in a submitted file. An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中巧合组件的规模。"
+    },
+    {
+      "id": "S273",
+      "locator": "§IV-C 正文",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个值全部与参考一致。"
+    },
+    {
+      "id": "S274",
+      "locator": "§IV-C 正文",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标在 53 个最终答案中至少 52 个与参考一致。"
+    },
+    {
+      "id": "S275",
+      "locator": "§IV-C 正文",
+      "quote": "The relation scan is a screen and not a verdict: 72 of the 101 templates it flags carry a correct program, so each flag still needs a reading of the question.",
+      "supports": "关系扫描是筛查而非判决。"
+    },
+    {
+      "id": "S276",
+      "locator": "§IV-C 正文",
+      "quote": "After the replacement no shipped component with a reference form disagrees with it on any of the 1,160 draws.",
+      "supports": "替换后零不一致。"
+    },
+    {
+      "id": "S277",
+      "locator": "§IV-C 正文",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 27 个。"
+    },
+    {
+      "id": "S278",
+      "locator": "§IV-C 正文",
+      "quote": "The 5 September search selected a coincidence-fitted formula on 38 of the 290 templates, in 82 components.",
+      "supports": "9 月 5 日搜索在 38 个模板的 82 个组件上选择了巧合公式。"
+    },
+    {
+      "id": "S279",
+      "locator": "§IV-C 正文",
+      "quote": "On 87 templates the relation ties two or three parameters together instead of pinning one.",
+      "supports": "87 个模板的关系把两三个参数绑在一起。"
+    },
+    {
+      "id": "S280",
+      "locator": "§IV-C 正文",
+      "quote": "The relations broken there are 258 affine pairs, 42 constants, 30 fixed ratios, 12 fixed differences and 2 additive triples.",
+      "supports": "被打破关系的类型分布。"
+    },
+    {
+      "id": "S281",
+      "locator": "§IV-C 正文",
+      "quote": "All eleven labelled draws set current assets at exactly twice current liabilities, in round thousands such as 64,000 over 32,000 and 88,000 over 44,000, while the two test draws are 44,676 over 22,593 and 59,200 over 28,145.",
+      "supports": "速动比率模板的具体关系断裂例子。"
+    },
+    {
+      "id": "S282",
+      "locator": "§IV-C 正文",
+      "quote": "Some test draws also cross constraints the question text states, one disclosing a twelve-year savings horizon beside wording that fixes the horizon at three, four or five years, and another counting 375 days where the same question allows an integer from 1 through 365.",
+      "supports": "部分测试抽样越过题面声明的约束。"
+    },
+    {
+      "id": "S283",
+      "locator": "§IV-C 正文",
+      "quote": "In the share-split case, every labelled instance of the earnings-per-share template splits two for one, so a program that doubles the beginning share count reproduces all eleven gold values, while the question text says to multiply beginning shares by the split factor.",
+      "supports": "拆股例子的机制说明。"
+    },
+    {
+      "id": "S284",
+      "locator": "§IV-C 正文",
+      "quote": "We rebuilt the search of 5 September, stages 1 to 3, from the 2,900 training cases alone, shape index included, holding template identification out as well, and scored it on the 290 practice cases.",
+      "supports": "留出重建的实验设置。"
+    },
+    {
+      "id": "S285",
+      "locator": "§IV-C 正文",
+      "quote": "By the usual reading of such a control, the comparison is reassuring: the final-answer score falls by 0.013 and the step score by 0.009, and template identification still reaches all 290 cases, 289 of them by exact shape and one by the fuzzy tier.",
+      "supports": "留出重建的分数下降幅度很小。"
+    },
+    {
+      "id": "S286",
+      "locator": "§IV-C 正文",
+      "quote": "The gaps are small because the withheld instance is one more draw from the correlated pool, so it exposes only the coincidences that this one draw happens to break.",
+      "supports": "留出控制失效的原因：留出实例来自同一相关池。"
+    },
+    {
+      "id": "S287",
+      "locator": "§IV-C 正文",
+      "quote": "We wrote a reference form, the stated recipe as a program, for each of the 806 shipped components whose template carries a numeric quantity, which 289 of the 290 templates do.",
+      "supports": "参考形式覆盖 806 个组件、289 个模板。"
+    },
+    {
+      "id": "S288",
+      "locator": "§IV-C 正文",
+      "quote": "Every component the search shipped was compared with its reference on all 1,160 unlabelled seen-stratum draws, and the comparison first flagged 39 templates, 38 of them confirmed on a draw that exposes the coincidence, against 29 for the relation scan alone (Table IV).",
+      "supports": "声明计算审计在 1,160 个抽样上比较，确认 38 个模板。"
+    },
+    {
+      "id": "S289",
+      "locator": "§IV-C 正文",
+      "quote": "Where both programs clear the gate, the reference wins, because the gate cannot rank two programs that both clear it; 72 components in 36 templates were replaced and the other two templates take their generator form.",
+      "supports": "替换规则：两个程序都通过门控时参考胜出，替换 72 个组件。"
+    },
+    {
+      "id": "S290",
+      "locator": "§IV-C 正文",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "声明计算审计的局限：与作者解读一致而非分数。"
+    },
+    {
+      "id": "S291",
+      "locator": "§IV-C 正文",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "参考程序自身的解读错误可以被抓住。"
+    },
+    {
+      "id": "S292",
+      "locator": "§IV-C 正文",
+      "quote": "Each flag was settled by working an exposing draw from the question text, and the worked values of ten templates are pinned as tests in the released code, beside the reference forms.",
+      "supports": "每个标记通过从题面推演暴露抽样来裁决。"
+    },
+    {
+      "id": "S293",
+      "locator": "§IV-C 正文",
+      "quote": "The size of the effect shows in a submitted file. An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中巧合组件的规模。"
+    },
+    {
+      "id": "S294",
+      "locator": "§IV-C 正文",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个值全部与参考一致。"
+    },
+    {
+      "id": "S295",
+      "locator": "§IV-C 正文",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标在 53 个最终答案中至少 52 个与参考一致。"
+    },
+    {
+      "id": "S296",
+      "locator": "§IV-C 正文",
+      "quote": "The relation scan is a screen and not a verdict: 72 of the 101 templates it flags carry a correct program, so each flag still needs a reading of the question.",
+      "supports": "关系扫描是筛查而非判决。"
+    },
+    {
+      "id": "S297",
+      "locator": "§IV-C 正文",
+      "quote": "After the replacement no shipped component with a reference form disagrees with it on any of the 1,160 draws.",
+      "supports": "替换后零不一致。"
+    },
+    {
+      "id": "S298",
+      "locator": "§IV-C 正文",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 27 个。"
+    },
+    {
+      "id": "S299",
+      "locator": "§IV-C 正文",
+      "quote": "The 5 September search selected a coincidence-fitted formula on 38 of the 290 templates, in 82 components.",
+      "supports": "9 月 5 日搜索在 38 个模板的 82 个组件上选择了巧合公式。"
+    },
+    {
+      "id": "S300",
+      "locator": "§IV-C 正文",
+      "quote": "On 87 templates the relation ties two or three parameters together instead of pinning one.",
+      "supports": "87 个模板的关系把两三个参数绑在一起。"
+    }
+  ],
+  "limits": [
+    "声明计算审计是与作者对题面解读的一致性，不是组织者分数；一个与搜索错误在所有未标注抽样上巧合的解读错误将不可见。",
+    "每个模板只有四个未标注抽样，未被任何抽样打破的巧合保持不可见，但也不会影响分数。",
+    "练习集头条分数按构造是样本内的。",
+    "隐藏层测试不发布金标，程序依赖第 III-D 节的审核与检查，组织者隐藏分是唯一真值。",
+    "设计观察只在一个杯赛上测量。",
+    "Task 3 的留出练习集分数受练习文件截断实例文档影响，且留出用例与构建集共享申报者。",
+    "Task 3 测试答案未公开，诊断分组不能确定哪些导致 23 个错误。"
+  ],
+  "suggestedValidation": [
+    "在第二个模板生成基准上复现参数关系扫描与声明计算审计，检验 101/290 与 38/290 的量级是否可迁移。",
+    "对隐藏层 348 个用例，在获得金标后分解转写程序的错误率，并与归纳搜索在隐藏结构上的表现对比。",
+    "增加每个模板的未标注抽样数量，检验未被四个抽样打破的巧合是否会在更多抽样上暴露。",
+    "对 Task 3 的 23 个测试错误，在获得金标后按事实选择策略、回退证据、规则范围分解错误来源。",
+    "检验把已发布实例改为与评估抽样同样通用的采样器后，留出重建能否抓住更多巧合组件。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49058.txt",
+    "materialChars": 63427,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 16407,
+      "completion_tokens": 32348,
+      "total_tokens": 48755
+    },
+    "generatedAt": "2027-01-01T00:32:57.244Z"
+  }
+}

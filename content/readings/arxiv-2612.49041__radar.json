@@ -1,0 +1,505 @@
+{
+  "paperId": "arxiv-2612.49041",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:43:20.090Z",
+  "deck": "这项工作改了什么：ReCal-Route 在预算约束下直接优化 Fβ，并用调用后重校准提升 LLM 裁判路由。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "LLM-as-a-judge 在内容审核等场景中需要快速评估大量条目。不同 LLM 裁判在推理成本、推理能力和与人类判断的一致性上差异很大，因此出现路由问题：在调用前利用可用信息决定由哪个裁判评估，以及是否再咨询第二个裁判，目标是在预算内提升分类表现。"
+        },
+        {
+          "type": "p",
+          "text": "论文的问题签名是：路由在 LLM-as-a-judge 研究中很重要，因为它能以成本有效的方式组合具有不同比较优势的模型。实际部署中，路由器常以 precision、recall、F1 等可解释分类指标衡量，但现有方法通常优化平均代理质量，未必与这些部署指标对齐。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它把路由目标直接换成用户指定的分类指标 Fβ，并额外利用 LLM 返回的置信分数和调用前上下文做调用后重校准，且不增加模型调用次数。论文还在真实 VLM 安全筛查任务上报告了 F1 对比。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作已经把路由和级联用于 LLM 调用，但论文指出两个主要局限：第一，现有方法大多优化平均每查询质量，例如最小化 0–1 损失或最大化代理质量分数，难以纳入假阴性与假阳性的差异，也难以直接优化 precision、recall、F1 等非线性聚合指标；第二，使用被选裁判的原始标签会丢弃 LLM 返回的置信分数和调用前上下文等信息。"
+        },
+        {
+          "type": "list",
+          "title": "论文列出的前作与局限",
+          "items": [
+            "Chen et al. (2020, 2024)、Hu et al. (2024)、Ong et al. (2025)、Dekoninck et al. (2025)、Zhang et al. (2025)、Li et al. (2026) 等路由方法主要优化平均每查询质量或代理质量分数。",
+            "precision 和 F1 是聚合分类率的非线性函数，一般不能写成固定每查询分数的平均或期望。",
+            "原始路由直接把 LLM 标签作为最终输出，未利用置信分数、调用前上下文等辅助信息。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有 LLM 裁判路由器优化的是平均代理质量，而不是部署时真正使用的 precision、recall、F1 等非线性分类指标，并且丢弃了调用后返回的置信信息。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是 ReCal-Route：把带预算约束的重校准路由写成约束非线性策略学习问题，直接以 Fβ 为目标；用交叉拟合估计条件标签概率，用混合整数线性规划选择路由策略，再用调用后重校准把 LLM 标签、置信分数和上下文映射为最终二分类决策。重校准的决策类包含“只用 LLM 原始标签”这一常见规则，因此在总体最优处不会比未校准版本更差。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文改的是“优化目标”和“最终决策”两个环节：目标从平均代理质量改为 Fβ，最终决策从原始 LLM 标签改为基于条件概率估计的阈值化决策。这样既对齐部署指标，又利用调用后已有信息，且不增加模型调用。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "理论分析假设训练与部署之间没有分布偏移，并要求预算约束可行、标签为正的概率有下界、成本有界。重校准需要静态标注数据集和每个候选计划的预测；论文的实测集中在 VLM 安全筛查，其他任务和分布偏移场景未在材料中验证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "ReCal-Route 的输入是静态训练数据：每个条目有二元标签 Y、调用前上下文 Z，以及每个候选调用计划 a 的预测 X_a 和成本 c_a。候选计划包括单个 LLM 裁判，也包括用 AND/OR 构造的级联计划；级联计划可按调用顺序提前停止，因此成本可能远小于所有模型成本之和。输出是一个路由策略 g=(π,p,t)：π 根据上下文选择计划，p 是各计划的条件概率估计，t 是最终阈值。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "对象",
+            "含义"
+          ],
+          "rows": [
+            [
+              "Y",
+              "二元真实标签，Y=1 表示违规或不安全"
+            ],
+            [
+              "Z",
+              "调用任何 LLM 裁判前可观察的上下文向量"
+            ],
+            [
+              "X_a",
+              "计划 a 返回的预测，通常包含二元标签 y_a 和置信分数 q_a"
+            ],
+            [
+              "c_a",
+              "调用计划 a 的成本，级联计划按实际调用计费"
+            ],
+            [
+              "π",
+              "路由器，把上下文 Z 映射到候选计划 a"
+            ],
+            [
+              "p_a(z,x)",
+              "条件概率估计 P(Y=1 | Z=z, X_a=x)"
+            ],
+            [
+              "t",
+              "把概率估计转成二元决策的阈值"
+            ],
+            [
+              "最终决策",
+              "1{p_{π(Z)}(Z,X_{π(Z)}) > t}"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "ReCal-Route 操作步骤",
+          "items": [
+            {
+              "title": "划分上下文",
+              "text": "学习上下文 Z 的粗分区 χ，把 Z 分成 K 个单元，每个单元分配一个计划：π(z)=π_{χ(z)}。论文用学习到的标量摘要的分位数箱构造分区。"
+            },
+            {
+              "title": "交叉拟合条件概率",
+              "text": "把训练数据分成 V 折；对每个留出折，用其余数据为每个计划 a 拟合 P(Y=1 | Z, X_a) 的预测模型，得到交叉拟合估计 p̂_a^{(-v)}。级联计划使用实际被激活组件的估计。"
+            },
+            {
+              "title": "给定 φ 求最优阈值",
+              "text": "对试验水平 φ，令阈值 t=φ/(1+β²)。在固定路由 π 时，最优决策规则是 h_{a,t}(z,x)=1{p_a(z,x)>t}。"
+            },
+            {
+              "title": "用 MILP 优化路由器",
+              "text": "固定交叉拟合概率、分区和 φ，构造混合整数线性规划：二元变量 x_{ka} 表示是否给单元 k 分配计划 a，约束包括预算和每个单元恰好选一个计划，目标来自 Fβ 的线性化形式。"
+            },
+            {
+              "title": "更新 φ 并选最优可行迭代",
+              "text": "从 φ=0 开始，解 MILP，评估当前策略的交叉拟合 Fβ，把 φ 更新为当前 Fβ，重复直到停止；保留估计 Fβ 最大的可行策略。"
+            },
+            {
+              "title": "全数据重拟合与最终阈值",
+              "text": "用全部训练数据重新拟合概率模型得到 p̂，固定路由 π̂ 后，在训练数据上选择使 Fβ 最大的最终阈值 t̂。部署时调用计划 π̂(z)，返回 1{p̂_{π̂(z)}(z,x)>t̂}。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "F_β(g) = (1+β²) TP(g) / (P(Ŷ_g=1) + β² P(Y=1))",
+          "plain": "白话解释：Fβ 是 precision 和 recall 的加权调和指标。β 控制召回相对精确率的权重；β→0 趋近 precision，β→∞ 趋近 recall，β=1 就是 F1。TP(g) 是真实为正且预测为正的期望数量，分母是预测为正的期望数量加上 β² 倍真实为正的期望数量。"
+        },
+        {
+          "type": "formula",
+          "expression": "Q_φ(π) = E[((1+β²)Y - φ) h_{π(Z),t}(Z,X_{π(Z)})] - φ β² ρ",
+          "plain": "白话解释：这是 Fβ 的线性化目标。ρ=P(Y=1)。对固定决策规则 h，最大化 Q_φ 等价于在某个 φ 下寻找最优 Fβ；当 φ 取到最优 Fβ 值时，预算约束下 Q_φ 的最大值为 0。阈值取 t=φ/(1+β²)。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个 VLM 安全筛查条目",
+          "text": "假设一个条目是 AI 生成的 3D 内容，调用前上下文 Z 包含内容标签或 CLIP 嵌入。候选计划包括单个 VLM 裁判 j，以及级联计划 j∧k：先调用 j，若 j 输出正标签再调用 k，否则提前停止。训练阶段，ReCal-Route 用交叉拟合估计每个计划的条件概率 p_a(z,x)。部署时，路由器根据 Z 选择计划 π(z)。若选中 j∧k 且 j 输出负标签，则只支付 j 的成本，最终决策由 p_{j}(z,x_j) 与阈值 t 比较；若 j 输出正标签，则调用 k，最终决策由 p_{j,k}(z,x_j,x_k) 与 t 比较。这样既利用级联节省成本，又用重校准把置信分数和上下文纳入最终判断。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：论文把 ReCal-Route 应用于一家科技公司的 VLM 安全筛查任务，识别违反审核政策的 AI 生成 3D 内容，以人工审核标签为真实标签。数据包含 3,788 个条目和 6 个 VLM 裁判；评估 3 种输入设置（render-only、render–mesh grid、multimodal）与 2 种上下文（6 个内容标签或 CLIP 嵌入）的组合，每种组合做 40 次分层 70/30 训练/测试划分。预算 B 以每 1,000 个条目的名义成本单位计。论文从 66 个候选计划中选出 20 个计划，所有方法在相同预算下使用相同 20 个计划。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1：B=5.5 时 20 个 VLM 调用计划的平均留出 F1（%）；括号内为成功划分数量",
+          "headers": [
+            "方法",
+            "标签 Render-only",
+            "标签 Mesh grid",
+            "标签 Multimodal",
+            "CLIP Render-only",
+            "CLIP Mesh grid",
+            "CLIP Multimodal"
+          ],
+          "rows": [
+            [
+              "Raw",
+              "65.14",
+              "71.96",
+              "68.49",
+              "66.80",
+              "72.93",
+              "69.28"
+            ],
+            [
+              "ReCal-Route",
+              "83.83",
+              "84.18",
+              "77.38",
+              "85.60",
+              "85.12",
+              "77.08"
+            ],
+            [
+              "RouterBench-kNN",
+              "57.41",
+              "63.26",
+              "61.72 (35)",
+              "61.69",
+              "67.01",
+              "71.58"
+            ],
+            [
+              "Avengers-Pro",
+              "61.07",
+              "66.01",
+              "67.38 (39)",
+              "66.30",
+              "72.74",
+              "70.04"
+            ],
+            [
+              "Unified Router",
+              "59.40",
+              "66.11",
+              "67.48 (39)",
+              "61.65",
+              "68.27",
+              "68.66"
+            ],
+            [
+              "WISERouter",
+              "–",
+              "–",
+              "67.50 (2)",
+              "–",
+              "–",
+              "–"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在表 1 的六个设置中，有五个设置 ReCal-Route 在全部 40 个成功划分上优于最佳竞争者，领先 5.50–22.76 个百分点。多模态输入加标签时，没有竞争者在全部 40 个划分上找到可行策略。即使不做重校准、只优化 F1 的 Raw 版本，在 render-only 和 render–mesh grid 输入、两种上下文下也优于最佳此类竞争者。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "表 1 与正文对比结果支持：ReCal-Route 在 B=5.5 的多数设置中取得最高平均留出 F1，且 Raw 版本在部分设置中也优于竞争方法。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 1 的数字是 40 次分层 70/30 划分上的平均留出 F1，预算固定为 B=5.5，且只使用 20 个选定的 VLM 调用计划。部分竞争方法只在少于 40 个划分上找到可行策略，括号内给出了成功划分数；这些均值只覆盖成功划分，不能直接与全部 40 个划分的均值等同。其他预算的结果在附录 C，材料中显示整体趋势相似，但具体数字需按预算和设置分别看。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "调用后重校准消融（+R_acc）",
+              "setup": "在 B=5.5、相同 20 个计划下，给四个竞争方法也加上重校准；重校准模型从与 ReCal-Route 相同的候选模型中按 OOF 准确率选择，并固定各竞争方法原有优化过程，再为其自身准确率目标选阈值。",
+              "result": "表 2 显示，在全部 15 个有 40 个划分结果的比较中，调用后重校准都提升了 F1。ReCal-Route 在三个标签设置和 CLIP render-only 输入下仍最好；CLIP render–mesh grid 下比重校准后的 Unified Router 低 0.40 个百分点，但成本低 5.7%（5.219 对 5.537）；多模态 CLIP 下与重校准后的 Unified Router 在 F1 和成本上相当。",
+              "conclusion": "重校准本身对多种路由器都有增益；ReCal-Route 的优势不仅来自重校准，也来自其路由策略和选择准则。",
+              "status": "reported"
+            },
+            {
+              "name": "Raw 与 ReCal-Route 对比（无重校准的 F1 路由）",
+              "setup": "Raw 是 ReCal-Route 去掉重校准、直接使用 LLM 原始标签的版本，同样优化 F1 并在相同预算和计划下评估。",
+              "result": "表 1 中 Raw 在标签和 CLIP 的 render-only、render–mesh grid 设置下优于最佳此类竞争者；ReCal-Route 在所有六个设置中均高于 Raw。",
+              "conclusion": "直接优化 F1 的路由本身已有收益，重校准在此基础上进一步提升。",
+              "status": "reported"
+            },
+            {
+              "name": "不同预算下的结果",
+              "setup": "论文在 B=5.25、5.5、5.75、6 四个预算下报告结果，附录 C 给出表 5 和表 6。",
+              "result": "正文称其他预算结果与 B=5.5 大体相似；附录 C 显示在 24 个设置与预算组合中，ReCal-Route 在 22 个组合中返回成功策略，失败的两个组合（B=5.25，标签和嵌入）中其他方法也失败；在成功组合中，ReCal-Route 比最佳此类竞争者高 3.82–29.03 个百分点。",
+              "conclusion": "预算变化下结论总体保持，但 B=5.25 的多模态设置成功划分数较少，需谨慎解读。",
+              "status": "reported"
+            },
+            {
+              "name": "分区、损失函数与正则化选择的消融",
+              "setup": "论文在方法部分提到可考虑多个分区、损失函数和正则化水平，并按交叉拟合 F1 选择策略；实验使用多个分区以及带岭正则化的线性和逻辑回归。",
+              "result": "材料没有给出各分区、损失函数或正则化水平单独贡献的消融数字。",
+              "conclusion": "现有材料不足以判断各候选分区和重校准模型族分别带来多少增益。",
+              "status": "missing_material"
+            },
+            {
+              "name": "级联计划与单裁判计划的单独消融",
+              "setup": "候选计划包括单裁判和 AND/OR 级联，但实验统一使用选定的 20 个计划。",
+              "result": "材料没有报告只保留单裁判或只保留级联计划的对比实验。",
+              "conclusion": "无法从现有材料判断级联计划对最终 F1 的单独贡献。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：重校准消融是论文最直接的设计验证。表 2 表明，给竞争方法也加上重校准后，它们普遍提升，但 ReCal-Route 在多数设置中仍领先，说明“直接优化 Fβ 的路由”与“调用后重校准”是两个可分离的收益来源。需要注意，竞争方法的重校准按 OOF 准确率选模型和阈值，而 ReCal-Route 按 F1 选模型和阈值，因此表 2 的对比同时反映路由策略和选择准则的差异，不能完全归因于重校准本身。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "材料未明确列出论文自述局限；结论部分只总结方法与结果，没有单独列出局限性段落。",
+            "理论分析假设训练与部署之间没有分布偏移，且预算约束可行、标签为正的概率有下界、成本有界。",
+            "实测集中在一家科技公司的 VLM 安全筛查任务，其他任务和分布偏移场景未在材料中验证。",
+            "部分竞争方法在若干设置下未能在全部 40 个划分上找到可行策略，相关均值只覆盖成功划分。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张",
+          "items": [
+            "ReCal-Route 是一个预算感知框架，直接优化用户指定的分类指标 Fβ，而不是平均代理质量。",
+            "它用准线性表示把路由写成带 nuisance 参数的混合整数线性规划，并引入调用后重校准，在不增加模型调用的情况下改进决策。",
+            "理论上给出以概率和阈值估计误差表示的 regret 界，并证明总体重校准的 no-harm 性质：最优重校准不会降低性能，原始决策未完美校准时可严格改进。",
+            "在真实 VLM 安全筛查任务中，ReCal-Route 在 B=5.5 的多数设置下取得最高平均留出 F1，并在其他预算下总体保持优势。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "训练与部署之间没有分布偏移；预算约束可行；标签为正的概率有下界；成本有界。",
+            "重校准需要静态标注数据集和每个候选计划的预测；候选计划集合固定且有限。",
+            "实验结论基于 40 次分层 70/30 划分、20 个选定 VLM 调用计划和特定预算；部分竞争方法只在成功划分上报告均值。",
+            "理论 regret 界依赖 margin 条件和概率估计误差条件；快速率还需要额外的策略间隙假设。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料没有给出分区、损失函数和正则化水平各自贡献的消融数字。",
+            "材料没有报告级联计划与单裁判计划的单独消融。",
+            "分布偏移、其他任务类型和更大规模部署下的表现未在材料中验证。",
+            "部分设置下竞争方法未能在全部 40 个划分上找到可行策略，相关比较存在成功划分选择问题。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "当部署指标是 Fβ 这类非线性分类指标且预算受限时，把路由目标直接对齐该指标，并用调用后重校准利用已有置信信息，是在不增加模型调用下提升 LLM 裁判路由的可行路径；其收益在论文的 VLM 安全筛查实验中成立，但依赖无分布偏移和可行预算等条件。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5 表 1",
+      "quote": "ReCal-Route | 83.83 | 84.18 | 77.38 | 85.60 | 85.12 | 77.08",
+      "supports": "表 1 中 ReCal-Route 在 B=5.5 的六个设置下取得最高平均留出 F1。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5 Comparison results 段",
+      "quote": "In five of the six settings in Table 1, ReCal-Route outperforms the best competitor with all 40 successful splits by $5.50$ – $22.76$ percentage points (pp).",
+      "supports": "正文报告 ReCal-Route 在六个设置中的五个优于最佳竞争者，领先 5.50–22.76 个百分点。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5 Post-call recalibration 段",
+      "quote": "Post-call recalibration improves $F_{1}$ in all 15 comparisons with results on all 40 splits.",
+      "supports": "表 2 消融显示调用后重校准在全部 15 个有 40 个划分结果的比较中提升 F1。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5 Post-call recalibration 段",
+      "quote": "With CLIP on the render–mesh grid, we lose $0.40$ pp to recalibrated Unified Router but spend $5.7\\%$ less ( $5.219$ versus $5.537$ ).",
+      "supports": "在 CLIP render–mesh grid 设置下，ReCal-Route 比重校准后的 Unified Router 低 0.40 个百分点但成本低 5.7%。"
+    },
+    {
+      "id": "S5",
+      "locator": "§1 Introduction 第 2 段",
+      "quote": "First, existing methods largely optimize average per-query quality, for example by minimizing 0–1 loss or maximizing a proxy quality score.",
+      "supports": "前作缺口：现有方法主要优化平均每查询质量或代理质量分数。"
+    },
+    {
+      "id": "S6",
+      "locator": "§1 Introduction 第 2 段",
+      "quote": "Second, using the selected judge’s raw label can discard information returned by the LLM.",
+      "supports": "前作缺口：使用原始标签会丢弃 LLM 返回的置信分数等信息。"
+    },
+    {
+      "id": "S7",
+      "locator": "§2.2 Raw and recalibrated routing",
+      "quote": "When the raw labels are poorly calibrated for some contexts or types of predictions, such as positive labels with low confidence, recalibration can substantially improve the final decisions without collecting more data or making additional LLM calls.",
+      "supports": "重校准可在不增加数据和 LLM 调用的情况下改进最终决策。"
+    },
+    {
+      "id": "S8",
+      "locator": "§3 Step 4",
+      "quote": "For fixed $\\phi$ , (8) is a mixed-integer linear program. Its solution gives a router that maps each occupied cell $k$ to the plan $a$ for which $x_{ka}=1$ .",
+      "supports": "方法用混合整数线性规划求解路由策略。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.2 Theorem 1 后段",
+      "quote": "Theorem 1 provides a statistical guarantee for ReCal-Route.",
+      "supports": "论文给出 ReCal-Route 的统计保证，即 regret 界。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.4 Population gain over raw routing",
+      "quote": "The inequality in (18) holds because post-call decision rules include the raw decisions.",
+      "supports": "重校准的决策类包含原始决策，因此总体最优重校准不会比原始路由更差。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5 实验设置段",
+      "quote": "We study 3,788 items and 6 VLM judges.",
+      "supports": "实验使用 3,788 个条目和 6 个 VLM 裁判。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5 实验设置段",
+      "quote": "We evaluate each of the six combinations of input setting and context on 40 stratified 70/30 training/test splits.",
+      "supports": "实验在六种输入设置与上下文组合上各做 40 次分层 70/30 划分。"
+    },
+    {
+      "id": "S13",
+      "locator": "附录 C 第 2 段",
+      "quote": "The results show that in $22/24$ combinations of setting and budget, ReCal-Route returns a successful procedure, and where it fails to do so all the other methods also fail to return a successful procedure ( $B=5.25$ , both tags and embeddings).",
+      "supports": "附录 C 显示 ReCal-Route 在 24 个设置与预算组合中的 22 个返回成功策略，失败的两个组合中其他方法也失败。"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.1 Assumption 1 前段",
+      "quote": "Our theoretical analysis assumes no distribution shift between training and deployment.",
+      "supports": "理论分析假设训练与部署之间没有分布偏移。"
+    }
+  ],
+  "limits": [
+    "材料未明确列出论文自述局限；结论部分没有单独的局限性段落，依据是 §6 Conclusion and Limitations 只总结方法与结果。",
+    "理论分析假设训练与部署之间没有分布偏移，且预算约束可行、标签为正的概率有下界、成本有界。",
+    "实测集中在一家科技公司的 VLM 安全筛查任务，其他任务和分布偏移场景未在材料中验证。",
+    "部分竞争方法在若干设置下未能在全部 40 个划分上找到可行策略，相关均值只覆盖成功划分。"
+  ],
+  "suggestedValidation": [
+    "在存在训练与部署分布偏移的场景下验证 ReCal-Route 的 regret 界和实际 F1 表现。",
+    "在 VLM 安全筛查之外的任务（如文本内容审核、其他二元分类判断）上复现实验，检验结论是否外推。",
+    "补充分区、损失函数、正则化水平以及级联计划与单裁判计划的单独消融，量化各组件贡献。",
+    "在更多预算水平和更大规模数据上评估成功划分率与成本-性能权衡，并报告失败划分的处理方式。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49041.txt",
+    "materialChars": 96613,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 32340,
+      "completion_tokens": 6384,
+      "total_tokens": 38724
+    },
+    "generatedAt": "2027-01-01T00:43:20.090Z"
+  }
+}

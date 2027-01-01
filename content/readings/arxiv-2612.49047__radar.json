@@ -1,0 +1,740 @@
+{
+  "paperId": "arxiv-2612.49047",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:38:50.324Z",
+  "deck": "这项工作改了什么：黑盒LLM离线合成白盒规则策略，冻结后零LLM调用实时对战，并用代码审计与Base-H校准相对评测。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文来自 Agentic AI 方向，任务签名是 arXiv cs.AI，关键词包括 coding agent 与 failure mode。它要回答的现实问题是：深度强化学习（DRL）能训练出很强的游戏玩家，但策略是神经网络，失败时很难指出是哪一步决策导致，修复通常意味着重新训练；手写规则可读可改，却受限于人工编写复杂度；每一步都调用 LLM 又太慢太贵，难以支撑实时对战。论文把这三条路线的取舍摆在一起，提出“Return to the Rules”：让黑盒编码智能体在离线阶段写、测、演化一份独立的规则策略代码，开发结束后冻结代码，实时对战阶段零 LLM 调用。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：它不只是提出一个方法，还搭了一个跨 7 款游戏、4 个品类、124,568 场对局的相对竞技基准 AI-Esport Bench，并做了两类容易被忽略的检查。第一类是白盒审计：把提交的源码和动作日志放在一起看，找出“代码合法、零异常、但几乎每局都输”的静默缺陷，例如 80,640 局空棋盘结束。第二类是评测可靠性：多人游戏里一个策略的分数取决于同桌对手，论文用 Base-H 固定参考桌重放 16 个 Battlegrounds 策略，发现 64 个跨组比较中有 12 个被反转，包括两个组冠军。这两点让论文从“谁排第一”推进到“排名在什么条件下可信、失败能否定位到代码”。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "问题签名怎么读",
+          "text": "材料给出的问题签名是：DRL 产生强但难审计、难修复的玩家，手写规则可检查但受人工编写复杂度限制。论文的切入点是“程序空间里的离线决策优化”：把策略写成可读代码，用预训练先验和编码智能体的迭代执行反馈来替代人工编写，同时保留规则策略的独立执行与可审计性。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分四类，各有缺口。DRL 游戏智能体（Dota 2、StarCraft II、Honor of Kings 等）很强，但需要长训练且难检查；把 LLM 当玩家、每步查询的基准（VideoGameBench、Orak、Game Arena 等）灵活但实时性受慢响应限制；可读策略方向（行为树、程序搜索、神经策略转决策树、LLM 写控制代码）解决了可读性，但多数工作把模型放在一个设计好的搜索循环里，而不是让现成编码智能体自己决定怎么练、改什么；编码智能体竞赛方向（CodeClash、CATArena、Compiled Agency、Coding4Games、AAArena）已经让生成的程序互相对战，但材料指出本文的增量是跨 7 款游戏、含原生商业电竞引擎与多人模拟器的直接对抗赛、代码级静默失败审计，以及多人分数跨组可比性的受控检验。"
+        },
+        {
+          "type": "list",
+          "title": "前作与缺口（按材料归纳）",
+          "items": [
+            "DRL 游戏智能体：强，但难审计、难修复，修复通常要重训。",
+            "LLM 每步当玩家：灵活，但每步推理慢且贵，实时对战受限。",
+            "可读策略/程序搜索：可读，但多数把模型放进设计好的搜索循环，且多集中在单智能体环境求解。",
+            "编码智能体竞赛：已让程序互相对战，但材料认为缺少跨多引擎的直接对抗、静默失败代码审计和跨组分数校准。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有路线要么强而不可审计，要么可读但依赖人工或固定搜索循环，要么让程序对战却没有回答“静默失败能否定位到代码”和“多人相对分数能否跨组比较”。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是把策略构建整体搬到离线程序空间：基础模型预训练把大规模搜索前置成对代码与决策逻辑的先验；在此之上，一个黑盒编码智能体在离散程序空间里做执行驱动的迭代优化——写可读策略、在本地练习中测试、检查执行轨迹与结果、逐 diff 演化显式分支/阈值/状态跟踪器，不更新模型权重。每次修订都是人可审阅的代码 diff。开发结束后，每个被评测版本被冻结，实时对战零 LLM 调用。论文把这种自主赛前练习与跨轮代码演化称为 self-evolving synthesis。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文没有去改“对战时怎么决策”，而是改“策略在什么时候、以什么形式被造出来”。把 LLM 从实时循环里拿出来，放到离线开发阶段，换来三件事：实时执行零 API 成本、策略是可读可修的独立代码、失败可以回到源码和动作日志定位。代价是开发阶段依赖本地练习对手作为评测目标的代理，而练习对手与评测对手可能不同。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "材料明确的条件差异：Honor of Kings 与 MTG Commander 开发期允许联网检索，Dota 2、StarCraft II、Battlegrounds 不允许；Dota 2、StarCraft II、MTG Commander 的提示里含简短战略提示；Hearthstone S1 是未封存的探索性试验；Warcraft III 仍在进行中（68/72 场）。此外 MOBA 与 RTS 只测 1v1，Base-H 只用一种固定 bot。论文在讨论中明确说，能否迁移到驾驶或工业控制“remains to be shown”。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法的核心是一个两阶段协议：开发阶段由“模型+编码工具”组成的参赛者（entrant）拿到游戏规则、SDK、本地练习对手和固定时间预算，独自工作，没有人给战术建议；时间到后，官方赛道上的代码被封存（用 SHA-256 摘要标识），比赛在没有 LLM 调用、没有神经网络、没有网络访问的条件下运行。每一组对局都交换边、座位或英雄重复进行。形式化地，给定预算 $B_{g}$，编码智能体在可执行程序集合 $\\pi\\in\\Pi_{g}$ 中搜索，最大化期望评测表现 $\\max_{\\pi\\in\\Pi_{g}}J_{g}(\\pi;\\mathcal{Q}_{\\text{eval}})$；本地练习结果是这个目标的不完美代理，因为开发与评测对手可能不同。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（按材料 §3.1 与附录 A 归纳）",
+          "headers": [
+            "环节",
+            "输入",
+            "输出/约束"
+          ],
+          "rows": [
+            [
+              "开发阶段",
+              "游戏规则、SDK、本地练习对手、固定时间预算（如 Honor of Kings 120 分钟）",
+              "一份独立规则策略源码；开发期可写、测、看日志、改 diff"
+            ],
+            [
+              "封存",
+              "最终源码文件",
+              "SHA-256 摘要标识；官方赛道封存后不再修改（Hearthstone 试验例外，未封存）"
+            ],
+            [
+              "实时对战",
+              "封存代码 + 游戏状态-动作接口",
+              "零 LLM 调用、零神经网络、零网络访问；交换边/座位/英雄重复对局"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "写初始策略",
+              "text": "编码智能体根据规则与 SDK 写出一份可读的规则策略代码，例如按顺序检查的规则列表或优先级树。材料中 GPT-6.3 Astra 的 Honor of Kings 策略最终是 353 行。"
+            },
+            {
+              "title": "本地练习与日志检查",
+              "text": "在本地练习对手上跑对局，检查执行轨迹与结果。材料显示不同智能体的练习方式差异很大：Astra 的 R1 记录描述配对 64 种子候选比较、合并两个总成绩打平但各自赢在不同英雄上的候选分支、重放轨迹做动作等价回归检查；而 GPT-5.6 Luna 在 R2 只跑了 2 局练习、R3 只跑了 1 局。"
+            },
+            {
+              "title": "逐 diff 演化",
+              "text": "根据日志修改显式分支、阈值和状态跟踪器，每次修订是一个可审阅的代码 diff，不更新模型权重。材料中 MTG Commander 四轮修订的 diff 被用来测量改动大小与胜场变化。"
+            },
+            {
+              "title": "封存并冻结执行",
+              "text": "时间到后封存最终文件，用 SHA-256 标识；比赛阶段代码独立运行，零 LLM 调用。材料给出 Astra 的 353 行策略执行 600 场官方比赛、零在线 API 成本。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\max_{\\pi\\in\\Pi_{g}}J_{g}(\\pi;\\mathcal{Q}_{\\text{eval}})$，其中 $J_{g}(\\pi;\\mathcal{Q})=\\mathbb{E}_{(\\pi_{-i},h)\\sim\\mathcal{Q},\\omega}[R_{g}(\\pi,\\pi_{-i},h,\\omega)]$",
+          "plain": "白话：智能体在预算内从所有可执行程序里挑一个策略 $\\pi$，让它在评测对手池 $\\mathcal{Q}_{\\text{eval}}$ 下的期望得分最大。$J_g$ 是期望得分：对手 $\\pi_{-i}$ 和对局条件 $h$（边、地图、英雄、座位）从 $\\mathcal{Q}$ 采样，$\\omega$ 是每局随机性，$R_g$ 是该局回报。材料强调两点：多跑比赛只能缩小固定策略的评测方差，要估计“系统级合成期望”需要重复从零开发；换对手池 $\\mathcal{Q}$ 就换了被估计的对象，所以不同多人组别的原始分数不能直接拼成一张榜。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：353 行 Honor of Kings 策略",
+          "text": "材料描述 Astra 的策略是一份从上到下检查的规则列表，按固定顺序提问、命中第一个“是”就执行。具体机制包括：看到敌方施法动画时用 Flash 闪避；按追踪到的敌方速度做提前量射击；当水晶剩余血量落入估计伤害预算内时，进入有状态的 60 帧水晶强推。这些都不在提示里。开发期它和 Carbon 是仅有的两个赢过 Hokoff DRL 智能体的参赛者（Astra 99 局赢 9 局、Carbon 50 局赢 8 局，都含一次 Level 7 胜利），且 Astra 与 Carbon 分别跑了 82 和 30 局对 L4–L7 的练习，而五个从未赢过的参赛者中有四个从未测过 L3 以上。材料同时提醒：这些计数混合了早期草稿与后期版本，最终策略尚未对 Hokoff 测试，所以只能说明“这种胜利是可能的”，不能说明策略强于 DRL。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：AI-Esport Bench 覆盖 7 款游戏、4 个品类。5 个官方评测共 123,660 局（含试验与进行中赛道为 124,568 局）；Base-H（9,216 次运行）与 Hearthstone R12 协议基线（160 局）单独计算。四款跑原生游戏软件，另三款跑模拟器或规则引擎并贡献 97.9% 的对局，所以总对局数主要反映模拟器对局。每款游戏保留自己的计分方式，不跨游戏平均；每个参赛者每个条件只评测一条开发轨迹，因此排名描述的是提交的策略，而不是模型多次运行的平均。"
+        },
+        {
+          "type": "table",
+          "caption": "各环境前三名与关键诊断（材料 Table 3 摘录）",
+          "headers": [
+            "环境",
+            "第 1 名",
+            "第 2 名",
+            "第 3 名",
+            "关键诊断"
+          ],
+          "rows": [
+            [
+              "Honor of Kings",
+              "GPT-6.3 Astra (93.17%)",
+              "Gemini 4 Carbon (88.33%)",
+              "Claude Opus 5.5 (63.17%)",
+              "21 组配对，10 组零封"
+            ],
+            [
+              "Dota 2",
+              "GPT-6.3 Astra (54 pts)",
+              "Claude Opus 5.5 (30 pts)",
+              "Qwen4 Max (26 pts)",
+              "平局 36/90 (40.0%)"
+            ],
+            [
+              "StarCraft II (Orig.)",
+              "GPT-6.3 Astra (54.0 pts)",
+              "Gemini 4 Argon (40.0 pts)",
+              "Gemini 4 Carbon (35.5 pts)",
+              "平局 49/270 (18.1%)"
+            ],
+            [
+              "Warcraft III‡",
+              "GPT-6.3 Astra (48 pts)",
+              "Claude Opus 5.5 (33 pts)",
+              "Kimi K3.1 Pro (30 pts)",
+              "平局 13/68 (19.1%)"
+            ],
+            [
+              "Hearthstone S1§",
+              "GPT-6.3 Astra (80.83%)",
+              "Gemini 4 Carbon (70.83%)",
+              "DeepSeek V4.1F (1214) (54.17%)",
+              "先手 477/840 (56.79%)"
+            ],
+            [
+              "MTG Commander",
+              "GPT-6.3 Astra (52 wins)",
+              "T2: Claude Opus 5.5 (20)†",
+              "T2: Gemini 4 Carbon (High) (20)†",
+              "Opus: 96 局 0 弃权"
+            ],
+            [
+              "Battlegrounds R1",
+              "GPT-6.3 Astra (6.344)",
+              "GPT-6.1 Sol (6.206)",
+              "GPT-6.1 Terra (6.128)",
+              "13 个空座位异常"
+            ],
+            [
+              "Battlegrounds R2",
+              "GPT-6.2 Astra (6.849)",
+              "GPT-6.2 Sol (6.445)",
+              "GPT-6 Sol (5.704)",
+              "0 个座位异常"
+            ],
+            [
+              "Battlegrounds R3",
+              "GPT-6.2 Astra (6.608)",
+              "GPT-6 Luna (5.831)",
+              "GPT-6.2 Sol (5.676)",
+              "0 个座位异常"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：GPT-6.3 Astra 在它参加的 7 款游戏中全部排第一，并在 Dota 2（18/18）、StarCraft II（54/54）、Warcraft III（16/16 so far）全胜。它身后的排名随游戏变化：Gemini 4 Carbon 从第二到第七，Claude Opus 5.5 从第二到第六。论文把中段排名漂移归因于两点：每款游戏改变低层动作接地（从 Honor of Kings 的按键条件合法目标槽到 Dota 2 的动态附近单位索引），也改变本地练习反馈的信噪比（确定性战斗轨迹能快速隔离目标选择 bug，随机 Battlegrounds 大厅需要多种子比较）。在 Honor of Kings，21 组配对中 10 组以 100–0 结束；直接对抗与共同对手排序在 21 组中 20 组一致，唯一例外是前两名：Astra 与 Carbon 对其余五名都赢约 99%，但彼此 66–34，说明直接相对对局能在饱和之上分开领先者。Hearthstone 运气成分更大，没有零封配对，Astra 对 Carbon 只赢 57.5%。策略也很快：MTG Commander 平均决策时间 1.16–5.64 ms。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“Astra 在全部 7 款参赛游戏排第一且三款全胜”；S2 支持“Honor of Kings 前两名在饱和之上被直接对抗分开（66–34）”；S3 支持“冻结代码零在线 LLM 调用执行 600 场官方比赛”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，每个参赛者每个条件只有一条开发轨迹，排名描述提交的策略而非模型多次运行的平均；第二，各游戏条件不完全相同：Honor of Kings 与 MTG Commander 允许联网检索，Dota 2、StarCraft II、Battlegrounds 不允许，Dota 2、StarCraft II、MTG Commander 提示含简短战略提示；第三，Warcraft III 仍在进行中（68/72 场），Hearthstone S1 是未封存试验；第四，Battlegrounds 的原始大厅分数依赖同桌对手，跨组不可直接比较，需看 Base-H；第五，材料明确说所有对 Hokoff 的胜利都来自开发期对局，最终策略尚未对 Hokoff 测试。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "Base-H 固定参考桌校准",
+              "setup": "16 个冻结 Battlegrounds 策略（R1 与 R2，提示与接口经 SHA-256 验证逐字节一致，排除提示已改的 R3），每个策略对 7 个相同启发式 bot、64 个未见种子 × 8 英雄，每策略 512 局；每策略 512 局，每队列 4,096 次运行，相对 40,320 局的 8! 大厅减少 89.84% 计算。",
+              "result": "组内 56 个比较保留 55 个方向（$\\rho=0.976$ 与 $1.000$）；跨组 64 个比较反转 12 个，全部有利于 R1，其中 11 个置信区间不含零；R2 成员平均降 1.1 分，R1 降 0.1 分；两个组冠军互换，GPT-6.3 Astra 在 Base-H 下领先 0.580 分（95% CI $[0.289,0.871]$）。",
+              "conclusion": "多人相对分数确实依赖同桌对手池；固定参考桌能在大幅减少对局的同时保留组内排序，但会反转部分跨组比较，说明跨组原始分数不可直接拼接。",
+              "status": "reported"
+            },
+            {
+              "name": "均匀队列均值平移能否替代 Base-H",
+              "setup": "材料比较“减去统一队列均值偏移（R1 为 $-0.1$，R2 为 $-1.1$）”与实测 Base-H 重放。",
+              "result": "均匀平移仍会让 R2 的 GLM 5.4 排在 R1 的 Kimi K3.2 Flash 之前，而实测 Base-H 对局反转了二者顺序。",
+              "conclusion": "分数偏移不是均匀的，简单均值校正不能替代固定参考桌。",
+              "status": "reported"
+            },
+            {
+              "name": "练习版本数/练习局数与最终表现",
+              "setup": "Honor of Kings 7 个提交与 Battlegrounds 每组 8 个提交的组内 Spearman 相关（Table 12）。",
+              "result": "Honor of Kings 测试版本数 $\\rho=0.000$，练习局数 $\\rho=0.667$；Battlegrounds R1/R2/R3 测试版本数 $\\rho$ 分别为 0.310、0.238、0.599，不同种子数 $\\rho$ 分别为 0.786、0.563、0.881。MiniMax M4 测了 28 个版本排第六，Carbon 测了 12 个排第二。",
+              "conclusion": "测试更多版本本身不保证提升；练习局数与种子覆盖与成绩正相关，但论文明确说这是关联，更强的系统可能只是选择多测。",
+              "status": "reported"
+            },
+            {
+              "name": "Battlegrounds 提示修订（R2→R3）",
+              "setup": "提示改为强调用满一小时，8 个系统各跑一次开发。",
+              "result": "8 个系统中 2 个分数更高、6 个更低；8 个分数总和恒为 36，GPT-6 Luna 涨 3.03 分必然压低其他人。",
+              "conclusion": "每个条件只有一次运行，无法判断多少变化来自提示本身。",
+              "status": "reported"
+            },
+            {
+              "name": "MiniMax M3.1 Flash 的 Faelin 早退补丁单独消融",
+              "setup": "R2 中最高分手牌被 tier-lock 时提前返回，导致 2,886/5,040 局空棋盘；R3 改为遍历所有合法候选。",
+              "result": "R3 空棋盘消除（45.66 次出牌/局，平均 4.07 分），但材料明确说 R2→R3 还有其他修改，$+2.37$ 的增益不能在没有隔离消融的情况下全部归因于该补丁。",
+              "conclusion": "补丁方向有效，但因果贡献未被单独隔离。",
+              "status": "missing_material"
+            },
+            {
+              "name": "初始草稿 vs 最终冻结策略的贡献拆分",
+              "setup": "论文提出应把初稿与最终冻结策略做基准对比，以分离基础模型先验与迭代增益。",
+              "result": "材料未给出该对比结果，论文在讨论中将其列为未来工作。",
+              "conclusion": "预训练先验与离线迭代各自贡献多少，材料不足以判断。",
+              "status": "not_reported"
+            },
+            {
+              "name": "最终封存策略对 Hokoff DRL 的测试",
+              "setup": "开发期有对 Hokoff L0–L7 的练习胜局，论文计划测试封存策略。",
+              "result": "材料明确说最终策略尚未对 Hokoff 测试，所有胜利来自开发期对局。",
+              "conclusion": "不能据此判断规则策略强于 DRL。",
+              "status": "not_reported"
+            },
+            {
+              "name": "模型能力与编码工具能力的分离",
+              "setup": "参赛者是“模型+编码工具”的组合。",
+              "result": "论文自述无法分离模型技能与编码工具技能。",
+              "conclusion": "排名是组合排名，不是纯模型排名。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：论文的消融与分析集中在三件事上。第一，评测可靠性：Base-H 用固定参考桌把多人分数从“同桌对手”里解耦出来，组内排序几乎不变（55/56），但跨组比较有 12/64 反转，说明原始大厅分数不能跨组拼接；均匀均值平移也不能替代，因为空棋盘座位对强策略几乎不加分、却抬高弱对手。第二，开发行为与成绩的关系：测试版本数与成绩无稳定相关，练习局数和种子覆盖与成绩正相关，但论文明确这是关联而非因果，更强的系统可能只是选择多测；MTG Commander 的 diff 分析显示更大改动不保证持续增益，Opus 用更小改动从 3 胜升到 9 胜且零弃权。第三，失败模式：论文把“合法代码仍然输”归为四类——语义接地（合法动作静默失效，如 GPT-5.6 Luna 买了随从但从不放上场，80,640 局空棋盘）、优先级排序（Doubao 英雄伤害最高 34,696 却只赢 26.2%，DeepSeek 1214 击杀少于死亡却赢 54.2%）、跨规则耦合（Quest Mage 多回合法术排序、Faelin 的 tier-lock、MTG 的堆叠响应）、证据驱动的迭代（Astra 的 64 种子回归与分支合并 vs Kimi 的参数扫描和 GLM 的加时崩溃）。论文还指出预训练先验与离线迭代是“门槛与乘数”而非替代：没有强先验，额外迭代原地打转（MiniMax M4 测 28 个版本、Kimi 跑 2,242 局练习仍未缩小差距）；过了门槛，纪律化迭代能把弱初稿变成竞争者。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料 §7 Limitations）",
+          "items": [
+            "模型与工具一起测试，无法分离模型技能与编码工具技能。",
+            "每个参赛者只有一次运行，重复开发运行可能改变排名。",
+            "没有对 DRL 的最终测试，所有对 Hokoff 的胜利都来自开发期对局。",
+            "条件不均衡：提示、联网权限和引擎类型在不同游戏间不同。",
+            "范围窄：MOBA 与 RTS 只测 1v1，Base-H 只用一种 bot。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "离线代码空间优化可行：编码智能体能在 60–150 分钟预算内写出可读规则策略，冻结后零 LLM 调用实时对战；Astra 的 353 行 Honor of Kings 策略执行 600 场官方比赛、零在线 API 成本。",
+            "GPT-6.3 Astra 在它参加的 7 款游戏中全部排第一，Dota 2、StarCraft II、Warcraft III 全胜。",
+            "白盒代码+动作日志审计能暴露零异常静默失败：80,640 局空棋盘、2,886/5,040 局 Faelin 空棋盘、14/22 个 Barov 策略至少 99% 选同一边。",
+            "多人相对分数依赖同桌对手：Base-H 重放反转 12/64 个跨组比较，包括两个组冠军。",
+            "合法代码仍会输的四类失败模式：语义接地、优先级排序、跨规则耦合、证据驱动迭代。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "每个参赛者每个条件只有一条开发轨迹，排名描述提交的策略而非模型多次运行的平均。",
+            "各游戏条件不完全相同：联网权限、提示中的战略提示、引擎类型不同；Warcraft III 未完成，Hearthstone S1 未封存。",
+            "对 Hokoff DRL 的胜利只来自开发期对局，最终策略未测试。",
+            "Base-H 的 bot 在开发期对参赛者可见，且只用一种固定 bot。",
+            "练习局数/种子数与成绩的相关是关联，不是因果；提示修订只有一次运行。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "预训练先验与离线迭代各自贡献多少，材料未报告初稿与最终策略的对比。",
+            "模型能力与编码工具能力无法分离。",
+            "重复开发运行是否会改变排名，材料未报告。",
+            "Faelin 早退补丁的单独因果贡献未被隔离消融。",
+            "能否迁移到驾驶或工业控制，论文明确说 remains to be shown。",
+            "MOBA 与 RTS 只测 1v1，Base-H 只用一种 bot。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "这篇论文的贡献不是“LLM 能写游戏规则”，而是把策略构建搬到离线程序空间后，实时执行零 LLM 调用、失败能回到源码定位、多人排名能用固定参考桌校准——但排名与胜负结论都受单次开发轨迹、条件不均衡和未对 DRL 终测的约束。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.1 第 1 段",
+      "quote": "GPT-6.3 Astra ranks first in all seven games it entered (Figure 5). It won every match in Dota 2 (18 of 18), StarCraft II (54 of 54), and Warcraft III (16 of 16 so far).",
+      "supports": "Astra 在全部 7 款参赛游戏排第一，并在三款游戏全胜。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.1 第 2 段",
+      "quote": "the sole exception is the top two, where Astra and Carbon both win about 99% against the other five entrants yet split 66–34 head-to-head, illustrating how direct relative play separates leaders beyond saturation.",
+      "supports": "Honor of Kings 前两名在饱和之上被直接对抗分开（66–34）。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 第 2 段",
+      "quote": "tens of millions of heavily cached offline tokens amortize once into a 353-line standalone file that then executes all 600 official tournament matches with zero online LLM calls (Appendix E).",
+      "supports": "冻结代码零在线 LLM 调用执行 600 场官方比赛。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.1 第 1 段",
+      "quote": "GPT-5.6 Luna bought minions but never placed them, and finished all 80,640 of its Battlegrounds games with an empty board",
+      "supports": "白盒审计暴露零异常静默缺陷：80,640 局空棋盘。"
+    },
+    {
+      "id": "S5",
+      "locator": "§6.1 第 2 段",
+      "quote": "Across groups, it reverses 12 of 64 comparisons, all favoring R1, and 11 of those have confidence intervals that exclude zero (Figure 13, bottom).",
+      "supports": "Base-H 重放反转 12/64 个跨组比较。"
+    },
+    {
+      "id": "S6",
+      "locator": "§6.1 第 2 段",
+      "quote": "GPT-6.2 Astra had the higher raw score, but GPT-6.3 Astra leads by 0.580 points under Base-H (95% CI $[0.289,0.871]$ ).",
+      "supports": "两个组冠军在 Base-H 下互换。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.3 第 1 段",
+      "quote": "Testing more versions did not help by itself: MiniMax M4 tested 28 and finished sixth, while Carbon tested 12 and finished second.",
+      "supports": "测试更多版本本身不保证提升。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.3 第 1 段",
+      "quote": "In Battlegrounds, systems that practiced on more random seeds tended to score higher ( $\\rho$ between 0.56 and 0.88 in three groups of eight). These are associations. Stronger systems may simply choose to test more.",
+      "supports": "种子覆盖与成绩正相关但只是关联。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.2 第 1 段",
+      "quote": "These counts mix early drafts with later versions, and the final policies have not yet been tested against Hokoff, so they show that such wins are possible, not that the policies are stronger than DRL.",
+      "supports": "对 Hokoff 的胜利只来自开发期，不能说明策略强于 DRL。"
+    },
+    {
+      "id": "S10",
+      "locator": "§3.1 第 1 段",
+      "quote": "Once time is up, the code is sealed on official tracks, and matches run without LLM calls, neural networks, or network access.",
+      "supports": "封存后比赛零 LLM 调用、零神经网络、零网络访问。"
+    },
+    {
+      "id": "S11",
+      "locator": "§3.2 第 2 段",
+      "quote": "We evaluate one development trajectory per entrant and condition, so a rank describes the submitted policy rather than a model’s multi-run average (Appendix B).",
+      "supports": "每个参赛者每个条件只有一条开发轨迹，排名描述提交策略。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.4 第 2 段",
+      "quote": "Without strong base priors for code structure and self-verification, extra iterations spin in place (MiniMax M4 tested 28 versions and Kimi ran 2,242 practice games without closing the gap)",
+      "supports": "预训练先验是门槛，额外迭代不能替代。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.2 第 1 段",
+      "quote": "Doubao 2.2 Turbo deals the most hero damage of all entrants (34,696) yet wins only 26.2% of its games and takes the longest to close out victories.",
+      "supports": "优先级排序失败模式：最高伤害但低胜率。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.2 第 1 段",
+      "quote": "DeepSeek V4.1 Flash (1214) shows the opposite profile: it averages more deaths than kills yet wins 54.2% of its games (Figure 10).",
+      "supports": "击杀不决定 Honor of Kings 胜负。"
+    },
+    {
+      "id": "S15",
+      "locator": "§6.2 第 1 条",
+      "quote": "For the closest Honor of Kings pairing (52–48), a 10-round schedule would reverse the 50-round leader 32.5% of the time (Figure 14).",
+      "supports": "赛程太短会反转领先者。"
+    },
+    {
+      "id": "S16",
+      "locator": "§6.2 第 3 条",
+      "quote": "A single minion with 279,788,924 health raises the R3 average of final-board stats to 82.2% above R1 (subtracting its HP contribution drops the raw-mean gap to 7.6%), while the median differs by 0.7% (Figure 21).",
+      "supports": "单个极端对局扭曲平均值，中位数更稳健。"
+    },
+    {
+      "id": "S17",
+      "locator": "§7 Limitations 第 1 条",
+      "quote": "Model and tool are tested together. We cannot separate a model’s skill from that of its coding tool.",
+      "supports": "论文自述局限：模型与工具无法分离。"
+    },
+    {
+      "id": "S18",
+      "locator": "§7 Limitations 第 3 条",
+      "quote": "No final test against DRL. All wins over Hokoff come from development games.",
+      "supports": "论文自述局限：没有对 DRL 的最终测试。"
+    },
+    {
+      "id": "S19",
+      "locator": "§7 Limitations 第 5 条",
+      "quote": "Narrow scope. The MOBA and RTS games are 1v1 only, and Base-H uses a single type of bot.",
+      "supports": "论文自述局限：范围窄，Base-H 只用一种 bot。"
+    },
+    {
+      "id": "S20",
+      "locator": "§7 Discussion 第 3 段",
+      "quote": "Whether this carries over to driving or industrial control remains to be shown.",
+      "supports": "迁移到驾驶或工业控制尚未证明。"
+    },
+    {
+      "id": "S21",
+      "locator": "§5.3 第 2 段",
+      "quote": "Because the four entrants share a fixed 24 wins per round as opponents co-evolve, round-to-round win drops do not isolate self-regression from peer gains",
+      "supports": "MTG 轮间胜场下降不能隔离自我退化与对手进步。"
+    },
+    {
+      "id": "S22",
+      "locator": "§5.3 第 3 段",
+      "quote": "With one run per condition, we cannot say how much is due to the prompt.",
+      "supports": "提示修订只有一次运行，无法归因。"
+    },
+    {
+      "id": "S23",
+      "locator": "§6.1 第 2 段",
+      "quote": "Base-H has its own limit, since its bot was available to entrants during development.",
+      "supports": "Base-H 的 bot 在开发期对参赛者可见。"
+    },
+    {
+      "id": "S24",
+      "locator": "§5.4 第 2 段",
+      "quote": "Benchmarking first drafts against final frozen policies to measure that split directly is a clear priority for future work.",
+      "supports": "初稿与最终策略的贡献拆分未做，列为未来工作。"
+    },
+    {
+      "id": "S25",
+      "locator": "§3.1 第 2 段",
+      "quote": "Conditions are not identical across games. Honor of Kings and MTG Commander allow web research during development, while Dota 2, StarCraft II, and Battlegrounds do not.",
+      "supports": "各游戏条件不均衡：联网权限不同。"
+    },
+    {
+      "id": "S26",
+      "locator": "§3.2 第 1 段",
+      "quote": "Five games are official evaluations, Warcraft III is still in progress (68 of 72 matches), and Hearthstone S1 is an unsealed trial.",
+      "supports": "Warcraft III 未完成，Hearthstone S1 未封存。"
+    },
+    {
+      "id": "S27",
+      "locator": "§4.3 第 3 条",
+      "quote": "Under Base-H, 9 of 16 Battlegrounds policies score below the 4.500 all-bot heuristic baseline (six above and one equal; Appendix Figure 17).",
+      "supports": "16 个 Battlegrounds 策略中 9 个低于全 bot 基线。"
+    },
+    {
+      "id": "S28",
+      "locator": "§4.3 第 1 条",
+      "quote": "In Hearthstone, systems win 55–57% of games with three straightforward decks but 31.9% with Quest Mage, which needs spells sequenced over many turns",
+      "supports": "长计划失败模式：Quest Mage 胜率显著低。"
+    },
+    {
+      "id": "S29",
+      "locator": "§4.3 第 2 条",
+      "quote": "Draws make up 40.0% of Dota 2 (600 s without a second death or mid-tower fall), 19.1% of Warcraft III (30 continuous minutes of inactivity), and 18.1% of StarCraft II (step-limit stalemates) matches, while Astra records zero draws across all three.",
+      "supports": "平局比例高，Astra 在三款游戏零平局。"
+    },
+    {
+      "id": "S30",
+      "locator": "§4.3 第 4 条",
+      "quote": "ranks in Dota 2 and StarCraft II, both played in Python, agree well ( $\\rho=0.816$ ), while Dota 2 and Warcraft III remain moderately correlated ( $\\rho=0.698$ ) and StarCraft II versus Warcraft III, played in JASS, reshuffles the middle of the table ( $\\rho=0.460$ ; Figure 8)",
+      "supports": "跨游戏排名一致性随脚本生态变化。"
+    },
+    {
+      "id": "S31",
+      "locator": "§5.1 第 1 段",
+      "quote": "On hero Ambassador Faelin, R2 MiniMax M3.1 Flash returned early whenever its top-scored hand card was tier-locked, leaving 2,886 of 5,040 games with an empty board despite legal lower-tier plays.",
+      "supports": "Faelin 早退 bug 导致 2,886/5,040 局空棋盘。"
+    },
+    {
+      "id": "S32",
+      "locator": "§5.1 第 1 段",
+      "quote": "14 of 22 pick the same side in at least 99% of matched wagers, though R1 GPT-6.1 Terra bets left 100% of the time yet averages 5.93 on Barov.",
+      "supports": "Barov 下注单边崩溃：14/22 至少 99% 选同一边。"
+    },
+    {
+      "id": "S33",
+      "locator": "§5.3 第 1 段",
+      "quote": "GPT-6.3 Astra’s R1 notes describe paired 64-seed candidate comparisons, merging hero-specific branches from two overall-tied candidates that won on different heroes, and replaying traces to regression-check action equivalence",
+      "supports": "Astra 的纪律化迭代方式：配对 64 种子比较、分支合并、回归检查。"
+    },
+    {
+      "id": "S34",
+      "locator": "§5.3 第 1 段",
+      "quote": "by contrast, GPT-5.6 Luna ran only 2 practice games in R2 and 1 in R3.",
+      "supports": "GPT-5.6 Luna 练习极少，与空棋盘缺陷相关。"
+    },
+    {
+      "id": "S35",
+      "locator": "§5.3 第 2 段",
+      "quote": "whereas Opus kept its Aesi ramp deck and rose from 3 to 9 wins with smaller edits and zero forfeits.",
+      "supports": "更小改动也能带来持续增益，大改动不保证。"
+    },
+    {
+      "id": "S36",
+      "locator": "§5.3 第 2 段",
+      "quote": "GLM 5.3 edited its code and fell $-7.5$ points (Appendix E).",
+      "supports": "StarCraft II 加时改代码导致分数下降。"
+    },
+    {
+      "id": "S37",
+      "locator": "§5.3 第 3 段",
+      "quote": "When the Battlegrounds prompt was revised to stress using the full hour, two of eight systems scored higher and six lower (Figure 20).",
+      "supports": "提示修订后 2 升 6 降。"
+    },
+    {
+      "id": "S38",
+      "locator": "§6.1 第 2 段",
+      "quote": "Within a group, Base-H preserves 55 of 56 within-cohort comparisons ( $\\rho=0.976$ and $1.000$ ) with nearly 90% fewer games.",
+      "supports": "Base-H 保留 55/56 组内比较且减少近 90% 对局。"
+    },
+    {
+      "id": "S39",
+      "locator": "§6.1 第 2 段",
+      "quote": "a uniform shift would still leave R2’s GLM 5.4 ahead of R1’s Kimi K3.2 Flash, whereas measured Base-H play reverses their order.",
+      "supports": "均匀均值平移不能替代 Base-H。"
+    },
+    {
+      "id": "S40",
+      "locator": "§6.2 第 2 条",
+      "quote": "In Dota 2, 36 of 90 games end in draws, and 17 of 45 two-game pairings finish tied (13 double-draws and 4 split 1–1 pairs; Figure 6).",
+      "supports": "Dota 2 平局比例高，影响配对判定。"
+    },
+    {
+      "id": "S41",
+      "locator": "§7 Limitations 第 2 条",
+      "quote": "One run per entrant. Repeated development runs could change the ranks.",
+      "supports": "论文自述局限：每个参赛者一次运行。"
+    },
+    {
+      "id": "S42",
+      "locator": "§7 Limitations 第 4 条",
+      "quote": "Uneven conditions. Prompts, web access, and engine type differ between games.",
+      "supports": "论文自述局限：条件不均衡。"
+    },
+    {
+      "id": "S43",
+      "locator": "§5.4 第 1 段",
+      "quote": "Almost every policy compiles, obeys the SDK, and executes legally for thousands of frames.",
+      "supports": "失败很少来自写不出合法代码，而来自策略翻译。"
+    },
+    {
+      "id": "S44",
+      "locator": "§5.4 第 1 段",
+      "quote": "Our audits isolate four places where that translation breaks down: semantic grounding, where legal actions silently misfire without an exception (MiniMax M3.1 Flash, GPT-5.6 Luna); priority ordering, where aggressive local heuristics starve the actual win condition (Doubao versus DeepSeek 1214); cross-rule coupling, where multi-turn plans and constraints must stay consistent across distant branches and stack responses (Quest Mage, Ambassador Faelin, MTG Commander); and evidence-driven iteration, where noisy multi-agent feedback rewards disciplined paired testing over blind rewriting",
+      "supports": "四类失败模式的完整表述。"
+    },
+    {
+      "id": "S45",
+      "locator": "§4.2 第 1 段",
+      "quote": "During development, only two entrants ever beat one: Astra won 9 of 99 games and Carbon 8 of 50, both including a win at Level 7. The other five entrants lost all 90 of theirs.",
+      "supports": "开发期仅 Astra 与 Carbon 赢过 Hokoff。"
+    },
+    {
+      "id": "S46",
+      "locator": "§4.2 第 1 段",
+      "quote": "Astra and Carbon ran 82 and 30 practice games against upper Hokoff levels (L4–L7), whereas four of the five winless entrants never tested above L3.",
+      "supports": "练习对手选择与胜局相关。"
+    },
+    {
+      "id": "S47",
+      "locator": "§6.1 第 2 段",
+      "quote": "Over half of that champion swap comes from two timing-sensitive heroes, Ambassador Faelin (which skips turn 1 and tier-locks discovered minions until the tavern upgrades) and Sindragosa (which discounts minions in a smaller auto-freezing shop), directly separating multi-turn economy and upgrade timing under a stronger table.",
+      "supports": "冠军互换主要来自两个时序敏感英雄。"
+    },
+    {
+      "id": "S48",
+      "locator": "§6.2 第 3 条",
+      "quote": "We therefore recommend reporting medians or trimmed means next to raw averages for unbounded auxiliary telemetry such as board stats.",
+      "supports": "建议对无界辅助遥测同时报告均值与中位数/截尾均值。"
+    },
+    {
+      "id": "S49",
+      "locator": "§5.3 第 1 段",
+      "quote": "Kimi K3.2 Flash ran the highest R1 practice count through parameter-variant sweeps over few seeds",
+      "supports": "Kimi 练习局数最高但种子少，成绩第五。"
+    },
+    {
+      "id": "S50",
+      "locator": "§5.3 第 2 段",
+      "quote": "Carbon (Round 2) and DeepSeek (Round 3) switched to Astra’s commander (Doctor Doom), creating a three-Doom table where Carbon’s wins moved from 4 to 8 before declining to 5 and 3 and DeepSeek’s Round 3 rewrite ended at 2 wins",
+      "supports": "大改动/换指挥官不保证持续增益。"
+    }
+  ],
+  "limits": [
+    "模型与工具一起测试，无法分离模型技能与编码工具技能。",
+    "每个参赛者只有一次运行，重复开发运行可能改变排名。",
+    "没有对 DRL 的最终测试，所有对 Hokoff 的胜利都来自开发期对局。",
+    "条件不均衡：提示、联网权限和引擎类型在不同游戏间不同。",
+    "范围窄：MOBA 与 RTS 只测 1v1，Base-H 只用一种 bot。",
+    "Base-H 的 bot 在开发期对参赛者可见。",
+    "Hearthstone S1 是未封存试验，Warcraft III 仍在进行中（68/72 场）。",
+    "提示修订只有一次运行，无法判断多少变化来自提示。",
+    "MTG Commander 轮间胜场下降不能隔离自我退化与对手进步。",
+    "初稿与最终冻结策略的贡献拆分未做，列为未来工作。",
+    "能否迁移到驾驶或工业控制尚未证明。"
+  ],
+  "suggestedValidation": [
+    "对封存策略做 Hokoff L0–L7 的最终测试，检验开发期胜局能否转化为正式对局优势。",
+    "重复从零开发运行，估计系统级合成期望与排名稳定性。",
+    "对单个 bug 做隔离补丁消融（如 Faelin 早退修复），测量其因果贡献。",
+    "基准对比初始草稿与最终冻结策略，分离基础模型先验与迭代增益。",
+    "扩展 Base-H 到更多样的固定参考对手池，并检验 bot 对开发期可见性的影响。",
+    "在更多品类与多人（非 1v1）设定下复现，检验四类失败模式与 Base-H 校准的普适性。",
+    "对提示修订做多次运行，区分提示效应与运行方差。",
+    "对无界辅助遥测同时报告均值、中位数与截尾均值，检验极端值对结论的影响。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49047.txt",
+    "materialChars": 84324,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 26117,
+      "completion_tokens": 11769,
+      "total_tokens": 37886
+    },
+    "generatedAt": "2027-01-01T00:38:50.324Z"
+  }
+}

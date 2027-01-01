@@ -1,0 +1,650 @@
+{
+  "paperId": "arxiv-2612.49018",
+  "mode": "series",
+  "seriesId": "series-2027-01-01-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T01:03:07.041Z",
+  "deck": "本篇主线：流式视频中何时回答与搜索什么耦合：StreamSearch基准与因果评测。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "从手机相机助手到可穿戴伴侣，用户在与实时音视频流交互时，常常会询问流中出现的实体，同时想了解视频本身没有呈现的开放世界事实。例如在直播比赛中问“下一个进球者的租借俱乐部所在城市是哪里？”这类问题要求助手既能从流中识别目标实体，又能检索外部知识，并且要在正确的时刻给出回答。"
+        },
+        {
+          "type": "p",
+          "text": "现有流式视频系统与基准几乎都假设答案包含在视频内部，而视频搜索基准则是在完整视频上离线运行，没有在线时间约束。StreamSearch 把这两个被割裂的能力放在同一个因果流式环境中考察：模型只能看到当前时间戳之前的音视频流，必须在严格响应窗口内完成“搜索什么”和“何时回答”的联合决策。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读，因为它不仅提出了一个覆盖 Backward、Instant、Future 三种时序机制的新基准（821 个开放问题、495 个视频），还通过 12 个模型、21 组配置的系统评测和受控消融，揭示了工具增益的家族不对称性以及在线响应时机与多步检索之间的持续脱耦。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "本文属于多模态大模型（MLLM）在流式视频理解与开放世界搜索交叉方向上的工作。具体任务是：给定一个在线视频流，助手在视频时间 tq 收到一个开放问题，只能观察截至当前时间 t 的音视频流，并维护近期上下文窗口和对话状态；启用工具时，还可以回看 [0, t] 内的媒体并搜索网页。"
+        },
+        {
+          "type": "table",
+          "caption": "任务输入与输出设定",
+          "headers": [
+            "要素",
+            "说明"
+          ],
+          "rows": [
+            [
+              "输入",
+              "在线音视频流（因果访问，仅截至当前时间 t）、在 tq 提出的开放问题、可选的近期上下文与对话状态"
+            ],
+            [
+              "输出",
+              "在响应窗口内给出的正式答案；Backward/Instant 窗口为 [tq, tq+2s]，Future 窗口为 [tevent−2s, tevent+2s]"
+            ],
+            [
+              "成功标准",
+              "答案落在窗口内且内容被 GPT-5.5 按 0–5 分评分后乘以 20；缺失、超窗或协议失败记 0 分"
+            ],
+            [
+              "工具",
+              "find_frame（回看帧）、asr（最多 30 秒已发生语音）、image_search（Google Lens）、text_search（Google Search + Jina Reader）"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "问题按识别目标的线索出现时间 tcue 与提问时间 tq 的关系分为三种机制：Backward（tcue < tq，需回看历史线索）、Instant（tcue ≈ tq，需立即定位并检索）、Future（tcue > tq，需持续监控直到触发事件 tevent 出现）。Future 问题占 55.5%，是本文重点考察的在线时序能力。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有工作在两个方向上各自推进，但都没有覆盖“流式视频 + 开放世界搜索 + 在线时序约束”的耦合能力。流式视频基准假设答案在视频内，观察相关片段即可；多模态搜索基准则在查询时拥有完整图像或视频，没有在线响应窗口，也不需要从历史流中恢复消失的线索或在等待新帧时保持待命请求。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "流式视频基准（如 OVBench、StreamingBench、OVO-Bench、SVBench 等）：覆盖在线感知、多轮回忆、情境引导和主动响应，但假设答案包含在视频内，不需要外部检索。",
+            "多模态搜索智能体与开放世界搜索基准（如 MMSearch、MMSearch-Plus、VideoDR、VideoSearcher、VideoGAIA）：需要外部网页综合，但离线运行，查询时拥有完整图像或视频，没有在线响应窗口。",
+            "流式助手模型（如 Qwen3-Omni、MiniCPM-o、JoyAI-VL-Interaction、MOSS-VL-Realtime）：按时间顺序处理音视频流并决定何时响应，但几乎只关注答案在视频内的问题。",
+            "PhoStream 对可流内回答的问题施加严格响应窗口，StreamArena 在查询时评估网页搜索并为主动警报保留响应窗口，但都没有把“识别搜索目标的线索可能在未来出现”与“外部检索”耦合起来。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有基准要么有流式时序但没有外部搜索，要么有外部搜索但没有流式时序约束，缺少一个同时要求“从因果流中识别搜索目标”和“在正确时刻回答”的评测环境。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“评测环境与任务设定”这个环节，而不是提出新的模型架构。理由是：如果评测本身不强制因果流访问和严格响应窗口，模型就可以绕过“何时回答”的决策；如果问题答案在视频内，模型就不需要“搜索什么”的决策。只有把两者同时放进一个受控环境，才能暴露现有系统的真实短板。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“搜索目标识别”与“回答时机”耦合进同一个因果流式环境：模型只能看到截至当前时间的流，Future 问题的响应窗口由触发事件 tevent 决定，答案必须落在 [tevent−2s, tevent+2s] 内。这样，提前回答会因未接地而失分，延迟回答会因超窗而失分，迫使模型同时学习监控、定位和检索。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：复用现有流式模型的原生配置和工具调用接口，通过 Direct Answer 与 Zero-shot Agentic 的配对比较来分离工具提示与工具访问的联合效应。代价：评测依赖视频时间而非墙钟延迟，不测量推理成本和引用忠实度；网页结果会随时间变化；部分问题可凭先验知识回答。适用边界：结论适用于所收集的 YouTube 视频领域和验证时使用的网页来源，跨领域泛化需另行验证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "StreamSearch 的方法由两部分组成：一是四阶段的数据构建与验证流水线，二是因果流式评测环境。数据流水线从原始视频出发，经过标准化、多模态字幕、搜索依赖的 QA 构造和工具辅助可答性验证，最终保留 821 个问题。评测环境则让模型在严格因果访问和响应窗口下运行，支持 Direct Answer 和 Zero-shot Agentic 两种模式。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键约束",
+          "headers": [
+            "项目",
+            "设定"
+          ],
+          "rows": [
+            [
+              "流访问",
+              "仅可观察截至当前视频时间 t 的音视频流；通用模型获 60 秒视觉窗口（1 FPS）和截至 t 的语音转录"
+            ],
+            [
+              "响应窗口",
+              "Backward/Instant：[tq, tq+2s]；Future：[tevent−2s, tevent+2s]，含端点"
+            ],
+            [
+              "评分",
+              "GPT-5.5 按 0–5 分评分后乘以 20；缺失、超窗、协议失败记 0"
+            ],
+            [
+              "Future 分解",
+              "Future Avg. = C × s̄_in，其中 C 为窗口内回答比例，s̄_in 为这些回答的平均分"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "数据构建与评测流程",
+          "items": [
+            {
+              "title": "视频收集与预处理",
+              "text": "重新编码公开 YouTube 视频，以 2 FPS 重采样，用 MP4Box 切分为保留时间戳的连续片段，并在原始帧率检测镜头边界后对齐到 2 FPS 时间线。"
+            },
+            {
+              "title": "多模态字幕生成",
+              "text": "分别标注视觉内容、屏幕文字、语音、音乐和音效，由 Gemini-2.5-Pro 合并为每个镜头的字幕；通过从视频直接回答字幕衍生问题来核查视觉声明。"
+            },
+            {
+              "title": "搜索依赖的 QA 构造",
+              "text": "从 15,774 个字幕片段中由 Gemini 模型起草 66,184 个问题，检查视觉和语音线索、筛查流内已陈述事实、歧义指代和 Future 目标在 tq 即可识别的情况，并用网页来源验证参考答案。"
+            },
+            {
+              "title": "工具辅助可答性验证",
+              "text": "在隐藏参考答案和未来媒体的条件下，由 Gemini-3.8-Flash 规划工具调用（find_frame、asr、image_search、text_search），在新会话中重放保存的工具调用以检查可复现性，再经人工审核去除歧义指代、过早线索和无支持答案。"
+            },
+            {
+              "title": "因果流式评测",
+              "text": "在共享的因果工具执行环境中，对 12 个模型运行 Direct Answer 和 Zero-shot Agentic 配置；通用模型使用统一基础提示，流式模型保留原生系统提示；Future 问题由模型自主决定何时回答（StreamForest 除外，它接收参考事件时间作为 oracle 基线）。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "Future Avg. = C × s̄_in",
+          "plain": "白话解释：Future 平均分等于窗口内回答比例 C 乘以这些窗口内回答的平均分 s̄_in。窗口内回答优先于更早的语音，即使内容得零分也计入覆盖率；其他问题贡献零分。这个分解把“是否及时回答”和“回答质量”分开，避免单一分数掩盖两者的差异。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：Future 问题的两跳检索",
+          "text": "用户在 tq=01:23 提问：“Once Bolivia scores that equalizing goal, tell me which city the club that signed the goalscorer on loan in 2026 is based in?” 此时比分 0–1，进球者和扳平球都未出现，立即回答只能是无根据猜测。助手持续监控流，在 t=01:26 看到扳平球但球衣背面不可见，继续等待；到 tevent=01:29 球衣显示“PANIAGUA”和“#13”，目标可识别。流本身不包含租借俱乐部或城市信息，助手需要链式检索：先查球员 Moisés Paniagua 的租借俱乐部 Wydad AC，再查 Wydad AC 所在城市 Casablanca，并在响应窗口 [01:27, 01:31] 内给出答案。这个例子同时体现了“搜索什么”（从球衣线索确定检索目标）和“何时回答”（等待触发事件并在窗口内响应）。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在 821 个问题上评测 12 个模型、21 组零样本配置。7 个通用 MLLM（Gemini-3.8-Flash、GPT-5.6-sol、Doubao-Seed-2.0-Lite、Qwen3.5 的 9B/27B/397B-A17B、Kimi-k3）和 5 个流式系统（MiniCPM-o、AURA、JoyAI-VL-Interaction、MOSS-VL-Realtime、StreamForest）先运行 Direct Answer（禁用外部工具），其中 9 个配对模型再运行 Zero-shot Agentic（启用因果工具和指令，最多 10 轮工具调用）。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果摘录（0–100 分，来自表 1）",
+          "headers": [
+            "模型",
+            "模式",
+            "Backward Avg.",
+            "Instant Avg.",
+            "Future Avg.",
+            "Overall"
+          ],
+          "rows": [
+            [
+              "GPT-5.6-sol",
+              "Direct Answer",
+              "62.05",
+              "58.91",
+              "41.62",
+              "49.79"
+            ],
+            [
+              "GPT-5.6-sol",
+              "Agentic",
+              "68.66",
+              "71.43",
+              "52.76",
+              "60.63"
+            ],
+            [
+              "Kimi-k3",
+              "Direct Answer",
+              "46.30",
+              "50.17",
+              "33.73",
+              "40.44"
+            ],
+            [
+              "Kimi-k3",
+              "Agentic",
+              "60.94",
+              "61.43",
+              "46.71",
+              "53.18"
+            ],
+            [
+              "Qwen3.5-397B-A17B",
+              "Direct Answer",
+              "32.44",
+              "31.60",
+              "25.39",
+              "28.28"
+            ],
+            [
+              "Qwen3.5-397B-A17B",
+              "Agentic",
+              "55.75",
+              "56.22",
+              "46.93",
+              "50.99"
+            ],
+            [
+              "JoyAI-VL-Interaction",
+              "Direct Answer",
+              "24.09",
+              "22.61",
+              "14.69",
+              "18.44"
+            ],
+            [
+              "JoyAI-VL-Interaction",
+              "Agentic",
+              "24.09",
+              "21.34",
+              "31.58",
+              "27.45"
+            ],
+            [
+              "MOSS-VL-Realtime",
+              "Direct Answer",
+              "22.52",
+              "21.34",
+              "29.56",
+              "26.09"
+            ],
+            [
+              "MOSS-VL-Realtime",
+              "Agentic",
+              "22.83",
+              "20.84",
+              "35.79",
+              "29.45"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "九个配对模型在 Agentic 模式下全部得分更高，平均提升 15.56 分。GPT-5.6-sol 在两种设置下均领先（Direct 49.79，Agentic 60.63），但最强系统也只达到 60.63/100，说明仍有很大提升空间。通用模型在三种机制下普遍提升，但 Future 仍是其最低分机制；流式专用模型主要在 Future 上提升，Backward 和 Instant 基本持平。"
+        },
+        {
+          "type": "p",
+          "text": "Future 的提升来源因模型而异。JoyAI-VL-Interaction 在工具提示下窗口内覆盖率从 32.24% 升至 76.97%，条件平均分从 45.58 降至 41.03，Future 分数从 14.69 升至 31.58，但它在全部 821 个问题上只执行了 7 次工具调用。MOSS-VL-Realtime 的覆盖率从 83.11% 降至 65.13%，条件平均分从 35.57 升至 54.95，Future 分数从 29.56 升至 35.79。这说明更高分数可能反映响应时机的变化，而非工具检索本身。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持工具启用平均提升 15.56 分且最强仅 60.63；S2 支持 JoyAI 覆盖率与条件平均分的反向变化；S3 支持 MOSS 覆盖率下降但条件平均分上升。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "主结果比较保留了各模型的原生流式配置：通用模型使用 60 秒视觉窗口（1 FPS）和截至 t 的语音转录，流式模型保留原生帧采样和记忆策略。StreamForest 接收参考事件时间，是 oracle 定时基线，不能与自主定时的模型直接比较。此外，100 个问题在审核中改写了措辞，Qwen3.5-27B 和 397B-A17B 使用修订后措辞，而更早的运行保留原始措辞得分，这限制了跨模型的精确比较。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "何时回答：自主触发 vs oracle 触发 vs 触发+锚点",
+              "setup": "Qwen3.5-27B，150 个 Future 问题，单轮决策，60 秒窗口 2 FPS，每组工具最多 4 次调用",
+              "result": "Autonomous 得分 11.87（有效回答率 17.33%）；+ Oracle trigger 升至 84.93（98.67%）；+ Trigger + anchor 升至 93.87（98.67%）",
+              "conclusion": "自主定时是 Future 的主要瓶颈；提供触发时间带来最大增益，额外提供识别目标的锚点（不泄露答案）进一步提升",
+              "status": "reported"
+            },
+            {
+              "name": "流访问与工具组合",
+              "setup": "Qwen3.5-27B，270 个问题（42 Backward、78 Instant、150 Future），1 FPS，变化流输入、定位工具和网页工具",
+              "result": "仅问题 5.41；仅问题+文本搜索 10.37；Direct 30.22；仅定位 35.11；仅文本搜索 48.22；多模态网页 52.07；完整 Agent（无 ASR）48.44；完整 Agent 52.44",
+              "conclusion": "流输入是基础，文本搜索带来最大单项提升，加入反向图像搜索将 Future 从 40.93 提至 49.33；流定位对 Overall 影响很小但掩盖了 Instant 上升和 Future 下降",
+              "status": "reported"
+            },
+            {
+              "name": "语音线索的作用",
+              "setup": "完整 Agent 中从流输入和定位中移除语音（V 列），与完整 Agent 对比",
+              "result": "Backward 下降 15.24 分，Instant 下降 13.85 分，Future 上升 4.27 分",
+              "conclusion": "语音对 Backward 和 Instant 很重要，但对 Future 反而有轻微负面影响",
+              "status": "reported"
+            },
+            {
+              "name": "观察预算与思考模式",
+              "setup": "完整 Agent，同一 270 个问题，逐一变化视觉窗口长度、采样率和思考模式",
+              "result": "1 FPS 下窗口从 30 秒扩至 120 秒：Backward 从 39.05 升至 70.00，Future 从 45.87 变为 44.93；60 秒窗口下采样率从 1 升至 2 FPS：Overall 从 52.44 降至 50.15；1 FPS 下禁用思考：Overall 降至 37.70",
+              "conclusion": "更长回看窗口显著帮助 Backward 但对 Future 几乎无影响；更高采样率反而降低分数；思考模式对性能有实质贡献",
+              "status": "reported"
+            },
+            {
+              "name": "工具指令对 MiniCPM-o 的影响",
+              "setup": "在 MiniCPM-o 原生提示后追加帧检查、图像搜索和文本搜索指令，全部 821 个问题",
+              "result": "Overall 从 15.57 降至 10.38，Future 从 7.76 降至 1.89；456 个 Future 问题中有 425 个在响应窗口内保持沉默且未调用工具",
+              "conclusion": "工具指令并非对所有模型都有益，流式专用模型可能因指令而更少响应",
+              "status": "reported"
+            },
+            {
+              "name": "工具调用轮数与得分的关系",
+              "setup": "九个 Agentic 运行的工具使用统计（图 5a,b）",
+              "result": "在至少执行一次工具调用的问题上，Doubao-Seed-2.0-Lite 平均 5.23 轮，GPT-5.6-sol 3.38 轮，Kimi-k3 3.68 轮；MOSS-VL-Realtime 的文本搜索占记录工具使用的 89.3%",
+              "conclusion": "更多工具轮数并不一致地预测更高分数",
+              "status": "reported"
+            },
+            {
+              "name": "独立 ASR 工具消融",
+              "setup": "主运行中无模型单独调用 asr；消融中完整 Agent 标注为 w/o ASR",
+              "result": "材料未报告单独启用 asr 工具的对照结果",
+              "conclusion": "材料不足以判断独立 ASR 工具的影响",
+              "status": "missing_material"
+            },
+            {
+              "name": "引用忠实度消融",
+              "setup": "论文未设计引用忠实度的受控实验",
+              "result": "论文在局限中明确说明未测量支持性引用的忠实度",
+              "conclusion": "论文未报告该分析",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "消融的核心结论是：在 Future 问题上，自主定时是比检索能力更大的瓶颈——提供触发时间将分数从 11.87 拉到 84.93，而提供识别目标的锚点进一步拉到 93.87。在“搜索什么”方面，流输入是必要条件（无流时 Future 得分为零），文本搜索是最大单项增益，反向图像搜索对 Future 有额外帮助。但流定位对 Overall 的影响很小，因为它同时带来 Instant 的提升和 Future 的下降；语音线索对 Backward/Instant 重要但对 Future 略有负面影响。这些结果共同说明，在线响应时机与接地多步检索之间存在持续脱耦。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "基准反映构建时使用的领域、验证工具和网页来源；先验知识可以解决部分问题而无需搜索；实时网页结果会变化。",
+            "主比较保留了原生流式配置，部分运行使用了更早的问题措辞。",
+            "视频时间评分衡量模型在流中何时响应，未测量墙钟延迟、推理成本和支持性引用的忠实度。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "StreamSearch 提供了 821 个开放问题、495 个视频的流式开放世界搜索基准，覆盖 Backward、Instant、Future 三种时序机制，并在因果流访问和严格响应窗口下评测。",
+            "在九个配对比较中，启用因果工具和指令平均提升 Overall 15.56 分，但最强系统仅达 60.63/100。",
+            "工具增益呈家族不对称：通用模型在三种机制下普遍提升但 Future 仍是瓶颈；流式专用模型主要在 Future 提升，Backward 和 Instant 基本持平。",
+            "Future 分数可分解为窗口内覆盖率与条件平均分，两者可能反向变化，单一分数会掩盖响应时机与检索质量的差异。",
+            "受控消融显示，提供触发时间比提供识别目标的锚点带来更大增益；流输入是必要条件，文本搜索是最大单项增益。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "结论基于所收集的 YouTube 视频领域（Travel & Nature、Film & Entertainment、News & Affairs 等）和验证时使用的网页来源。",
+            "主比较保留各模型原生流式配置，通用模型使用 60 秒视觉窗口（1 FPS）和截至 t 的语音转录，流式模型保留原生帧采样和记忆策略。",
+            "StreamForest 接收参考事件时间，是 oracle 定时基线，不与其他模型的自主定时直接可比。",
+            "100 个问题在审核中改写了措辞，部分运行使用原始措辞，跨模型精确比较受限。",
+            "评分使用 GPT-5.5 作为裁判，按 0–5 分乘以 20，缺失和超窗记零。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "墙钟延迟、推理成本和支持性引用的忠实度未被测量。",
+            "独立 ASR 工具的影响在材料中缺少对照结果。",
+            "网页结果随时间变化，基准的可复现性受验证时网页状态影响。",
+            "先验知识可以在不搜索的情况下解决部分问题，基准未完全排除这一因素。",
+            "跨领域泛化能力需在更多视频领域和网页来源上验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在流式视频开放世界搜索中，“何时回答”与“搜索什么”必须一起评测：StreamSearch 用因果流访问和严格响应窗口把两者耦合起来，暴露了现有系统在响应时机与多步检索之间的持续脱耦。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要",
+      "quote": "enabling tools and their instructions improves models by 15.56 Overall points on average across nine paired comparisons, yet the strongest system reaches only 60.63/100",
+      "supports": "工具启用平均提升 15.56 分，最强系统仅 60.63/100"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.3 第 4 段",
+      "quote": "JoyAI-VL-Interaction answers in time on 76.97% of Future questions, up from 32.24%, while its conditional mean falls from 45.58 to 41.03.",
+      "supports": "JoyAI 覆盖率上升但条件平均分下降，Future 提升主要来自响应时机变化"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.3 第 4 段",
+      "quote": "For MOSS-VL-Realtime, coverage falls from 83.11% to 65.13%, but the conditional mean rises from 35.57 to 54.95, raising its Future score from 29.56 to 35.79.",
+      "supports": "MOSS 覆盖率下降但条件平均分上升，Future 分数仍提高"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.1 任务设定",
+      "quote": "an assistant receives a question at video time tq and can observe only the audiovisual stream up to the current time t.",
+      "supports": "因果流访问的任务设定"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.2 评估指标",
+      "quote": "A formal answer must fall within [tq, tq + 2s] for Backward and Instant or within [tevent − 2s, tevent + 2s] for Future, including both endpoints.",
+      "supports": "响应窗口的严格定义"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.2 公式 (1)",
+      "quote": "Future Avg. = C ¯sin. (1)",
+      "supports": "Future 分数分解为覆盖率与条件平均分的乘积"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.4 表 2",
+      "quote": "Autonomous 11.87 68.46 17.33 10.67",
+      "supports": "自主定时下 Future 得分仅 11.87，有效回答率 17.33%"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.4 表 2",
+      "quote": "+ Oracle trigger 84.93 86.08 98.67 1.33",
+      "supports": "提供触发时间将 Future 得分拉升至 84.93"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.4 表 2",
+      "quote": "+ Trigger + anchor 93.87 95.14 98.67 1.33",
+      "supports": "额外提供识别目标的锚点进一步提升至 93.87"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.4 表 3",
+      "quote": "Query only",
+      "supports": "无流输入时 Future 得分为零的对照条件"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.4 表 3",
+      "quote": "Multimodal Web ✓ × T+I 61.43 52.31 49.33 52.07",
+      "supports": "多模态网页搜索（文本+图像）的得分"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.4 表 3",
+      "quote": "Full Agent ✓ ✓ T+I 62.38 62.31 44.53 52.44",
+      "supports": "完整 Agent 的得分，Overall 仅略高于多模态网页"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.4 第 4 段",
+      "quote": "Backward and Instant fall by 15.24 and 13.85 points, respectively, while Future rises by 4.27 points.",
+      "supports": "移除语音对 Backward/Instant 负面影响大，对 Future 反而略有益"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.4 第 5 段",
+      "quote": "At 1 FPS, extending the visual window from 30 to 120 s raises Backward from 39.05 to 70.00, while Future changes from 45.87 to 44.93.",
+      "supports": "更长回看窗口显著帮助 Backward 但对 Future 几乎无影响"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.4 第 5 段",
+      "quote": "At 60 s, increasing the sampling rate from 1 to 2 FPS lowers Overall from 52.44 to 50.15.",
+      "supports": "更高采样率反而降低 Overall 分数"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.4 第 5 段",
+      "quote": "Disabling thinking at 1 FPS lowers Overall to 37.70.",
+      "supports": "禁用思考模式显著降低 Overall"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.3 第 6 段",
+      "quote": "Overall falls from 15.57 to 10.38 and Future from 7.76 to 1.89.",
+      "supports": "工具指令对 MiniCPM-o 反而有害"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.3 第 5 段",
+      "quote": "Among questions with at least one executed tool call, Doubao-Seed-2.0-Lite averages 5.23 turns, compared with 3.38 for GPT-5.6-sol and 3.68 for Kimi-k3.",
+      "supports": "更多工具轮数不预测更高分数"
+    },
+    {
+      "id": "S19",
+      "locator": "§4.1 实验设置",
+      "quote": "General-purpose models receive a 60 s visual window sampled at 1 FPS and speech transcripts up to the current video time t.",
+      "supports": "通用模型的流访问配置"
+    },
+    {
+      "id": "S20",
+      "locator": "§4.1 实验设置",
+      "quote": "All models determine when to answer Future questions autonomously except StreamForest, which receives the reference event time and serves as an oracle-timed baseline.",
+      "supports": "StreamForest 是 oracle 定时基线，不可直接比较"
+    },
+    {
+      "id": "S21",
+      "locator": "§4.1 实验设置",
+      "quote": "For 100 questions reworded during review, Qwen3.5-27B and Qwen3.5-397B-A17B used the revised wording. Earlier runs retain the scores obtained with the original wording.",
+      "supports": "部分运行使用不同问题措辞，限制跨模型精确比较"
+    },
+    {
+      "id": "S22",
+      "locator": "§5 结论 Limitations",
+      "quote": "The benchmark reflects the domains, verification tools, and web sources used during construction.",
+      "supports": "基准受构建时领域、工具和网页来源限制"
+    },
+    {
+      "id": "S23",
+      "locator": "§5 结论 Limitations",
+      "quote": "It leaves wall-clock latency, inference cost, and the faithfulness of supporting citations unmeasured.",
+      "supports": "未测量墙钟延迟、推理成本和引用忠实度"
+    },
+    {
+      "id": "S24",
+      "locator": "§3.3 数据集概览",
+      "quote": "The dataset contains 127 Backward (15.5%), 238 Instant (29.0%), and 456 Future questions (55.5%).",
+      "supports": "三种时序机制的问题数量与占比"
+    },
+    {
+      "id": "S25",
+      "locator": "§3.1 任务设定",
+      "quote": "This cutoff applies to stream access. Web pages are available regardless of publication date, and the response windows use video timestamps independently of wall-clock inference time.",
+      "supports": "流访问截止与网页可用性、视频时间评分的设定"
+    }
+  ],
+  "limits": [
+    "基准反映构建时使用的领域、验证工具和网页来源；先验知识可以解决部分问题而无需搜索；实时网页结果会变化。",
+    "主比较保留了原生流式配置，部分运行使用了更早的问题措辞。",
+    "视频时间评分衡量模型在流中何时响应，未测量墙钟延迟、推理成本和支持性引用的忠实度。"
+  ],
+  "suggestedValidation": [
+    "在更多视频领域和不同网页来源上复现基准，检验结论的跨领域泛化性。",
+    "补充独立 ASR 工具的对照实验，明确语音转录工具对三种时序机制的独立贡献。",
+    "测量墙钟延迟、推理成本和支持性引用忠实度，评估视频时间评分与实际部署体验的差距。",
+    "在统一问题措辞下重新运行所有模型，消除措辞差异对跨模型比较的影响。",
+    "设计受控实验检验先验知识对基准得分的贡献，例如在无搜索条件下分析可凭记忆回答的问题比例。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49018.txt",
+    "materialChars": 62887,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 20356,
+      "completion_tokens": 7970,
+      "total_tokens": 28326
+    },
+    "generatedAt": "2027-01-01T01:03:07.041Z"
+  }
+}

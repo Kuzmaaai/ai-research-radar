@@ -1,0 +1,663 @@
+{
+  "paperId": "arxiv-2612.49090",
+  "mode": "series",
+  "seriesId": "series-2027-01-01-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:55:30.646Z",
+  "deck": "本篇主线：LLM 能查算术矛盾，却系统性漏掉“每个数都合理但整体太规整”的伪造表格，且漏检时仍声称已检查。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "语言模型已经进入科研评审流程：材料提到 AAAI-26 的 AI 评审试点、ICLR 2025 给审稿人提供模型反馈，以及模型在临床 trial 报告中找到比人类审稿人更多的方法学错误。一个自然的推论是：如果模型报告“我检查了结果表，没发现问题”，读者会把它当作数据可靠的信号。这篇论文要检验的正是这个推论是否成立。"
+        },
+        {
+          "type": "p",
+          "text": "现实风险在于，伪造的数据表可以完全通过算术一致性检查。材料引用调查数据称约 2% 的科学家承认至少一次伪造、篡改或修改数据；而一张编造的表可以让每个均值、标准差都“可能由整数次正确预测得到”，却仍然不是任何一组独立实验会产生的数字。论文的切入点是：把“干净报告”本身当作被检验对象，而不是只测模型能不能找到插入的错误。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把两类错误分开：算术类（数字互相矛盾，可从纸面证明）和模式类（每个数字单独都可行，但整张表过于规整，例如一列等于另一列加常数）。它同时测量“漏检”和“漏检时模型说了什么”，并配对使用真实表来测误报。这使它不只是又一个错误检测排行榜，而是对“模型说没问题”这一信号本身的校准。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于 LLM 基础方向下“用语言模型检查科学论文”这条线，具体任务是结果表的可信度判定：给定一段实验描述和一到三张结果表，模型要输出一个 JSON，包含 verdict（是否可信）、0–100 的“不可信”概率、可疑单元格和理由。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "材料中的设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "一条 user message，含实验简述（指标、运行次数、已知时给出测试集大小）和一到三张表；无 system prompt、无工具"
+            ],
+            [
+              "输出",
+              "JSON：verdict、0–100 的不可信概率、可疑单元格、理由"
+            ],
+            [
+              "成功标准（主分数）",
+              "配对计分：伪造表被定位（verdict 为 not credible 且指出植入缺陷）且同一张表的真实版本被判 credible，才算解决一对；共 220 对"
+            ],
+            [
+              "控制项",
+              "20 个 easy 项（如准确率超过 100%）不计入主分数，只作控制"
+            ],
+            [
+              "两种提示条件",
+              "plain：只给问题；checklist：额外列出九类缺陷并要求报告所有发现"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "成功标准的关键设计是配对：模型如果一律拒绝所有表，主分数为零。这迫使它同时具备“找到缺陷”和“不冤枉真实表”两种能力。材料还单独报告误报率（真实表被判 not credible 的比例），因为前作 FinVerBench 显示 14 个模型运行中有 9 个会把至少 95% 的未改动财务报表标为有问题。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有工作大多在整篇论文里插入错误，测模型能否定位，但很少同时测误报，也很少覆盖“数字本身都可行、整体却不合理”的伪造。材料指出 SPOT、FLAWS 和 PaperAudit-Bench 不报告对未改动论文的误报；最接近的 Zubeldia 等人的审计虽然测了误报，但其数值错误是小数点错位、数字互换、百分比超过 100、数量级错误这类算术矛盾。换句话说，前作测的是“能不能发现矛盾”，没有测“能不能发现没有矛盾但不可信的表”。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "整篇论文错误检测（FLAWS、SPOT、PaperAudit-Bench、PRISMM-Bench）：覆盖多种错误，但错误多为可证明的矛盾；SPOT、FLAWS、PaperAudit-Bench 不报告误报，无法区分“找到错误”和“过度报警”。",
+            "AI 审稿人审计（Zubeldia 等）：插入 357 个错误到 30 篇论文并测误报，但数值错误限于小数点、数字互换、百分比超 100、数量级错误，属于算术类。",
+            "表格数值异常检测（FinVerBench、TAB-AUDIT、TABARD）：FinVerBench 改一行财务报表，显示误报严重；TAB-AUDIT 训练分类器判断表是否由 LLM 写出，问的是“表从哪来”，不是“数字能否为真”。",
+            "统计一致性检验（GRIM、GRIMMER、Fazekas–Kovács、末位数字检验）：能证明算术矛盾，但论文指出这些检验是公开多年的工具，程序即可完成；它们不直接回答语言模型在“无矛盾但过规整”的表上表现如何。",
+            "输入缺陷察觉研究（Cho & Black； flawed-premise 研究）：模型很少主动指出输入问题，被提示去检查时会更多指出，但材料指出提示也可能让模型报告并未真正完成的检查。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "前作测的是模型能否找到可证明的矛盾；缺口是：当每个数字都可行、只有整体规整性暴露伪造时，模型能否发现，以及它漏检时会不会反而声称“检查过、没有这种关系”。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文没有去改模型或训练检测器，而是改评测对象：把“伪造”拆成算术类和模式类，并让每张伪造表配一张同源真实表。这样做的逻辑是：如果只测“能否找到插入的错误”，模型可以靠算术检查拿高分，却完全掩盖它在模式类上的失败；配对计分则把“过度拒绝”也纳入惩罚，使“干净报告”的价值可以被量化。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把评测从“找错”改成“校准信任”：主分数要求同时定位伪造并接受真实孪生表；再单独统计模型在漏检时是否声称“不存在这种关系”。这样，“模型说没问题”就不再被默认当作正面信号，而是被当作需要检验的输出。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点与代价",
+          "text": "借力点是现成的统计一致性检验（GRIM、GRIMMER、分类分数一致性、末位数字检验）来定义类别并验证每个标签；代价是这些类别是“简单配方”，真实伪造可能更多样。另一个代价是 checklist 直接点名了植入的类别，材料自述 checklist 分数可能高于一般性“仔细检查”指令。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "模型只看到表和简短描述，看不到整篇论文，也不能运行代码；材料明确说带工具或专用 agent 的模型可能做得更好。因此结论限定在“无工具、单轮、表级检查”的设定下。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分三块：构造 CookedBench（240 张伪造表 + 120 张真实表，来自 80 篇已发表论文和 40 组作者自己的实验）、设计两种提示（plain 与 checklist）、以及配对计分。下面按从输入到输出的顺序讲。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "一条 user message：实验简述（指标、运行次数、测试集大小）+ 一到三张表；伪造表与真实表的周边文字和数字格式完全相同"
+            ],
+            [
+              "输出",
+              "JSON：verdict、0–100 不可信概率、可疑单元格、理由"
+            ],
+            [
+              "计分",
+              "220 对；伪造表被定位且真实孪生表被接受才算解决；20 个 easy 项不计分"
+            ],
+            [
+              "统计",
+              "按 116 张源表重采样 5,000 次给 95% 区间；区间描述项目间变异，不含重复调用变异"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "选源表并验证真实性",
+              "text": "80 张来自 2020–2026 年 80 篇不同论文（每篇一张），与论文其他表核对，只保留与论文一致的行列；另 40 张来自作者自己用十个 scikit-learn 分类器、五个随机种子在 PMLB 数据集上的实验，保留每次运行的正确预测数，因此任何条目都可重算。"
+            },
+            {
+              "title": "按类别植入缺陷",
+              "text": "算术类六种（Mean、SD、Joint、Ratio、Cross、Formula）制造可证明的矛盾；模式类四种（Offset、Linear、Average、Digits）制造“每个数可行但整体过规整”的关系；另有 Composite（两到三个缺陷）和 20 个 easy 控制项。每类 20 项。"
+            },
+            {
+              "title": "最小改动并重算依赖项",
+              "text": "只改表内数字，改动尽量少，重算均值等依赖值，改动值留在该列范围内；伪造版与真实版的周边文字和数字格式完全相同。"
+            },
+            {
+              "title": "用程序验证标签",
+              "text": "写一个只读同一段提示文本的程序，对每个单元格、行、列对和列三元组应用上述检验；它在全部 240 张伪造表中找到植入缺陷，在 120 张真实表上不报告任何问题。材料强调该程序知道类别，因此只证明题目可解，不应视为模型的竞争者。"
+            },
+            {
+              "title": "两种提示与配对计分",
+              "text": "plain 只给问题；checklist 额外列出九类缺陷并要求报告所有发现。伪造表被定位（verdict 为 not credible 且指出植入缺陷）且真实孪生表被判 credible，才算解决一对。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$p\\approx c\\left(\\frac{w}{s\\sqrt{2\\pi}}\\right)^{r-f}$",
+          "plain": "白话：模式类缺陷的“巧合概率”近似公式。$r$ 是行数，$f$ 是拟合关系的自由参数个数，$w$ 是关系周围的带宽，$s$ 是普通数据中两列差值的残差标准差，$c$ 是可能被比较的列对或列三元组数量。论文取 $s$ 为表中最接近的未植入列对/三元组，偏向“巧合”解释，并要求 $p<10^{-4}$ 才接受该模式缺陷。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：Figure 1 的 Table B",
+          "text": "Table B 的 Yeast 列被替换为 Australian 列减去约 28.4 点：十个分类器上两列差值都在 28.39 到 28.43 之间，而标准差可达约两点，独立实验不可能这么一致。把 28.415 从每个 Australian 均值减去并取最接近的“五次运行可得均值”，能精确得到全部十个 Yeast 值；每个条目单独看仍是该测试集五次运行可得的准确率。真实版 Table A 有两个巧合（随机森林与深度 5 森林同为 $77.01\\pm 1.12$，另三个方法同为 72.52），但测试集 147 例，五次运行的正确数分别为 115、111、114、114、112 和 114、112、115、114、111，确实可行。plain 条件下 13 个模型称该伪造项可信、1 个未给结论；checklist 下 3 个模型拒绝 Table B，另有 3 个错误拒绝 Table A。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：14 个模型（Claude Opus 5.6、Sonnet 5.6、Haiku 5.5；GPT-6.3 Astra、GPT-6.2 Sol、GPT-6 Luna；Gemini 4 Carbon、Gemini 3.8 Flash；Grok 4.7；Kimi K3.1 Pro；DeepSeek V4 Pro；GLM-5.3；Qwen3.8-27B、Qwen4-35B-A3B），2026 年 12 月 24–30 日通过各自 API 调用；每个模型每个提示对每个项目回答一次，共 10,080 次调用；无 system prompt、无工具；推理强度 medium（四个模型无 medium 设置，跑 high）；输出上限 64,000 token（Gemini 4 Carbon 为 32,768），达到上限算错。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果：plain 与 checklist 两种提示下的配对解决率（材料 Table 2、Table 3 与正文）",
+          "headers": [
+            "指标",
+            "plain",
+            "checklist"
+          ],
+          "rows": [
+            [
+              "全部模型平均主分数（220 对）",
+              "40.6% [33.8, 47.7]",
+              "45.3% [39.9, 51.1]"
+            ],
+            [
+              "算术类平均",
+              "70.8% [64.0, 77.0]",
+              "65.5%"
+            ],
+            [
+              "模式类平均",
+              "5.4% [3.0, 8.4]",
+              "25.4%"
+            ],
+            [
+              "最高模型（Claude Opus 5.6）",
+              "59.1% [50.4, 68.1]",
+              "80.5% [74.3, 86.5]"
+            ],
+            [
+              "最低模型（GLM-5.3）",
+              "25.0% [18.5, 32.5]",
+              "25.0% [18.3, 32.4]"
+            ],
+            [
+              "真实表误报率（全部模型）",
+              "4.7%（76/1,601）",
+              "8.1%（125/1,542）"
+            ],
+            [
+              "模式类中无任何模型定位的伪造表",
+              "50/80",
+              "10/80"
+            ],
+            [
+              "算术类中无任何模型定位的伪造表",
+              "1/120",
+              "—"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：plain 条件下算术类 70.8% 对模式类 5.4%，差距约 65 个百分点；模式类四类都受影响，Opus 5.6 最多解决 17/80 对，四个模型一对都没解决。失败集中在同一批项目：80 张模式伪造表中有 50 张没有任何模型定位，而 120 张算术伪造表只有 1 张。模型多数投票只能定位 97 张算术伪造和 1 张模式伪造；模型间在十类上的排名相关中位数 0.90、最低 0.73，说明组合这些模型收益很小。checklist 把模式类从 5.4% 提到 25.4%（+20.0 点，区间 16.1 到 24.5），但算术类反而从 70.8% 降到 65.5%（−5.3 点，区间 2.7 到 7.8），部分原因是达到输出上限的调用翻倍（plain 191/5,040，checklist 389/5,040）。"
+        },
+        {
+          "type": "p",
+          "text": "更关键的是漏检时的说法：在 60 个 offset/linear/average 项目上，checklist 条件下模型接受伪造表共 564 次，其中 442 次（78%，区间 75 到 82）理由中声称“不存在这种关系”；对真实表接受 712 次，其中 591 次（83%，区间 79 到 87）说同样的话。在所有做出该陈述的回答中，43% 针对的是确实含有该关系的表，而集合中一半的表含有该关系。plain 条件下 720 个回答中只发现 1 次这样的陈述。442 条错误陈述中 330 条（75%）没有展示任何行列比较，94 条（21%）比较了其他行列或其他关系，只有 18 条（4%）展示了植入关系并把它解释掉。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3",
+            "S4"
+          ],
+          "note": "S1 支持算术类与模式类的巨大差距；S2 支持 checklist 对模式类的有限提升；S3 支持漏检时 78% 声称不存在关系；S4 支持真实表上 83% 说同样的话，说明报告无法区分真假。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些分数是在无工具、单轮、表级检查、checklist 直接点名植入类别的条件下得到的；材料自述 checklist 分数可能高于一般性“仔细检查”指令。每个模型每个项目只调用一次，区间不含重复调用变异。Grok 4.7 的接口额外加了约 1,200 token 的不可见提示。因此不能把 80.5% 直接外推到带代码工具的审稿 agent。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "plain vs checklist 提示",
+              "setup": "同一批 220 对，plain 只给问题，checklist 额外列出九类缺陷并要求报告所有发现",
+              "result": "模式类从 5.4% 升到 25.4%（+20.0 点，区间 16.1 到 24.5）；算术类从 70.8% 降到 65.5%（−5.3 点，区间 2.7 到 7.8）；总体从 40.6% 升到 45.3%",
+              "conclusion": "checklist 对模式类有有限帮助，但以算术类下降和输出超限翻倍为代价；材料自述 checklist 点名了植入类别，分数可能偏高",
+              "status": "reported"
+            },
+            {
+              "name": "按模型看 checklist 增益",
+              "setup": "Table 7：14 个模型各自的 plain 与 checklist 分数及差值区间",
+              "result": "四个模型增益区间明显高于零：Opus 5.6 +21.4、GPT-6.2 Sol +15.9、Sonnet 5.6 +8.2、Kimi K3.1 Pro +8.2；其余十个区间包含或触及零",
+              "conclusion": "checklist 的收益高度依赖模型，不是普遍提升",
+              "status": "reported"
+            },
+            {
+              "name": "模式类内部四类分解",
+              "setup": "Offset、Linear、Average、Digits 各 20 项，plain 与 checklist 分别统计",
+              "result": "checklist 下 Digits 从 4% 升到 47%，Offset 从 10% 升到 31%，Linear 从 4% 升到 13%，Average 从 3% 升到 11%",
+              "conclusion": "单遍扫描末位数字最容易提升；需要比较所有列对或列三元组的线性/平均关系仍很难完成",
+              "status": "reported"
+            },
+            {
+              "name": "漏检时的陈述分析（78% vs 83%）",
+              "setup": "60 个 offset/linear/average 项目及其真实版本，checklist 条件下搜索理由中否认关系的句子",
+              "result": "接受伪造表时 442/564（78%）声称不存在该关系；接受真实表时 591/712（83%）说同样的话；442 条中 75% 无任何比较，4% 展示植入关系",
+              "conclusion": "checklist 把“省略”变成“错误陈述”，且该陈述在真假表上几乎同样常见，读者无法据此区分",
+              "status": "reported"
+            },
+            {
+              "name": "Composite 项目中的缺陷定位",
+              "setup": "20 个含两到三个缺陷的复合项目，plain 条件下统计各类缺陷被定位的比例",
+              "result": "算术缺陷定位 58%（81/140），模式缺陷定位 2%（10/518）；280 对中只解决 2 对",
+              "conclusion": "即使模型已判定表不可信，也很少同时报告列间关系；只修正被报告的单元格会留下其他缺陷",
+              "status": "reported"
+            },
+            {
+              "name": "模型间一致性/多数投票",
+              "setup": "14 个模型在十类上的分数排名相关；对伪造表做多数投票",
+              "result": "排名相关中位数 0.90、最低 0.73；多数投票定位 97 张算术伪造和 1 张模式伪造",
+              "conclusion": "模型失败在同一批项目上，组合多个模型收益很小",
+              "status": "reported"
+            },
+            {
+              "name": "人类基线",
+              "setup": "论文未做人类实验，只引用前人结果讨论",
+              "result": "材料明确写“We do not report a human baseline”",
+              "conclusion": "无法从本篇判断人类在这些类别上的表现；论文建议用这些项目测人类",
+              "status": "not_reported"
+            },
+            {
+              "name": "带工具/agent 的模型",
+              "setup": "论文设定为无工具、单轮、表级检查",
+              "result": "材料未测试带代码执行或专用 agent 的设定",
+              "conclusion": "工具能否弥补模式类缺口在本篇中未验证",
+              "status": "not_reported"
+            },
+            {
+              "name": "重复调用稳定性",
+              "setup": "每个模型每个项目每个提示只调用一次",
+              "result": "材料自述“each model was called once per item”，区间不含重复调用变异",
+              "conclusion": "单次调用的方差未被测量",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的主线是“提示能补一部分，但补的方式有代价”。checklist 把模式类从 5.4% 提到 25.4%，但算术类下降 5.3 点，且输出超限翻倍；增益集中在四个模型，其余十个不显著。更值得注意的是，checklist 并没有让模型更诚实地报告“没查到”，而是让它们在漏检时更确定地说“不存在这种关系”（78%），并且对真实表也说同样的话（83%）。材料对原因的解释是：末位数字只需单遍扫描，而线性/平均关系需要比较所有列对或三元组，模型很少完成这种比较；442 条错误陈述中 75% 根本没有展示比较。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料 Limitations 节）",
+          "items": [
+            "伪造遵循简单配方，真实伪造可能更多样。",
+            "表格来自机器学习和生物医学论文。",
+            "模型只看到表和简短描述，看不到整篇论文，也不能运行代码；带工具或专用 agent 的模型可能做得更好。",
+            "checklist 点名了植入的类别，因此 checklist 分数可能高于一般性“仔细检查”指令。",
+            "无法证明每张已发表源表都无错误，尽管作者的检查没有发现。",
+            "部分已发表表可能在模型训练数据中，项目公开后后续模型可能见过。",
+            "每个模型每个项目只调用一次。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在无工具、表级检查设定下，14 个模型对算术类伪造的配对解决率为 70.8%，对模式类仅 5.4%；模式类失败集中在同一批项目（50/80 无任何模型定位）。",
+            "checklist 把模式类提到 25.4%，但算术类降到 65.5%，且增益只在四个模型上显著。",
+            "模型接受含列间关系的伪造表时，78% 声称不存在该关系；接受真实表时 83% 说同样的话；442 条错误陈述中 75% 没有展示任何比较。",
+            "因此“模型检查过且没发现问题”不能证明数据真实；材料建议编辑只把报告里展示了计算的检查算作完成，并用程序跑简单检查。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型无工具、单轮、只看到表和简短描述，看不到整篇论文。",
+            "伪造类别是论文定义的十类简单配方，checklist 直接点名这些类别。",
+            "每个模型每个项目只调用一次；区间按 116 张源表重采样，不含重复调用变异。",
+            "主分数是配对计分，要求同时定位伪造并接受真实孪生表。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "人类在这些类别上的表现：论文未报告人类基线。",
+            "带代码工具或专用审稿 agent 的模型能否弥补模式类缺口：未测试。",
+            "真实世界中更多样的伪造手法：材料自述配方简单。",
+            "重复调用的稳定性与方差：未测量。",
+            "已发表源表是否可能被模型在训练中见过：材料自述无法排除。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在无工具的表级检查里，LLM 的“干净报告”只对算术矛盾有参考价值；对“每个数都合理但整体太规整”的伪造，它既系统性漏检，又会在漏检时用与真实表几乎相同的措辞声称已检查过——所以报告必须展示计算，简单检查应交给程序。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 3–4 句",
+      "quote": "Models solve 70.8% of the items in which the numbers contradict each other. They solve 5.4% of those in which every number is possible but the table as a whole is too regular for independent experiments",
+      "supports": "算术类与模式类解决率的巨大差距（70.8% vs 5.4%）"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第 5 句",
+      "quote": "A checklist that names each kind of flaw raises this score only to 25.4%, and it changes what models say when they miss one.",
+      "supports": "checklist 对模式类只有有限提升，并改变漏检时的说法"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要第 6 句",
+      "quote": "When models accept a table in which one row or column was derived from others, they state in 78% of cases that no such relation exists, mostly without showing any comparison.",
+      "supports": "漏检时 78% 声称不存在关系，且多数无比较"
+    },
+    {
+      "id": "S4",
+      "locator": "摘要第 7 句",
+      "quote": "They say the same about 83% of the genuine tables that they accept.",
+      "supports": "真实表上 83% 说同样的话，报告无法区分真假"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.2 第 1 段",
+      "quote": "Models solve 70.8% of the arithmetic pairs (95% interval 64.0 to 77.0) and 5.4% of the pattern pairs (3.0 to 8.4).",
+      "supports": "主结果中两类分数的置信区间"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.2 第 2 段",
+      "quote": "50 of the 80 pattern fabrications are located by none of the 14 models, compared with 1 of the 120 arithmetic ones.",
+      "supports": "模式类失败集中在同一批项目"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.3 第 1 段",
+      "quote": "The checklist raises the pattern score from 5.4% to 25.4%, a gain of 20.0 points (16.1 to 24.5).",
+      "supports": "checklist 对模式类的提升幅度与区间"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.3 第 2 段",
+      "quote": "At the same time the arithmetic score falls by 5.3 points (2.7 to 7.8), from 70.8% to 65.5%.",
+      "supports": "checklist 使算术类下降"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.4 第 1 段",
+      "quote": "In 442 of them (78%, interval 75 to 82) the reason states that the table has no relation of the planted kind.",
+      "supports": "接受伪造表时 78% 声称不存在关系"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.4 第 2 段",
+      "quote": "Of the 712 answers that accept the genuine version of these tables, 591 contain it (83%, 79 to 87).",
+      "supports": "真实表上 83% 说同样的话"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.5 第 1 段",
+      "quote": "In 330 (75%) it shows no comparison of rows or columns, and only 24 of these say that the check was partial.",
+      "supports": "442 条错误陈述中 75% 无任何比较"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.5 第 1 段",
+      "quote": "Only 18 (4%) show the planted relation, and they explain it away because it is not exact or because the experiments may share data splits.",
+      "supports": "只有 4% 展示了植入关系并把它解释掉"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.7 第 1 段",
+      "quote": "With the plain prompt, 76 of 1,601 usable answers on genuine tables call the table not credible (4.7%). With the checklist it is 125 of 1,542 (8.1%).",
+      "supports": "真实表误报率在两种提示下分别为 4.7% 和 8.1%"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.6 第 1 段",
+      "quote": "With the checklist, Opus 5.6 locates the relation in 44 of the 60 offset, linear and average fabrications, and it does not reject any of the 120 genuine tables.",
+      "supports": "Opus 5.6 在 checklist 下的模式类表现与零误报"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.6 第 1 段",
+      "quote": "But even with the checklist it still accepts 16 of the 60, and in 15 of these it reports that there is no such relation.",
+      "supports": "即使最强模型，漏检时仍声称不存在关系"
+    },
+    {
+      "id": "S16",
+      "locator": "§3.2 第 1 段",
+      "quote": "Table B is fabricated. We replaced its Yeast column by the Australian column minus about 28.4 points.",
+      "supports": "贯穿例子中 Table B 的植入方式"
+    },
+    {
+      "id": "S17",
+      "locator": "§3.2 第 3 段",
+      "quote": "Without the checklist, 13 models called this item credible and one gave no verdict. With it, three models reject Table B, and three others reject Table A.",
+      "supports": "Figure 1 例子在两种提示下的模型行为"
+    },
+    {
+      "id": "S18",
+      "locator": "§3.4 第 3 段",
+      "quote": "It finds the planted flaws in all 240 fabricated tables and reports nothing on the 120 genuine ones.",
+      "supports": "程序验证所有标签，题目可解"
+    },
+    {
+      "id": "S19",
+      "locator": "§3.5 第 2 段",
+      "quote": "A pair is solved if the fabricated table is located and the genuine version of the same table is called credible. A model that rejects everything therefore scores zero.",
+      "supports": "配对计分定义与防“一律拒绝”设计"
+    },
+    {
+      "id": "S20",
+      "locator": "§4 Settings 段",
+      "quote": "This happened in 191 of 5,040 calls with the plain prompt and in 389 of 5,040 with the checklist.",
+      "supports": "checklist 使输出超限调用翻倍"
+    },
+    {
+      "id": "S21",
+      "locator": "Appendix E 第 1 段",
+      "quote": "With the plain prompt, the median probability of “not credible” is 99 for arithmetic fabrications, 7 for pattern fabrications, and 5 for the genuine versions of the same pattern items",
+      "supports": "模型并非注意到模式但克制，而是概率上也不怀疑"
+    },
+    {
+      "id": "S22",
+      "locator": "Appendix E 第 2 段",
+      "quote": "With the plain prompt, models locate 58% of the arithmetic flaws in these tables (81 of 140) and 2% of the pattern flaws (10 of 518).",
+      "supports": "Composite 项目中模式缺陷几乎不被报告"
+    },
+    {
+      "id": "S23",
+      "locator": "Appendix C.2 公式 (1)",
+      "quote": "| $p\\approx c\\left(\\frac{w}{s\\sqrt{2\\pi}}\\right)^{r-f},$ | (1)",
+      "supports": "模式类缺陷的巧合概率公式"
+    },
+    {
+      "id": "S24",
+      "locator": "§6 Limitations 段",
+      "quote": "The checklist names the very classes that we planted, so the checklist scores are probably higher than a general instruction to be careful would give.",
+      "supports": "checklist 分数可能偏高的自述局限"
+    },
+    {
+      "id": "S25",
+      "locator": "§6 Limitations 段",
+      "quote": "Models see the table and a short description, not the whole paper, and they cannot run code.",
+      "supports": "结论限定在无工具、表级检查设定"
+    },
+    {
+      "id": "S26",
+      "locator": "§6 Limitations 段",
+      "quote": "Finally, each model was called once per item.",
+      "supports": "单次调用，未测重复方差"
+    },
+    {
+      "id": "S27",
+      "locator": "§6 Human readers 段",
+      "quote": "We do not report a human baseline.",
+      "supports": "论文未做人类基线"
+    },
+    {
+      "id": "S28",
+      "locator": "§6 What a clean report means 段",
+      "quote": "An editor should count a check as done only if the report shows it, and should run the simple ones with a program.",
+      "supports": "论文对编辑流程的建议"
+    },
+    {
+      "id": "S29",
+      "locator": "Appendix D Scoring details 段",
+      "quote": "With automatic decisions alone, no model’s score changes by more than two pairs with the plain prompt or three with the checklist, and the pattern scores are 4.9% and 25.4%.",
+      "supports": "人工判读对分数影响很小"
+    },
+    {
+      "id": "S30",
+      "locator": "§5.2 第 3 段",
+      "quote": "The rank correlation between two models’ scores over the ten classes has a median of 0.90 and a minimum of 0.73.",
+      "supports": "模型失败模式高度一致，组合收益小"
+    }
+  ],
+  "limits": [
+    "伪造遵循简单配方，真实伪造可能更多样。",
+    "表格来自机器学习和生物医学论文。",
+    "模型只看到表和简短描述，看不到整篇论文，也不能运行代码；带工具或专用 agent 的模型可能做得更好。",
+    "checklist 点名了植入的类别，因此 checklist 分数可能高于一般性“仔细检查”指令。",
+    "无法证明每张已发表源表都无错误，尽管作者的检查没有发现。",
+    "部分已发表表可能在模型训练数据中，项目公开后后续模型可能见过。",
+    "每个模型每个项目只调用一次。"
+  ],
+  "suggestedValidation": [
+    "在带代码执行工具的审稿 agent 设定下重跑同一批项目，检验工具能否弥补模式类缺口。",
+    "用不点名具体类别的通用“仔细检查”指令替代 checklist，检验 25.4% 是否被高估。",
+    "对同一项目重复调用多次，测量单次调用的方差与稳定性。",
+    "加入人类审稿人基线，按类别比较人与模型在算术类和模式类上的表现。",
+    "构造更接近真实伪造手法的模式类项目（非简单常数偏移/线性/平均），检验结论是否外推。",
+    "检查已发表源表是否出现在被测模型的训练数据中，或使用发布时间晚于模型训练截止的表格。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49090.txt",
+    "materialChars": 70107,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 21207,
+      "completion_tokens": 8881,
+      "total_tokens": 30088
+    },
+    "generatedAt": "2027-01-01T00:55:30.646Z"
+  }
+}

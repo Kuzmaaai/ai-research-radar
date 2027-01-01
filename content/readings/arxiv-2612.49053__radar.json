@@ -1,0 +1,559 @@
+{
+  "paperId": "arxiv-2612.49053",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:34:43.697Z",
+  "deck": "这项工作改了什么：GiR把生成拆成粗场景状态与一次前向随机渲染，细节交给渲染器而非先验。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文来自 arXiv cs.CV，任务标签是 VLM，但核心议题是图像生成中的表示分配：潜在图像生成器通常沿用为像素重建学到的表示，因此把图像特有的细节也保留下来。论文的问题签名是：Most latent image generators model representations learned for pixel reconstruction, preserving image-specific fine details。作者认为，一旦全局场景结构确定，羽毛、草叶、水波等细节存在大量同样合理的实现，生成不应像重建那样逐像素追责。"
+        },
+        {
+          "type": "p",
+          "text": "现实问题在于计算分配：保留细空间细节会简化解码，却增加迭代先验在采样步中必须生成的 token 与细节负担；压缩表示能减少每步 token，却把更大的条件不确定性留给解码器。论文用鸭子游湖的例子说明：重建一张特定照片是单目标任务，必须恢复每根羽毛和水波；生成“湖上的鸭子”是一对多任务，全局身份、位置和姿态确定后，无数羽毛、草和水波模式都同样合理。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文把“生成场景，再渲染细节”落实为可训练的两阶段系统 GiR，并给出一个反直觉但可核对的观察——在编码状态上更细的空间网格能改善渲染 FID，但端到端生成 FID 在 4×4 网格最好。它同时报告了 17 个场景 token 下 GiR-B 的 2.31 gFID 与约五分之一 SD-VAE 解码 FLOPs 的推理成本，以及冻结先验后四轮渲染器微调迁移到 ImageNet-512 的 2.02 gFID。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致沿两条路处理表示细节与解码的权衡：一条是表示自编码器路线，用冻结预训练特征网格配确定性解码器，或学习空间池化；另一条是生成式解码器路线，从紧凑表示出发，用多步随机解码补出细节。论文的缺口是：前者保留密集细节但解码确定、固定平均池化会模糊输入特有细节；后者把细节生成放在多步解码里，推理成本高，且单全局 token 只隐式编码空间信息。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（按材料归纳）",
+          "items": [
+            "Latent VAE：重建式网格 + 确定性解码，1 pass；表示保留像素细节，先验需在采样步中生成细节。",
+            "Feature AE / RAE / PoolDINO：冻结或池化网格 + 确定性解码，1 pass；固定平均池化会模糊输入特有细节。",
+            "生成式解码器（SWYCC、FlexTok、RepTok 等）：紧凑 token + 随机解码，多步；生成式解码主导推理时间。",
+            "单步生成器（DMD2、MeanFlow、Drifting 等）：从纯噪声一步映射到像素或密集 latent，布局与纹理同时解决。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法要么让先验生成过多细节、要么让解码器迭代过多步；材料没有给出一个“先验只生成粗场景状态、渲染器一次前向随机补细节”的已验证方案。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是把生成分解为 p(x,s|y)=p(s|y)p(x|s)：迭代先验只在紧凑场景状态 s 上运行，随机渲染器 p(x|s) 一次前向把 s 和空间噪声映射为 RGB。改动逻辑的关键是让同一个冻结视觉编码器承担两个互补角色：其全局 token 与平均池化后的最终特征定义 s，其未池化的中间特征用于监督渲染器。这样先验处理的 token 数从密集网格降到 1+G²，而渲染器仍能获得比先验生成分辨率更细的感知监督。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的论证是：一旦全局场景结构由 s 固定，细节就是一对多的；把细节从先验的迭代负担中移走，交给一次前向的随机渲染器，既减少每步 token，又保留多样性。材料用 4×4 网格端到端 gFID 最好来支持这一分配判断。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文自述：空间池化与编码器不变性可能丢失小脸、细文字或精确物体计数；更强编码器能缩小差距，自适应 token 预算或更细输出 patch 可能恢复小细节。材料只在 ImageNet-256/512 上验证，未报告文本到图像、复杂多物体计数或高分辨率任意场景的结果。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "GiR 的输入是类别 y（训练时还有参考照片 x），输出是 RGB 图像。训练分两条独立路径：渲染器 G_θ 在冻结编码器 Φ 给出的池化状态 s 上，用特征空间 Energy Score 对 m 个独立噪声采样联合监督；状态先验 f_ψ 在缓存的 s 上独立用 Flow Matching 训练。推理时丢弃 Φ：先验从噪声采样 ŝ，渲染器 G_θ(w,ŝ) 一次前向输出 RGB，w 可重采样以重画局部细节。"
+        },
+        {
+          "type": "table",
+          "caption": "输入、输出与关键模块",
+          "headers": [
+            "环节",
+            "输入",
+            "输出",
+            "说明"
+          ],
+          "rows": [
+            [
+              "场景状态 s",
+              "图像 x 经冻结 Φ",
+              "L=1+G² 个 D 维 token",
+              "全局 token h0 + G×G 平均池化最终 patch 图，逐 token L2 归一化"
+            ],
+            [
+              "状态先验 p_ψ(s|y)",
+              "噪声 ε、类别 y、时间 t",
+              "采样状态 ŝ",
+              "Flow Matching，Euler 8–16 步，推理时唯一迭代环节"
+            ],
+            [
+              "生成渲染器 p_θ(x|s)",
+              "状态 s、patch 噪声 w",
+              "RGB 图像",
+              "一次前向 DiT，无类别标签、无时间步、无 guidance"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "构造紧凑场景状态",
+              "text": "用冻结 Φ 提取 D 维全局 token h0 和最终 patch 图 F；把 F 平均池化为 G×G 网格并展平为 P_G(F)；对 [h0; P_G(F)] 逐 token 做 L2 归一化，得到 L=1+G² 个场景 token。默认 G=4，L=17。"
+            },
+            {
+              "title": "训练一次前向随机渲染器",
+              "text": "把输出图像分成 N 个 p×p patch，采样标准高斯 patch 噪声 w；对每个训练图像扰动 s 为 s̃=Norm(s+σξ)，ξ 在 m 个采样间共享，w_j 独立；渲染 x̂_j=G_θ(w_j,s̃)，用特征空间 Energy Score 的 pull 与 repel 项联合更新 θ。σ 早期大于 0 起正则作用，退火到 0 对齐干净测试状态。"
+            },
+            {
+              "title": "独立训练状态先验",
+              "text": "在缓存的 (s,y) 上把 token 缩放到单位 RMS：s̄=√D s；采样 t 与 ε，构造 z_t=(1-t)ε+t s̄；让先验直接预测干净状态 f_ψ(z_t,t,y)，诱导速度 v_ψ=(f_ψ-z_t)/(1-t)，用 Flow Matching 损失训练 ψ。"
+            },
+            {
+              "title": "推理与局部重采样",
+              "text": "丢弃 Φ；给定类别 y，用 Euler 求解器从 z0=ε 积分 8–16 步得到 ŝ 并逐 token 归一化；G_θ(w,ŝ) 一次前向渲染 RGB。固定 ŝ 而重采样 w 可重画局部纹理；固定 w 而对 ŝ 做 tokenwise SLERP 可平滑过渡场景。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "p_{ψ,θ}(x,s|y) = p_ψ(s|y) · p_θ(x|s)",
+          "plain": "白话：给定类别 y，先生成紧凑场景状态 s，再由 s 生成图像 x。左边是联合分布，右边把“场景先验”和“细节渲染器”拆成两个可独立训练的因子。"
+        },
+        {
+          "type": "formula",
+          "expression": "S_pull = (1/(m√d)) Σ_j ||u_j - v||_2,  S_repel = (1/(m(m-1)√d)) Σ_{j≠k} ||u_j - u_k||_2,  Ŝ_Ψ = S_pull - ½ S_repel",
+          "plain": "白话：u_j 是第 j 个渲染结果在描述子 Ψ 下的特征，v 是参考照片的特征。pull 项把多个渲染拉向参考照片；repel 项把同一状态下的不同渲染彼此推开，奖励条件多样性。系数 1/√d 做维度归一化，1/2 来自 Energy Distance 的展开。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一张“湖上的鸭子”如何被生成",
+          "text": "训练时，冻结 DINOv2-S/14 看一张鸭子照片：全局 token 与 4×4 平均池化最终特征组成 17 个场景 token s。渲染器对同一个 s 采样 4 个独立 patch 噪声，得到 4 张渲染；Energy Score 用 Φ 的未池化中间特征、多尺度 RGB 颜色和空间梯度计算 pull 与 repel，让 4 张渲染都像“湖上的鸭子”但草叶和水波各不相同。状态先验只在缓存的 s 上学习类别条件分布。推理时，先验从噪声积分 16 步得到 ŝ；渲染器一次前向输出 RGB。若固定 ŝ 只重采样前景 mask 外的 w，鸭子保持不动而草和水波被重画；若固定 w 对两个 ŝ 做 SLERP，则物种或头部姿态平滑过渡。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：在 ImageNet-256×256 上按 ADM 50K 协议报告 gFID、IS、precision/recall，并报告 GFLOPs（1 MAC=2 FLOPs，含 620.0G 的 SD-VAE 解码）。GiR-S/B/L 把冻结 DINOv2-S/14（22M，4×4 网格，L=17）与 80 轮多网格 DiT-B/16 渲染器（p=16，C_w=4，m=4）以及 16 步 Euler DiT-S/B/L 先验配对，先验在 t∈[0.15,0.85] 上用 guidance interval CFG。除非特别说明，消融用 20 轮单网格渲染器，并在编码状态 s 上评估渲染 FID（rFID）、梯度锐度（Sharp，真实=100%）和条件多样性（Div.，跨 w 的平均像素 ℓ1）。"
+        },
+        {
+          "type": "table",
+          "caption": "ImageNet-256 系统级对比（材料 Table 2 摘录，数字均来自材料）",
+          "headers": [
+            "方法",
+            "参数",
+            "NFE",
+            "轮数",
+            "GFLOPs",
+            "gFID",
+            "IS",
+            "Prec./Rec."
+          ],
+          "rows": [
+            [
+              "DiT-B/2",
+              "180M",
+              "250+1*",
+              "80",
+              "12,125",
+              "43.47",
+              "—",
+              "—"
+            ],
+            [
+              "SiT-B/2",
+              "180M",
+              "250+1*",
+              "80",
+              "12,125",
+              "33.02",
+              "43.7",
+              "0.53/0.63"
+            ],
+            [
+              "REPA-B/2",
+              "180M",
+              "250+1*",
+              "80",
+              "12,125",
+              "24.40",
+              "59.9",
+              "0.59/0.65"
+            ],
+            [
+              "RAE-B",
+              "709M",
+              "50+1*",
+              "80",
+              "~5,190",
+              "3.38",
+              "—",
+              "—"
+            ],
+            [
+              "MeanFlow-B/2",
+              "180M",
+              "1+1",
+              "240",
+              "663.6",
+              "6.17",
+              "—",
+              "—"
+            ],
+            [
+              "pMF-B/16",
+              "119M",
+              "1",
+              "320",
+              "68.0",
+              "3.12",
+              "254.6",
+              "—"
+            ],
+            [
+              "Drifting-B/16",
+              "134M",
+              "1",
+              "640",
+              "~55.0",
+              "1.76",
+              "299.7",
+              "—"
+            ],
+            [
+              "Priming-B",
+              "115M",
+              "1",
+              "160+",
+              "~66.0",
+              "1.38",
+              "—",
+              "0.78/0.62"
+            ],
+            [
+              "GiR-S",
+              "164M",
+              "16×2+1†",
+              "80",
+              "69.0",
+              "3.90",
+              "231.8",
+              "0.77/0.56"
+            ],
+            [
+              "GiR-B",
+              "262M",
+              "16×2+1†",
+              "80",
+              "127.8",
+              "2.31",
+              "301.6",
+              "0.78/0.61"
+            ],
+            [
+              "GiR-L",
+              "592M",
+              "16×2+1†",
+              "80",
+              "327.2",
+              "2.23",
+              "324.7",
+              "0.77/0.62"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在 80 轮、先验区间 CFG 下，GiR-B 的 2.31 gFID 明显优于 80 轮 Base 多步基线（DiT-B/2、SiT-B/2、REPA-B/2、RAE-B），GiR-L 的 2.23 超过 1,400 轮 DiT-XL/2 的 2.27。论文还报告把 GiR-B 先验用 DMD2 蒸馏到一步（1+1 NFE）得到 2.59 gFID，优于 pMF-B/16 与 MeanFlow-XL/2。成本方面，在 17 个状态 token 上迭代并一次 DiT 前向渲染，GiR-B 的 127.8G 约为 SD-VAE 解码单独 620.0G 的五分之一（1+1 NFE 时 52.5G；单张 RTX 4090 上 310–786 images/s）。由于 17-token 状态网格与分辨率无关，冻结 256² 先验后四轮渲染器微调迁移到 ImageNet-512 得到 2.02 gFID（1+1 NFE 时 2.32），优于 512² DiT-XL/2 的 3.04。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“4×4 网格端到端 gFID 最好、更细网格反而退化”的核心观察；S2 支持 GiR-B 的 2.31 gFID 与约五分之一 SD-VAE 解码 FLOPs 的成本主张；S3 支持冻结先验后四轮渲染器微调迁移到 ImageNet-512 的 2.02 gFID。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 2 中 GiR 的 NFE 标为 16×2+1†，† 表示先验上的区间 CFG，实际是 26+1 次调用，不是单次前向；gFID 是 50K 采样、含 SD-VAE 解码 FLOPs 的系统级数字。GiR 的 2.31 与 2.23 使用 80 轮渲染器加区间 CFG，而部分一步基线轮数不同（如 Drifting-B/16 为 640 轮、Priming-B 为 160+ 轮），不能把不同轮数、不同 CFG 设置的数字直接当作同条件排名。材料还说明：无引导时 gFID 高于 rFID，而 GI 集中类别模式，可能使 gFID 低于 rFID。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "渲染器目标函数（4×4 s，1 NFE）",
+              "setup": "对比确定性特征 pull、ℓ1+LPIPS+GAN、像素 Flow Matching（1/32 NFE）、无 Φ 的像素 ES、无 s 的 ES、无 repel 的 ES（m=4）与完整 GiR ES。",
+              "result": "完整 GiR ES 的 rFID 为 3.34、Sharp 109.8%、Div. 0.249；无 repel 为 9.42/23.6%/0.002；无 s 为 123.28/97.7%/0.598；无 Φ 为 202.11/54.8%/0.181；确定性特征 pull 为 9.33/23.4%/0；ℓ1+LPIPS+GAN 为 14.60/52.8%/0；像素 FM 1 NFE 为 70.87/16.2%/0.078，32 NFE 为 24.52/60.0%/0.257。",
+              "conclusion": "特征空间 ES、场景状态 s 与 repel 三项都必要；仅靠随机噪声输入不会产生条件多样性。",
+              "status": "reported"
+            },
+            {
+              "name": "渲染器容量与 patch 大小",
+              "setup": "固定 ES 与 4×4 s，扫 DiT-S/B/L/16、DiT-B/32、DiT-B/8、iso-FLOPs DiT-S/8，以及 DINOv3-B/16 上的 DiT-B/16 与 DiT-XL/16。",
+              "result": "DiT-S/16 5.73、DiT-B/16 3.34、DiT-L/16 3.16；DiT-B/32 8.82；DiT-B/8 3.11（4.4× FLOPs）；DiT-S/8 5.48；DINOv3-B/16 上 DiT-B/16 2.24、DiT-XL/16 1.49。",
+              "conclusion": "容量比更细 patch 更重要；在 4×4 状态上，p=8 的收益有限而 FLOPs 大增。",
+              "status": "reported"
+            },
+            {
+              "name": "冻结编码器 Φ 的选择",
+              "setup": "固定 DiT-B/16 渲染器，替换提供 s 与 {Ψ_k} 的冻结编码器。",
+              "result": "DINOv3-B/16 2.24、ResNet-50 2.78、DINOv2-S/14 3.34、V-JEPA 2.1-L 3.55、DINOv2-B/14 3.93、DINOv1-B/16 4.66、DeiT-B/16 5.14、CLIP-L/14 8.05、I-JEPA-H/14 9.12。",
+              "conclusion": "GiR 不要求 ViT 或外部数据；CLIP 类文本对齐特征丢失空间布局，块掩码 I-JEPA 削弱中层细节线索。",
+              "status": "reported"
+            },
+            {
+              "name": "空间状态网格大小与多网格训练",
+              "setup": "DINOv2-S/14 状态从 CLS only 到 16×16；比较单网格与跨 {1,2,4,8,16} 的多网格训练；并报告端到端 gFID 随网格变化。",
+              "result": "单网格 rFID：CLS only 22.42、1×1 18.74、2×2 9.35、4×4 3.34、8×8 2.25、16×16 2.12；多网格 rFID：1×1 9.38、2×2 6.04、4×4 3.64、8×8 2.79、16×16 2.56；端到端 gFID 在 4×4 最好（2.77），8×8 为 3.11，16×16 为 4.42。",
+              "conclusion": "更细网格改善编码状态上的渲染，却使状态分布更难被先验生成；4×4 是端到端最优。",
+              "status": "reported"
+            },
+            {
+              "name": "独立训练 vs 耦合端到端训练",
+              "setup": "50k 步、ω=2.5，比较耦合端到端与独立训练。",
+              "result": "耦合：VRAM 50.1G、rFID 7.15、gFID 4.93；独立：VRAM 28.4G、rFID 3.34、gFID 3.02。",
+              "conclusion": "把噪声先验预测与渲染梯度耦合会同时损害两阶段，独立训练更省显存且更好。",
+              "status": "reported"
+            },
+            {
+              "name": "状态先验的编码器、规模、CFG 与先验族",
+              "setup": "DiT-B 先验下换编码器；DiT-S/B/L 先验规模；先验 guidance 区间与 ω；冻结渲染器换 Flow Matching、DMD2、Reflow、MAR-B、TarFlow、iMF 等先验族。",
+              "result": "编码器 gFID：ResNet-50 2.56、DINOv2-S 2.77、DINOv3-B 3.14、CLIP-L 6.26；先验规模 GiR-S/B/L 为 3.90/2.31/2.23；区间 [0.15,0.85] ω=4.0 为 2.68，无引导 5.11，全区间 ω=4.0 为 10.88；先验族：FM 2.68、DMD2 2.98、Reflow 3.14、MAR-B 6.76、TarFlow 10.07、iMF 11.46。",
+              "conclusion": "先验存在表达力—可学习性权衡；区间 CFG 保召回并降 gFID；一个冻结渲染器可插拔多种先验族。",
+              "status": "reported"
+            },
+            {
+              "name": "先验目标：干净状态预测 vs 直接速度预测",
+              "setup": "16 步 DiT-S 先验，比较 clean-state prediction 与 direct velocity prediction。",
+              "result": "无引导 gFID 5.38 vs 7.18。",
+              "conclusion": "在粗 token 网格上，干净状态预测优于直接速度预测。",
+              "status": "reported"
+            },
+            {
+              "name": "渲染器训练轮数与多网格收敛",
+              "setup": "冻结先验，延长单网格/多网格渲染器训练，观察 gFID 随轮数变化（Fig. 5b）。",
+              "result": "材料正文称更长训练降低 gFID，多网格收敛更快更低；具体逐轮数字未在材料中给出。",
+              "conclusion": "渲染器可继续从更长训练中获益，多网格训练在采样状态上泛化更好。",
+              "status": "reported"
+            },
+            {
+              "name": "局部细节重采样与场景保真",
+              "setup": "固定 ŝ，重采样前景 mask 外的 patch 噪声；在全部 1,000 类上测 DINOv2 余弦；编码照片上测 PSNR 与类内 8 路检索。",
+              "result": "GiR 外层噪声重采样保持场景语义 0.90 DINOv2 余弦，pMF-B/16 为 0.54；GiR 的 PSNR 16.1 dB 低于 SD-VAE 的 25.9 dB，但源照片 top-1 检索 99.99%（随机 12.5%）。",
+              "conclusion": "ŝ 把场景布局与局部纹理分离；GiR 不追求像素复制，但保留可识别的场景身份。",
+              "status": "reported"
+            },
+            {
+              "name": "文本条件或开放域生成消融",
+              "setup": "材料未提供文本到图像或开放域条件生成的实验。",
+              "result": "材料未报告。",
+              "conclusion": "不能据此判断 GiR 在文本条件生成上的表现。",
+              "status": "not_reported"
+            },
+            {
+              "name": "小物体、细文字与精确计数的定量消融",
+              "setup": "论文在局限中定性提到空间池化与编码器不变性可能丢失小脸、细文字或精确物体计数，但材料未给出对应定量实验。",
+              "result": "材料未报告定量结果。",
+              "conclusion": "这是论文自述的局限，但缺少可核对的消融数字。",
+              "status": "not_reported"
+            },
+            {
+              "name": "像素自编码器组件的消融",
+              "setup": "GiR 设计上不使用像素自编码器，因此不存在该组件的消融。",
+              "result": "不适用。",
+              "conclusion": "该组件在 GiR 设定下不存在，谈不上组件消融。",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的主线很清楚——渲染器侧，特征空间 Energy Score 的 pull 与 repel 缺一不可，去掉 repel 后 Div. 从 0.249 掉到 0.002，说明仅给随机噪声不会让渲染器使用它；去掉 s 后 Sharp 很高但 rFID 恶化到 123.28，说明锐利纹理不等于场景一致；去掉 Φ 的像素 ES 更差。先验侧，独立训练同时改善 rFID 与 gFID 并降低显存；网格大小呈现“渲染越细越好、端到端 4×4 最好”的分叉，这是论文核心主张的直接证据。需要区分的是：这些消融多在 20 轮单网格渲染器和编码状态 s 上进行，与表 2 的 80 轮多网格系统级结果不是同一设置。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料 §5）",
+          "items": [
+            "空间池化与编码器不变性可能丢失小脸、细文字或精确物体计数。",
+            "更强编码器能缩小这一差距；自适应 token 预算或更细输出 patch 可能恢复小细节，但材料未给出这些方案的实测。",
+            "论文只报告静态图像上的 ImageNet-256/512 结果；把一次前向 V-JEPA 2.1 渲染用于可视化世界模型预测状态被列为未来方向，未实测。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "图像生成不必做像素重建：把迭代限制在紧凑场景状态、把细节交给一次前向随机渲染器是可行的。",
+            "一个冻结视觉编码器可同时提供池化场景状态和未池化 Energy Score 监督；17 个场景 token（1 全局 + 4×4 网格）足以支持一次前向随机渲染。",
+            "在编码状态上更细网格改善渲染 FID，但端到端 gFID 在 4×4 网格最好（2.77），更细网格退化。",
+            "GiR-B 在 ImageNet-256 达到 2.31 gFID，推理 FLOPs 约为 SD-VAE 解码单独的五分之一；冻结先验后四轮渲染器微调迁移到 ImageNet-512 达到 2.02 gFID。",
+            "独立训练先验与渲染器优于耦合端到端训练；一个冻结渲染器可插拔多种先验族。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "数据与任务：ImageNet-256/512 类别条件生成，50K 采样评估；未覆盖文本条件或开放域。",
+            "系统配置：GiR-B 的 2.31 使用 80 轮多网格 DiT-B/16 渲染器、16 步 Euler 先验和先验区间 CFG（26+1 次调用），不是单次前向。",
+            "消融结论多在 20 轮单网格渲染器、编码状态 s 上得到，与系统级结果设置不同。",
+            "4×4 最优的结论是在所测网格 {CLS only, 1×1, 2×2, 4×4, 8×8, 16×16} 与 DINOv2-S/14 编码器下得到的。",
+            "局部重采样与场景保真结论基于固定 ŝ、重采样 mask 外噪声，以及 1,000 类上的 DINOv2 余弦和类内 8 路检索。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "小脸、细文字、精确物体计数的定量表现：论文自述可能丢失，但材料未给出消融数字。",
+            "文本条件或开放域生成：材料未报告。",
+            "自适应 token 预算、更细输出 patch 恢复小细节：论文只作为未来方向提及，未实测。",
+            "世界模型状态直接渲染为 RGB：论文只作为未来方向提及，未实测。",
+            "不同轮数、不同 CFG 设置下与一步基线的严格同条件排名：材料表格中轮数与 NFE 设置不完全一致，不能直接外推。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在 ImageNet-256 的类别条件生成设定下，GiR 用 17 个场景 token 和一次前向随机渲染器把“生成场景”与“渲染细节”分开，端到端 gFID 在 4×4 网格最好；但小细节、文本条件和同条件排名仍需后续验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 Spatial grid size and multi-grid training 段落",
+      "quote": "End-to-end gFID, however, peaks at $4\\times 4$ (2.77) and degrades at $8\\times 8$ (3.11) and $16\\times 16$ (4.42)",
+      "supports": "端到端生成 FID 在 4×4 网格最好，更细网格退化，支持“先验应把细节留给渲染器”的核心观察。"
+    },
+    {
+      "id": "S2",
+      "locator": "Abstract 末段",
+      "quote": "GiR-B achieves 2.31 FID using approximately one-fifth the FLOPs of an SD-VAE decoding pass alone.",
+      "supports": "GiR-B 的 2.31 gFID 与约五分之一 SD-VAE 解码 FLOPs 的成本主张。"
+    },
+    {
+      "id": "S3",
+      "locator": "Abstract 末段",
+      "quote": "With the State Prior frozen, four epochs of renderer fine-tuning yield 2.02 FID on ImageNet-512.",
+      "supports": "冻结先验后四轮渲染器微调迁移到 ImageNet-512 的 2.02 gFID。"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.2 Pull-and-repel Energy Score 段落",
+      "quote": "Stochastic input alone therefore gives $G_{\\theta}$ no incentive to use $w$, producing nearly identical, blurred renders across seeds (Fig. 3c).",
+      "supports": "仅靠随机噪声输入不会产生条件多样性，需要 repel 项；对应消融中无 repel 时 Div. 仅 0.002。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 Why train independently? 段落",
+      "quote": "Turning to the State Prior, matched $50\\text{k}$ -step ( $20$ -epoch) joint training substantially degrades both rFID and gFID while nearly doubling VRAM (Table 11)",
+      "supports": "独立训练优于耦合端到端训练，并降低显存。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 Local detail resampling and scene fidelity 段落",
+      "quote": "outer-noise resampling keeps scene semantics stable in GiR (0.90 DINOv2 cosine), whereas one-step pMF-B/16 [41] shifts foreground pose, scale, and count (0.54).",
+      "supports": "固定 ŝ 重采样局部噪声可保持场景语义，支持场景状态与局部纹理分离。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5 Limitations and future work 段落",
+      "quote": "spatial pooling and encoder invariance can lose small faces, fine text, or exact object counts.",
+      "supports": "论文自述局限：池化与编码器不变性可能丢失小脸、细文字或精确物体计数。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.2 Renderer learning objective 段落",
+      "quote": "Without repulsion, $m{=}4$ random noise draws collapse back to deterministic pull (Sec. 3.2), whereas combining $\\Phi$ features, $s$ , and repulsion (GiR) reaches 3.34 rFID with sharp diversity.",
+      "supports": "消融结论：无 repel 时多个噪声采样坍缩回确定性 pull；完整 GiR 达到 3.34 rFID 并保持锐利多样性。"
+    }
+  ],
+  "limits": [
+    "空间池化与编码器不变性可能丢失小脸、细文字或精确物体计数。",
+    "更强编码器能缩小这一差距；自适应 token 预算或更细输出 patch 可能恢复小细节，但材料未给出这些方案的实测。",
+    "论文只报告静态图像上的 ImageNet-256/512 结果；把一次前向 V-JEPA 2.1 渲染用于可视化世界模型预测状态被列为未来方向，未实测。"
+  ],
+  "suggestedValidation": [
+    "在文本条件或开放域生成设定下验证 GiR 的场景状态与一次前向渲染器是否仍成立。",
+    "针对小脸、细文字和精确物体计数设计定量评测，检验论文自述局限的实际影响。",
+    "实测自适应 token 预算或更细输出 patch 能否恢复小细节，并报告其 FLOPs 与 gFID 代价。",
+    "在相同训练轮数、相同 NFE 与相同 CFG 设置下，与一步生成基线做严格同条件对比。",
+    "验证把 V-JEPA 2.1 等世界模型预测状态直接一次前向渲染为 RGB 的可行性与保真度。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49053.txt",
+    "materialChars": 52458,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 18223,
+      "completion_tokens": 8338,
+      "total_tokens": 26561
+    },
+    "generatedAt": "2027-01-01T00:34:43.697Z"
+  }
+}

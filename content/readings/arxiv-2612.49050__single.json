@@ -1,0 +1,623 @@
+{
+  "paperId": "arxiv-2612.49050",
+  "mode": "single",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:35:10.513Z",
+  "deck": "核心主张：把共形校准与花钱决策分开：先校准基线策略，再在认证长度上按预测效用重优化。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "语言模型服务常把难题交给更大的模型重试。但重试既能修好一个错答，也能把一个原本正确的答案改坏。论文开篇给了一个具体场景：一个编码助手回答了四十道题，能负担其中二十道去问更大的模型；按预期收益排序后，重试前十六道净增一个正确答案，第十八次重试却改坏一个正确答案，把收益抹平。服务必须在看到评分之前决定“沿排序列表走多远”。"
+        },
+        {
+          "type": "p",
+          "text": "更麻烦的是，运营者往往要在承诺之前比较多个花费上限和价格。论文指出：如果两个方案各自在二十分之一的批次上失败，且失败批次不相交、失败的那个总是买得更多，那么选更大的购买会把风险翻倍。对每个设定单独给风险保证，在“先看再选”之后可能失效。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它不把问题当成“怎么排序”或“怎么预测收益”，而是把“校准”和“花钱”拆成两步，并给出重优化到底能走多远的精确边界——包括在什么条件下多买是安全的、多买能保证赚多少、以及保留更多校准记录能换来什么。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于 LLM 推理成本控制与共形风险控制（conformal risk control）的交叉线：给定一个固定的任务排序、一个购买前可得的收益预测、一个购买后可见的筛选规则，决定在共享预算下买前 k 个重试中的哪一个 k。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "排序后的任务前缀；购买前可得的预测 $V_k$ 与错误标记 $D_i$；校准批次上已评分的 $(V,D,g)$；花费上限 $B$ 与价格 $c$"
+            ],
+            [
+              "输出",
+              "一个长度 $k\\leq B$（买前 $k$ 个重试），以及该购买的效用下界"
+            ],
+            [
+              "成功标准",
+              "对所有上限与价格同时成立：$\\Pr\\{\\exists B\\leq K,\\ c\\geq 0: M_{\\pi(B,c)}(c)=1\\}\\leq\\alpha$"
+            ],
+            [
+              "失败事件",
+              "$M_k(c)=\\mathbf{1}\\{G_k<ck\\ \\text{or}\\ G_k<P_k\\}$：既没覆盖成本，也没追平只替换已知错误的回退策略"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "注意成功标准是“同时”的：不是每个设定各自 5%，而是整个上限×价格族里任意一个推荐失败的概率不超过 $\\alpha$。论文把 $\\alpha$ 设为 .05，校准批次 $n=19$，因此 $r=\\lfloor(n+1)\\alpha\\rfloor=1$。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在两处。第一，若只对单个设定校准，选完设定后风险保证会失效：论文的 Table 1 显示，只固定一个上限和价格的 Reach 在四个价格网格上“任意上限失败”的比例是 26.73%，而同时保护所有上限和价格的 Surface 只有 1.97%。第二，若为了保住比较而对所有设定共用一个惩罚，惩罚会压掉本来能赚钱的重试：在 $B=K,c=.20$ 时 Surface 只买 4.15 次调用、赚 1.19，而全买能赚 4.36。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "单设定校准（Reach）：固定 $B,c$ 后校准，风险只对该设定成立；换设定或先比较再选，保证失效。",
+            "只保护价格、放开上限（Caps）：比 Reach 宽，但 Table 1 中任意上限失败率仍有 11.40%。",
+            "全族共用一个惩罚（Surface）：比较安全，但惩罚会阻止有利可图的购买；论文指出“raising a penalty can remove the very call that repaired an earlier mistake”。",
+            "直接最大化预测效用（Signed）：不校准，$B=K,c=.20$ 时失败率 29.02%，网格上 66.00%。",
+            "标准共形风险控制要求损失对惩罚单调；论文指出在固定上限下，增加惩罚可能丢掉一次修复，单调性本身并不显然。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "在“先比较多个上限和价格、再选一个”的场景里，现有方法要么保证不了联合风险，要么为了联合保证把有利可图的购买也一起压掉；缺的是一个既能保住联合失败事件、又能在认证范围内按预测效用重新选长度的框架。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文改的环节是“校准之后怎么选”，而不是“怎么排序”或“怎么预测”。它先证明：只要把所有上限都提供出来，联合损失对惩罚就是单调的（Theorem 1），于是可以用标准共形风险控制校准一个基线策略 Surface，让它对所有上限和价格同时成立。校准完成后，Surface 的惩罚 $\\widehat{\\lambda}$ 只用来定义“哪些长度是安全的”，不再用来决定买多少。"
+        },
+        {
+          "type": "p",
+          "text": "关键观察是：两个购买共享较短长度之前的全部结果。如果十六次调用必须至少多修一个、少坏一个，那么前十五次不可能有负的净增益，因为第十六次最多贡献一个。Select 把这个约束双向传播，得到每个长度 $k$ 的增益下界 $L_k$ 和相对回退的余量下界 $J_k$，然后在满足 $L_k\\geq ck$ 且 $J_k\\geq 0$ 的长度里最大化预测效用 $V_k-ck$。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "校准惩罚的作用从“决定买多少”降级为“定义安全集合”。这样既保留了 Surface 的联合失败事件（Proposition 5：两者在每个批次上联合失败事件相同），又让最终选择可以按预测效用而不是按惩罚后的目标来排。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点是“共享前缀”这一结构：同一排序下，长度 k 的结果包含长度 j<k 的结果，所以约束可以传播。代价是：Select 在单个设定上的失败率可以高于 Surface（$B=K,c=.20$ 时从 .09% 升到 .81%），只是联合失败事件不变；而且它依赖预测 $V_k$ 的质量，预测差时可能多买却少赚。适用边界：排序、预测、筛选、标记、权重和 $K$ 必须在校准前固定；论文明确排除“reranking and repeated purchases”，也排除随价格变化的排序。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分三段：先在 $n$ 个已评分批次上校准 Surface 的惩罚 $\\widehat{\\lambda}$；再对新批次用购买前信息算出每个长度的认证下界；最后在认证长度里按预测效用选一个。下面按输入到输出展开。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "校准",
+              "$n$ 个已评分批次的 $(V,D,g)$，权重 $w_k$，水平 $\\alpha$",
+              "单个惩罚 $\\widehat{\\lambda}$（式 10）"
+            ],
+            [
+              "新批次",
+              "购买前可得的 $V_k$ 与标记 $D_i$，上限 $B$，价格 $c$",
+              "认证集合 $\\mathcal{I}(B,c)$ 与选择 $k^\\star$（式 16）"
+            ],
+            [
+              "购买后",
+              "被购买重试的答案与筛选规则",
+              "实际增益 $G_k$ 与效用 $G_k-ck$"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "校准 Surface",
+              "text": "对每个校准批次，按式 (7)–(9) 算批次分数 $\\mathcal{S}=\\max_k[b_k(d_k)]_+$，其中 $b_k(c)$ 是长度 k 首次输给更短前缀的惩罚阈值，$d_k$ 是长度 k 开始失败的价格。取 $\\widehat{\\lambda}$ 为第 $r=\\lfloor(n+1)\\alpha\\rfloor$ 大的分数（$r=0$ 时取无穷）。"
+            },
+            {
+              "title": "算锚点与下界",
+              "text": "对新批次，用 $W_k=V_k-\\widehat{\\lambda}w_k$ 算 $\\rho_k=\\min_{j<k}(W_k-W_j)/(k-j)$。$\\rho_k>0$ 的长度是锚点，要求 $G_k\\geq\\lceil k\\rho_k\\rceil$ 且 $Q_k=G_k-P_k\\geq 0$。"
+            },
+            {
+              "title": "双向传播约束",
+              "text": "用前向与后向两遍扫描（Algorithm 1）把锚点约束传播到所有长度，得到 $T_k$ 与 $J_k$，令 $L_k=\\max(T_k,J_k)$。论文的精确版本还加一个 $R_k$ 处理带标记时的持续修复。"
+            },
+            {
+              "title": "在认证集合里选长度",
+              "text": "在 $\\{0\\leq k\\leq B: L_k\\geq ck,\\ J_k\\geq 0\\}$ 中取 $\\widehat{U}_k(c)=V_k-ck$ 的最大者，平局取更短前缀。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$k^{\\star}=\\min\\arg\\max_{\\substack{0\\leq k\\leq B\\\\ L_k\\geq ck,\\ J_k\\geq 0}}\\widehat{U}_k(c)$",
+          "plain": "白话：在“增益下界至少覆盖成本”且“相对回退的余量下界非负”的长度里，挑预测净效用 $V_k-ck$ 最大的那个；并列时取更短的，因为更短更保守。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{S}=\\max_{1\\leq k\\leq K}\\bigl[b_k(d_k)\\bigr]_{+}$",
+          "plain": "白话：一个批次的“危险分数”是：在所有长度里，找那个“在它开始失败的价格上，刚好能赢过更短前缀的惩罚阈值”的最大值。惩罚低于这个分数，就存在某个上限和价格让一个失败的长度胜出。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：四十道 CRUXEval-O 题",
+          "text": "论文 Appendix G 的批次有四十道题，$K=20$，价格 $c=.05$。购买前算出的认证下界显示：长度 16 满足 $L_{16}\\geq 1$ 且 $J_{16}\\geq 0$，所以十六次调用被认证；Surface 因为惩罚 $\\widehat{\\lambda}$ 较大，在这个价格下选择不买。Select 买十六次，因为认证的增益 1 覆盖总成本 $16\\times.05=.80$。实际增益恰好是 1，远低于预测的 4.84，但净效用仍有 $.20$。同一计算也解释了为什么价格超过 $1/16$ 后，证书不再支持十六次调用。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：把 12,937 个提示各配一个贪心 Qwen3-0.6B 答案和五个采样的 Qwen3-4B 重试，覆盖九个数据集。每个数据集每轮随机分成 20 个批次，留一校准（$n=19$，$\\alpha=.05$，$K=\\min(50,s)$，权重 $w_k=\\operatorname{round}(1000\\sqrt{k})$）。主排序是 Relative，筛选规则在购买后看两个答案。"
+        },
+        {
+          "type": "table",
+          "caption": "Table 1 摘录：共同排序下，$B=K$ 时的调用数、增益/效用与失败率（$\\alpha=.05$）",
+          "headers": [
+            "规则",
+            "校准范围",
+            "$c=0$ 调用",
+            "$c=0$ 增益",
+            "$c=.20$ 调用",
+            "$c=.20$ 效用",
+            "任意上限失败%（网格）",
+            "任意上限失败%（全价格）"
+          ],
+          "rows": [
+            [
+              "Full",
+              "无",
+              "37.67",
+              "11.89",
+              "37.67",
+              "4.36",
+              "72.25",
+              "–"
+            ],
+            [
+              "Signed",
+              "无",
+              "37.57",
+              "11.89",
+              "29.24",
+              "4.82",
+              "66.00",
+              "–"
+            ],
+            [
+              "Reach",
+              "一个上限和价格",
+              "32.80",
+              "11.46",
+              "18.08",
+              "4.08",
+              "26.73",
+              "–"
+            ],
+            [
+              "Caps",
+              "所有上限、一个价格",
+              "31.81",
+              "11.31",
+              "12.54",
+              "3.10",
+              "11.40",
+              "–"
+            ],
+            [
+              "Surface",
+              "所有上限和价格",
+              "29.88",
+              "10.94",
+              "4.15",
+              "1.19",
+              "1.97",
+              "5.00"
+            ],
+            [
+              "Lower",
+              "所有上限和价格",
+              "25.98",
+              "9.82",
+              "5.34",
+              "1.58",
+              "3.87",
+              "–"
+            ],
+            [
+              "Select",
+              "所有上限和价格",
+              "30.30",
+              "11.03",
+              "9.27",
+              "2.59",
+              "4.48",
+              "5.00"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：在 $B=K,c=.20$ 时，Select 把平均净效用从 Surface 的 1.19 提到 2.59，代价是平均调用从 4.15 增到 9.27；多付 5.12 次调用换来 1.40 的净效用。在 $c=0$ 时，Select 用 30.30 次调用拿到 11.03 的增益，保留了 Full 增益的 92.8%，同时省下 7.4 次调用。最关键的一行是最后一列：当把所有上限和价格一起检查时，Surface 和 Select 在完全相同的 5% 批次上提供失败选择——这正是 Proposition 5 的联合失败事件相等。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "第一，5.00% 是“所有上限和所有价格”的联合失败率，不是单个设定的失败率；单个设定上 Select 的失败率可以更高（$c=.20$ 时 .81% 对 .09%）。第二，网格列（$c\\in\\{0,.10,.20,.30\\}$）上 Select 是 4.48% 而 Surface 是 1.97%，论文解释为 Select 可以把失败移到四个价格网格上。第三，排序系数是在同一批归档数据上选的，论文自述“limiting generalization”。第四，所有数字来自配对回放，不是在线部署。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持主结果数字（效用 1.19→2.59，调用 4.15→9.27）；S2 支持联合失败率相同（5%）；S3 支持零价格下保留 92.8% 增益并省 7.4 次调用。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "校准范围：Reach / Caps / Surface",
+              "setup": "同一排序与筛选，分别只校准一个设定、所有上限一个价格、所有上限和价格",
+              "result": "网格上任意上限失败率 26.73% / 11.40% / 1.97%；$B=K,c=.20$ 效用 4.08 / 3.10 / 1.19",
+              "conclusion": "保护范围越宽，失败率越低但效用越低；这是“比较安全”与“有利可图”的权衡",
+              "status": "reported"
+            },
+            {
+              "name": "目标函数：Surface / Lower / Select",
+              "setup": "三者共用同一校准惩罚，分别最大化惩罚后预测、下界 $L_k-ck$、预测 $V_k-ck$",
+              "result": "$c=.20$ 效用 1.19 / 1.58 / 2.59；Lower 把平均证书从 3.34 提到 4.01 但效用低于 Select",
+              "conclusion": "改目标函数能提升效用；但 Lower 会改变联合失败事件（Appendix B.3），Select 用预测目标才保住相等",
+              "status": "reported"
+            },
+            {
+              "name": "排序敏感性：16 种排序 + 随机序",
+              "setup": "固定预测与筛选，重新校准每种排序",
+              "result": "全上限下 Select 保留 Full 增益的 89.2–92.8%，省 17.8–23.5% 调用；576 个数据集–排序–价格比较中胜 463、平 69、负 44",
+              "conclusion": "结论不依赖单一排序；但 Proposition 5 只对预测排序，不保证每个比较都赢",
+              "status": "reported"
+            },
+            {
+              "name": "筛选规则：直接替换 vs 筛选",
+              "setup": "零价格下比较直接接受所有重试与使用筛选",
+              "result": "直接替换在 15.77% 批次上某上限净损失；筛选降到 9.60%，Select 降到 1.00%",
+              "conclusion": "筛选是必要的配套组件，否则净损失事件频繁",
+              "status": "reported"
+            },
+            {
+              "name": "保留更多校准记录（Theorem 6/7/13/14）",
+              "setup": "理论分析：只保留最大分数、保留前二、前三、全部记录",
+              "result": "$n=19,r=1$ 时，i.i.d. 下保留第二高分把最小最坏风险从 81.14% 降到 .71%；保留全部记录在无并列时给出普通上界",
+              "conclusion": "保留更多记录能显著放宽可安全改变的范围，但并列会吸收全部额外风险",
+              "status": "reported"
+            },
+            {
+              "name": "精确投影中的 $R_k$ 项",
+              "setup": "带标记且 $c>0$ 时，比较 Select 的 $L_k=\\max(T_k,J_k)$ 与精确的 $L_k^+=\\max(T_k,R_k+J_k)$",
+              "result": "Appendix C.2 给出严格包含的例子（$K=3$，标记在 1 和 3）；论文称所有回放用式 (16)",
+              "conclusion": "带标记正价格时 Select 的可行集可能保守；零价格或无标记时两者一致",
+              "status": "reported"
+            },
+            {
+              "name": "三分数规则（Theorem 13）的实证效用",
+              "setup": "观察前三个校准分数，在并列时允许额外购买",
+              "result": "论文明确写“We make no empirical utility claim for the three-score rule”",
+              "conclusion": "理论可行但未做实证",
+              "status": "not_reported"
+            },
+            {
+              "name": "不等成本与不等任务价值的实证",
+              "setup": "Appendix D.2–D.3 给出公式扩展",
+              "result": "论文写“The sharp integer projection, converse and replays use unit costs and values”",
+              "conclusion": "扩展只做了理论，未做回放",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的主线是“保护范围 vs 效用”和“目标函数 vs 联合失败事件”。Table 1 显示，把校准范围从单设定扩到全族，失败率从 26.73% 降到 1.97%，但 $c=.20$ 的效用从 4.08 降到 1.19；Select 在保住 5% 联合失败率的同时把效用拉回 2.59。排序消融说明这个提升不是某个排序的偶然：16 种排序下 Select 都保留约九成增益。筛选消融说明净损失事件主要来自“直接替换”，筛选把它压到 1.00%。理论消融（保留记录数）则给出一个反直觉结论：只保留最大分数时，任何越界选择的最坏风险至少 95%；保留第二高分后 i.i.d. 下降到 .71%，但并列会让额外风险被完全吸收。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "排序系数是在同一批归档数据上选的，论文自述“limiting generalization”。",
+            "所有回放用式 (16)，带标记正价格时可行集可能保守；精确规则未在回放中使用。",
+            "三分数规则没有实证效用声明。",
+            "不等成本与不等任务价值只做了理论扩展，回放用单位成本与单位价值。",
+            "校准成本：收集 $19K$ 个已评分对平均约 716 次调用，是否划算取决于复用、评分与延迟。",
+            "排除 reranking 与重复购买；排序必须在校准前固定，不能随价格变化。",
+            "回放是配对归档，不是在线部署；旋转共享评分与训练数据。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "提供所有上限可恢复联合损失对惩罚的单调性（Theorem 1），从而可用标准共形风险控制校准 Surface。",
+            "Select 在认证长度上最大化预测效用，且在每个批次上与 Surface 的联合失败事件相同（Proposition 5）。",
+            "在 12,937 个提示的配对回放中，$B=K,c=.20$ 时平均净效用从 1.19 升到 2.59，调用从 4.15 升到 9.27；联合检查所有上限和价格时，两者在相同的 5% 批次上提供失败选择。",
+            "零价格下 Select 保留 Full 增益的 92.8%，省 7.4 次调用。",
+            "Theorem 8 给出额外调用的精确增量增益区间，可区分“每条覆盖路径都回本”与“依赖预测准确”的扩展。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "排序、预测、筛选、标记、权重和 $K$ 在校准前固定；批次可交换（任务之间可任意依赖）。",
+            "风险目标是“所有上限和所有价格”的联合失败事件，不是单个设定。",
+            "标记必须满足 $D_i=1\\Rightarrow Y_i^0=0$（论文用本地评分器可验证的违规来标记）。",
+            "Select 的效用提升依赖预测 $V_k$ 的质量；Proposition 5 只保证预测排序，不保证每个比较都赢。",
+            "回放结论限于九个数据集、Qwen3-0.6B/4B 配对与论文的排序/筛选实现。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "在线部署中的表现未验证；回放是归档配对。",
+            "校准成本（约 716 次调用）是否被节省的 7.4 次调用抵消，取决于复用与延迟，论文未给结论。",
+            "三分数规则、不等成本、不等任务价值的实证效用未报告。",
+            "带标记正价格时精确规则与 Select 的差距在真实数据上有多大，未报告。",
+            "预测误差对 Select 效用的影响只有理论界（Proposition 9），没有系统实证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "把共形校准的惩罚只用来定义“哪些长度安全”，再在安全集合里按预测效用选长度，可以在不改变联合失败事件的前提下把有利可图的重试买回来——但前提是排序与预测在校准前固定，且你接受单个设定失败率可能上升。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 第 1 段",
+      "quote": "Surface earns 1.19 on 4.15 calls, Lower 1.58 on 5.34 and Select 2.59 on 9.27.",
+      "supports": "主结果：$B=K,c=.20$ 时 Select 相对 Surface 的效用与调用变化"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 第 2 段",
+      "quote": "Surface and Select fail somewhere on the same 22,500 rotations.",
+      "supports": "联合失败事件相同，对应 Table 1 最后一列两者都是 5.00"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 第 4 段",
+      "quote": "Select retains 92.8% of Full’s gain on 30.30 of 37.67 calls.",
+      "supports": "零价格下 Select 保留增益并节省调用"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.4 Proposition 5",
+      "quote": "Select buys at least as many calls as Surface and achieves at least its forecast utility. Their joint failure events coincide on every batch.",
+      "supports": "方法核心保证：联合失败事件相等"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.1 第 3 段",
+      "quote": "Ranking coefficients were chosen on this archive, limiting generalization.",
+      "supports": "论文自述局限：排序系数在同一归档上选择"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 第 3 段",
+      "quote": "Collecting $19K$ graded pairs costs about 716 calls on average.",
+      "supports": "校准成本，用于局限与后续验证"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.6 Theorem 6 后",
+      "quote": "At $n=19,r=1$ , retaining a second score reduces the i.i.d. minimum from $81.14\\%$ to $.71\\%$.",
+      "supports": "保留更多校准记录的理论收益"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.2 第 2 段",
+      "quote": "Appendix J shows how Select can move failures onto the four-price grid, raising the rate from 1.97% to 4.48%.",
+      "supports": "网格失败率差异的解释"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.3 第 2 段",
+      "quote": "Across rankings at full cap, Select retains 89.2–92.8% of Full’s gain while saving 17.8–23.5% of its calls.",
+      "supports": "排序消融：结论不依赖单一排序"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.3 第 1 段",
+      "quote": "With mean token negative log likelihood (NLL), direct replacement loses answers at some cap on 15.77% of batches. Screening reduces this to 9.60% and Select to 1.00%.",
+      "supports": "筛选消融：筛选是必要配套"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.4 第 3 段",
+      "quote": "Whether saving 7.4 calls per deployment at zero price offsets this cost depends on reuse, grading and latency.",
+      "supports": "校准成本是否划算未定论"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.1 第 2 段",
+      "quote": "Calibrate each holdout on the other 19 using $\\alpha=.05$ , $K=\\min(50,s)$ and $w_{k}=\\operatorname{round}(1000\\sqrt{k})$ .",
+      "supports": "实验设置：留一校准、水平、权重"
+    },
+    {
+      "id": "S13",
+      "locator": "§3.1 式 (10) 后",
+      "quote": "Hence Surface, the rule (4) at $\\widehat{\\lambda}$ , fails somewhere with probability at most $r/(n+1)$ by exchangeability.",
+      "supports": "Surface 的联合风险保证"
+    },
+    {
+      "id": "S14",
+      "locator": "§3.2 Theorem 3 后",
+      "quote": "At $n=19,\\alpha=.05$ one exception forces worst-case risk of at least 95% under exchangeability.",
+      "supports": "只保留最大分数时越界选择的代价"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.2 第 3 段",
+      "quote": "Fixing $B=K,c=.20$ in advance, Reach earns 4.08 with 2.96% failures. Across all caps and four prices, 26.73% of rotations offer a failing choice.",
+      "supports": "校准范围消融：单设定校准在联合检查下失效"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.4 第 2 段",
+      "quote": "Select uses nearly all 50 calls on ARC-Easy. On LiveCodeBench Execution it buys only 3.29 of 23 and gains .63 answers against Full’s 2.36.",
+      "supports": "数据集间差异，说明结论依赖数据分布"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.2 第 4 段",
+      "quote": "Lower improves the mean certificate from 3.34 to 4.01 yet earns 9.82 against Select’s 11.03.",
+      "supports": "目标函数消融：改进下界可能损失效用"
+    },
+    {
+      "id": "S18",
+      "locator": "§3.4 第 1 段",
+      "quote": "Our evaluated rule, Select, drops $R_{k}$ , uses $L_{k}=\\max(T_{k},J_{k})$ and chooses",
+      "supports": "评估规则与精确规则的差异"
+    },
+    {
+      "id": "S19",
+      "locator": "§3.7 Theorem 8 后",
+      "quote": "At $.05$ in Figure 6, the range of extra utility is $[.20,15.20]$ . The realized $.20$ hits the lower bound despite a forecast error of $3.84$ answers.",
+      "supports": "贯穿例子：认证下界与实际增益"
+    },
+    {
+      "id": "S20",
+      "locator": "§6 Conclusion 第 2 段",
+      "quote": "At a price of $.05$ correct answers per call, Surface buys nothing. Select buys sixteen calls because a certified gain of one answer covers their total cost of $.80$ .",
+      "supports": "贯穿例子的决策逻辑"
+    }
+  ],
+  "limits": [
+    "排序系数是在同一批归档数据上选的，论文自述“limiting generalization”。",
+    "所有回放用式 (16)，带标记正价格时可行集可能保守；精确规则未在回放中使用。",
+    "三分数规则没有实证效用声明。",
+    "不等成本与不等任务价值只做了理论扩展，回放用单位成本与单位价值。",
+    "校准成本约 716 次调用，是否被节省的 7.4 次调用抵消取决于复用、评分与延迟。",
+    "排除 reranking 与重复购买；排序必须在校准前固定，不能随价格变化。",
+    "回放是配对归档，不是在线部署；旋转共享评分与训练数据。"
+  ],
+  "suggestedValidation": [
+    "在在线部署或独立新数据集上验证 Select 的联合失败率与效用提升，检验排序系数是否过拟合归档。",
+    "在带标记且正价格的真实数据上比较 Select 与精确投影规则（含 $R_k$）的可行集差距与效用差距。",
+    "实测三分数规则在并列场景下的效用，检验 Theorem 13 的额外购买是否值得。",
+    "在不等成本（如不同模型价格）与不等任务价值下做回放，验证 Appendix D.2–D.3 的扩展。",
+    "量化校准成本（约 716 次调用）在不同复用率、评分延迟下的盈亏平衡点。",
+    "检验预测误差对 Select 效用的实际影响，与 Proposition 9 的理论界对照。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49050.txt",
+    "materialChars": 158500,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 44631,
+      "completion_tokens": 7859,
+      "total_tokens": 52490
+    },
+    "generatedAt": "2027-01-01T00:35:10.513Z"
+  }
+}

@@ -1,0 +1,504 @@
+{
+  "paperId": "arxiv-2612.48805",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:50:38.478Z",
+  "deck": "这项工作改了什么：用空间化轨迹条件与因果评测，让手术世界模型的轨迹预测真正驱动未来视觉。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "在机器人辅助手术中，器械轨迹不是孤立的坐标序列：器械尖端移动会伴随局部组织形变、遮挡和外观变化。一个有用的手术世界模型不仅要预测器械将往哪里走，还要预测视觉场景会如何随之演化，并且让“计划中的运动”与“生成的未来画面”之间存在可检验的因果联系。论文的问题签名正是：有效的手术运动规划需要联合预测未来视觉状态与器械轨迹，并给出预测运动计划与生成视觉未来之间的显式因果关系。"
+        },
+        {
+          "type": "p",
+          "text": "现有手术世界模型通常把视频生成和轨迹预测当作两个独立目标，或者只提供有限证据说明预测轨迹确实影响了视觉动态。在可控生成中，轨迹是外部给定的而非推断出的运动计划；在联合预测中，视觉状态和轨迹可能只是从同一历史并行输出，彼此并不要求相互影响。结果是模型可以生成看似合理的未来视频、同时给出准确的轨迹，但两者在行为上互不关联。现有评测也往往分别评估视觉质量和轨迹精度，没有测试对预测轨迹做干预是否会在生成未来中引起空间对应的变化。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它不只提出一个联合预测框架，还提出了一套可量化的视觉—轨迹因果评测：用局部光流测量轨迹位置和时间步上的视觉响应，并用配对轨迹干预检验响应方向与强度。它试图回答一个比“预测得准不准”更接近规划需求的问题：改变计划轨迹，生成的未来视觉会不会按计划方向变化、变化有多强。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把前作分成两类。第一类是轨迹条件视频生成：SurgSora 用运动线索、SAW 用工具尖端轨迹、Cosmos-H-Surgical-Simulator 用机器人运动学来条件化预训练手术视频模型。这类方法能按给定运动生成视觉未来，但轨迹是外部提供的，不是从历史中推断出的运动计划。第二类是联合预测：VideoVLA 在机器人操作中联合预测动作和未来视觉结果；TSWAM 用共享编码器和分离预测头联合预测视觉状态与器械轨迹。这类方法能同时输出两种未来，但材料指出其视觉状态和轨迹可能作为并行输出产生，不要求一个影响另一个。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（按材料归纳）",
+          "items": [
+            "SurgSora / SAW / Cosmos-H-Surgical-Simulator：轨迹或运动线索由外部给定，属于可控生成，不是从历史推断运动计划。",
+            "VideoVLA：联合预测动作与未来视觉，但面向机器人操作，动作与视觉的因果耦合不是其评测重点。",
+            "TSWAM：手术联合预测的初步工作，用共享编码器和分离预测头；材料指出其视觉与轨迹可能并行输出，缺少轨迹对视觉动态的显式影响证据。",
+            "现有评测：PSNR/SSIM/LPIPS 与 ADE/FDE 分别衡量视觉质量和轨迹精度，不测试轨迹干预是否引起空间对应的视觉变化。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "前作能同时输出视频和轨迹，但没有建立并测量“预测轨迹 → 未来视觉动态”的显式因果通路；视觉质量和轨迹精度都高，也不等于两者行为上相连。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是改“轨迹如何进入视频生成”这个环节。给定历史手术帧和器械位置，先由仅用历史的规划器预测未来器械轨迹；不把轨迹当作全局条件或独立输出，而是把它变换为时间对齐的空间条件，绑定到观测场景的局部外观，再注入预训练视频生成器的多个阶段。这样建立一条显式的轨迹到视觉通路，使预测计划引导局部未来动态。同时保留一条可微的联合学习路径，让视觉未来预测的梯度回传到轨迹规划器。评测侧则用校准的 ROI 稠密光流估计生成未来中的器械运动，并用 TrajAlign 和 TrajGain 比较该运动与预测轨迹的方向一致性和相对强度。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "如果轨迹只作为全局条件或并行输出，模型没有机制把“尖端往哪走”落实到“哪个局部像素区域怎么动”。把轨迹编码成空间运动场、与局部历史外观结合、再以残差注入未来 latent，才让轨迹位置、位移和时间顺序直接作用于对应空间位置的特征；可微通路则让视觉监督反过来约束轨迹预测。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法建立在 Cosmos-H-Surgical-Simulator 视频骨干之上，使用 5 帧历史预测 15 帧未来，图像分辨率 288×512，器械尖端以二维归一化坐标表示。评测是离线预测与评估，材料明确说明结果不建立临床安全性，也不支持自主执行预测的器械运动。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法的核心是把预测轨迹变成“空间上落地、时间上对齐”的条件，再与观测到的局部外观结合，注入预训练视频生成器。整体包含三部分：轨迹预测器从历史尖端坐标估计未来轨迹；时空轨迹编码器把每个轨迹步的位置和位移编码成空间运动场，并按视频 VAE 的时间压缩关系对齐到未来 latent 槽；外观引导的轨迹注入从最后观测尖端附近采样局部外观，与对齐后的轨迹特征融合，以残差方式加到未来 latent 特征上。联合训练时，视频预测损失通过这条可微通路更新轨迹预测器。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（按 §3.1 任务定义）",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "历史 RGB 帧 $I^{\\mathrm{h}}$（$T_{\\mathrm{h}}=5$）与对应器械尖端坐标 $Q^{\\mathrm{h}}$（归一化二维坐标）"
+            ],
+            [
+              "输出",
+              "未来轨迹 $\\widehat{P}\\in\\mathbb{R}^{T_{\\mathrm{f}}\\times 2}$ 与未来帧 $\\widehat{I}^{\\mathrm{f}}\\in\\mathbb{R}^{T_{\\mathrm{f}}\\times H\\times W\\times 3}$，$T_{\\mathrm{f}}=15$，$H\\times W=288\\times 512$"
+            ],
+            [
+              "耦合方式",
+              "$\\widehat{P}=f_{\\psi}(Q^{\\mathrm{h}})$，$\\widehat{I}^{\\mathrm{f}}=G_{\\theta}(I^{\\mathrm{h}},\\widehat{P};\\epsilon)$"
+            ],
+            [
+              "推理输入",
+              "仅观测帧和历史坐标；未来帧与轨迹只用于评估"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从历史到联合预测的操作步骤",
+          "items": [
+            {
+              "title": "步骤 1：仅用历史预测未来轨迹",
+              "text": "轨迹预测器把每个历史观测表示为绝对位置、相对最后观测的位置、位移和位移变化，经 MLP 投影为运动 token，加可学习时间嵌入后送入 Transformer 编码器；解码器用可学习未来查询输出未来运动特征，预测头给出有界位移并累加到最后观测尖端位置，得到未来轨迹。"
+            },
+            {
+              "title": "步骤 2：逐步编码空间运动场",
+              "text": "对每个未来轨迹步，构造包含位置、位移、位移模长、正弦/余弦时间编码和条件存在标志的 8 维数值描述符；同时以轨迹点为中心的高斯核把运动条件分布到特征网格上，形成 5 通道空间运动场，再经卷积编码并与数值描述符的 MLP 编码相加，得到每步特征 $E_{\\tau}$。"
+            },
+            {
+              "title": "步骤 3：按视频时间压缩关系对齐轨迹步与 latent 槽",
+              "text": "视频 VAE 压缩时间维，15 个未来轨迹步与 4 个未来 latent 槽不是一一对应。论文用冻结视频编码器做离线帧替换探测：逐帧把未来帧替换为前一帧，测量各 latent 槽的响应 $\\rho_{s\\tau}$，得到支持掩码 $M_{s\\tau}$ 和初始权重 $\\pi_{s\\tau}$；再用可学习 logits 在测得的支持内细化权重，把轨迹步特征聚合为与 latent 槽对齐的 $C_{s}$。"
+            },
+            {
+              "title": "步骤 4：外观引导的残差注入",
+              "text": "在选定的骨干层，从最后历史 latent 槽中以最后观测尖端为中心双线性采样 3×3 邻域，平均并投影为外观描述符 $b^{(l)}$；将其广播后与对齐轨迹特征 $C_{s}$ 相加，经两层逐点投影和 SiLU 产生残差 $R_{s}^{(l)}$，只加到未来 latent 槽上，分布在骨干的四个层。输出投影初始化为零，使新增通路起初保持预训练计算。"
+            },
+            {
+              "title": "步骤 5：两阶段联合训练",
+              "text": "第一阶段用真实轨迹和未来视频训练轨迹条件模块，轨迹预测器和预训练视频骨干固定；第二阶段用预测轨迹作为条件，联合优化轨迹预测器和条件模块，目标为视频流匹配损失加 $\\lambda_{\\mathrm{traj}}$ 倍轨迹损失，轨迹损失监督未来位置、相邻位移和最终端点。可微条件通路让视频预测梯度更新轨迹预测器。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\operatorname{TrajAlign}=\\frac{1}{|\\mathcal{M}|}\\sum_{\\tau\\in\\mathcal{M}}\\frac{r_{\\tau}^{\\top}\\delta_{\\tau}}{\\|r_{\\tau}\\|_{2}\\|\\delta_{\\tau}\\|_{2}},\\quad \\operatorname{TrajGain}=\\frac{\\sum_{\\tau\\in\\mathcal{M}}r_{\\tau}^{\\top}\\delta_{\\tau}}{\\sum_{\\tau\\in\\mathcal{M}}\\|\\delta_{\\tau}\\|_{2}^{2}}$",
+          "plain": "白话解释：$r_{\\tau}$ 是在轨迹点周围固定方形区域内测得的平均光流向量，$\\delta_{\\tau}$ 是该步轨迹位移，$\\mathcal{M}$ 是位移非零的步。TrajAlign 是两者夹角的余弦在步上的平均，接近 1 表示生成视频的局部运动方向与计划轨迹方向一致；TrajGain 是光流在轨迹位移方向上的投影总量除以轨迹位移平方和，小于 1 表示响应被衰减，等于 1 表示幅度匹配，大于 1 表示放大。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一次 15 步的器械尖端预测",
+          "text": "假设历史 5 帧中器械尖端从画面左上方移向中央，最后观测位置为 $q_{5}$。轨迹预测器输出 15 个未来位移并累加，得到一条向右下方延伸的轨迹。编码器对第 1 步和第 15 步分别构造 8 维描述符，并在各自轨迹点周围用高斯核铺出 5 通道空间运动场；由于视频 VAE 把 15 帧压成 4 个未来 latent 槽，离线帧替换探测会告诉模型哪些轨迹步主要影响哪个槽，可学习权重再在测得的支持内细化。注入时，模型从最后观测尖端附近的 3×3 邻域取局部外观，与对齐后的轨迹特征融合，以残差加到四个骨干层的未来 latent 上。生成 15 帧后，评测在每步轨迹点周围的方形区域内估计光流：如果光流方向与轨迹位移方向一致，TrajAlign 高；如果光流幅度只有轨迹位移的一部分，TrajGain 小于 1。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验使用多源版 SurgWMBench，包含 SAR-RARP50、SurgVU 和 Cholec80 的标注手术片段，共 3,044 个片段，划分为 2,024 训练、469 验证、551 测试，测试集覆盖 56 个源视频，同一源视频的片段保持在同一划分。每个样本 20 帧，用前 5 帧及坐标预测后 15 帧及尖端位置，图像缩放到 288×512。视觉指标为 PSNR、SSIM、LPIPS，轨迹指标为 ADE、FDE，另用 TrajAlign 和 TrajGain 衡量方向一致性与相对响应强度。两阶段各训练 20 个 epoch，AdamW，batch size 8，联合训练时 $\\lambda_{\\mathrm{traj}}=0.05$。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1 节选：与视频-only、轨迹-only、联合预测方法的比较（官方测试集）",
+          "headers": [
+            "方法",
+            "类型",
+            "PSNR ↑",
+            "SSIM ↑",
+            "LPIPS ↓",
+            "ADE ↓",
+            "FDE ↓",
+            "TrajAlign ↑",
+            "TrajGain ↑"
+          ],
+          "rows": [
+            [
+              "Cosmos-H Predict",
+              "V",
+              "21.0963",
+              "0.7046",
+              "0.1959",
+              "–",
+              "–",
+              "–",
+              "–"
+            ],
+            [
+              "LED",
+              "T",
+              "–",
+              "–",
+              "–",
+              "19.1412",
+              "34.4310",
+              "–",
+              "–"
+            ],
+            [
+              "VideoVLA",
+              "J",
+              "20.6212",
+              "0.7020",
+              "0.2809",
+              "24.7821",
+              "44.6860",
+              "0.3523",
+              "0.1524"
+            ],
+            [
+              "TSWAM",
+              "J",
+              "21.6248",
+              "0.6943",
+              "0.5107",
+              "18.5450",
+              "33.6825",
+              "0.0643",
+              "-0.0008"
+            ],
+            [
+              "V-JEPA2",
+              "J",
+              "21.2846",
+              "0.6849",
+              "0.5352",
+              "19.6068",
+              "35.4211",
+              "-0.0311",
+              "0.0034"
+            ],
+            [
+              "Ours (w/o visual feedback)",
+              "J",
+              "20.6975",
+              "0.6843",
+              "0.2023",
+              "18.7564",
+              "33.1488",
+              "0.4015",
+              "0.3625"
+            ],
+            [
+              "Ours",
+              "J",
+              "20.6691",
+              "0.6844",
+              "0.2042",
+              "18.5316",
+              "32.4472",
+              "0.4110",
+              "0.3934"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：与单任务基线相比，本文框架的 PSNR 高于 iVideoGPT 和 SVD，LPIPS 低于二者，但 Cosmos-H Predict 在三项视觉指标上仍更强；轨迹方面，相对 LED 将 ADE 和 FDE 分别降低 3.18% 和 5.76%。在联合预测基线中，本文取得最低 ADE、FDE 和 LPIPS，以及最高 TrajAlign（0.4110）和最接近 1 的 TrajGain（0.3934）；ADE 与 TSWAM 接近，FDE 低 3.67%。TSWAM 和 V-JEPA2 的 PSNR 更高，但运动一致性分数低得多，说明视觉重建质量本身不保证与预测轨迹一致。去掉视觉反馈的变体保留相同架构和两个训练目标，但阻止视觉损失更新轨迹预测器；启用反馈后 ADE 和 FDE 分别降低 1.20% 和 2.12%，TrajAlign 提高，TrajGain 更接近 1，PSNR 和 LPIPS 略变差。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "表 1 与 §4.2 正文支持：本文在联合预测基线中取得最低 ADE/FDE/LPIPS 和最高 TrajAlign，且视觉反馈对轨迹预测有一致但有限的增益。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 1 的 TrajGain 是“越接近 1 越好”的指标，不是越大越好；本文 0.3934 仍明显小于 1，说明平均投影响应约为轨迹位移的一部分，属于衰减响应。PSNR/SSIM/LPIPS 与 ADE/FDE 来自不同任务设定，视频-only 方法没有轨迹输出，轨迹-only 方法没有视频输出，不能跨类型直接比较。所有方法在相同 551 个测试片段上评估，但部分基线输出 256×256 后缩放到 288×512。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "S：空间运动编码",
+              "setup": "表 2 中仅启用 S，禁用 A 和 T；S 关闭时把空间运动场 $S_{\\tau}$ 置零但保留卷积模块和数值轨迹编码。",
+              "result": "仅 S 相对全禁用配置：PSNR 20.4556 vs 20.3806，LPIPS 0.2077 vs 0.2101，TrajAlign 0.3354 vs 0.3259，TrajGain 0.3624 vs 0.3199；但 ADE 19.5238 vs 18.6104，FDE 34.2006 vs 32.6013。",
+              "conclusion": "S 单独使用改善视觉与运动一致性，但增大轨迹误差；与 A 组合时视觉指标最好。",
+              "status": "reported"
+            },
+            {
+              "name": "A：外观引导轨迹注入",
+              "setup": "表 2 中仅启用 A，禁用 S 和 T；A 关闭时把局部外观描述符 $b^{(l)}$ 置零，保留对齐轨迹特征和残差注入。",
+              "result": "仅 A 相对全禁用配置：PSNR 20.5900 vs 20.3806，LPIPS 0.2050 vs 0.2101，TrajAlign 0.3700 vs 0.3259，TrajGain 0.3721 vs 0.3199；ADE 18.6712 vs 18.6104，FDE 32.7070 vs 32.6013。",
+              "conclusion": "A 单独使用明显改善视觉质量和运动一致性，轨迹误差仅小幅增加。",
+              "status": "reported"
+            },
+            {
+              "name": "T：响应引导时间对齐",
+              "setup": "表 2 中仅启用 T，禁用 S 和 A；T 关闭时用连续分组 1–4、5–8、9–12、13–15 和组内可学习权重替代测得的支持与响应先验。",
+              "result": "仅 T 相对全禁用配置：PSNR 20.3761 vs 20.3806，TrajAlign 0.3271 vs 0.3259，TrajGain 0.3168 vs 0.3199，ADE 18.5983 vs 18.6104，FDE 32.5868 vs 32.6013，变化很小。",
+              "conclusion": "T 单独使用相对普通连续分组几乎没有变化；论文指出 T 在与 S 和 A 组合时收益最大。",
+              "status": "reported"
+            },
+            {
+              "name": "S+A 组合与加入 T 的完整模型",
+              "setup": "表 2 中 S+A（禁用 T）与 S+A+T 完整模型对比，均使用联合训练。",
+              "result": "加入 T 后 TrajAlign 从 0.3888 升至 0.4110，TrajGain 从 0.3764 升至 0.3934，相对提升 5.70% 和 4.53%；ADE 和 FDE 分别降低 0.68% 和 0.81%，视觉指标小幅下降。",
+              "conclusion": "响应引导时间对齐在空间运动编码和外观注入都存在时带来一致性与轨迹误差的进一步改善，代价是轻微视觉质量下降。",
+              "status": "reported"
+            },
+            {
+              "name": "轨迹条件消融：预测 vs 缺失 vs 时间打乱",
+              "setup": "表 3 固定观测历史和初始生成噪声，比较预测轨迹、移除预测轨迹、时间打乱预测位置三种条件。",
+              "result": "预测条件 PSNR 20.6691、TrajAlign 0.4110、TrajGain 0.3934；缺失条件 PSNR 20.4484、TrajAlign 0.2984、TrajGain 0.3012；打乱条件 PSNR 20.6555、TrajAlign 0.0435、TrajGain 0.0098。",
+              "conclusion": "预测轨迹及其时间顺序对生成与计划一致的视觉运动有贡献；图像保真度与轨迹一致性是不同性质。",
+              "status": "reported"
+            },
+            {
+              "name": "配对因果响应分析",
+              "setup": "对 64 个随机非训练片段施加 ±30°、±60° 旋转和 0、0.5、1.5、2 倍位移缩放，固定历史、初始噪声、模型参数和全局轨迹条件，每片段 3 个采样种子，按源视频分组做 10,000 次 bootstrap。",
+              "result": "$\\mathrm{TrajAlign}_{\\Delta}$ 均值 0.4600，95% CI [0.4338, 0.4853]；$\\mathrm{TrajGain}_{\\Delta}$ 均值 0.3717，95% CI [0.3209, 0.4173]。",
+              "conclusion": "轨迹条件对局部视觉运动有方向一致的正向因果影响，但平均投影响应约为轨迹位移变化的 37%，是衰减响应。",
+              "status": "reported"
+            },
+            {
+              "name": "视觉反馈对轨迹学习的贡献",
+              "setup": "表 1 中 Ours 与 Ours (w/o visual feedback) 对比；后者保留两个训练目标但阻止视觉预测损失更新轨迹预测器。",
+              "result": "启用反馈后 ADE 和 FDE 分别降低 1.20% 和 2.12%，TrajAlign 提高，TrajGain 更接近 1，PSNR 和 LPIPS 略变差。",
+              "conclusion": "视觉监督对轨迹预测和视觉—轨迹一致性有温和但一致的增益。",
+              "status": "reported"
+            },
+            {
+              "name": "不同视频骨干或生成器上的泛化消融",
+              "setup": "材料未提供在 Cosmos-H-Surgical-Simulator 之外骨干上的替换实验。",
+              "result": "材料没有提供相关结果。",
+              "conclusion": "现有材料不足以判断方法对视频骨干的依赖程度。",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：表 2 的八种组合显示，S 和 A 各自单独使用都能改善视觉与运动一致性，但 S 单独使用会增大轨迹误差；A 单独使用对轨迹误差影响很小。T 单独使用相对普通连续分组几乎没有变化，说明测得的响应支持本身在缺少空间运动场和外观绑定时难以发挥作用；当 S 和 A 都存在时，加入 T 使 TrajAlign 和 TrajGain 分别相对提升 5.70% 和 4.53%，同时 ADE/FDE 小幅下降，视觉指标轻微下降。表 3 进一步表明，移除轨迹条件会降低视觉质量和一致性，而时间打乱几乎不损害图像保真度却使 TrajAlign 和 TrajGain 大幅下降，说明时间顺序是轨迹条件起作用的关键。配对干预分析给出方向一致性 0.4600 和响应增益 0.3717，支持“轨迹条件因果影响局部视觉运动”的结论，但响应是衰减的，不是一比一跟随。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（按材料）",
+          "items": [
+            "材料未明确列出论文自述局限；结论部分只陈述贡献与证据，没有专门讨论局限。",
+            "材料在数据伦理部分明确说明：结果仅涉及离线预测与评估，不建立临床安全性，也不支持自主执行预测的器械运动。",
+            "材料未报告在 Cosmos-H-Surgical-Simulator 之外视频骨干上的替换实验，因此对骨干依赖性的判断属于 missing_material。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "通过空间运动编码、响应引导时间对齐和外观引导注入，建立显式的轨迹到视觉通路，使预测轨迹引导未来视觉动态。",
+            "在官方测试集上，本文在联合预测基线中取得最低 ADE、FDE 和 LPIPS，以及最高 TrajAlign（0.4110）和最接近 1 的 TrajGain（0.3934）。",
+            "可微联合训练让视觉预测损失更新轨迹预测器，带来 ADE/FDE 的温和下降和一致性提升。",
+            "配对轨迹干预显示，轨迹条件对局部视觉运动有方向一致的正向因果影响（$\\mathrm{TrajAlign}_{\\Delta}=0.4600$），但响应平均约为轨迹位移变化的 37%（$\\mathrm{TrajGain}_{\\Delta}=0.3717$）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "任务设定为 5 帧历史预测 15 帧未来，图像 288×512，器械尖端用二维归一化坐标表示。",
+            "数据为多源 SurgWMBench 的 551 个测试片段，同一源视频片段不跨划分。",
+            "方法建立在 Cosmos-H-Surgical-Simulator 视频骨干上，使用冻结 VAE 和预训练视频先验。",
+            "因果响应分析基于 64 个随机非训练片段、固定历史与初始噪声的配对干预，以及按源视频分组的 bootstrap 置信区间。",
+            "所有结论限于离线预测与评估，不涉及临床安全性或自主执行。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "TrajGain 0.3934 和 $\\mathrm{TrajGain}_{\\Delta}$ 0.3717 都明显小于 1，响应是衰减的；如何让视觉响应幅度更接近计划位移，材料没有给出答案。",
+            "视觉质量并非全面领先：Cosmos-H Predict 在三项视觉指标上更强，TSWAM 和 V-JEPA2 的 PSNR 更高。",
+            "材料未报告在 Cosmos-H-Surgical-Simulator 之外视频骨干上的替换实验，方法对骨干的依赖程度不确定。",
+            "材料未报告真实机器人闭环执行或在线规划实验，因果响应分析是离线配对干预。",
+            "论文未明确列出自身局限，上述不确定项部分来自材料未覆盖的内容。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "这篇论文的价值不在于把视觉质量刷到最高，而在于把“预测轨迹是否真的驱动未来视觉”变成可测量的问题：空间化条件让轨迹落地，配对干预让因果可检验，但响应仍是衰减的，离一比一跟随还有距离。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 表 1 正文段",
+      "quote": "Among existing joint prediction baselines, our framework achieves the lowest ADE, FDE, and LPIPS, together with the highest TrajAlign (0.4110) and the TrajGain closest to unity (0.3934).",
+      "supports": "本文在联合预测基线中取得最低 ADE/FDE/LPIPS 和最高 TrajAlign，TrajGain 最接近 1。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 正文段",
+      "quote": "Enabling this feedback reduces ADE and FDE by 1.20% and 2.12%, respectively, improves TrajAlign, and brings TrajGain closer to unity, while slightly worsening PSNR and LPIPS.",
+      "supports": "视觉反馈对轨迹预测和视觉—轨迹一致性有温和增益，视觉指标略降。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.3 正文段",
+      "quote": "Further incorporating T increases TrajAlign from 0.3888 to 0.4110 and TrajGain from 0.3764 to 0.3934, corresponding to relative improvements of 5.70% and 4.53%.",
+      "supports": "响应引导时间对齐在 S+A 基础上进一步提升一致性。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.4 正文段",
+      "quote": "Temporally shuffled conditioning retains similar image fidelity but substantially reduces agreement with the supplied trajectory: TrajAlign falls to 0.0435 and TrajGain to 0.0098.",
+      "supports": "轨迹条件的时间顺序对生成与计划一致的视觉运动至关重要。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.5 正文段",
+      "quote": "$\\mathrm{TrajAlign}_{\\Delta}$ reaches 0.4600, with its confidence interval entirely above zero, indicating that induced visual motion changes generally follow the requested trajectory changes.",
+      "supports": "配对干预下诱导的视觉运动变化方向与请求的轨迹变化一致。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.5 正文段",
+      "quote": "$\\mathrm{TrajGain}_{\\Delta}=0.3717$ indicates an average projected response of approximately 37% of the trajectory displacement change, revealing a positive but attenuated response.",
+      "supports": "轨迹条件对视觉运动有正向但衰减的因果响应。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.1 实验设置 (a)",
+      "quote": "It contains 3,044 clips, divided into 2,024 training, 469 validation, and 551 test clips, with the test set covering 56 source videos.",
+      "supports": "实验数据规模与划分。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.1 实验设置 (a)",
+      "quote": "We use the first five frames and their coordinates as observations and predict the subsequent fifteen frames and tip positions.",
+      "supports": "任务设定为 5 帧历史预测 15 帧未来。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.2 正文段",
+      "quote": "TSWAM and V-JEPA2 achieve higher PSNR but substantially lower motion-consistency scores, showing that visual reconstruction quality alone does not ensure agreement with predicted trajectories.",
+      "supports": "视觉重建质量高不等于与预测轨迹一致。"
+    },
+    {
+      "id": "S10",
+      "locator": "Appendix G 数据伦理与预期用途",
+      "quote": "They do not establish clinical safety or justify autonomous execution of predicted instrument motions.",
+      "supports": "论文自述结果不建立临床安全性，不支持自主执行。"
+    }
+  ],
+  "limits": [
+    "材料未明确列出论文自述局限；结论部分只陈述贡献与证据，没有专门讨论局限。",
+    "材料在数据伦理部分明确说明：结果仅涉及离线预测与评估，不建立临床安全性，也不支持自主执行预测的器械运动。",
+    "材料未报告在 Cosmos-H-Surgical-Simulator 之外视频骨干上的替换实验，对骨干依赖性的判断属于 missing_material。"
+  ],
+  "suggestedValidation": [
+    "在真实机器人闭环或在线规划设定中验证轨迹条件对视觉预测的因果影响，而不只做离线配对干预。",
+    "在 Cosmos-H-Surgical-Simulator 之外的视频骨干上复现空间运动编码、时间对齐和外观注入，检验方法对骨干的依赖程度。",
+    "针对 TrajGain 明显小于 1 的衰减响应，验证增强视觉响应幅度的方法是否能在不损害视觉质量的前提下让 TrajGain 更接近 1。",
+    "在更多手术数据集和更长预测时域上检验 TrajAlign/TrajGain 的稳定性，并报告不同源视频分组下的置信区间。",
+    "验证时间打乱条件在更多样本和不同干预强度下的表现，确认时间顺序贡献的稳健性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48805.txt",
+    "materialChars": 62023,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 15789,
+      "completion_tokens": 7673,
+      "total_tokens": 23462
+    },
+    "generatedAt": "2027-01-01T00:50:38.478Z"
+  }
+}

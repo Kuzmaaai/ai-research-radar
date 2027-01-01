@@ -1,0 +1,708 @@
+{
+  "paperId": "arxiv-2612.49003",
+  "mode": "series",
+  "seriesId": "series-2027-01-01-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T01:04:18.992Z",
+  "deck": "本篇主线：把主动视频请求拆成闭式问题概率与显式响应规则，共享视频缓存。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "流式视频助手要陪用户看直播或监控画面，用户会提出“每次有人举杯就告诉我”“一直数举杯次数”这类主动请求。助手不能等用户再问，而要在每一帧到来时判断：现在证据够不够、该不该开口、该说第几次。论文把这类请求称为 proactive request，并指出它和“问过去看到了什么”的离线视频问答不同：离线模型只需在提问时刻读一遍视频，主动请求则要求系统持续盯着流，在事件开始、重复、结束时做出响应决策。"
+        },
+        {
+          "type": "p",
+          "text": "现实中的难点不是单次识别，而是“识别”和“何时说”纠缠在一起。论文用举杯的例子说明：同一个事件“杯子正在被举起”，可以对应三种完全不同的响应规则——第一次举杯报一次、每次新举杯都报、维护累计次数。如果系统把“是否响应”直接学进触发信号，那么换一条规则就得重新训练或重新推理；如果系统用固定间隔轮询离线模型，每次检查都要重新编码视频，算力预算下频繁检查会挤占更长历史和更多并发请求。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把问题重新切分：先让模型回答“闭式问题当前答案的概率分布”，再用显式规则决定何时响应。这个切分同时触及三个工程痛点——多请求共享一次视频编码、不同响应规则复用同一识别结果、以及用概率阈值和时序归约器控制误报。论文还配套给出训练数据 StreamD-340K、评测集 StreamD-Bench 和运行时 StreamD-Harness，形成从模型到系统的完整链路。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇工作属于 VLM 与 agentic-ai 交叉下的“主动视频交互 / 流式视频理解”方向。它要完成的具体任务是：给定截至时刻 t 的视频前缀 x_{≤t} 和一个带有限候选答案集的闭式问题 s，输出候选集上的概率分布 p_t；再给定一条用户常驻请求 u，把它编译成若干监控问题、时序归约器和发布规则，在流上执行这些规则，决定何时响应、响应什么。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入（决策模型）",
+              "截至查询时刻 t 的视频前缀 x_{≤t}、闭式问题 s、候选答案集 C"
+            ],
+            [
+              "输出（决策模型）",
+              "候选集上的概率分布 p_t = D(x_{≤t}, s, C)，称为 typed decision"
+            ],
+            [
+              "输入（运行时）",
+              "用户常驻请求 u、初始观测 x_{≤t0}、决策模型逐帧返回的概率"
+            ],
+            [
+              "输出（运行时）",
+              "编译出的程序 P=(M,R,U)：监控问题、时序归约器、发布规则；以及逐时刻的动作 A_t"
+            ],
+            [
+              "成功标准",
+              "在事件开始/重复/结束时及时且不重复地响应；在证据不足时弃答；多请求共享视频编码；在固定算力下优于轮询"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文把“成功”拆成两层来评测：决策层用 StreamD-Bench 的 11 个原子任务（当前状态、监控、历史、可靠性）衡量闭式判断质量；系统层用 InteractionBench、IPIBench、RIVER、LiveProBench 等交互基准衡量响应时机、覆盖率和误报。材料还强调“在固定 planner、工作负载和 GPU 预算下”与轮询对比，说明它关心的不是单纯堆模型规模，而是同等算力下的决策效率。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把现有做法归为两条路线，并指出各自卡住的地方。第一条是轮询：每隔固定时间把最近视频送给离线 VLM。问题是每次调用都重新编码它读到的视频，在固定算力预算下，检查越频繁，能保留的历史越短、能并发的请求越少。第二条是流式触发：用独立决策模块或控制 token 学习“何时该说话”。问题是监督信号标记的是“何时该响应”，于是学到的触发器把事件识别和它被训练时的报告规则耦合在一起；换一条报告规则就需要单独跑一次推理。论文还引用 InteractionBench 上的观察：这类系统可能在事件持续期间重复报告，也可能对相似但不匹配的事件做出响应。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限",
+          "items": [
+            "轮询离线视频模型：每次检查重新编码视频，频繁检查与长历史、多请求争抢算力；论文在匹配负载下用 2 秒轮询作对照。",
+            "流式触发 / 控制 token（如 OneStreamer 等）：监督标记“何时响应”，事件识别与报告规则耦合，不同规则需单独推理；论文指出这类系统可能重复报告或响应不匹配事件。",
+            "查询条件匹配（Em-Garde）：从请求导出视觉条件并在匹配时触发，但论文表 F1 将其“何时响应”归为触发匹配，未报告跨请求共享识别结果。",
+            "事件账本（PACE）：验证事件并用账本去重计数，但论文表 F1 显示其跨请求共享一栏为“–”。",
+            "类型化决策模型（VideoJev）：在查询时刻返回候选分数，但论文指出它“没有规定何时响应”的规则。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有系统要么把“识别”和“何时说”绑死（换规则就得重跑），要么用轮询反复重编码视频（算力换时机）；缺的是一个能在流上稳定判断事件状态、又能让多条响应规则共享同一判断结果的接口。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文的改动点选在“决策接口”而不是“识别模型”或“触发策略”本身。它观察到三条举杯请求只在响应规则上不同，于是把请求改写成几个闭式问题加显式规则：同一个问题“杯子现在是否正在被举起？”的答案随时间在 lifted 和 resting 之间变化，规则只需决定在答案第一次变为 lifted 时报告、每次变为 lifted 时报告，还是累计这些变化并报告总数。这样，识别结果（概率分布）与报告规则（何时说、说几次）被拆成两个可独立组合的部件。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“何时响应”从模型输出里拿出来，交给确定性运行时；模型只负责回答“当前证据支持哪个候选答案”。好处有三：不同规则可复用同一问题轨迹；并发请求可共享同一视频缓存；规则可用阈值和时序归约器显式控制误报与重复。代价是系统多了一个 planner 编译环节，且规则表达力受限于预定义的程序形式。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点与适用边界",
+          "text": "借力点：闭式问题天然适合候选概率输出；前缀缓存让共享视频状态在工程上可行；时序标注可构造“同一问题在多个截断点”的监督。适用边界：论文自述 StreamDecision 只读视频，依赖语音或声音的请求不在范围内；planner 只能编译固定程序形式，超出形式的请求退回宿主监控；默认 1 fps 下相隔不到一秒的两个短事件可能落在同一帧。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分两层：StreamDecision 是决策模型，输入视频前缀和闭式问题，一次前向返回候选概率；StreamD-Harness 是运行时，把用户请求编译成监控问题、时序归约器和发布规则，逐帧读取概率并执行规则。下面按数据流顺序讲。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出一览",
+          "headers": [
+            "组件",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "StreamDecision",
+              "视频前缀 x_{≤t}、闭式问题 s、候选集 C",
+              "概率分布 p_t ∈ Δ(C)"
+            ],
+            [
+              "StreamD-Harness 编译",
+              "常驻请求 u、初始观测 x_{≤t0}",
+              "程序 P=(M,R,U)"
+            ],
+            [
+              "StreamD-Harness 执行",
+              "逐帧概率 p_t^i、程序 P",
+              "动作 A_t（模板响应或请求 planner 生成内容）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "共享视频缓存",
+              "text": "每处理一帧，把时间戳和图像 token 追加到持久视频前缀；vLLM 自动前缀缓存复用之前计算。每个问题的读出只处理问题、候选和读出 token，不写回历史，因此缓存状态 K_t 只依赖 x_{≤t}，并发问题共享同一个 K_t。"
+            },
+            {
+              "title": "一次前向打分所有候选",
+              "text": "每个候选后跟一个 OPTION token，候选列表末尾是 DECIDE token。指针头用 DECIDE 的最终层隐状态与各 OPTION 隐状态做内积并 softmax，一次前向得到所有候选概率。"
+            },
+            {
+              "title": "流式监督训练",
+              "text": "从人类时序标注构造训练样本：同一问题在事件前、中、后多个截断点各问一次，标签由截至该截断点已观测帧支持的内容决定；证据不足时标为 cannot tell；标注边界附近的查询点不监督。训练目标是交叉熵加 Brier 分数，并随机打乱候选顺序。"
+            },
+            {
+              "title": "请求编译",
+              "text": "planner（默认 Qwen3.8-27B，不微调）把常驻请求 u 编译成程序 P：监控问题及候选、时序归约器（EDGE、COUNT、FIRST_OF、VALUE_CHANGE）、发布规则（响应文本、once/each 模式、前置条件）。校验器检查字段类型、引用和响应契约，失败可重试最多三次。"
+            },
+            {
+              "title": "逐帧执行与发布",
+              "text": "运行时对每个监控问题读取 p_t^i，仅当最高候选概率达到阈值 τ（默认 0.55）时保留读数，否则记为 ⊥ 且不改变归约器状态。归约器按表 2 语义更新，发布规则触发时发出模板响应或请求 planner 生成内容。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "p_t = D(x_{≤t}, s, C) ∈ Δ(C)",
+          "plain": "白话：在时刻 t，决策模型 D 只看截至 t 的视频帧 x_{≤t}、闭式问题 s 和候选集 C，输出 C 上的一个概率分布 p_t。Δ(C) 表示 C 上所有概率分布的集合。"
+        },
+        {
+          "type": "formula",
+          "expression": "ℓ_k = ⟨W_K h_{opt_k}, W_Q h_{dec}⟩ / √d,  p_t(c_k) = softmax_k(ℓ_k)",
+          "plain": "白话：每个候选 c_k 对应一个 OPTION token 的最终层隐状态 h_{opt_k}，DECIDE token 的隐状态 h_{dec} 作为查询；W_K 和 W_Q 是学习到的投影，输出维度 d。内积除以 √d 得到打分 ℓ_k，再对所有候选做 softmax 得到概率。一次前向即可给全部候选打分。"
+        },
+        {
+          "type": "formula",
+          "expression": "N_t = N_{t^-} + |E_t^{new}|",
+          "plain": "白话：计数归约器 COUNT 在每个截断点把 EDGE 新确认的事件实例数加到之前的累计值上。N_{t^-} 是更新前的计数，E_t^{new} 是本次新检测到的事件实例集合。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：三条举杯请求如何共用一条轨迹",
+          "text": "用户同时提出三条请求：“第一次举杯告诉我”“每次新举杯都告诉我”“持续数举杯次数”。planner 把三条都编译到同一个监控问题“杯子现在是否正在被举起？”（候选 lifted / resting）。StreamDecision 每帧返回一次概率，运行时只保留最高概率达到 0.55 的读数。第一条请求用 EDGE 归约器：在非目标状态后首次连续确认 lifted 时发布一次，之后锁存直到事件结束。第二条请求用同一个 EDGE 但发布模式为 each：每次重新武装后再次触发都发布。第三条请求用 COUNT 累加 EDGE 的新事件数，发布规则在计数更新时报告总数。三条请求共享同一条概率轨迹和同一个视频缓存，模型调用次数是分别编译时的三分之一（23.9 对 73.1）。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：交互基准用 wall-clock 播放（视频实时推进，响应按送达时间戳计分），帧率 1 fps，视频缓存最多 256 帧；默认配置为 StreamDecision-35B-A3B、Qwen3.8-27B planner、阈值 τ=0.55。决策模型单独在五个感知与记忆基准上评测。对比对象包括离线视频模型、原生流式模型和交互系统。"
+        },
+        {
+          "type": "table",
+          "caption": "表 3 节选：流式交互基准结果（数字来自材料表 3）",
+          "headers": [
+            "方法",
+            "规模",
+            "IB",
+            "IPIBench Avg.",
+            "RIVER",
+            "LiveProB."
+          ],
+          "rows": [
+            [
+              "StreamD-Harness",
+              "27B+35B-A3B",
+              "56.79",
+              "32.67",
+              "65.46",
+              "53.07"
+            ],
+            [
+              "StreamD-Harness (Qwen3-VL-8B planner)",
+              "8B+4B",
+              "49.13",
+              "27.92",
+              "57.02",
+              "38.45"
+            ],
+            [
+              "StreamD-Harness (Qwen3-VL-8B planner)",
+              "8B+2B",
+              "48.04",
+              "23.76",
+              "56.01",
+              "35.56"
+            ],
+            [
+              "OneStreamer",
+              "4B",
+              "36.07",
+              "25.97",
+              "24.86",
+              "60.75"
+            ],
+            [
+              "AURA",
+              "8B",
+              "36.54",
+              "5.25",
+              "61.80",
+              "41.04"
+            ],
+            [
+              "JoyAI-VL-Interaction",
+              "8B (+4B)",
+              "28.51",
+              "17.23",
+              "47.58",
+              "40.57"
+            ],
+            [
+              "Em-Garde (Qwen3.8)",
+              "27B+2B",
+              "14.46",
+              "10.99",
+              "37.63",
+              "28.44"
+            ],
+            [
+              "Qwen3.8 离线",
+              "27B",
+              "49.37",
+              "26.87",
+              "54.13",
+              "55.88"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：默认配置在 InteractionBench 得 56.79，材料称领先所有被评测的主动模型；IPIBench 平均 32.67，对比 OneStreamer 的 25.97；RIVER 65.46，对比 AURA 的 61.80。用 8B planner 配 4B 和 2B 决策模型分别得 49.13 和 48.04，材料称仍高于所有被评测的主动模型。在匹配负载下（固定 planner、工作负载和 GPU 预算），StreamD-Harness 得 57.87，比长历史 2 秒轮询的 51.96 高 5.91 分（95% CI [3.82, 8.05]）。决策模型单独使用时，StreamDecision-35B-A3B 在 OVO-Bench 得 73.57、SVCBench 得 39.66，材料称均为对比模型中最高。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持默认配置在 InteractionBench 的分数与领先声明；S2 支持匹配负载下相对轮询的增益；S3 支持小模型组合仍领先的声明。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些分数是在特定条件下取得的：wall-clock 播放、1 fps、256 帧缓存、默认阈值 0.55、特定 planner 和 GPU 分配。材料表 D2 显示暂停时钟下 StreamD-Harness 为 58.76，wall-clock 下为 56.79；匹配负载配置（12 条流）比主配置（30 条流）高，因为跳帧更少（0.3% 对 3.6%）。表 3 中部分对比分数来自已发表表格而非同一运行环境，材料在附录 D.1 列出了这些来源。因此跨行比较需谨慎，不能把不同协议下的数字直接相减。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "分解式系统 vs 轮询（匹配负载）",
+              "setup": "固定 planner、工作负载和 GPU 预算；StreamD-Harness 对比 2 秒轮询（长历史 512 帧 / 短历史 64 帧）",
+              "result": "StreamD-Harness 57.87，长历史轮询 51.96，短历史轮询 49.94；增益 5.91 分（95% CI [3.82, 8.05]）",
+              "conclusion": "在同等算力下，分解式决策加显式规则优于轮询同一 planner",
+              "status": "reported"
+            },
+            {
+              "name": "流式监督 vs 未训练基座（匹配负载，均限最近 16 帧）",
+              "setup": "同一输入历史、服务方式和 planner；StreamDecision 对比未训练 Qwen3.6 基座及其他类型化决策模型",
+              "result": "StreamDecision 57.53，未训练基座 52.83，增益 4.70 分（95% CI [2.96, 6.49]），集中在 Time 和 Alert；D3-Turbo 53.08、Clef-Flash 52.35、VideoJev 48.11",
+              "conclusion": "流式决策训练本身带来增益，且 InteractionBench 排名与 StreamD-Bench 均值排序一致",
+              "status": "reported"
+            },
+            {
+              "name": "多截断点监督 vs 单截断点监督",
+              "setup": "同一 4B 基座、视频、读出头和更新预算；对比在多个截断点提问与只在单个截断点提问",
+              "result": "StreamD-Bench 均值 0.776 对 0.691，计数准确率 0.534 对 0.352，OVO-Bench 69.52 对 67.38；单截断点变体在几乎每个 tick 都报告事件，导致 InteractionBench 和 LiveProBench 下降",
+              "conclusion": "沿流多截断点监督是跟踪事件开始、重复、结束的关键",
+              "status": "reported"
+            },
+            {
+              "name": "移除 cannot tell 标签",
+              "setup": "同一 4B 模型，去掉证据不足时的弃答标签",
+              "result": "弃答 AUROC 从 0.932 降到 0.880；OVO-Bench 从 69.52 降到 61.25（材料称因 HLD 子集）",
+              "conclusion": "弃答标签教会模型在证据缺失时保持沉默，对可靠性任务有贡献",
+              "status": "reported"
+            },
+            {
+              "name": "响应动作标签 vs 前缀标签",
+              "setup": "用“是否该响应”作为监督标签，并配二值触发监控器",
+              "result": "StreamD-Bench 均值 0.522 对 0.776，计数 0.195 对 0.534，OVO 39.74 对 69.52；InteractionBench 45.33 对 54.16；同二值监控器下前缀标签仍把 LiveProBench 从 32.12 提到 46.10",
+              "conclusion": "把响应决策学进标签会损害事件判断质量；前缀标签在相同监控器下仍更好",
+              "status": "reported"
+            },
+            {
+              "name": "一条问题轨迹服务多条规则 vs 分别编译",
+              "setup": "321 条含重复事件的流，每条流有 first、each、count 三条请求，共用同一闭式问题",
+              "result": "共享轨迹模型调用 23.9 次对 73.1 次；first 命中 0.523 对 0.470，each F1 0.545 对 0.500，最终计数准确率 0.305 对 0.224；附录 E.6 显示同问题同起始时间下读数一致率 99.05%",
+              "conclusion": "共享一条概率轨迹既省调用又提升各请求类型表现；分别编译的差距主要来自问题改写和安装延迟",
+              "status": "reported"
+            },
+            {
+              "name": "程序结构：单二值监控器 / 无路由 / 仅宿主监控",
+              "setup": "主配置下分别替换程序结构",
+              "result": "单二值“现在响应吗”监控器使 Track 从 29.83 降到 17.27；去掉闭式问题路由使 Recall 从 82.24 降到 74.58；无 planner 的通用宿主监控得 45.19 对 56.79",
+              "conclusion": "编译出的程序结构和路由对系统表现有实质贡献",
+              "status": "reported"
+            },
+            {
+              "name": "共享视频缓存与历史长度",
+              "setup": "限制 StreamDecision 只看最近 16 帧；对比前缀缓存开/关的 GPU 成本",
+              "result": "StreamD-Bench 召回从 0.826 降到 0.523，IB Recall 从 85.61 降到 77.57；30 分钟历史下前缀缓存使单请求成本 11.15 对 863.50 GPU 秒/流分钟，单 GPU 实时服务 8 条并发对 0 条",
+              "conclusion": "缓存历史对回忆类问题必要，前缀缓存使共享历史在成本上可行",
+              "status": "reported"
+            },
+            {
+              "name": "阈值与确认次数敏感性",
+              "setup": "在记录的 InteractionBench 读数上重放不同 τ 和确认次数 K",
+              "result": "τ 从 0.55 升到 0.85，IB 从 56.8 降到 52.7，事件覆盖率从 36.9% 降到 17.1%，负样本中发声数从 28 降到 9；IPIBench 从 32.67 降到 20.51",
+              "conclusion": "更安静的运行点以覆盖率为代价换取更少误报，默认 0.55 是开发集上选定的折中",
+              "status": "reported"
+            },
+            {
+              "name": "planner 替换",
+              "setup": "固定 StreamDecision-35B-A3B，替换 planner",
+              "result": "Qwen3.8-27B 56.79，Gemma-4-31B 55.23，JoyAI-VL-8B 52.20，Qwen3-VL-8B 51.69，Qwen3.5-9B 46.33",
+              "conclusion": "系统对 planner 有一定鲁棒性，但 planner 能力仍影响分数",
+              "status": "reported"
+            },
+            {
+              "name": "帧率与缓存段长度",
+              "setup": "改变帧率和缓存段长度",
+              "result": "2 fps 单流每 GPU 得 57.64（+0.86）；默认负载下 2 fps 队列满、28.7% 帧被跳过，降到 53.81；缓存段 512/1024 帧相对 256 帧变化 -0.80/+0.17，而 256 帧两次运行差 3.83",
+              "conclusion": "帧率收益取决于决策模型能否跟上；更长缓存段在运行间波动范围内",
+              "status": "reported"
+            },
+            {
+              "name": "跨系统迁移",
+              "setup": "把 StreamDecision 插入已发布的 JoyAI-VL-Interaction，路由告警、计时和计数",
+              "result": "InteractionBench 从 31.79 升到 50.24（原生模型），其他主模型提升 4.5 到 15.8 分",
+              "conclusion": "决策模型可迁移到其他交互系统并带来提升",
+              "status": "reported"
+            },
+            {
+              "name": "语音/音频输入消融",
+              "setup": "材料未提供任何涉及语音或音频输入的实验",
+              "result": "论文自述 StreamDecision 只读视频，依赖语音或声音的请求不在范围内",
+              "conclusion": "该组件在当前设定下不存在，谈不上消融",
+              "status": "not_applicable"
+            },
+            {
+              "name": "planner 编译失败率与安装延迟的独立消融",
+              "setup": "材料报告了编译失败率（7.44%）和安装延迟（中位 7.58 秒），但未提供单独改变这些因素的受控消融",
+              "result": "材料未提供该受控实验",
+              "conclusion": "现有材料不足以判断该因素的独立贡献",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融整体支持论文的核心主张——增益主要来自“流式多截断点监督”和“识别与规则分离”两处。多截断点监督把 StreamD-Bench 均值从 0.691 提到 0.776，计数从 0.352 提到 0.534；把响应动作直接当标签则把均值压到 0.522。程序结构方面，单二值监控器使 Track 从 29.83 掉到 17.27，说明“先判断事件状态、再用规则决定响应”比“直接学是否响应”更有效。共享轨迹在 321 条流上把调用降到三分之一且各项指标更高。缓存方面，限制到 16 帧使回忆类任务明显下降，而前缀缓存把 30 分钟历史的成本从 863.50 降到 11.15 GPU 秒/流分钟。阈值分析显示默认 0.55 是覆盖率与误报的折中，不是单调最优。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（附录 F.2）",
+          "items": [
+            "StreamDecision 只读视频，依赖语音或其他声音的请求不在范围内。",
+            "planner 只能编译固定的一组程序形式，超出形式的请求由宿主监控兜底。",
+            "默认 1 fps 下，相隔不到一秒的两个短事件可能落在同一帧。",
+            "决策模型一次只读一个缓存段，更早的观测需通过 planner 检索；更长缓存段在附录 E.4 中评估。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "主动视频请求可拆成闭式问题加显式响应规则；同一问题轨迹可服务首次、每次、计数三类请求（表 8：调用 23.9 对 73.1，三项指标均更高）。",
+            "流式多截断点监督提升事件判断质量：StreamD-Bench 均值 0.776 对单截断点 0.691，计数 0.534 对 0.352（表 7）。",
+            "在匹配负载下，分解式系统比轮询同一 planner 高 5.91 分（95% CI [3.82, 8.05]，表 6）。",
+            "默认配置在 InteractionBench 得 56.79、IPIBench 平均 32.67，材料称领先所有被评测主动模型（表 3）。",
+            "前缀缓存使共享视频历史在成本上可行：30 分钟历史单请求 11.15 对 863.50 GPU 秒/流分钟，单 GPU 实时服务 8 条并发（表 E9）。",
+            "StreamDecision 可插入 JoyAI-VL-Interaction，使其 InteractionBench 从 31.79 升到 50.24（表 D3）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "评测在 wall-clock 播放、1 fps、256 帧缓存、τ=0.55 的默认配置下进行；暂停时钟下分数为 58.76（表 D2）。",
+            "匹配负载对比固定了 planner、工作负载和 GPU 预算；主配置与匹配负载配置的分数不同（56.79 对 57.87），因跳帧率不同。",
+            "部分对比分数来自已发表表格而非同一运行环境，材料在附录 D.1 列出；跨行比较需注意协议差异。",
+            "系统依赖 planner 编译请求；编译失败率 7.44%，失败时由宿主监控兜底（表 C2）。",
+            "决策模型只读视频，不处理语音或声音；planner 只支持固定程序形式。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告语音或音频输入场景下的表现，论文自述不在范围内。",
+            "材料未提供 planner 编译失败率和安装延迟的独立受控消融，无法量化其单独贡献。",
+            "材料未报告超过 256 帧缓存段时决策模型一次读多段的方案，仅评估了更长单段。",
+            "材料未报告在更高帧率且高并发下的完整系统表现（2 fps 默认负载下队列满、28.7% 帧被跳过）。",
+            "与其他同方向工作的直接比较需结合各篇材料与协议后再判断，本篇材料不足以给出统一排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "把“事件是什么”做成可共享的概率判断，把“何时说”做成可编译的显式规则，是在固定算力下同时解决多请求复用、响应时机和误报控制的一条可行路线——但它的成立依赖视频-only 输入、固定程序形式和足够好的 planner。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§6.2 表 3 及正文 Interaction 段",
+      "quote": "StreamD-Harness scores 56.79 on InteractionBench with wall-clock playback, ahead of every evaluated proactive model run the same way.",
+      "supports": "默认配置在 InteractionBench 的分数与领先声明"
+    },
+    {
+      "id": "S2",
+      "locator": "§6.4 表 6 及正文 Decomposition beats polling 段",
+      "quote": "StreamD-Harness gains 5.91 points over long-history polling (95% CI [3.82, 8.05], table 6).",
+      "supports": "匹配负载下相对轮询的增益"
+    },
+    {
+      "id": "S3",
+      "locator": "§6.2 正文 Interaction 段",
+      "quote": "With an 8B planner, the 4B and 2B decision models score 49.13 and 48.04 on InteractionBench, above every evaluated proactive model.",
+      "supports": "小模型组合仍领先的声明"
+    },
+    {
+      "id": "S4",
+      "locator": "§1 Introduction 第 2 段",
+      "quote": "Polling calls a vision-language model on the recent video at fixed intervals [55, 84]. Every call re-encodes the video it reads, so under a fixed compute budget, frequent checks compete with longer histories and with additional requests.",
+      "supports": "轮询路线的算力瓶颈"
+    },
+    {
+      "id": "S5",
+      "locator": "§1 Introduction 第 2 段",
+      "quote": "Their supervision marks when a response is due, so the learned trigger couples event recognition with the reporting rule it was trained for, and a request with a different rule needs its own run.",
+      "supports": "流式触发路线中识别与报告规则耦合的缺口"
+    },
+    {
+      "id": "S6",
+      "locator": "§3 Problem Formulation 公式 (1) 及上下文",
+      "quote": "where $\\Delta(C)$ is the set of distributions over $C$ . The query time $t$ fixes the evidence cutoff, and the reading becomes available at completion time $r_{t}$ on the playback clock.",
+      "supports": "类型化流式决策的形式定义与证据截断语义"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.1 Architecture and shared video cache 公式 (4)",
+      "quote": "A single forward pass returns probabilities for all candidates.",
+      "supports": "指针头一次前向给全部候选打分"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.1 Architecture and shared video cache 末段",
+      "quote": "The cached video state $K_{t}$ thus depends only on $x_{\\leq t}$ , and each readout $p_{t}=D(K_{t},s,C)$ reads $K_{t}$ without modifying it, so concurrent requests share one $K_{t}$ .",
+      "supports": "并发请求共享同一视频缓存状态"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.2 Streaming supervision and training 第 2 段",
+      "quote": "We ask the same question at multiple times before, during, and after an annotated event (figure 2b).",
+      "supports": "多截断点流式监督的构造方式"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.2 Streaming supervision and training 第 2 段",
+      "quote": "When the frames needed for an answer have not been observed, for example an interval before the stream began or an event that has not yet happened, the target is cannot tell; this separates a negative answer from missing evidence.",
+      "supports": "cannot tell 标签用于区分否定答案与证据缺失"
+    },
+    {
+      "id": "S11",
+      "locator": "§5 StreamD-Harness 正文 Program execution 段",
+      "quote": "We select $\\tau$ once on held-out development streams to maximize first-alert timing and fix it to 0.55 for all benchmarks.",
+      "supports": "阈值 0.55 的选择方式与固定使用"
+    },
+    {
+      "id": "S12",
+      "locator": "§6.4 表 6 及正文 Training on streaming decisions drives the model gain 段",
+      "quote": "StreamDecision scores 57.53 on InteractionBench against 52.83 for its untrained base, a gain of 4.70 points (95% CI [2.96, 6.49]) concentrated on Time and Alert (table 6).",
+      "supports": "流式决策训练相对未训练基座的增益"
+    },
+    {
+      "id": "S13",
+      "locator": "§6.4 表 7 及正文 Training on streaming decisions drives the model gain 段",
+      "quote": "Retraining the 4B model with the same videos, base, readout head, and number of updates, but asking each question at a single cutoff, lowers the StreamD-Bench mean from 0.776 to 0.691, counting accuracy from 0.534 to 0.352, and OVO-Bench from 69.52 to 67.38 (table 7).",
+      "supports": "多截断点监督相对单截断点的增益"
+    },
+    {
+      "id": "S14",
+      "locator": "§6.4 表 8 及正文 One question serves several rules 段",
+      "quote": "It uses a third of the model calls of compiling each request separately (23.9 against 73.1) and scores higher on every request type: first-occurrence hits 0.523 against 0.470, each-occurrence F1 0.545 against 0.500, and final-count accuracy 0.305 against 0.224.",
+      "supports": "一条问题轨迹服务多条规则的调用节省与指标提升"
+    },
+    {
+      "id": "S15",
+      "locator": "§6.4 正文 The shared video state is cheap and request-independent 段",
+      "quote": "With prefix caching, a single request costs 11.20 GPU-seconds per stream-minute at one minute of history and 11.15 at thirty minutes, and one GPU serves 8 concurrent requests in real time on a thirty-minute stream.",
+      "supports": "前缀缓存下的成本与并发能力"
+    },
+    {
+      "id": "S16",
+      "locator": "§6.4 正文 Operating point 段",
+      "quote": "Raising $\\tau$ from 0.55 to 0.85 lowers the IB score from 56.8 to 52.7 as event coverage falls from 36.9% to 17.1% and negative items with speech fall from 28 to 9.",
+      "supports": "阈值提高时覆盖率与误报的权衡"
+    },
+    {
+      "id": "S17",
+      "locator": "§6.4 正文 StreamDecision transfers to another interaction system 段",
+      "quote": "Under JoyAI’s own harness, whose baseline differs from table 3, its InteractionBench score rises from 31.79 to 50.24 with its native model, and by 4.5 to 15.8 points with Qwen3.5-9B, Qwen3-VL-8B, and Qwen3.8-27B as the main model.",
+      "supports": "跨系统迁移的增益"
+    },
+    {
+      "id": "S18",
+      "locator": "附录 F.2 Limitations",
+      "quote": "StreamDecision reads only video, so requests that depend on speech or other sounds are outside its scope.",
+      "supports": "论文自述局限：只读视频"
+    },
+    {
+      "id": "S19",
+      "locator": "附录 F.2 Limitations",
+      "quote": "The planner compiles a fixed set of program forms, and requests outside them are served by a host monitor.",
+      "supports": "论文自述局限：planner 只支持固定程序形式"
+    },
+    {
+      "id": "S20",
+      "locator": "附录 F.2 Limitations",
+      "quote": "At the default 1 fps, two short events less than a second apart can fall on the same frame.",
+      "supports": "论文自述局限：1 fps 下短事件可能同帧"
+    },
+    {
+      "id": "S21",
+      "locator": "附录 D.2 表 D2 及正文",
+      "quote": "StreamD-Harness leads every native model under both clocks: 58.76 against at most 40.17 with the paused clock, and 56.79 against at most 39.52 with the wall clock used in table 3.",
+      "supports": "暂停时钟与 wall-clock 下的分数差异"
+    },
+    {
+      "id": "S22",
+      "locator": "附录 C.3 表 C2 及正文",
+      "quote": "Compilation failed for 39 (7.44%): the planner declared 25 requests unsupported, the validator rejected 12 after three attempts, and 2 outputs did not match the schema.",
+      "supports": "planner 编译失败率与失败原因"
+    },
+    {
+      "id": "S23",
+      "locator": "附录 E.4 正文",
+      "quote": "At the default load of six streams per GPU, 2 fps fills the queue and 28.7% of frames are skipped, which lowers the score to 53.81; with three streams per GPU the score recovers to 56.41.",
+      "supports": "高帧率在高并发下的队列瓶颈"
+    },
+    {
+      "id": "S24",
+      "locator": "§6.3 StreamDecision on StreamD-Bench 第 1 段",
+      "quote": "Restricting it to that history lowers H2 recall from 0.826 to 0.523.",
+      "supports": "限制到最近 16 帧对回忆类任务的损害"
+    },
+    {
+      "id": "S25",
+      "locator": "§6.4 正文 Training on streaming decisions drives the model gain 段",
+      "quote": "Removing the insufficient-evidence labels lowers abstention AUROC from 0.932 to 0.880.",
+      "supports": "cannot tell 标签对弃答可靠性的贡献"
+    },
+    {
+      "id": "S26",
+      "locator": "§6.4 正文 One question serves several rules 段",
+      "quote": "In the main configuration, replacing the program with a single binary “respond now?” monitor lowers Track from 29.83 to 17.27, removing the routing of closed questions to StreamDecision lowers Recall from 82.24 to 74.58, and generic host monitors without a planner score 45.19 against 56.79.",
+      "supports": "程序结构与路由对系统表现的贡献"
+    },
+    {
+      "id": "S27",
+      "locator": "附录 E.6 正文",
+      "quote": "The readings of separate and shared runs agree on 99.05% of cutoffs, and all six metrics differ by at most .02 with 95% intervals that include zero.",
+      "supports": "共享轨迹与分别运行读数一致性的控制实验"
+    },
+    {
+      "id": "S28",
+      "locator": "§6.2 表 4 及正文 Perception and memory 段",
+      "quote": "Used alone, StreamDecision scores 73.57 on OVO-Bench and 39.66 on SVCBench, the highest among the compared models, and 87.00 on StreamingBench real-time.",
+      "supports": "决策模型单独使用时的感知与记忆基准分数"
+    }
+  ],
+  "limits": [
+    "StreamDecision 只读视频，依赖语音或其他声音的请求不在范围内（附录 F.2）。",
+    "planner 只能编译固定的一组程序形式，超出形式的请求由宿主监控兜底（附录 F.2）。",
+    "默认 1 fps 下，相隔不到一秒的两个短事件可能落在同一帧（附录 F.2）。",
+    "决策模型一次只读一个缓存段，更早的观测需通过 planner 检索；更长缓存段在附录 E.4 中评估（附录 F.2）。"
+  ],
+  "suggestedValidation": [
+    "在包含语音或音频线索的主动请求上验证系统表现，确认视频-only 限制的实际影响。",
+    "对 planner 编译失败率和安装延迟做受控消融，量化它们对系统分数的独立贡献。",
+    "在更高帧率与更高并发组合下复测系统，确认队列瓶颈和跳帧对响应时机的影响。",
+    "在更多未见数据集和更长视频流上验证 StreamDecision 的泛化与缓存段切换行为。",
+    "与其他同方向工作在同一协议和算力预算下做对照实验后再比较排名。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49003.txt",
+    "materialChars": 111274,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 35895,
+      "completion_tokens": 10114,
+      "total_tokens": 46009
+    },
+    "generatedAt": "2027-01-01T01:04:18.992Z"
+  }
+}

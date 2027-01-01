@@ -1,0 +1,1167 @@
+{
+  "paperId": "arxiv-2612.48626",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:54:38.417Z",
+  "deck": "这项工作改了什么：SurgDuo 用确定性状态回归与条件视频采样解耦手术世界模型的动力学与外观，并让状态与视频双向耦合共同演化。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "手术世界模型要回答一个很实际的问题：给定当前内镜画面和外科医生的操作，接下来器械会怎么动、组织会怎么变形。论文的问题签名写得很直接：Surgical world models learn environmental dynamics to predict the consequences of surgeons' actions。现实动机是手术训练、策略评估和术前演练不能靠对病人试错，因此需要一个安全、可重复的虚拟环境来探索不同操作后果。"
+        },
+        {
+          "type": "p",
+          "text": "但“看起来真实”和“动作后果正确”是两件事。论文指出，生成的视频即使视觉逼真，器械也可能偏离记录轨迹，组织也可能与医生动作不一致。根源在于场景动力学（动作如何改变底层状态）与观测过程（状态如何呈现为画面）被混在一起：同一个动作在不同场景状态下后果不同，例如夹住组织移动会牵拉周围组织，而在自由空间做同样运动只改变器械位置。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把“状态”重新放回手术世界模型的中心：不是只生成视频，而是先预测一个可检查、可干预的混合状态，再由状态条件生成视频，并让两者在多个时间窗口间双向耦合。它直接回应了三个问题：如何建模场景动力学、状态应保留什么信息、以及如何让演化中的状态与生成视频保持一致。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分三类：物理仿真器/数字孪生显式建模状态但受限于软组织力学测量和实时精确交互；JEPA 等潜世界模型在特征空间预测但缺少显式空间约束；视频世界模型直接生成未来帧，视觉保真高但状态隐式。手术视频模型常引入部分状态（器械轨迹、骨架、机器人几何）作为中间表示，但状态要么外部提供，要么预测时依赖临床记录没有的先验，如机器人模型或相机标定。"
+        },
+        {
+          "type": "list",
+          "title": "前作与缺口",
+          "items": [
+            "物理仿真器/数字孪生：显式、可解释、精确控制，但软组织力学难测、实时精确交互难。",
+            "潜世界模型（JEPA）：在特征空间预测全局结构与动力学，但缺少显式空间约束来保留小器械。",
+            "视频世界模型：直接生成未来帧，视觉保真高，但状态隐式，动作后果可能不忠实。",
+            "状态条件视频模型：引入部分状态提高可控性，但状态常需外部提供或依赖机器人模型/相机标定等临床记录缺乏的先验。",
+            "联合建模状态与视频：单流模型把两种信号压进一个表示；级联模型窗口内信息单向流动，状态误差会传播到视频。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有手术世界模型要么把状态隐式化导致动作后果不忠实，要么只做单向条件化导致状态与视频在长 rollout 中漂移；缺少一个既能显式预测状态、又能让状态与视频双向校正的框架。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是 SurgDuo：把联合分布分解为状态转移模型和条件观测模型。状态世界模型在给定当前状态和动作下确定性回归未来状态，减少采样方差；视频世界模型在预测状态条件下采样逼真帧。状态采用混合表示：显式器械掩码和场景深度提供局部几何精度，冻结 JEPA 视频编码器的潜特征提供更广的场景上下文和动力学。两个流通过联合注意力交换特征，并在窗口间形成“预测-更新”循环：窗口内先回归状态并固定，窗口间用生成观测更新下一窗口状态。训练时还使用模型自身 rollout 缓解曝光偏差。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的改动逻辑不是单纯加大生成模型，而是把“动力学”和“外观”拆到两个估计器上：状态用回归取条件均值以降低平方误差，视频用流匹配采样以保留外观多样性；再用双向耦合把窗口间的状态漂移拉回来。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "该方法假设动作在很大程度上决定状态转移但不决定外观；它从临床记录的动作和视频学习，不需要 3D 机器人模型、相机标定或人工状态标注。但跨机器人平台时仍需拟合动作映射（时间偏移和旋转），且论文自述评估只覆盖 7.2 秒和一个临床机器人。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "SurgDuo 的输入是初始内镜帧 I0 和后续外科医生动作 a，输出是演化的场景状态和对应视频。记录被切成 N 个窗口，每个窗口 12 帧、10 Hz，动作是 12×28 的控制台测量序列，编码双手控制器运动、夹爪命令、电外科按钮和内镜控制。模型不接收机器人关节角或器械位置。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "初始内镜帧 I0；后续动作序列 a（12×28 控制台测量/窗口）"
+            ],
+            [
+              "输出",
+              "预测状态 s_hat（器械掩码、场景深度、JEPA 潜特征）与生成视频 V_hat"
+            ],
+            [
+              "状态网格",
+              "每个 12 帧窗口对齐到 T=3 时间步、18×32 空间格；掩码和深度各 48 通道，潜特征 64 通道，共 160 通道/位置"
+            ],
+            [
+              "推理",
+              "6 个连续窗口，每窗口 1.2 秒，共 7.2 秒；每窗口 50 步去噪"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "方法操作步骤",
+          "items": [
+            {
+              "title": "构造混合状态",
+              "text": "用分割器得到器械掩码 M 并按控制手关联，用深度估计得到场景深度 D（器械像素用最近背景深度填充），用冻结 V-JEPA 2.1 ViT-g 编码器提取潜特征 Φ（取 block 40 最后帧对 token，标准化后投影到 64 个主成分）。三者沿通道拼接成状态 s。"
+            },
+            {
+              "title": "状态回归",
+              "text": "状态世界模型 F_ω 在给定上下文 c_k 和动作 a_k 下，一次前向回归未来状态 s_hat_k。窗口内状态在 step 0 估计后固定，不随视频去噪更新。"
+            },
+            {
+              "title": "条件视频生成",
+              "text": "视频世界模型在预测状态 s_hat_k 条件下，用流匹配在视频 VAE 潜空间做 50 步 Euler 去噪，生成窗口视频。状态通过门控联合注意力进入视频流，门初始化为零，使视频流初始复现骨干注意力。"
+            },
+            {
+              "title": "双向耦合与跨窗口反馈",
+              "text": "两个流在每层通过联合注意力交换特征：状态流读取视频特征，目标视频 token 读取状态流（动作 token 不作为键值）。窗口结束后，用生成视频的最后一个潜帧和预测状态的最后一个时间步更新下一窗口上下文 c_{k+1}。"
+            },
+            {
+              "title": "训练目标",
+              "text": "联合优化流匹配损失、状态回归损失和状态 rollout 损失。单窗口训练中一半样本给空白状态输入以回归真值状态，另一半给真值状态作为条件并关闭直接状态监督；状态 rollout 训练让状态流在无视频输入时也能从动作预测未来状态。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "p_{ω,θ}(V_{1:N}, s_{1:N} | I_0, a_{1:N}) = ∏_{k=1}^{N} p_ω(s_k | c_k, a_k) p_θ(V_k | c_k, a_k, s_k)",
+          "plain": "白话解释：把状态和视频的联合分布拆成两步——先由状态模型根据历史上下文和动作预测当前窗口状态，再由视频模型在预测状态、上下文和动作条件下生成当前窗口视频。状态只捕获部分物理状态，所以视频模型还直接接收上下文和动作以保留外观线索和命令时序。"
+        },
+        {
+          "type": "formula",
+          "expression": "E_{s_hat~q} ||s_hat - s*||_2^2 = ||s_bar - s*||_2^2 + tr(Σ)",
+          "plain": "白话解释：如果状态从分布 q 中随机采样，平方误差等于均值预测误差加上协方差迹（采样方差）。因此对状态做点估计（回归条件均值）比采样更优；视频则相反，需要采样来保留外观多样性。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个 7.2 秒的夹持牵拉片段",
+          "text": "假设初始帧显示一把抓钳夹住组织。窗口 1 开始时，状态流从空白状态输入和初始帧上下文出发，结合动作序列回归出器械掩码、深度和潜特征；视频流在固定状态条件下去噪生成 1.2 秒画面。窗口 1 结束后，生成视频的最后一帧潜变量和预测状态的最后时间步进入窗口 2 上下文。如果窗口 1 中组织被牵拉产生局部形变，这个视觉变化会通过上下文影响窗口 2 的状态预测；同时状态流在窗口 2 再次回归并固定，视频流据此生成下一段。如此循环 6 个窗口，得到 7.2 秒 rollout。训练时，模型还会在无视频输入条件下用自身预测状态滚动两个未来窗口，学习仅从动作预测状态转移。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在 Open-H 的五个数据集上进行。域内是 Versius-500 临床记录：视频骨干在 27,142 个 episode（448 小时）上预训练，SurgDuo 和基线随后在相同 1,914 个 episode（31 小时）上训练，测试集是 64 个 7.2 秒片段，来自 30 台手术，覆盖前列腺切除、子宫切除、腹股沟疝修补和胆囊切除。域外是 CRCD、NephFat、Óbuda、TUD 四个数据集，每个 24 个片段，不做额外训练。对比方法包括三个公开手术世界模型（CHSS、Cosmos3-H-Nano、Cosmos3-H-Dreams）、两个通用机器人世界模型（Ctrl-World、IRASim）以及同骨干的 Wan2.2 基线。"
+        },
+        {
+          "type": "table",
+          "caption": "域内临床测试集主要结果（Versius-500，7.2 秒，均值±标准差，四个采样种子）",
+          "headers": [
+            "模型",
+            "GATC↑",
+            "TCD↓",
+            "AJ_tissue↑",
+            "LPIPS↓",
+            "PSNR↑"
+          ],
+          "rows": [
+            [
+              "Wan2.2 baseline",
+              "0.480 ±.008",
+              "29.7 ±1.2",
+              "34.1 ±0.9",
+              "0.271 ±.002",
+              "17.67 ±0.06"
+            ],
+            [
+              "SurgDuo (one-way)",
+              "0.510 ±.004",
+              "22.2 ±1.4",
+              "40.0 ±0.4",
+              "0.254 ±.001",
+              "18.22 ±0.05"
+            ],
+            [
+              "SurgDuo (Ours)",
+              "0.546 ±.003",
+              "18.8 ±2.2",
+              "42.7 ±0.3",
+              "0.236 ±.001",
+              "18.49 ±0.02"
+            ],
+            [
+              "CHSS",
+              "0.462 ±.009",
+              "31.9 ±4.8",
+              "34.9 ±1.6",
+              "0.272 ±.004",
+              "17.31 ±0.19"
+            ],
+            [
+              "Cosmos3-H-Nano",
+              "0.483 ±.037",
+              "27.9 ±3.1",
+              "33.8 ±2.6",
+              "0.286 ±.012",
+              "17.11 ±0.28"
+            ],
+            [
+              "Cosmos3-H-Dreams",
+              "0.463 ±.005",
+              "25.3 ±3.8",
+              "38.5 ±0.2",
+              "0.270 ±.003",
+              "17.78 ±0.09"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "论文报告 SurgDuo 在临床测试集全部九项指标上最好。相对同骨干基线，GATC 从 0.480 提升到 0.546（+14%），组织 AJ 从 34.1 提升到 42.7（+25%），LPIPS 从 0.271 降到 0.236（-13%），TCD 中位数从 29.7 降到 18.8 px（-37%），PSNR 提升 0.82 dB。在公开手术模型中，Cosmos3-H-Nano 的 GATC 最高（0.483），Cosmos3-H-Dreams 的组织 AJ 最高（38.5）且 LPIPS 最低（0.270），SurgDuo 在这些指标上均显著更好。"
+        },
+        {
+          "type": "p",
+          "text": "域外泛化方面，四个数据集平均 GATC 从基线 0.310 提升到 0.413，PSNR_r 从 16.99 提升到 18.57 dB，LPIPS 从 0.367 降到 0.275，组织 AJ 从 19.4 提升到 37.3（接近翻倍），TCD 中位数从 53.9 降到 31.8 px（-41%）。论文指出三个公开手术模型在训练中见过 da Vinci Research Kit 记录，而 SurgDuo 只在 Versius 上训练。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "S1 支持 SurgDuo 相对同骨干基线在 GATC、组织 AJ 和 LPIPS 上的提升幅度；S2 支持域外平均 GATC、PSNR_r 和 LPIPS 的改善。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字是在 7.2 秒 rollout、Versius-500 临床测试集、四个采样种子下得到的；域外结果依赖在单独片段上拟合的时间偏移和旋转动作映射。论文自述评估只覆盖 7.2 秒和一个临床机器人，其他机器人需要拟合动作映射。因此不能直接外推到更长手术或未校准平台。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "单流 vs 双流（状态放在视频模型内）",
+              "setup": "在缩短训练日程下比较：无状态、状态作为辅助输出头、状态作为额外视频通道；另比较双流但去掉状态。",
+              "result": "无状态 TCD 30.7 px；辅助输出和额外通道均使 TCD 升至 34.0 px；双流去状态与基线接近（30.0 vs 29.7 px，PSNR 17.66 vs 17.67 dB）。",
+              "conclusion": "增益来自把动力学与外观分开建模，而不是额外容量或状态预测本身。",
+              "status": "reported"
+            },
+            {
+              "name": "确定性回归 vs 随机采样状态",
+              "setup": "以掩码和深度为状态，比较回归/采样以及状态在 step 0 固定/每步更新。",
+              "result": "固定初始估计时，采样 TCD 从 27.2 降到 24.3 px，回归从 28.3 降到 22.0 px；单次回归后固定取得最低 TCD 和最高 PSNR（18.34 dB）。每步回归比每步采样更差。",
+              "conclusion": "回归加固定状态最优；回归的收益依赖先固定状态，否则部分去噪帧的误差会进入状态再返回视频。",
+              "status": "reported"
+            },
+            {
+              "name": "采样方差分解",
+              "setup": "状态每步采样时，分解第一窗口掩码平方误差。",
+              "result": "平方误差 0.477 = 均值误差 0.318 + 采样方差 0.159；固定 step 0 后平方误差 0.320。",
+              "conclusion": "采样方差约占三分之一误差，支持确定性状态回归。",
+              "status": "reported"
+            },
+            {
+              "name": "显式状态 vs 隐藏状态互补性",
+              "setup": "在 rollout 训练前比较仅掩码+深度、仅隐藏特征、两者结合。",
+              "result": "仅显式 TCD 22.0 px、组织 AJ 40.8；仅隐藏 TCD 23.1 px、组织 AJ 43.0；结合 TCD 19.0 px、组织 AJ 43.1。",
+              "conclusion": "显式几何和隐藏特征提供互补信息：显式定位器械，隐藏特征支持组织运动。",
+              "status": "reported"
+            },
+            {
+              "name": "显式几何对器械保留的作用",
+              "setup": "在隐藏状态上加入显式几何，比较器械丢失率和 IoU。",
+              "result": "丢失率从 18.9% 降到 14.9%，器械 IoU 从 0.500 升到 0.521，但 PSNR 从 18.83 降到 18.57 dB。",
+              "conclusion": "显式几何保留器械，即使整帧指标偏向仅隐藏状态；位移器械会在真值和生成位置都产生像素误差，而丢失只在真值位置产生误差。",
+              "status": "reported"
+            },
+            {
+              "name": "隐藏状态编码器选择",
+              "setup": "用 OmniRAS（手术视频预训练的 V-JEPA 2.1）替换 V-JEPA 2.1，同日程重训。",
+              "result": "V-JEPA 2.1：GATC 0.553、组织 AJ 43.8、LPIPS 0.233；OmniRAS：GATC 0.546、组织 AJ 43.6、LPIPS 0.235。",
+              "conclusion": "隐藏状态的收益不依赖编码器的手术预训练。",
+              "status": "reported"
+            },
+            {
+              "name": "视觉反馈方向",
+              "setup": "比较无视觉输入、仅初始帧、每窗口反馈三种设置，权重固定。",
+              "result": "TCD 从 22.4 px（无视觉）降到 20.0 px（初始帧）和 18.8 px（每窗口反馈）；相对仅初始帧，最终位移误差降低 3.5 px [1.1, 6.0]。",
+              "conclusion": "视频到状态的反馈在窗口间持续校正状态。",
+              "status": "reported"
+            },
+            {
+              "name": "状态-视频一致性",
+              "setup": "测量预测状态与生成视频的器械 IoU 随窗口变化。",
+              "result": "SurgDuo 六个窗口保持在 0.70–0.75，最后窗口 0.71；仅初始帧降到 0.47，单向变体降到 0.48；相对单向平均增益 0.139 [0.097, 0.179]。",
+              "conclusion": "双向耦合让状态和视频在整个 rollout 中保持一致。",
+              "status": "reported"
+            },
+            {
+              "name": "双向特征交换的互补角色",
+              "setup": "用另一片段的特征替换一个流从另一个流读取的特征。",
+              "result": "替换视频特征使预测掩码误差从 0.240 升到 0.779；替换状态特征使视频损失在噪声 0.95 时从 0.269 升到 0.370，但在噪声 0.8 及以下最多约 1%。",
+              "conclusion": "视觉特征支持状态估计，状态特征主要在去噪早期引导视频生成。",
+              "status": "reported"
+            },
+            {
+              "name": "状态 rollout 训练对动作响应的作用",
+              "setup": "比较有/无 rollout 训练、有/无视频输入下，状态模型对错误动作的响应。",
+              "result": "无视频输入且无 rollout 训练时，记录动作识别 MRR 为 0.37（随机水平），错误动作不提高误差；有 rollout 训练后 MRR 0.92，停一只手时误差几乎只在该手器械上升。",
+              "conclusion": "rollout 训练让状态世界模型自身从动作预测转移，而不完全依赖视频特征。",
+              "status": "reported"
+            },
+            {
+              "name": "真值状态替换分析",
+              "setup": "用记录提取的真值状态组件替换预测状态，权重固定。",
+              "result": "TCD 从无状态 29.4 px 降到预测状态 18.8 px、真值几何+预测隐藏 5.6 px、完整真值 3.9 px；GATC 从 0.546 升到 0.673（真值几何）。7.2 秒时，真值几何+真值隐藏使组织位置准确率从 61% 升到 94%。",
+              "conclusion": "大部分视频误差来自状态；隐藏特征携带显式几何之外的场景信息。",
+              "status": "reported"
+            },
+            {
+              "name": "动作响应与状态控制",
+              "setup": "固定初始帧和噪声，停止或替换手部平移；替换预测状态为另一片段状态；修改器械掩码。",
+              "result": "停止/替换手部平移使状态 IoU 从 0.492 降到 0.315/0.220，视频器械 IoU 从 0.53 降到 0.37/0.28；替换状态使 TCD 从 18.8 升到 90.0 px；生成器械跟随约 70% 的 4–24 px 平移。",
+              "conclusion": "动作控制状态，状态控制视频；状态可作为可控接口。",
+              "status": "reported"
+            },
+            {
+              "name": "物理引擎掩码接口",
+              "setup": "GPT 和 Claude 各写一个物理引擎，引擎提供器械掩码，SurgDuo 预测深度和隐藏状态并生成视频。",
+              "result": "相对引擎自身渲染，GPT 引擎 TCD 从 24.0 降到 20.7 px，Claude 引擎从 31.1 降到 19.4 px；PSNR 分别提升 0.65 dB 和 0.26 dB。",
+              "conclusion": "状态可作为接口，让外部仿真器的进展进入生成视频，无需重训。",
+              "status": "reported"
+            },
+            {
+              "name": "跨平台泛化",
+              "setup": "在四个域外数据集上零样本评估，动作经时间偏移和旋转映射。",
+              "result": "平均 GATC 从 0.310 升到 0.413，组织 AJ 从 19.4 升到 37.3，LPIPS 从 0.367 降到 0.275；1.2 秒到 7.2 秒 GATC 增益从 0.085 增到 0.103。",
+              "conclusion": "动作对齐后，状态收益可迁移到其他机器人、术式和组织，且器械精度增益随预测时长增长。",
+              "status": "reported"
+            },
+            {
+              "name": "参数匹配基线（双流但无状态）",
+              "setup": "保留两个流但不提供状态、状态损失或状态上下文。",
+              "result": "TCD 30.0 px、GATC 0.480、组织 AJ 34.0、PSNR 17.66 dB、LPIPS 0.271，与基线接近。",
+              "conclusion": "增益不是来自额外参数或双流结构本身。",
+              "status": "reported"
+            },
+            {
+              "name": "长时程与多术式一致性",
+              "setup": "在六个预测窗口和四种术式上比较 SurgDuo 与基线。",
+              "result": "SurgDuo 在全部六个窗口九项指标最好；相对基线在 60/64 片段提升 GATC、61/64 提升 PSNR；四种术式均提升。",
+              "conclusion": "增益在预测时长和术式上一致。",
+              "status": "reported"
+            },
+            {
+              "name": "训练中始终不给干净状态条件（χ=0）",
+              "setup": "训练中视频模型从不接收干净状态条件。",
+              "result": "PSNR 17.68 dB、GATC 0.481，与基线 17.67 dB、0.480 接近；完整训练为 18.34 dB、0.522。",
+              "conclusion": "视频模型需要在训练中见到干净状态条件，否则状态不再改善视频。",
+              "status": "reported"
+            },
+            {
+              "name": "接触/力/抓持状态与因果可识别性",
+              "setup": "论文未做相关消融；状态不包含接触、力或抓持是否成立，记录只显示每个状态下的一个动作。",
+              "result": "论文自述这是开放问题，未报告对应实验。",
+              "conclusion": "属于论文自述局限，不是消融结论。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "这些消融共同支持论文的核心论证：增益来自把动力学与外观分开建模，而不是额外容量；状态需要显式几何和隐藏特征互补；状态应在窗口内回归后固定，窗口间由视频反馈校正；rollout 训练让状态转移真正依赖动作。值得注意的是，显式几何虽然降低器械丢失率，却可能拉低整帧 PSNR，说明不同指标衡量不同侧面，不能只看单一指标。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "转移的不确定性：条件均值最小化状态平方误差，但当一个动作有多个可能结果时，它会平均掉这些结果。",
+            "持续性：上下文是马尔可夫的，只保留最后一帧和最后状态，状态不包含接触、力或抓持是否成立。",
+            "因果可识别性：记录只显示每个状态下的一个动作，因此对改变的动作或掩码，只能测量视频跟随变化的程度，不能验证组织是否真的会这样响应。",
+            "评估覆盖 7.2 秒和一个临床机器人，其他机器人需要拟合动作映射。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "把场景动力学与视觉外观解耦——状态确定性回归、视频条件采样——比同骨干视频模型在器械一致性、组织跟踪和感知误差上更好。",
+            "混合状态中显式器械掩码和深度保留器械，隐藏 JEPA 特征支持组织运动和视觉保真，两者互补。",
+            "双向耦合让状态与视频在 7.2 秒 rollout 中保持一致，视觉反馈持续校正状态。",
+            "状态 rollout 训练让状态世界模型自身从动作预测转移，减少曝光偏差。",
+            "学习到的状态支持可控生成和与物理引擎集成，并零样本迁移到其他手术机器人（需动作映射）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "动作在很大程度上决定状态转移但不决定外观；论文明确说该方案可能适用于这类场景。",
+            "评估在 7.2 秒、Versius-500 临床测试集和四个域外数据集上；域外结果依赖在单独片段上拟合的时间偏移和旋转动作映射。",
+            "状态在窗口内 step 0 回归后固定，窗口间用生成视频反馈更新；训练中视频模型需见到干净状态条件。",
+            "对比基线共享初始化、训练数据、更新日程和采样种子；公开模型使用其发布检查点和原生采样配置。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "多模态转移：当一个动作有多个可能结果（如组织抓住或滑脱），条件均值会平均掉不确定性；论文提出 belief state 作为未来方向但未验证。",
+            "长时程和不可逆后果：状态不含接触、力、抓持结果、电外科效应或切口保持开放，评估只到 7.2 秒。",
+            "因果可识别性：临床记录只显示每个状态下的一个动作，改变动作或掩码时只能测视频跟随程度，不能验证真实组织响应。",
+            "跨机器人泛化需要拟合动作映射；论文未报告无需任何映射的零样本跨平台结果。",
+            "物理引擎集成中，引擎掩码来自在训练记录上拟合参数的引擎；更广泛仿真器接口的鲁棒性未充分覆盖。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在动作主要决定状态转移、外观可变的场景里，先把状态回归并固定、再让视频条件采样、最后用视频反馈校正下一窗口状态，比单纯加大视频生成模型更能提升手术世界模型的动作忠实度——但前提是状态足够充分且转移可识别。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§IV-C RQ1 第 1 段",
+      "quote": "Compared with the baseline, it improves GATC by 14%, from 0.480 to 0.546, and tissue AJ by 25%, from 34.1 to 42.7, and lowers LPIPS by 13%, from 0.271 to 0.236.",
+      "supports": "SurgDuo 相对同骨干基线在 GATC、组织 AJ 和 LPIPS 上的提升幅度。"
+    },
+    {
+      "id": "S2",
+      "locator": "§IV-H RQ6 第 1 段",
+      "quote": "Averaged over the four out-of-domain datasets, SurgDuo raises GATC from 0.310 to 0.413 and PSNR ${}_{\\text{r}}$ from 16.99 to 18.57 dB and lowers LPIPS from 0.367 to 0.275 relative to the baseline",
+      "supports": "域外四个数据集平均 GATC、PSNR_r 和 LPIPS 的改善。"
+    },
+    {
+      "id": "S3",
+      "locator": "§IV-D RQ2 第 1 段",
+      "quote": "Retaining both streams while removing the state yields nearly the same TCD and PSNR as the baseline (30.0 against 29.7 px and 17.66 against 17.67 dB, App. ).",
+      "supports": "增益不是来自额外参数或双流结构本身。"
+    },
+    {
+      "id": "S4",
+      "locator": "§IV-D RQ2 第 2 段",
+      "quote": "Regression in a single pass, then kept fixed, achieves both the lowest TCD and the highest PSNR (18.34 dB).",
+      "supports": "单次回归后固定状态在 TCD 和 PSNR 上最优。"
+    },
+    {
+      "id": "S5",
+      "locator": "§IV-E RQ3 第 1 段",
+      "quote": "Masks and depth alone reduce the TCD from 29.7 to 22.0 px and improve tissue AJ from 34.1 to 40.8. The hidden state alone achieves a higher tissue AJ of 43.0 but a TCD of 23.1 px. Combining both further reduces the TCD to 19.0 px while maintaining a tissue AJ of 43.1.",
+      "supports": "显式几何与隐藏特征互补：显式定位器械，隐藏特征支持组织运动。"
+    },
+    {
+      "id": "S6",
+      "locator": "§IV-F RQ4 第 2 段",
+      "quote": "The instrument IoU between the predicted state and the generated video remains within 0.70 to 0.75 across all six windows and is 0.71 in the last one.",
+      "supports": "双向耦合让状态与视频在整个 rollout 中保持一致。"
+    },
+    {
+      "id": "S7",
+      "locator": "§IV-G RQ5 第 2 段",
+      "quote": "With rollout training, the MRR remains at 0.92, and when one hand is stopped, the error rises almost only on the instrument of that hand.",
+      "supports": "rollout 训练让状态世界模型自身从动作预测转移。"
+    },
+    {
+      "id": "S8",
+      "locator": "§IV-E RQ3 第 3 段",
+      "quote": "The TCD decreases from 29.4 px without the state to 18.8 px with the predicted state, 5.6 px with ground-truth geometry and predicted hidden features, and 3.9 px with the complete ground-truth state.",
+      "supports": "大部分视频误差来自状态；真值状态替换显著降低 TCD。"
+    },
+    {
+      "id": "S9",
+      "locator": "§IV-G RQ5 第 3 段",
+      "quote": "With the actions fixed, replacing the predicted state with that of another clip increases the TCD from 18.8 to 90.0 px (Tab. ).",
+      "supports": "状态可作为可控接口，替换状态显著改变生成视频。"
+    },
+    {
+      "id": "S10",
+      "locator": "§IV-G RQ5 第 4 段",
+      "quote": "Compared with the engines’ own renderings, SurgDuo reduces the TCD from 24.0 to 20.7 px for GPT and from 31.1 to 19.4 px for Claude",
+      "supports": "状态可作为接口与外部物理引擎集成，无需重训。"
+    },
+    {
+      "id": "S11",
+      "locator": "§V Discussion Limitations 第 1 段",
+      "quote": "The first is the uncertainty of the transition: the conditional mean minimizes the squared error of the state, but where one action has several possible outcomes, it averages over them.",
+      "supports": "论文自述局限：多模态转移被条件均值平均掉。"
+    },
+    {
+      "id": "S12",
+      "locator": "§V Discussion Limitations 第 1 段",
+      "quote": "The second is persistence: the context is Markovian, holding only the last frame and the last state, and the state does not include contact, force or whether a grasp holds.",
+      "supports": "论文自述局限：状态不含接触、力或抓持是否成立。"
+    },
+    {
+      "id": "S13",
+      "locator": "§V Discussion Limitations 第 1 段",
+      "quote": "The third is causal identifiability: recordings show one action for each state, so for altered actions or masks we measure how closely the video follows the change, not whether the tissue would respond in this way.",
+      "supports": "论文自述局限：因果可识别性不足。"
+    },
+    {
+      "id": "S14",
+      "locator": "§V Discussion Limitations 第 1 段",
+      "quote": "Moreover, the evaluation covers 7.2 s on one clinical robot, and other robots require a fitted action map (Sec. IV-A).",
+      "supports": "论文自述局限：评估只覆盖 7.2 秒和一个临床机器人，其他机器人需拟合动作映射。"
+    },
+    {
+      "id": "S15",
+      "locator": "§IV-D RQ2 第 3 段",
+      "quote": "When the state is sampled at every step, the squared error of the masks in the first window, 0.477, comprises 0.159 in sampling variance and 0.318 in the error of the mean prediction (App. ).",
+      "supports": "采样方差约占三分之一误差，支持确定性状态回归。"
+    },
+    {
+      "id": "S16",
+      "locator": "§IV-E RQ3 第 2 段",
+      "quote": "Adding explicit geometry to the hidden state reduces the miss rate of the instruments from 18.9% to 14.9% and improves the instrument IoU from 0.500 to 0.521, despite a decrease in PSNR from 18.83 to 18.57 dB.",
+      "supports": "显式几何保留器械，即使整帧 PSNR 下降。"
+    },
+    {
+      "id": "S17",
+      "locator": "§IV-E RQ3 第 4 段",
+      "quote": "Both encoders improve on the explicit state alone in every column and differ little from each other, with a GATC of 0.553 and 0.546, a tissue AJ of 43.8 and 43.6 and an LPIPS of 0.233 and 0.235 for V-JEPA 2.1 and OmniRAS.",
+      "supports": "隐藏状态的收益不依赖编码器的手术预训练。"
+    },
+    {
+      "id": "S18",
+      "locator": "§IV-F RQ4 第 1 段",
+      "quote": "The TCD decreases from 22.4 px without visual input to 20.0 px with the initial frame and 18.8 px with feedback in every window.",
+      "supports": "视频到状态的反馈在窗口间持续校正状态。"
+    },
+    {
+      "id": "S19",
+      "locator": "§IV-F RQ4 第 3 段",
+      "quote": "Replacing the video features increases the error of the predicted masks from 0.240 to 0.779. Replacing the state features increases the loss of the video world model from 0.269 to 0.370 at a noise level of 0.95, but by at most about 1% at noise levels of 0.8 or below.",
+      "supports": "双向特征交换的互补角色：视觉特征支持状态估计，状态特征主要在去噪早期引导视频。"
+    },
+    {
+      "id": "S20",
+      "locator": "§IV-H RQ6 第 2 段",
+      "quote": "From 1.2 to 7.2 s, the gain in GATC increases from 0.085 to 0.103 and the reduction of LPIPS from 0.052 to 0.092 (Tab. VI).",
+      "supports": "跨平台增益随预测时长增长。"
+    },
+    {
+      "id": "S21",
+      "locator": "§IV-D RQ2 第 1 段",
+      "quote": "Under the same shortened training schedule, both increase the TCD from 30.7 to 34.0 px (Tab. IIa).",
+      "supports": "单流方案（辅助输出或额外通道）不如双流分离。"
+    },
+    {
+      "id": "S22",
+      "locator": "§IV-E RQ3 第 3 段",
+      "quote": "At 7.2 s, adding ground-truth hidden features to ground-truth geometry improves the position accuracy of the tissue from 61% to 94% (App. ).",
+      "supports": "隐藏特征携带显式几何之外的组织运动信息。"
+    },
+    {
+      "id": "S23",
+      "locator": "§IV-G RQ5 第 2 段",
+      "quote": "Without video input, rollout training reduces the position error of the instruments after 7.2 s from 64.4 to 35.3 px (App. ).",
+      "supports": "rollout 训练让状态模型在无视频输入时也能从动作预测器械位置。"
+    },
+    {
+      "id": "S24",
+      "locator": "§IV-G RQ5 第 3 段",
+      "quote": "The generated instruments follow about 70% of translations of 4 to 24 px; with the masks from 0.8 s earlier, the IoU with these masks is higher than with the ground truth (0.64 against 0.52, App. ).",
+      "supports": "生成视频可通过状态掩码控制。"
+    },
+    {
+      "id": "S25",
+      "locator": "§IV-G RQ5 第 1 段",
+      "quote": "The state IoU against the recording decreases from 0.492 to 0.315 and 0.220, respectively, and the instrument IoU of the generated video from 0.53 to 0.37 and 0.28.",
+      "supports": "动作控制状态，状态控制视频。"
+    },
+    {
+      "id": "S26",
+      "locator": "§IV-C RQ1 第 3 段",
+      "quote": "The gain in tissue AJ of 8.6 [7.1, 10.0] comes with a higher position accuracy of the tissue, from 61% to 73%, against at most 66% for the public models (Fig. 4).",
+      "supports": "组织运动预测的位置准确率提升。"
+    },
+    {
+      "id": "S27",
+      "locator": "§IV-C RQ1 第 2 段",
+      "quote": "Relative to the baseline, it improves GATC on 60 of 64 clips and PSNR on 61 (Fig. ), with consistent gains across all four procedures (Tab. ).",
+      "supports": "增益在片段和术式上一致。"
+    },
+    {
+      "id": "S28",
+      "locator": "§IV-D RQ2 第 1 段",
+      "quote": "Predicting masks and depth in a separate stream instead reduces the TCD from 29.7 to 22.0 px (Fig. 6).",
+      "supports": "把掩码和深度放到独立流中预测可降低 TCD。"
+    },
+    {
+      "id": "S29",
+      "locator": "§IV-D RQ2 第 2 段",
+      "quote": "Fixing the initial estimate reduces the TCD from 27.2 to 24.3 px for sampling and from 28.3 to 22.0 px for regression.",
+      "supports": "固定初始状态估计比每步更新更好。"
+    },
+    {
+      "id": "S30",
+      "locator": "§IV-D RQ2 第 2 段",
+      "quote": "Regression at every step performs worse than sampling at every step, so the benefit of regression depends on fixing the state first.",
+      "supports": "回归的收益依赖先固定状态。"
+    },
+    {
+      "id": "S31",
+      "locator": "§IV-F RQ4 第 2 段",
+      "quote": "In comparison, it decreases to 0.47 with the initial frame alone and to 0.48 in the one-way variant; the mean gain over the latter is 0.139 [0.097, 0.179] (App. ).",
+      "supports": "双向耦合相对单向变体在状态-视频一致性上的增益。"
+    },
+    {
+      "id": "S32",
+      "locator": "§IV-G RQ5 第 2 段",
+      "quote": "With video input, it reduces their miss rate on the clinical test set from 14.9% (Fig. 6) to 13.5%, while the other metrics remain similar (Tab. Ia).",
+      "supports": "rollout 训练在临床测试集上降低器械丢失率。"
+    },
+    {
+      "id": "S33",
+      "locator": "§IV-G RQ5 第 4 段",
+      "quote": "Compared with the engines’ own renderings, SurgDuo reduces the TCD from 24.0 to 20.7 px for GPT and from 31.1 to 19.4 px for Claude, and raises PSNR by 0.65 dB [0.35, 0.87] and 0.26 dB [0.09, 0.39] (Tab. 8).",
+      "supports": "物理引擎掩码接口提升 TCD 和 PSNR。"
+    },
+    {
+      "id": "S34",
+      "locator": "§IV-H RQ6 第 1 段",
+      "quote": "Tissue AJ nearly doubles, from 19.4 to 37.3 (Tab. VI). The median TCD decreases by 41%, from 53.9 to 31.8 px, and falls on each dataset as well (Tab. ).",
+      "supports": "域外组织 AJ 接近翻倍，TCD 中位数下降 41%。"
+    },
+    {
+      "id": "S35",
+      "locator": "§IV-H RQ6 第 1 段",
+      "quote": "Of the models that have not been trained on these datasets, SurgDuo has the best average on all three metrics of Tab. Ib.",
+      "supports": "在未在这些数据集上训练的模型中，SurgDuo 三项平均指标最好。"
+    },
+    {
+      "id": "S36",
+      "locator": "§IV-H RQ6 第 1 段",
+      "quote": "All three public surgical models saw recordings of the da Vinci Research Kit during training, whereas SurgDuo is trained on the Versius alone.",
+      "supports": "域外比较中公开模型见过 dVRK 记录，而 SurgDuo 只在 Versius 上训练。"
+    },
+    {
+      "id": "S37",
+      "locator": "§IV-A Experimental setup 第 1 段",
+      "quote": "The clinical test set [21] comprises 64 clips of 7.2 s from 30 surgeries, covering prostatectomy (22 clips), hysterectomy (17), inguinal hernia repair (16) and cholecystectomy (9).",
+      "supports": "临床测试集规模和术式构成。"
+    },
+    {
+      "id": "S38",
+      "locator": "§IV-A Experimental setup 第 1 段",
+      "quote": "We evaluate cross-platform generalization on CRCD [92], NephFat, Óbuda and TUD, with 24 clips per dataset (96 in total), without further model updates.",
+      "supports": "域外评估设置：四个数据集各 24 片段，不做额外训练。"
+    },
+    {
+      "id": "S39",
+      "locator": "§IV-A Experimental setup 第 2 段",
+      "quote": "We use Wan2.2-TI2V-5B [89] without the state world model as the primary baseline (Wan2.2 baseline). It shares the initialization, training data, update schedule and sampling seeds with SurgDuo.",
+      "supports": "主基线共享初始化、训练数据、更新日程和采样种子。"
+    },
+    {
+      "id": "S40",
+      "locator": "§IV-A Experimental setup 第 3 段",
+      "quote": "SurgDuo predicts six consecutive windows of 1.2 s at 10 Hz and $288{\\times}512$, with 50 denoising steps per window.",
+      "supports": "推理设置：六个 1.2 秒窗口，10 Hz，288×512，每窗口 50 步去噪。"
+    },
+    {
+      "id": "S41",
+      "locator": "§IV-A Experimental setup 第 4 段",
+      "quote": "We report means over four sampling seeds and compare models clip by clip. Brackets give 95% confidence intervals from 10,000 bootstrap samples of whole surgeries, each with all its clips.",
+      "supports": "统计方法：四个采样种子均值，按片段比较，95% 置信区间来自 10,000 次整台手术 bootstrap。"
+    },
+    {
+      "id": "S42",
+      "locator": "§IV-B Evaluation metrics 第 1 段",
+      "quote": "We compare each generated clip with the recording of the same actions and assess the response to actions through controlled interventions.",
+      "supports": "评估方法：与相同动作的记录比较，并通过受控干预评估动作响应。"
+    },
+    {
+      "id": "S43",
+      "locator": "§IV-B Evaluation metrics 第 2 段",
+      "quote": "TCD measures the localization error of the instruments, as the median over the clips, and assigns a missing instrument half the frame diagonal. GATC measures the visual agreement inside the ground-truth instrument region and decreases with blur.",
+      "supports": "TCD 和 GATC 的定义。"
+    },
+    {
+      "id": "S44",
+      "locator": "§IV-B Evaluation metrics 第 3 段",
+      "quote": "For the tissue, we compute the PSNR in a band 8 to 40 px around the ground-truth instruments (PSNR ${}_{\\text{r}}$, r for ring), the AJ of tracked tissue points (AJ ${}_{\\text{tissue}}$ ) and their position accuracy [104], the share of points within 8 px of their ground-truth positions.",
+      "supports": "组织指标定义：PSNR_r、AJ_tissue 和位置准确率。"
+    },
+    {
+      "id": "S45",
+      "locator": "§IV-B Evaluation metrics 第 4 段",
+      "quote": "Because part of the state is explicit, an error in the video can be traced to its source.",
+      "supports": "显式状态使视频误差可溯源。"
+    },
+    {
+      "id": "S46",
+      "locator": "§IV-C RQ1 第 1 段",
+      "quote": "The median TCD decreases by 37%, from 29.7 to 18.8 px ( $-10.9$ px $[-15.7,-1.9]$ ), and PSNR improves by 0.82 dB.",
+      "supports": "TCD 中位数下降 37%，PSNR 提升 0.82 dB。"
+    },
+    {
+      "id": "S47",
+      "locator": "§IV-C RQ1 第 1 段",
+      "quote": "Among the public surgical world models, Cosmos3-H-Nano achieves the highest GATC (0.483), and Cosmos3-H-Dreams the highest tissue AJ (38.5) and the lowest LPIPS (0.270). SurgDuo improves significantly on each of these results.",
+      "supports": "SurgDuo 在公开手术模型最佳指标上均显著更好。"
+    },
+    {
+      "id": "S48",
+      "locator": "§IV-C RQ1 第 3 段",
+      "quote": "The mean position error decreases from 9.5 to 7.0 px. Across 21 grasping-and-pulling events, the displacement error of the pulled tissue decreases from 13.9 to 11.6 px (Tab. ).",
+      "supports": "组织位置误差和牵拉组织位移误差下降。"
+    },
+    {
+      "id": "S49",
+      "locator": "§IV-D RQ2 第 1 段",
+      "quote": "We further compare two single-stream alternatives that incorporate the state through an auxiliary prediction head or additional channels denoised with the video.",
+      "supports": "单流替代方案：辅助预测头或额外视频通道。"
+    },
+    {
+      "id": "S50",
+      "locator": "§IV-E RQ3 第 3 段",
+      "quote": "A linear readout from the predicted hidden features explains 38% of the variance of a low-resolution image, against 8% for masks and depth (Fig. ).",
+      "supports": "隐藏特征保留显式几何之外的场景信息。"
+    },
+    {
+      "id": "S51",
+      "locator": "§IV-F RQ4 第 3 段",
+      "quote": "The two directions thus play complementary roles: visual features support the estimate of the state, while state features guide video generation primarily early in denoising.",
+      "supports": "双向特征交换的互补角色。"
+    },
+    {
+      "id": "S52",
+      "locator": "§IV-G RQ5 第 1 段",
+      "quote": "Stopping both hands reduces image motion by 36% and nearby tissue motion on 54 of 59 clips.",
+      "supports": "停止双手动作减少图像运动和组织运动。"
+    },
+    {
+      "id": "S53",
+      "locator": "§IV-G RQ5 第 2 段",
+      "quote": "The state world model thus predicts the transition from the actions itself, as the decoupling intends, and visual feedback refines this prediction (Sec. IV-F).",
+      "supports": "状态世界模型自身从动作预测转移，视觉反馈细化预测。"
+    },
+    {
+      "id": "S54",
+      "locator": "§IV-G RQ5 第 3 段",
+      "quote": "Altering the instrument masks [114, 115] produces corresponding changes in the generated motion (Fig. 7b).",
+      "supports": "修改器械掩码可控制生成运动。"
+    },
+    {
+      "id": "S55",
+      "locator": "§IV-G RQ5 第 4 段",
+      "quote": "The state thus serves as an interface through which progress in simulators can reach the generated video.",
+      "supports": "状态作为接口连接仿真器和生成视频。"
+    },
+    {
+      "id": "S56",
+      "locator": "§IV-H RQ6 第 2 段",
+      "quote": "Once the actions are aligned, the benefit of the state thus carries over to other robots, procedures and tissues, and its gain in instrument accuracy grows with the horizon.",
+      "supports": "动作对齐后状态收益可迁移，器械精度增益随时长增长。"
+    },
+    {
+      "id": "S57",
+      "locator": "§V Discussion State sufficiency and generative scale 第 1 段",
+      "quote": "Progress toward faithful surgical world models may therefore depend less on generative scale than on a sufficient state and an accurate action-conditioned transition.",
+      "supports": "论文核心论点：忠实手术世界模型更依赖充分状态和准确动作条件转移，而非生成规模。"
+    },
+    {
+      "id": "S58",
+      "locator": "§V Discussion Deterministic transition and stochastic observation 第 1 段",
+      "quote": "Regressing the state before denoising and sampling the video from it satisfies both (Sec. IV-D).",
+      "supports": "先回归状态再采样视频同时满足状态失真和视频真实感要求。"
+    },
+    {
+      "id": "S59",
+      "locator": "§V Discussion Hybrid state representation 第 1 段",
+      "quote": "Masks and depth preserve the instruments: without them, 24% instead of 15% of the rollouts lose at least half of the instruments before rollout training.",
+      "supports": "显式几何保留器械：无显式几何时丢失率更高。"
+    },
+    {
+      "id": "S60",
+      "locator": "§V Discussion Hybrid state representation 第 1 段",
+      "quote": "Together, they come close to a sufficient state: given the ground truth of both, 94% of the tissue points lie within 8 px of their ground-truth positions after 7.2 s, against 61% when only the masks and depth are ground truth.",
+      "supports": "混合状态接近充分状态：真值几何+隐藏使组织准确率从 61% 升到 94%。"
+    },
+    {
+      "id": "S61",
+      "locator": "§V Discussion Splitting the state between code and learning 第 1 段",
+      "quote": "Rules suit rigid instruments, where compact kinematics allow exact, inspectable interventions. Learning suits soft tissue, whose patient-specific mechanics are hard to measure",
+      "supports": "规则适合刚性器械，学习适合软组织。"
+    },
+    {
+      "id": "S62",
+      "locator": "§V Discussion Splitting the state between code and learning 第 1 段",
+      "quote": "even when fitted per clip, one engine’s mass-spring rules follow recorded tissue less closely than our model (correlation 0.27 against 0.39; App. ).",
+      "supports": "即使逐片段拟合，物理引擎的软组织规则相关性仍低于 SurgDuo。"
+    },
+    {
+      "id": "S63",
+      "locator": "§V Discussion Future work 第 1 段",
+      "quote": "Where an action has several possible outcomes, such as tissue that holds or slips, a belief over a few regressed states [11] could represent this multimodal uncertainty without averaging over it.",
+      "supports": "未来方向：用 belief state 表示多模态转移不确定性。"
+    },
+    {
+      "id": "S64",
+      "locator": "§V Discussion Future work 第 1 段",
+      "quote": "A state that also holds contact, the outcome of a grasp, the effect of electrosurgery, or a cut that remains open, building on the recognition of surgical actions [116, 110], would describe what an action achieves",
+      "supports": "未来方向：持久语义状态包含接触、抓持结果、电外科效应和切口。"
+    },
+    {
+      "id": "S65",
+      "locator": "§V Discussion Future work 第 1 段",
+      "quote": "Different actions repeated from the same initial state, on phantoms or ex vivo tissue, would allow counterfactual dynamics to be verified.",
+      "supports": "未来方向：用干预数据验证反事实动力学。"
+    },
+    {
+      "id": "S66",
+      "locator": "§V Discussion Future work 第 1 段",
+      "quote": "our state world model already follows the actions without generating frames (Sec. IV-G), so candidate actions could be compared in the state space, as in latent planning [17, 18], and an operation could be rehearsed before it is performed.",
+      "supports": "未来方向：状态世界模型可用于潜空间规划。"
+    },
+    {
+      "id": "S67",
+      "locator": "§VI Conclusion 第 1 段",
+      "quote": "Regressing and fixing a hybrid state before denoising each window reduces sampling variance and prevents partially denoised frames from altering the state; visual feedback keeps the state and the video consistent as they co-evolve.",
+      "supports": "结论：回归并固定混合状态减少采样方差，视觉反馈保持一致性。"
+    },
+    {
+      "id": "S68",
+      "locator": "§VI Conclusion 第 1 段",
+      "quote": "Both components are required: masks and depth preserve the instruments, whereas the hidden state carries tissue and scene motion; rollout training reduces exposure bias and anchors these dynamics to the actions even without video.",
+      "supports": "结论：显式几何和隐藏特征都必需；rollout 训练减少曝光偏差。"
+    },
+    {
+      "id": "S69",
+      "locator": "§VI Conclusion 第 1 段",
+      "quote": "Under the ground-truth explicit state, GATC rises from 0.546 to 0.673: accurate state predictions yield accurate video.",
+      "supports": "结论：准确状态预测带来准确视频。"
+    },
+    {
+      "id": "S70",
+      "locator": "§VI Conclusion 第 1 段",
+      "quote": "The state also enables control: direct interventions steer the instruments, counterfactual actions drive distinct futures, and external simulators can supply masks without retraining.",
+      "supports": "结论：状态支持控制、反事实动作和外部仿真器接口。"
+    },
+    {
+      "id": "S71",
+      "locator": "§VI Conclusion 第 1 段",
+      "quote": "Clinical recordings show what was seen and done, not how the actions changed the scene; our model learns this link and uses it to generate what is seen next.",
+      "supports": "结论：模型从临床记录学习动作如何改变场景。"
+    },
+    {
+      "id": "S72",
+      "locator": "§IV-A Experimental setup 第 1 段",
+      "quote": "The video backbone is pretrained on 27,142 of its episodes (448 h). SurgDuo (Ours) and the baseline are subsequently trained on the same 1,914 episodes (31 h), excluding all test surgeries.",
+      "supports": "训练数据设置：骨干预训练 27,142 episode，SurgDuo 和基线在相同 1,914 episode 上训练。"
+    },
+    {
+      "id": "S73",
+      "locator": "§IV-A Experimental setup 第 2 段",
+      "quote": "We retrain Ctrl-World [91] and IRASim [4] on 26,434 Versius episodes of 60 s with recorded console actions for 10,000 steps using a batch size of 64.",
+      "supports": "通用机器人世界模型在 Versius 上重训。"
+    },
+    {
+      "id": "S74",
+      "locator": "§IV-A Experimental setup 第 3 段",
+      "quote": "Training: starting from the backbone checkpoint, both streams of SurgDuo are trained jointly for 4,000 steps using AdamW with a global batch size of 64.",
+      "supports": "训练设置：两个流联合训练 4,000 步，AdamW，全局 batch 64。"
+    },
+    {
+      "id": "S75",
+      "locator": "§IV-A Experimental setup 第 3 段",
+      "quote": "The state world model is trained in full, the video world model through low-rank updates of rank 64 and a few trainable layers (Tab. ).",
+      "supports": "状态世界模型全量训练，视频世界模型用 rank 64 LoRA 和少量可训练层。"
+    },
+    {
+      "id": "S76",
+      "locator": "§IV-A Experimental setup 第 3 段",
+      "quote": "For the out-of-domain datasets, a time offset and a rotation, fitted on separate clips, map the actions to the Versius convention (App. ).",
+      "supports": "域外数据集需要拟合时间偏移和旋转动作映射。"
+    },
+    {
+      "id": "S77",
+      "locator": "§IV-B Evaluation metrics 第 2 段",
+      "quote": "We also compute the average displacement error (ADE) [102] and the average Jaccard (AJ ${}_{\\text{inst}}$ , 0 to 100) [104, 9] of tracked instrument points [105].",
+      "supports": "器械指标还包括 ADE 和 AJ_inst。"
+    },
+    {
+      "id": "S78",
+      "locator": "§IV-B Evaluation metrics 第 3 段",
+      "quote": "Whole-frame quality is measured by the peak signal-to-noise ratio (PSNR), structural similarity (SSIM) [106] and learned perceptual image patch similarity (LPIPS) [107].",
+      "supports": "整帧质量指标：PSNR、SSIM、LPIPS。"
+    },
+    {
+      "id": "S79",
+      "locator": "§IV-B Evaluation metrics 第 4 段",
+      "quote": "For consistency, we report the instrument IoU between the predicted state and the generated video (App. ).",
+      "supports": "一致性指标：预测状态与生成视频的器械 IoU。"
+    },
+    {
+      "id": "S80",
+      "locator": "§IV-C RQ1 第 1 段",
+      "quote": "SurgDuo achieves the best performance across all nine metrics on the clinical test set (Tab. Ia).",
+      "supports": "SurgDuo 在临床测试集全部九项指标上最好。"
+    },
+    {
+      "id": "S81",
+      "locator": "§IV-C RQ1 第 2 段",
+      "quote": "SurgDuo maintains its lead across all six prediction windows (Fig. 3).",
+      "supports": "SurgDuo 在全部六个预测窗口保持领先。"
+    },
+    {
+      "id": "S82",
+      "locator": "§IV-D RQ2 第 1 段",
+      "quote": "The improvement thus comes from modeling the dynamics separately from the appearance, not from additional capacity or from state prediction as such.",
+      "supports": "增益来自动力学与外观分开建模，而非额外容量或状态预测本身。"
+    },
+    {
+      "id": "S83",
+      "locator": "§IV-D RQ2 第 3 段",
+      "quote": "Together, these results support deterministic state regression followed by stochastic video generation from the fixed state.",
+      "supports": "结果支持确定性状态回归后从固定状态随机生成视频。"
+    },
+    {
+      "id": "S84",
+      "locator": "§IV-E RQ3 第 1 段",
+      "quote": "Explicit geometry and hidden features thus provide complementary information for locating the instruments and predicting tissue motion.",
+      "supports": "显式几何和隐藏特征互补。"
+    },
+    {
+      "id": "S85",
+      "locator": "§IV-E RQ3 第 2 段",
+      "quote": "Explicit geometry therefore preserves the instruments even where whole-frame metrics favor the hidden state alone.",
+      "supports": "显式几何保留器械，即使整帧指标偏向仅隐藏状态。"
+    },
+    {
+      "id": "S86",
+      "locator": "§IV-E RQ3 第 3 段",
+      "quote": "Most of the video error thus originates in the state.",
+      "supports": "大部分视频误差来自状态。"
+    },
+    {
+      "id": "S87",
+      "locator": "§IV-E RQ3 第 4 段",
+      "quote": "The benefit of the hidden state thus does not depend on surgical pretraining of the encoder.",
+      "supports": "隐藏状态收益不依赖编码器的手术预训练。"
+    },
+    {
+      "id": "S88",
+      "locator": "§IV-F RQ4 第 1 段",
+      "quote": "SurgDuo reduces the TCD from 22.2 to 18.8 px, improves GATC from 0.510 to 0.546 and increases tissue AJ from 40.0 to 42.7, although the one-way variant starts from ground-truth masks and depth and SurgDuo only from the initial frame.",
+      "supports": "SurgDuo 相对单向变体在 TCD、GATC 和组织 AJ 上更好，尽管单向变体从真值掩码和深度开始。"
+    },
+    {
+      "id": "S89",
+      "locator": "§IV-F RQ4 第 2 段",
+      "quote": "Relative to the initial frame alone, this feedback reduces the final displacement error by 3.5 px [1.1, 6.0].",
+      "supports": "每窗口视觉反馈相对仅初始帧降低最终位移误差 3.5 px。"
+    },
+    {
+      "id": "S90",
+      "locator": "§IV-F RQ4 第 2 段",
+      "quote": "Visual feedback thus keeps the predicted state and the generated video consistent throughout the rollout.",
+      "supports": "视觉反馈让状态和视频在整个 rollout 中保持一致。"
+    },
+    {
+      "id": "S91",
+      "locator": "§IV-G RQ5 第 1 段",
+      "quote": "The actions thus control the state, and the state controls the video, in line with the decoupling of dynamics and appearance.",
+      "supports": "动作控制状态，状态控制视频，符合动力学与外观解耦。"
+    },
+    {
+      "id": "S92",
+      "locator": "§IV-G RQ5 第 2 段",
+      "quote": "With video input, the predicted state responds to the actions with and without rollout training (Tab. IV). When the video features are withheld, the model without rollout training no longer responds: it identifies the recorded action among seven at the level of chance, with a mean reciprocal rank (MRR) of 0.37, and a wrong action does not raise its error.",
+      "supports": "无 rollout 训练且无视频输入时，状态模型不响应动作。"
+    },
+    {
+      "id": "S93",
+      "locator": "§IV-G RQ5 第 3 段",
+      "quote": "The generated video can thus be controlled through the state.",
+      "supports": "生成视频可通过状态控制。"
+    },
+    {
+      "id": "S94",
+      "locator": "§IV-H RQ6 第 1 段",
+      "quote": "Averaged over the four out-of-domain datasets, SurgDuo raises GATC from 0.310 to 0.413 and PSNR ${}_{\\text{r}}$ from 16.99 to 18.57 dB and lowers LPIPS from 0.367 to 0.275 relative to the baseline; all three improve on each of the four datasets (Tab. Ib).",
+      "supports": "域外四个数据集上三项指标均改善。"
+    },
+    {
+      "id": "S95",
+      "locator": "§IV-H RQ6 第 1 段",
+      "quote": "Tissue AJ nearly doubles, from 19.4 to 37.3 (Tab. VI). The median TCD decreases by 41%, from 53.9 to 31.8 px, and falls on each dataset as well (Tab. ).",
+      "supports": "域外组织 AJ 接近翻倍，TCD 中位数下降 41%。"
+    },
+    {
+      "id": "S96",
+      "locator": "§IV-H RQ6 第 2 段",
+      "quote": "From 1.2 to 7.2 s, the gain in GATC increases from 0.085 to 0.103 and the reduction of LPIPS from 0.052 to 0.092 (Tab. VI).",
+      "supports": "域外增益随预测时长增长。"
+    },
+    {
+      "id": "S97",
+      "locator": "§IV-H RQ6 第 2 段",
+      "quote": "The average reduction of the median TCD increases from 5.4 px [1.9, 8.1] to 22.1 px [15.4, 28.8] (Tab. ).",
+      "supports": "域外 TCD 中位数降低幅度随时长增长。"
+    },
+    {
+      "id": "S98",
+      "locator": "§IV-H RQ6 第 2 段",
+      "quote": "Tissue AJ is about 18 points higher than with the baseline at both horizons.",
+      "supports": "域外组织 AJ 在两个时长均比基线高约 18 点。"
+    },
+    {
+      "id": "S99",
+      "locator": "§V Discussion State sufficiency and generative scale 第 1 段",
+      "quote": "Given the ground-truth state, the same video world model places instruments and tissue close to where they are in the recording (Sec. IV-E), whereas neither additional parameters nor larger surgical world models such as Cosmos3-H-Nano and Cosmos3-H-Dreams achieve this on our clinical test set (Secs. IV-C and IV-D).",
+      "supports": "给定真值状态，同一视频模型接近记录；更大模型未达到。"
+    },
+    {
+      "id": "S100",
+      "locator": "§V Discussion Deterministic transition and stochastic observation 第 1 段",
+      "quote": "A state is judged by its distortion: under squared error, the conditional mean is optimal, and sampling adds posterior variance. A frame is judged by its realism, which requires sampling.",
+      "supports": "状态按失真评判（条件均值最优），帧按真实感评判（需要采样）。"
+    },
+    {
+      "id": "S101",
+      "locator": "§V Discussion Deterministic transition and stochastic observation 第 1 段",
+      "quote": "Between windows, the generated frames update the state, which closes a predict-update loop similar to recursive state estimation [33] inside a generative model.",
+      "supports": "窗口间生成帧更新状态，形成类似递归状态估计的预测-更新循环。"
+    },
+    {
+      "id": "S102",
+      "locator": "§V Discussion Deterministic transition and stochastic observation 第 1 段",
+      "quote": "This scheme may apply wherever actions largely determine the transition but not the appearance.",
+      "supports": "适用边界：动作在很大程度上决定转移但不决定外观的场景。"
+    },
+    {
+      "id": "S103",
+      "locator": "§V Discussion Hybrid state representation 第 1 段",
+      "quote": "Other scenes with small tools and deformable matter may call for such a state.",
+      "supports": "其他含小工具和可变形物质的场景可能需要类似状态。"
+    },
+    {
+      "id": "S104",
+      "locator": "§V Discussion Splitting the state between code and learning 第 1 段",
+      "quote": "Code need not advance the full scene (Sec. IV-G): rules describe what can be written down, recordings teach what rules leave out, and the video world model generates what remains uncertain.",
+      "supports": "代码不必推进整个场景：规则描述可写下的，记录教规则遗漏的，视频模型生成不确定的。"
+    },
+    {
+      "id": "S105",
+      "locator": "§V Discussion Future work 第 1 段",
+      "quote": "Together, these directions lead from simulation to model-based planning: our state world model already follows the actions without generating frames (Sec. IV-G), so candidate actions could be compared in the state space, as in latent planning [17, 18], and an operation could be rehearsed before it is performed.",
+      "supports": "未来方向：从仿真走向基于模型的规划。"
+    },
+    {
+      "id": "S106",
+      "locator": "§VI Conclusion 第 1 段",
+      "quote": "We have presented SurgDuo, a surgical world model that decouples scene dynamics from visual appearance.",
+      "supports": "论文提出 SurgDuo，解耦场景动力学与视觉外观。"
+    },
+    {
+      "id": "S107",
+      "locator": "§VI Conclusion 第 1 段",
+      "quote": "An action determines its consequence only together with the state of the scene.",
+      "supports": "动作只有结合场景状态才决定后果。"
+    },
+    {
+      "id": "S108",
+      "locator": "§VI Conclusion 第 1 段",
+      "quote": "Our model therefore predicts how the state changes and generates the frames from the new state, through two bidirectionally coupled streams.",
+      "supports": "模型通过两个双向耦合流预测状态变化并从新状态生成帧。"
+    },
+    {
+      "id": "S109",
+      "locator": "§VI Conclusion 第 1 段",
+      "quote": "With this state, our model surpasses three public surgical world models on all nine metrics, improves instrument and tissue accuracy over its state-free backbone, and retains that gain zero-shot on unseen robots.",
+      "supports": "结论：在全部九项指标上超过三个公开手术世界模型，相对无状态骨干提升器械和组织精度，并在未见机器人上零样本保持增益。"
+    },
+    {
+      "id": "S110",
+      "locator": "§VI Conclusion 第 1 段",
+      "quote": "Under the ground-truth explicit state, GATC rises from 0.546 to 0.673: accurate state predictions yield accurate video.",
+      "supports": "结论：真值显式状态下 GATC 从 0.546 升到 0.673，准确状态预测带来准确视频。"
+    },
+    {
+      "id": "S111",
+      "locator": "§VI Conclusion 第 1 段",
+      "quote": "The state also enables control: direct interventions steer the instruments, counterfactual actions drive distinct futures, and external simulators can supply masks without retraining.",
+      "supports": "结论：状态支持控制、反事实动作和外部仿真器接口。"
+    },
+    {
+      "id": "S112",
+      "locator": "§VI Conclusion 第 1 段",
+      "quote": "Clinical recordings show what was seen and done, not how the actions changed the scene; our model learns this link and uses it to generate what is seen next.",
+      "supports": "结论：模型从临床记录学习动作如何改变场景。"
+    }
+  ],
+  "limits": [
+    "转移的不确定性：条件均值最小化状态平方误差，但当一个动作有多个可能结果时，它会平均掉这些结果。",
+    "持续性：上下文是马尔可夫的，只保留最后一帧和最后状态，状态不包含接触、力或抓持是否成立。",
+    "因果可识别性：记录只显示每个状态下的一个动作，因此对改变的动作或掩码，只能测量视频跟随变化的程度，不能验证组织是否真的会这样响应。",
+    "评估覆盖 7.2 秒和一个临床机器人，其他机器人需要拟合动作映射。"
+  ],
+  "suggestedValidation": [
+    "在更长时程（超过 7.2 秒）和更多手术类型上验证状态与视频的一致性是否保持。",
+    "在多个机器人平台上验证动作映射的鲁棒性，或探索无需拟合映射的跨平台方法。",
+    "用干预数据（同一初始状态下重复不同动作，如在体模或离体组织上）验证反事实动力学，而不仅是视频跟随程度。",
+    "验证 belief state 或持久语义状态（接触、抓持结果、电外科效应、切口）能否改善多模态转移和长时程预测。",
+    "在更多物理引擎和仿真器接口上测试状态作为接口的泛化能力。",
+    "评估状态世界模型用于潜空间规划（比较候选动作）的实际效果。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.48626.txt",
+    "materialChars": 144594,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 43078,
+      "completion_tokens": 18010,
+      "total_tokens": 61088
+    },
+    "generatedAt": "2027-01-01T00:54:38.417Z"
+  }
+}

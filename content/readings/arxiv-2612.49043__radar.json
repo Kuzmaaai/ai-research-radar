@@ -1,0 +1,1072 @@
+{
+  "paperId": "arxiv-2612.49043",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:41:37.897Z",
+  "deck": "这项工作改了什么：AGAM用逐张量对齐门控瞬时衰减动量贡献，不改状态、不加超参，提升多种优化器训练表现。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "动量类优化器（SGDM、AdamW、Lion 等）是现代深度学习训练的默认选择：它们把历史梯度做指数滑动平均，在平稳均值与独立噪声假设下降低梯度估计方差，并沿低曲率方向累积进展。问题签名指出，这一假设在实践中经常被打破——局部损失几何随参数移动而变化，小批量噪声使随机梯度非平稳，于是动量缓冲区里的历史信息会“过期”，优化器提出的更新方向可能与当前梯度不再对齐。"
+        },
+        {
+          "type": "p",
+          "text": "论文把这种方向不一致称为 update–gradient misalignment（或 momentum–gradient misalignment）。当 $\\langle{{\\bm{g}}_{t}},{{\\bm{u}}_{t}}\\rangle<0$ 时，所提步长 $-\\eta_{t}{{\\bm{u}}_{t}}$ 在一阶意义上会增大当前小批量损失，增大量与更新范数 $\\|{{\\bm{u}}_{t}}\\|$ 及其与 ${{\\bm{g}}_{t}}$ 的余弦失配成正比。作者同时提醒：与单个噪声梯度不一致，并不必然意味着累积动量已经无信息、值得丢弃。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于：它不引入新超参数、不改动优化器状态递推，只在“这一步用多少历史动量”上做文章，并给出与准双曲优化（QHM/QHAdam）的精确关系、AGAM-SGD 的下降证书，以及在 ResNet 图像分类、MAE ViT 预训练和 LLM 微调三类任务上的实测。对 LLM 基础方向而言，它直接关系到预训练/微调中动量优化器的稳定性与可复用性。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把现有失配缓解手段归为几类，并指出各自的缺口：动量重启直接清空缓冲区，丢弃全部历史；掩码类方法把与梯度符号不一致的坐标置零，或随机丢弃整块参数并按对齐度缩放幸存更新；在动量递推内部干预的方法（TAM、AM）把修正写回持久状态，且 TAM 与 AM 的基本形式用单一模型级余弦，掩盖了不同张量、不同层之间的异质性。作者实测发现，同一训练轮次内不同参数组的失配率可相差一个数量级以上，而模型级门控在 ResNet-50 上主要跟踪卷积权重、几乎忽略归一化参数，在 ViT 上第 21/300 轮后就不再报告失配，但单个张量仍在失配。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（按论文 §1、§2 的归纳）",
+          "items": [
+            "动量重启（O’Donoghue & Candès 2015；Wang et al. 2022）：触发或按计划清空缓冲区，丢弃累积梯度历史。",
+            "更新重加权/掩码（Cautious、MGUP、Grams、Magma）：作用于已形成的更新，按符号、排序或随机掩码处理，分析需处理不连续性。",
+            "TAM（Malviya et al. 2024）：模型级余弦平滑后阻尼传入梯度，引入平滑率与梯度下限两个超参，修正写入持久状态。",
+            "AM（Topollai & Choromanska 2026）：由代理模型导出记忆系数并调制两项，基本形式为模型级，引入近端权重与动量上限。",
+            "QHM/QHAdam（Ma & Yarats 2019）：把递推与即时混合解耦，但 $\\nu$ 是固定超参，且不使用对齐信号；作者指出 Ma & Yarats 把 $\\nu$ 的自适应适配器列为开放方向。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有对齐感知方法要么破坏性地丢弃历史，要么把修正写进持久状态并用模型级统计掩盖张量间异质性；缺少一种“只改当前步用多少历史、不改存储、逐张量、无新超参”的机制。"
+        },
+        {
+          "type": "p",
+          "text": "AGAM 的改动逻辑是：用当前梯度 ${{\\bm{g}}_{t}}$ 与基础优化器所提更新 ${{\\bm{u}}_{t}}$ 的余弦相似度，构造逐张量、逐步的门控系数 ${\\gamma_{t}^{(k)}}\\in[0,1]$，只在本步把动量系数从 $\\beta$ 衰减为 ${\\gamma_{t}^{(k)}}\\beta$；存储的动量缓冲区仍按基础优化器原样推进。方向一致时门趋近 1，AGAM 精确退化为基础优化器；冲突越大，门越关闭，本步越跟随当前梯度，相当于“软重启”但不删除任何状态。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "一阶损失变化由 $-\\langle{{\\bm{g}}_{t}},{{\\bm{u}}_{t}}\\rangle$ 决定，所以用“更新–梯度对齐”而非“旧动量–梯度对齐”作为信号更直接；把 ${{\\bm{g}}_{t}}$ 折进 ${{\\bm{u}}_{t}}$ 还让门对相对范数敏感（重球下 ${\\gamma_{t}}<\\tfrac{1}{2}$ 需要角度失配且 $\\beta\\|{{\\bm{m}}_{t-1}}\\|/\\|{{\\bm{g}}_{t}}\\|$ 足够大），避免把单次小批量噪声误判为真实失配。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "AGAM 是动量重加权方法，与 TAM、AM 属于同一决策的替代方案而非可叠加组件：论文分析显示 TAM+AGAM 在持续冲突下步长趋零，AM+AGAM 则因 AM 已把更新对齐而使门接近 1、近乎冗余。更新重加权方法（如 Cautious）理论上可叠加在 AGAM 之上，但论文明确未评估此类组合。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "AGAM 是一个优化器无关的门控机制（Algorithm 1）：对每个参数张量 $k$，先按基础优化器的动量映射 $\\mathcal{M}$ 和更新映射 $\\mathcal{U}$ 算出本步的动量 ${{\\bm{m}}^{(k)}_{t}}$ 与所提更新 ${{\\bm{u}}^{(k)}_{t}}$，再用 ${{\\bm{g}}^{(k)}_{t}}$ 与 ${{\\bm{u}}^{(k)}_{t}}$ 的余弦相似度得到门 ${\\gamma_{t}^{(k)}}$，最后用 ${\\gamma_{t}^{(k)}}\\beta$ 代替 $\\beta$ 重算一次“门控动量”作为本步实际更新方向。关键点是：门控动量只用于当前步，绝不写回缓冲区。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（Algorithm 1）",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "参数张量 $\\{{\\bm{\\theta}}^{(k)}\\}_{k=1}^{K}$、基础优化器的动量映射 $\\mathcal{M}$ 与更新映射 $\\mathcal{U}$、学习率 $\\eta_{t}$、动量系数 $\\beta$、其余基础状态 $\\Psi_{t}$（如 Adam 的二阶矩）"
+            ],
+            [
+              "输出",
+              "每步参数更新 ${\\bm{\\theta}}_{t+1}^{(k)}\\leftarrow{\\bm{\\theta}}_{t}^{(k)}-\\eta_{t}{\\bm{u}}^{(k)}_{\\mathrm{eff},t}$，以及逐张量门 ${\\gamma_{t}^{(k)}}$"
+            ],
+            [
+              "不变量",
+              "存储动量按基础递推推进：${{\\bm{m}}^{(k)}_{t}}\\leftarrow\\mathcal{M}(\\beta,{{\\bm{m}}^{(k)}_{t-1}},{{\\bm{g}}^{(k)}_{t}})$；门不写入状态"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "AGAM 每步操作",
+          "items": [
+            {
+              "title": "算梯度与基础动量",
+              "text": "取当前小批量梯度 ${{\\bm{g}}_{t}}$；对每个张量 $k$，按基础优化器递推更新动量缓冲区 ${{\\bm{m}}^{(k)}_{t}}\\leftarrow\\mathcal{M}(\\beta,{{\\bm{m}}^{(k)}_{t-1}},{{\\bm{g}}^{(k)}_{t}})$，并算出基础优化器所提更新 ${{\\bm{u}}^{(k)}_{t}}\\leftarrow\\mathcal{U}({{\\bm{m}}^{(k)}_{t}},\\Psi_{t}^{(k)})$。"
+            },
+            {
+              "title": "算逐张量对齐门",
+              "text": "计算 ${\\gamma_{t}^{(k)}}=\\bigl(1+\\cossim({{\\bm{g}}^{(k)}_{t}},{{\\bm{u}}^{(k)}_{t}})\\bigr)/2$。方向完全一致时门为 1，完全相反时为 0，正交时为 1/2。"
+            },
+            {
+              "title": "用门控系数重算本步动量",
+              "text": "令有效动量系数 $\\beta^{(k)}_{\\mathrm{eff},t}:={\\gamma_{t}^{(k)}}\\beta$，计算 ${\\bm{m}}^{(k)}_{\\mathrm{eff},t}\\leftarrow\\mathcal{M}(\\beta^{(k)}_{\\mathrm{eff},t},{{\\bm{m}}^{(k)}_{t-1}},{{\\bm{g}}^{(k)}_{t}})$，再经 $\\mathcal{U}$ 得到本步实际更新方向 ${\\bm{u}}^{(k)}_{\\mathrm{eff},t}$。"
+            },
+            {
+              "title": "更新参数，缓冲区不动",
+              "text": "执行 ${\\bm{\\theta}}_{t+1}^{(k)}\\leftarrow{\\bm{\\theta}}_{t}^{(k)}-\\eta_{t}{\\bm{u}}^{(k)}_{\\mathrm{eff},t}$。注意 ${{\\bm{m}}^{(k)}_{t}}$ 仍是第 1 步按 $\\beta$ 算出的值，门控结果不写回。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "${\\gamma_{t}^{(k)}}=\\phi\\!\\left(s_{t}^{(k)}\\right)=\\frac{1+s_{t}^{(k)}}{2}=\\cos^{2}\\!\\left(\\frac{\\theta\\left({{\\bm{g}}^{(k)}_{t}},\\,{{\\bm{u}}^{(k)}_{t}}\\right)}{2}\\right).$",
+          "plain": "白话：$s_{t}^{(k)}$ 是当前梯度与所提更新的余弦相似度，$\\theta$ 是两者夹角。门 $\\gamma$ 把 $[-1,1]$ 线性映射到 $[0,1]$：同向为 1，反向为 0，正交为 1/2。它只依赖方向、对正数缩放不变，且不涉及学习率或解耦权重衰减。"
+        },
+        {
+          "type": "formula",
+          "expression": "${\\bm{u}}_{t}^{\\text{AGAM-SGD}}={\\gamma_{t}}{\\bm{u}}_{t}^{\\text{SGDM}}+(1-{\\gamma_{t}}){{\\bm{u}}_{t}^{\\text{SGD}}},$",
+          "plain": "白话：AGAM-SGD 的更新是 SGDM 更新与无记忆 SGD 更新（即 ${{\\bm{g}}_{t}}$）的凸组合，权重就是门 $\\gamma_{t}$。$\\gamma_{t}=1$ 精确恢复 SGDM，$\\gamma_{t}=0$ 退化为 SGD。AGAM-Adam 类似地是 Adam 更新与预条件无记忆更新的凸组合，混合系数 $\\nu_{t}$ 由门经系数质量归一化得到。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个张量上的一步",
+          "text": "设某张量 $\\beta=0.9$，上一步动量 ${{\\bm{m}}_{t-1}}$ 与当前梯度 ${{\\bm{g}}_{t}}$ 方向相反且 $\\beta\\|{{\\bm{m}}_{t-1}}\\|\\gg\\|{{\\bm{g}}_{t}}\\|$。基础 SGDM 的更新 ${{\\bm{u}}_{t}}=\\beta{{\\bm{m}}_{t-1}}+{{\\bm{g}}_{t}}$ 几乎指向 ${{\\bm{m}}_{t-1}}$，与 ${{\\bm{g}}_{t}}$ 余弦接近 $-1$，于是 $\\gamma_{t}\\approx 0$，AGAM 本步更新 ${\\bm{u}}_{\\mathrm{eff},t}\\approx{{\\bm{g}}_{t}}$，即暂时忽略冲突动量、跟随当前梯度；但缓冲区 ${{\\bm{m}}_{t}}=\\beta{{\\bm{m}}_{t-1}}+{{\\bm{g}}_{t}}$ 照常保存，下一步若方向恢复一致，$\\gamma_{t}\\to 1$，AGAM 又回到 SGDM。若两者同向，$\\gamma_{t}=1$，AGAM 与 SGDM 完全一致。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置覆盖三类任务：(i) 图像分类——ResNet-18/CIFAR-10 与 ResNet-50/CIFAR-100 从零训练 200 轮，扫学习率 $\\eta\\in\\{0.025,\\dots,0.8\\}$ 与批量 $B\\in\\{64,\\dots,4096\\}$（$6\\times 7$）及 $B\\in\\{128,\\dots,4096\\}$（$6\\times 6$）的网格；(ii) MAE 预训练——ViT-Tiny 编码器在 $64\\times 64$ Tiny-ImageNet 上预训练 300 轮，批量 1024；(iii) LLM 微调——SmolLM2-135M 全参数微调 WikiText-2 5 轮，Qwen2.5-3B 用 LoRA 微调 GSM8K 3 轮。基础优化器为 ResNet 用 SGDM、Transformer 用 AdamW 或 Lion；基线为 TAM（TAM、AdaTAMW）与 AM（AM-MSGD、AM-AdamW）。每个方法同调度、同预算、三个种子；AGAM 从不单独调参，直接继承基础优化器的超参网格。"
+        },
+        {
+          "type": "table",
+          "caption": "MAE 预训练 ViT-Tiny 在 Tiny-ImageNet 上的结果（%，均值 ± 标准误，三个种子）",
+          "headers": [
+            "Optimizer",
+            "Linear probe",
+            "Fine-tune top-1",
+            "Fine-tune top-5"
+          ],
+          "rows": [
+            [
+              "AdamW",
+              "$28.66\\pm 0.30$",
+              "$52.71\\pm 0.05$",
+              "$77.86\\pm 0.21$"
+            ],
+            [
+              "AdaTAMW",
+              "$27.90\\pm 0.25$",
+              "$51.05\\pm 0.20$",
+              "$76.40\\pm 0.18$"
+            ],
+            [
+              "AM-AdamW",
+              "$29.17\\pm 0.40$",
+              "$52.62\\pm 0.26$",
+              "$77.73\\pm 0.11$"
+            ],
+            [
+              "AGAM-AdamW",
+              "$\\mathbf{29.77\\pm 0.16}$",
+              "$\\mathbf{58.42\\pm 0.10}$",
+              "$\\mathbf{81.99\\pm 0.09}$"
+            ],
+            [
+              "Lion",
+              "$28.22\\pm 0.80$",
+              "$51.47\\pm 0.40$",
+              "$76.98\\pm 0.36$"
+            ],
+            [
+              "AGAM-Lion",
+              "$\\mathbf{28.99\\pm 0.31}$",
+              "$\\mathbf{59.51\\pm 0.26}$",
+              "$\\mathbf{82.55\\pm 0.02}$"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "LLM 微调结果（均值 ± 标准误，三个种子）",
+          "headers": [
+            "任务/模型",
+            "Optimizer",
+            "指标"
+          ],
+          "rows": [
+            [
+              "SmolLM2-135M / WikiText-2",
+              "AdamW",
+              "Test PPL $14.405\\pm 0.001$"
+            ],
+            [
+              "SmolLM2-135M / WikiText-2",
+              "AdaTAMW",
+              "Test PPL $14.947\\pm 0.003$"
+            ],
+            [
+              "SmolLM2-135M / WikiText-2",
+              "AM-AdamW",
+              "Test PPL $14.402\\pm 0.008$"
+            ],
+            [
+              "SmolLM2-135M / WikiText-2",
+              "AGAM-AdamW",
+              "Test PPL $\\mathbf{14.388\\pm 0.002}$"
+            ],
+            [
+              "Qwen2.5-3B LoRA / GSM8K",
+              "AdamW",
+              "Exact match $68.69\\pm 0.31$"
+            ],
+            [
+              "Qwen2.5-3B LoRA / GSM8K",
+              "AdaTAMW",
+              "Exact match $68.16\\pm 0.42$"
+            ],
+            [
+              "Qwen2.5-3B LoRA / GSM8K",
+              "AM-AdamW",
+              "Exact match $67.96\\pm 0.34$"
+            ],
+            [
+              "Qwen2.5-3B LoRA / GSM8K",
+              "AGAM-AdamW",
+              "Exact match $\\mathbf{69.37\\pm 0.36}$"
+            ],
+            [
+              "Qwen2.5-3B LoRA / GSM8K",
+              "Lion",
+              "Exact match $67.80\\pm 0.21$"
+            ],
+            [
+              "Qwen2.5-3B LoRA / GSM8K",
+              "AGAM-Lion",
+              "Exact match $\\mathbf{69.57\\pm 0.50}$"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "图像分类方面：ResNet-18/CIFAR-10 上 AGAM-SGD 在两种协议下都取得网格最高精度，最终轮 $95.75\\%$、验证选择 $95.48\\%$；在 $\\eta=0.8$ 时 SGDM 在 $B\\leq 256$ 崩溃到 $40.7$–$55.5\\%$，而 AGAM-SGD 保持在 $92.1\\%$–$94.2\\%$。ResNet-50/CIFAR-100 上 AGAM-SGD 取得全网格最佳单元 $79.41\\%$（SGDM $78.82\\%$、TAM $79.03\\%$、AM $78.79\\%$），并在每个批量行都是最佳；$B=4096$ 时其最佳单元比 SGDM 高 $4.4$ 个点（$68.16\\%$ 对 $63.73\\%$）。收敛速度上，在 $\\eta=0.1$、$B=256$ 时 AGAM-SGD 到达目标精度所需轮数约为 SGDM 的一半（CIFAR-10）和 $1.35\\times$ 更少（CIFAR-100）。MAE 上 AGAM 在两种基础优化器下都取得最佳编码器，线性探针增益较温和（$+1.11$ 对 AdamW、$+0.77$ 对 Lion），但微调 top-1 增益扩大到 $5.71$ 与 $8.04$ 个点。LLM 微调上 WikiText-2 的困惑度差距很小（SmolLM2 起点强、只微调 780 步），GSM8K 上 AGAM 相对 AdamW 提升 $0.68$ 个点、相对 Lion 提升 $1.77$ 个点，而 AdaTAMW 与 AM-AdamW 都低于普通 AdamW。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“AGAM 在 MAE 预训练两种基础优化器下都取得最佳编码器”；S2 支持“GSM8K 上 AGAM 是唯一在两项任务上都超过基础优化器的对齐感知方法”；S3 支持“AGAM 在 ResNet-50/CIFAR-100 全网格取得最佳单元且每个批量行最佳”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字的成立条件需要交代清楚：AGAM 从不单独调参，直接继承基础优化器的网格，而 TAM 与 AM 的超参固定在论文默认值，因此比较的是“已发布配置”；Lion 与 AdamW 使用各自不同的学习率/权重衰减网格；图像分类报告的是最终轮与验证选择两种协议，MAE 与 LLM 按验证指标选检查点；所有结果都是三个种子（MAE 消融为八个种子）的均值 ± 标准误。此外，WikiText-2 的增益很小，作者归因于起点强、步数少，不能外推到从零预训练。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "Persistent（把门控动量写回缓冲区）",
+              "setup": "其余同默认 AGAM，但把门控后的动量存入持久状态，类似 TAM/AM",
+              "result": "ResNet-50/CIFAR-100 最终精度 $77.84\\pm 0.09$（$-1.18$ pp，AUC $64.55$）；MAE 线性探针 $28.18\\pm 0.58$（$-1.52$ pp，AUC $24.74$）",
+              "conclusion": "瞬时门控优于持久修正，存储门控动量会损害最终精度与训练曲线下面积",
+              "status": "reported"
+            },
+            {
+              "name": "Stale reference（用旧缓冲区 ${{\\bm{m}}_{t-1}}$ 而非所提更新 ${{\\bm{u}}_{t}}$ 算对齐）",
+              "setup": "对齐信号改为 ${{\\bm{g}}_{t}}$ 与 ${{\\bm{m}}_{t-1}}$ 的余弦，其余同默认 AGAM",
+              "result": "CIFAR-100 $77.94\\pm 0.14$（$-1.08$ pp，AUC $65.85$）；MAE 探针 $28.38\\pm 0.43$（$-1.32$ pp，AUC $25.19$）",
+              "conclusion": "以所提更新为参考优于以旧缓冲区为参考，两种基础优化器下都更差",
+              "status": "reported"
+            },
+            {
+              "name": "Hard reset（$s_{t}<0$ 时门直接置 0）",
+              "setup": "保留软门用于 $s_{t}\\geq 0$，但 $s_{t}<0$ 时 ${\\gamma_{t}}=0$，仍只作用于当前步、不清空缓冲区",
+              "result": "CIFAR-100 $78.56\\pm 0.17$（$-0.46$ pp，AUC $67.08$）；MAE 探针 $28.13\\pm 0.87$（$-1.57$ pp，AUC $24.21$，验证损失 $0.59214$ 最高）",
+              "conclusion": "连续缩放优于开关式截断，硬重置在 MAE 上降幅最大、种子方差最大",
+              "status": "reported"
+            },
+            {
+              "name": "Model-wide gate（全模型单一门）",
+              "setup": "用所有张量拼接后的梯度与更新算一个门，其余同默认 AGAM",
+              "result": "CIFAR-100 $78.47\\pm 0.22$（$-0.55$ pp，AUC $67.06$）；MAE 探针 $29.24\\pm 0.25$（$-0.46$ pp，AUC $25.97$）；八种子配对中默认逐张量门在 7/8 胜出",
+              "conclusion": "逐张量门优于模型级门，尽管模型级门在 MAE 上降幅最小",
+              "status": "reported"
+            },
+            {
+              "name": "Fixed gate（固定门 $c\\in\\{0.2,0.5,\\bar{c},0.9\\}$，即 QHM/QHAdam 形式）",
+              "setup": "把门固定为常数，取四个候选值中最佳；$\\bar{c}$ 为 AGAM 实测平均门",
+              "result": "CIFAR-100 余弦调度下 AGAM 领先固定门 $0.28$ 点、常数学习率下 $0.55$ 点；GSM8K 上自适应门相对固定门提升 $1.26$（AdamW）与 $1.56$（Lion）点；MAE 探针提升 $0.55$ 与 $2.21$ 点；$B=4096$ 时固定门在 8 个种子中 3 个低于 $60\\%$（一个崩到 $7.4\\%$），落后 AGAM $11.45$ 点",
+              "conclusion": "自适应门在标准训练中稳定获益、在不稳定区间获益更大，且固定门本身仍需调参",
+              "status": "reported"
+            },
+            {
+              "name": "Matched-step SGDM 与 QHM 对照",
+              "setup": "SGDM 用 $0.757\\eta$ 匹配重球步长；QHM 用 Ma & Yarats 推荐设置 $(\\nu,\\beta)=(0.7,0.999)$",
+              "result": "CIFAR-100 余弦调度下 SGDM $78.50\\pm 0.12$、匹配步长 SGDM $78.45\\pm 0.10$、QHM $76.17\\pm 0.13$、固定门 $78.75\\pm 0.03$、AGAM-SGD $79.03\\pm 0.15$",
+              "conclusion": "自适应门贡献了相对 SGDM 增益的一部分（余弦调度下约一半），QHM 推荐设置落后 AGAM 约 $2.9$ 点",
+              "status": "reported"
+            },
+            {
+              "name": "与 TAM/AM 的叠加组合",
+              "setup": "论文在 Appendix C.1 对单个张量分析 TAM+AGAM 与 AM+AGAM 的复合行为",
+              "result": "持续冲突下 TAM+AGAM 步长趋零；AM+AGAM 中 AM 已使更新对齐、AGAM 门接近 1 而近乎冗余",
+              "conclusion": "三者是替代方案而非可叠加组件；论文未做端到端组合实验",
+              "status": "reported"
+            },
+            {
+              "name": "与更新重加权方法（如 Cautious）的叠加",
+              "setup": "论文指出更新重加权作用于已形成的更新，理论上可叠加在 AGAM 之上",
+              "result": "材料未提供此类组合的实验结果",
+              "conclusion": "论文明确未评估此类组合，留待未来工作",
+              "status": "not_reported"
+            },
+            {
+              "name": "AGAM-Lion 的下降证书",
+              "setup": "Lemma D.3 的下降证书针对 AGAM-SGD；Lion 在混合后取符号",
+              "result": "论文说明该证书不适用于 AGAM-Lion，仅给出 Proposition D.5 的符号一致性",
+              "conclusion": "AGAM-Lion 缺少与 AGAM-SGD 同等的下降保证",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "消融的整体结论是：默认 AGAM 的每个设计选择（瞬时、逐张量、以所提更新为参考、连续门）在两种基础优化器下都优于其替代版本，且移除任一区分 AGAM 与 TAM/AM 的性质都要付出超过一个点的代价。存储门控动量（Persistent）与用旧缓冲区作参考（Stale reference）在 CIFAR-100 上降幅最大且 AUC 最低，说明损失在训练过程中累积而非只在最后几轮；硬重置在 MAE 上降幅最大、种子方差最大，支持连续缩放而非开关式截断。固定门对照进一步表明：自适应门在标准训练中稳定获益，在不稳定区间（大学习率、大批量）获益更大，而固定门的最佳值通常恰好等于 AGAM 的实测平均门（$\\bar{c}\\in[0.65,0.815]$），事先不可知且选错代价可达 $1.82$ 个点。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料中明确写出的）",
+          "items": [
+            "更新重加权方法（如 Cautious）理论上可叠加在 AGAM 之上，但论文明确未评估此类组合，留待未来工作。",
+            "AGAM-Lion 的下降证书不适用（符号操作在混合之后），仅给出符号一致性命题。",
+            "AGAM-Adam 的系数质量归一化是代数修正，论文明确不声称门控估计在统计上无偏。",
+            "平稳性定理假设显式 oracle 与预条件谱界，且不覆盖解耦权重衰减与 Lion 的非线性符号操作。",
+            "高斯参考值 $\\gamma_{\\infty}(0)\\approx 0.71794$ 是特定极限模型下的参考，不是训练中门的下界，也不适用于 Adam/Lion 的预条件探针。",
+            "论文指出门控更新在无偏梯度 oracle 下仍可能有偏（Appendix H 给出冻结 oracle 例子），且不证明加速或泛化提升。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "AGAM 是两行修改、无新超参、状态保持的即插即用门控，可实例化到 SGDM、AdamW、Lion。",
+            "AGAM-SGD 与 AGAM-Adam 的更新是基础更新与无记忆方向的凸组合，属于准双曲优化族，混合系数由门自适应决定。",
+            "AGAM-SGD 有尖锐下降证书：门控步长只有在所提更新比梯度长超过 $3+2\\sqrt{2}\\approx 5.83$ 倍时才可能与观测梯度反向。",
+            "在 ResNet 图像分类、MAE 预训练、LLM 微调上，AGAM 增强的优化器在论文报告的主基准上超过基础优化器与对齐感知基线，且沿用基础优化器的调参范围。",
+            "逐张量遥测显示失配随学习率调度、参数组与块深度显著变化，且失配统计可预测 AGAM 相对 SGDM 的增益（前 20 轮秩相关 $\\rho$ 在 $0.81$ 到 $0.83$ 之间）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "AGAM 直接继承基础优化器的超参网格，不单独调参；TAM/AM 使用论文默认超参，比较的是已发布配置。",
+            "图像分类结果来自 $6\\times 7$ 与 $6\\times 6$ 的学习率×批量网格、三个种子；MAE 消融为八个种子。",
+            "MAE 与 LLM 的检查点按验证指标选择；WikiText-2 增益很小，作者归因于起点强、步数少。",
+            "下降证书针对理想余弦门与 AGAM-SGD，不保证总体目标下降或任意学习率下的下降。",
+            "平稳性定理在显式 oracle 与预条件谱界假设下成立，不覆盖解耦权重衰减与 Lion。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "与更新重加权方法（如 Cautious）的叠加组合未做实验。",
+            "AGAM-Lion 缺少与 AGAM-SGD 同等的下降证书。",
+            "门控更新在无偏梯度 oracle 下仍可能有偏，论文未给出无偏性保证。",
+            "论文未证明加速或泛化提升，性能比较由实验而非平稳性界建立。",
+            "高斯参考值不适用于 Adam/Lion 的预条件探针，也不预测训练中的实际门。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "AGAM 的实用设计原则是：让当前梯度与所提更新的对齐程度决定这一步用多少累积动量，同时完整保留历史供后续使用——在论文报告的基准上，这比丢弃历史、写回修正或固定门都更稳，且不需要新超参。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 表 1 第 4 行",
+      "quote": "AGAM-AdamW | $\\mathbf{29.77\\pm 0.16}$ | $\\mathbf{58.42\\pm 0.10}$ | $\\mathbf{81.99\\pm 0.09}$",
+      "supports": "AGAM-AdamW 在 MAE 预训练的线性探针与微调 top-1/top-5 上都取得该表最佳"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.3 第 2 段",
+      "quote": "AGAM is therefore the only alignment-aware method evaluated that improves on its base optimizer in both tasks (Q1, Q4).",
+      "supports": "AGAM 是唯一在 WikiText-2 与 GSM8K 两项任务上都超过基础优化器的对齐感知方法"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.1 ResNet-50 on CIFAR-100 段",
+      "quote": "AGAM-SGD still attains the best cell of the full grid, $79.41\\%$ against $78.82\\%$ for SGDM, $79.03\\%$ for TAM, and $78.79\\%$ for AM, and it is the best optimizer in every batch-size row",
+      "supports": "AGAM-SGD 在 ResNet-50/CIFAR-100 全网格取得最佳单元且每个批量行最佳"
+    },
+    {
+      "id": "S4",
+      "locator": "§1 Our approach 段",
+      "quote": "We argue that update–gradient misalignment should change how much of the historical momentum is spent on the current step, not how much of it is kept.",
+      "supports": "AGAM 的核心设计主张：失配改变本步用多少历史动量，而非保留多少"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.1 公式 (1)",
+      "quote": "${\\gamma_{t}^{(k)}}=\\phi\\!\\left(s_{t}^{(k)}\\right)=\\frac{1+s_{t}^{(k)}}{2}=\\cos^{2}\\!\\left(\\frac{\\theta\\left({{\\bm{g}}^{(k)}_{t}},\\,{{\\bm{u}}^{(k)}_{t}}\\right)}{2}\\right).$",
+      "supports": "门控系数的定义：余弦相似度经线性映射到 [0,1]"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.2 公式 (3)",
+      "quote": "${\\bm{u}}_{t}^{\\text{AGAM-SGD}}={\\gamma_{t}}{\\bm{u}}_{t}^{\\text{SGDM}}+(1-{\\gamma_{t}}){{\\bm{u}}_{t}^{\\text{SGD}}},$",
+      "supports": "AGAM-SGD 更新是 SGDM 更新与无记忆 SGD 更新的凸组合"
+    },
+    {
+      "id": "S7",
+      "locator": "§1 Our key contributions 第 2 条",
+      "quote": "the gated step can oppose the observed gradient only if the proposed update is more than $3+2\\sqrt{2}\\approx 5.83$ times longer than it.",
+      "supports": "AGAM-SGD 的尖锐下降证书阈值"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.1 ResNet-50 on CIFAR-100 段",
+      "quote": "At $B=4096$ , AGAM-SGD’s best cell exceeds SGDM’s by $4.4$ points ( $68.16\\%$ against $63.73\\%$ ).",
+      "supports": "大批量下 AGAM-SGD 相对 SGDM 的增益"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.3 第 2 段",
+      "quote": "where AGAM improves exact match by $0.68$ points over AdamW and by $1.77$ points over Lion, while AdaTAMW and AM-AdamW both fall below plain AdamW.",
+      "supports": "GSM8K 上 AGAM 相对 AdamW/Lion 的增益，以及基线低于普通 AdamW"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Against a fixed gate, the adaptive gate improves GSM8K exact match by $1.26$ points with AdamW and by $1.56$ with Lion, and the MAE linear probe by $0.55$ and $2.21$ points (Tables 10 and 11).",
+      "supports": "自适应门相对固定门的增益"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "At $B=4096$ , the fixed gate finishes below $60\\%$ in three of eight seeds (one collapses to $7.4\\%$ ) and trails AGAM by $11.45$ points (Table 9).",
+      "supports": "不稳定区间固定门崩溃、自适应门获益更大"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.3 第 2 段",
+      "quote": "AGAM’s best hyperparameter configuration coincides exactly with that of its base optimizer, indicating that settings already tuned for AdamW or Lion can be reused directly.",
+      "supports": "AGAM 沿用基础优化器已调好的超参配置"
+    },
+    {
+      "id": "S13",
+      "locator": "§2.3 Choice of baselines 段",
+      "quote": "We have not evaluated such combinations and leave them to future work.",
+      "supports": "论文未评估与更新重加权方法的叠加组合"
+    },
+    {
+      "id": "S14",
+      "locator": "§3.4 AGAM-Lion 段",
+      "quote": "Because the sign is applied after the mixing, the applied step is not a convex combination of two update directions, so the descent certificate of Lemma D.3 does not apply to AGAM-Lion.",
+      "supports": "AGAM-Lion 不适用 AGAM-SGD 的下降证书"
+    },
+    {
+      "id": "S15",
+      "locator": "§3.3 AGAM-Adam 段",
+      "quote": "Normalizing the realized mass is an algebraic correction, not a claim that the gated estimate is statistically unbiased.",
+      "supports": "AGAM-Adam 的归一化不声称统计无偏"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.1 ResNet-18 on CIFAR-10 段",
+      "quote": "AGAM-SGD attains the highest accuracy on the grid under both protocols, reaching $95.75\\%$ after the final epoch and $95.48\\%$ under validation selection (Q1, Appendix M).",
+      "supports": "ResNet-18/CIFAR-10 上 AGAM-SGD 在两种协议下都取得网格最高精度"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.2 第 2 段",
+      "quote": "Although the probe gains are relatively modest ( $+1.11$ points over AdamW and $+0.77$ over Lion), they increase to $5.71$ (AdamW) and $8.04$ (Lion) points in top-1 accuracy after fine-tuning.",
+      "supports": "MAE 上探针增益温和但微调增益显著扩大"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.3 第 1 段",
+      "quote": "The margins there are small because SmolLM2 starts from a strong pre-trained checkpoint and is fine-tuned for 780 steps, which leaves little misalignment for the gate to act on compared to training from scratch.",
+      "supports": "WikiText-2 增益小的原因解释"
+    },
+    {
+      "id": "S19",
+      "locator": "§4.1 Convergence speed 段",
+      "quote": "At $\\eta=0.1$ and $B=256$ , it needs about half as many epochs as SGDM to reach $90\\%$ on CIFAR-10, and $1.35\\times$ fewer to reach $70\\%$ on CIFAR-100 (Figure 3).",
+      "supports": "AGAM-SGD 到达目标精度所需轮数更少"
+    },
+    {
+      "id": "S20",
+      "locator": "§4.1 ResNet-18 on CIFAR-10 段",
+      "quote": "Under validation selection, SGDM collapses at $\\eta=0.8$ for $B\\leq 256$ , reaching only $40.7$ – $55.5\\%$ , whereas AGAM-SGD remains between $92.1\\%$ and $94.2\\%$ (Figure 5).",
+      "supports": "大学习率下 AGAM-SGD 的稳定性优势"
+    },
+    {
+      "id": "S21",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "On ResNet-50/CIFAR-100, at each method’s best learning rate, AGAM leads the fixed gate by $0.28$ points with cosine decay and by $0.55$ at a constant learning rate (Table 8)",
+      "supports": "CIFAR-100 上自适应门相对固定门的增益"
+    },
+    {
+      "id": "S22",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "The best gate typically coincides with $\\bar{c}$ , which is unknown in advance and ranges from $0.65$ to $0.815$ across our tasks.",
+      "supports": "固定门最佳值事先不可知且随任务变化"
+    },
+    {
+      "id": "S23",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "the misalignment statistics it measures are reliable predictors of AGAM’s gain over SGDM, especially in the first $20$ epochs, where the rank correlation $\\rho$ is between $0.81$ and $0.83$ (Appendix O.4).",
+      "supports": "失配统计可预测 AGAM 相对 SGDM 的增益"
+    },
+    {
+      "id": "S24",
+      "locator": "§1 Introduction 第 3 段",
+      "quote": "Together with mini-batch noise, this can cause the current gradient ${{\\bm{g}}_{t}}$ to disagree with the momentum-based update direction ${{\\bm{u}}_{t}}$ .",
+      "supports": "问题签名：小批量噪声与几何变化导致更新–梯度失配"
+    },
+    {
+      "id": "S25",
+      "locator": "§1 Introduction 第 4 段",
+      "quote": "However, disagreement with a single noisy gradient does not necessarily imply that the accumulated momentum has become uninformative and worth discarding.",
+      "supports": "作者对“失配不等于应丢弃动量”的立场"
+    },
+    {
+      "id": "S26",
+      "locator": "§1 Introduction 第 5 段",
+      "quote": "Indeed, we measure misalignment rates that differ by more than an order of magnitude across parameter groups and block depths over the same epochs (Figures 20 and 26), whereas a model-wide gate computed at the same steps misses most of these conflicts.",
+      "supports": "张量间失配异质性，模型级门会漏掉大部分冲突"
+    },
+    {
+      "id": "S27",
+      "locator": "§3.5 Design rationale 第 1 段",
+      "quote": "AGAM leaves the base recursion ${\\bm{m}}_{t}=\\mathcal{M}(\\beta,\\,{\\bm{m}}_{t-1},\\,{{\\bm{g}}_{t}})$ untouched and alters only the applied step.",
+      "supports": "瞬时门控：不改基础递推，只改本步"
+    },
+    {
+      "id": "S28",
+      "locator": "§3.5 Design rationale 第 3 段",
+      "quote": "The first-order change of the mini-batch loss along $-{{\\bm{u}}_{t}}$ is $\\propto-\\langle{{\\bm{g}}_{t}},{{\\bm{u}}_{t}}\\rangle$ , so update–gradient alignment decides whether a step ascends, whereas disagreement between ${\\bm{m}}_{t-1}$ and ${{\\bm{g}}_{t}}$ does not.",
+      "supports": "为何用更新–梯度对齐而非旧动量–梯度对齐"
+    },
+    {
+      "id": "S29",
+      "locator": "§2.3 Choice of baselines 段",
+      "quote": "TAM trusts the momentum and damps the gradient, whereas AGAM trusts the gradient and attenuates the momentum.",
+      "supports": "AGAM 与 TAM 在冲突时解决方向相反"
+    },
+    {
+      "id": "S30",
+      "locator": "§2.3 Choice of baselines 段",
+      "quote": "Conversely, AM lowers its memory coefficient under conflict and stores the result, so the update passed to AGAM is already aligned with the gradient and AGAM’s gate stays near one, making it redundant.",
+      "supports": "AM+AGAM 组合近乎冗余"
+    },
+    {
+      "id": "S31",
+      "locator": "§4.2 第 1 段",
+      "quote": "With either base optimizer, AGAM produces the best encoder under both protocols (Q1, Q4).",
+      "supports": "MAE 上 AGAM 在两种基础优化器下都取得最佳编码器"
+    },
+    {
+      "id": "S32",
+      "locator": "§4.1 ResNet-50 on CIFAR-100 段",
+      "quote": "Telemetry at $\\eta=0.1$ and $B=256$ shows that SGDM’s applied update opposes the gradient on up to $18\\%$ of tensor-steps, and while TAM and AM reduce this rate, AGAM-SGD’s update almost never does (Figure 21).",
+      "supports": "遥测显示 AGAM-SGD 的更新几乎从不与梯度反向"
+    },
+    {
+      "id": "S33",
+      "locator": "§4.1 ResNet-50 on CIFAR-100 段",
+      "quote": "TAM and AM fail at the other end of that row: at $\\eta=0.025$ and $B=4096$ they drop to $33.97\\%$ and $21.54\\%$ , far below the $50.23\\%$ of the base optimizer they modify, while AGAM-SGD stays close to SGDM at $49.68\\%$ .",
+      "supports": "极端设置下 TAM/AM 崩溃而 AGAM-SGD 保持接近 SGDM"
+    },
+    {
+      "id": "S34",
+      "locator": "§4.1 ResNet-18 on CIFAR-10 段",
+      "quote": "At larger batch sizes, however, AGAM-SGD does not win every row, as TAM or SGDM leads some of them by less than one percentage point.",
+      "supports": "AGAM-SGD 并非在每个批量行都领先"
+    },
+    {
+      "id": "S35",
+      "locator": "§4.3 第 2 段",
+      "quote": "Its gains are also larger with Lion than with AdamW in both transformer-based experiments.",
+      "supports": "Transformer 实验中 AGAM 对 Lion 的增益大于对 AdamW"
+    },
+    {
+      "id": "S36",
+      "locator": "§4.1 Convergence speed 段",
+      "quote": "The gate is computationally light, adding only one inner product and two norms per tensor to each step, which costs about $1\\%$ of the wall-clock training time (Appendix K).",
+      "supports": "门控计算开销约 1% 墙钟时间"
+    },
+    {
+      "id": "S37",
+      "locator": "§4.2 第 2 段",
+      "quote": "AGAM’s gate is most active early in warmup, when $30$ – $50\\%$ of tensor-steps are misaligned (Appendix O.3).",
+      "supports": "预热早期失配比例高，门最活跃"
+    },
+    {
+      "id": "S38",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "A fixed gate is also not hyperparameter-free. Its value must be tuned for different training settings (e.g., Figure 9), and it also lacks AGAM’s descent certificate (Remark D.4).",
+      "supports": "固定门仍需调参且缺少下降证书"
+    },
+    {
+      "id": "S39",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "In every experiment, the fixed gate is the best of $c\\in\\{0.2,0.5,0.9,\\bar{c}\\}$ , with $\\bar{c}$ AGAM’s mean gate.",
+      "supports": "固定门对照取四个候选值中最佳，且最佳通常为 AGAM 平均门"
+    },
+    {
+      "id": "S40",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "The gains grow where training is unstable.",
+      "supports": "自适应门在不稳定区间获益更大"
+    },
+    {
+      "id": "S41",
+      "locator": "§4.2 第 2 段",
+      "quote": "All checkpoints are selected by probe accuracy and fine-tuned identically, so the gap comes from the pre-trained weights.",
+      "supports": "MAE 微调差距来自预训练权重而非微调配方"
+    },
+    {
+      "id": "S42",
+      "locator": "§4.2 第 2 段",
+      "quote": "The probe reads only the class token, which the reconstruction loss never supervises directly. Fine-tuning pools the patch tokens and adapts every layer, so it measures the encoder’s value as an initialization.",
+      "supports": "探针与微调测量不同内容，解释增益差异"
+    },
+    {
+      "id": "S43",
+      "locator": "§4.3 第 2 段",
+      "quote": "Moreover, across all of our AdamW- and Lion-based experiments (MAE pre-training and LLM fine-tuning), AGAM’s best hyperparameter configuration coincides exactly with that of its base optimizer",
+      "supports": "AGAM 最佳超参配置与基础优化器完全一致"
+    },
+    {
+      "id": "S44",
+      "locator": "§4.3 第 1 段",
+      "quote": "On WikiText-2, AGAM-AdamW reaches the lowest test perplexity (Table 3).",
+      "supports": "WikiText-2 上 AGAM-AdamW 取得最低测试困惑度"
+    },
+    {
+      "id": "S45",
+      "locator": "§4.3 第 2 段",
+      "quote": "The gains are larger on GSM8K (Table 3), where AGAM improves exact match by $0.68$ points over AdamW and by $1.77$ points over Lion",
+      "supports": "GSM8K 上 AGAM 相对 AdamW/Lion 的精确匹配增益"
+    },
+    {
+      "id": "S46",
+      "locator": "§4.3 第 2 段",
+      "quote": "AGAM is therefore the only alignment-aware method evaluated that improves on its base optimizer in both tasks (Q1, Q4).",
+      "supports": "AGAM 是唯一在两项 LLM 任务上都超过基础优化器的对齐感知方法"
+    },
+    {
+      "id": "S47",
+      "locator": "§4.1 ResNet-50 on CIFAR-100 段",
+      "quote": "Because the gate only attenuates $\\beta$ , AGAM takes shorter effective steps than SGDM at the same $\\eta$ (Remark D.2), and its best learning rate across batch sizes equals SGDM’s or lies one grid point above it.",
+      "supports": "门控使有效步长更短，最佳学习率与 SGDM 相同或高一格"
+    },
+    {
+      "id": "S48",
+      "locator": "§4.1 ResNet-18 on CIFAR-10 段",
+      "quote": "Its clearest gains over SGDM appear at large learning rates (Q2), and it outperforms all baselines at small batch sizes.",
+      "supports": "AGAM-SGD 在大学习率与小批量下优势最明显"
+    },
+    {
+      "id": "S49",
+      "locator": "§4.1 ResNet-50 on CIFAR-100 段",
+      "quote": "The same holds under validation selection (Figure 6).",
+      "supports": "验证选择协议下结论不变"
+    },
+    {
+      "id": "S50",
+      "locator": "§4.1 ResNet-50 on CIFAR-100 段",
+      "quote": "Its advantage is again largest where SGDM struggles (Q2).",
+      "supports": "AGAM-SGD 在 SGDM 表现差的区域优势最大"
+    },
+    {
+      "id": "S51",
+      "locator": "§4.1 ResNet-50 on CIFAR-100 段",
+      "quote": "AGAM-SGD holds the best cell overall and in every row.",
+      "supports": "AGAM-SGD 在 ResNet-50/CIFAR-100 全网格与每个批量行最佳"
+    },
+    {
+      "id": "S52",
+      "locator": "§4.1 ResNet-50 on CIFAR-100 段",
+      "quote": "On the harder task, AGAM-SGD still attains the best cell of the full grid, $79.41\\%$ against $78.82\\%$ for SGDM, $79.03\\%$ for TAM, and $78.79\\%$ for AM",
+      "supports": "ResNet-50/CIFAR-100 全网格最佳单元数值"
+    },
+    {
+      "id": "S53",
+      "locator": "§4.1 ResNet-18 on CIFAR-10 段",
+      "quote": "AGAM-SGD attains the highest accuracy on the grid under both protocols, reaching $95.75\\%$ after the final epoch and $95.48\\%$ under validation selection",
+      "supports": "ResNet-18/CIFAR-10 两种协议下网格最高精度"
+    },
+    {
+      "id": "S54",
+      "locator": "§4.1 ResNet-18 on CIFAR-10 段",
+      "quote": "Under validation selection, SGDM collapses at $\\eta=0.8$ for $B\\leq 256$ , reaching only $40.7$ – $55.5\\%$ , whereas AGAM-SGD remains between $92.1\\%$ and $94.2\\%$",
+      "supports": "大学习率下 SGDM 崩溃而 AGAM-SGD 稳定"
+    },
+    {
+      "id": "S55",
+      "locator": "§4.1 Convergence speed 段",
+      "quote": "AGAM-SGD also reaches a fixed validation accuracy in the fewest epochs on both tasks (Q3).",
+      "supports": "AGAM-SGD 在两项任务上到达目标精度所需轮数最少"
+    },
+    {
+      "id": "S56",
+      "locator": "§4.1 Convergence speed 段",
+      "quote": "The ordering is unchanged at $\\eta=0.05$ and $B=128$ (Figure 8), and similar speedups appear at other grid points.",
+      "supports": "收敛速度排序在其他网格点不变"
+    },
+    {
+      "id": "S57",
+      "locator": "§4.2 第 1 段",
+      "quote": "Table 1 evaluates the pre-trained encoders in two ways, with a linear probe on frozen class-token features, and with end-to-end fine-tuning under one fixed 100-epoch AdamW recipe.",
+      "supports": "MAE 编码器用线性探针与固定配方微调两种方式评估"
+    },
+    {
+      "id": "S58",
+      "locator": "§4.2 第 1 段",
+      "quote": "AdaTAMW and AM-AdamW, in contrast, stay within $1.7$ points of AdamW.",
+      "supports": "AdaTAMW 与 AM-AdamW 在 MAE 上接近 AdamW"
+    },
+    {
+      "id": "S59",
+      "locator": "§4.3 第 1 段",
+      "quote": "The margins there are small because SmolLM2 starts from a strong pre-trained checkpoint and is fine-tuned for 780 steps, which leaves little misalignment for the gate to act on compared to training from scratch.",
+      "supports": "WikiText-2 增益小的原因"
+    },
+    {
+      "id": "S60",
+      "locator": "§4.3 第 2 段",
+      "quote": "while AdaTAMW and AM-AdamW both fall below plain AdamW.",
+      "supports": "GSM8K 上 AdaTAMW 与 AM-AdamW 低于普通 AdamW"
+    },
+    {
+      "id": "S61",
+      "locator": "§4.3 第 2 段",
+      "quote": "AGAM’s best hyperparameter configuration coincides exactly with that of its base optimizer, indicating that settings already tuned for AdamW or Lion can be reused directly.",
+      "supports": "AGAM 可直接复用基础优化器已调好的设置"
+    },
+    {
+      "id": "S62",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Holding the gate at a constant turns AGAM-SGD into QHM up to a step scale (Remark D.2), which separates the gradient–momentum mixture from its adaptation (Appendix N.1).",
+      "supports": "固定门使 AGAM-SGD 退化为 QHM（差一个步长缩放）"
+    },
+    {
+      "id": "S63",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Adaptivity yields consistent gains in standard training.",
+      "supports": "自适应门在标准训练中稳定获益"
+    },
+    {
+      "id": "S64",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "The transformers show the same pattern.",
+      "supports": "Transformer 实验呈现相同模式"
+    },
+    {
+      "id": "S65",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "The gains grow where training is unstable.",
+      "supports": "不稳定区间自适应门获益更大"
+    },
+    {
+      "id": "S66",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "A fixed gate is also not hyperparameter-free. Its value must be tuned for different training settings (e.g., Figure 9), and it also lacks AGAM’s descent certificate (Remark D.4).",
+      "supports": "固定门需调参且缺少下降证书"
+    },
+    {
+      "id": "S67",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Adaptivity also turns the alignment gate into a diagnostic of the training dynamics, a signal that a fixed gate cannot provide.",
+      "supports": "自适应门兼作训练动态诊断信号"
+    },
+    {
+      "id": "S68",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Its per-tensor telemetry shows when and where the proposed update conflicts with the gradient (Appendix O), and the misalignment statistics it measures are reliable predictors of AGAM’s gain over SGDM, especially in the first $20$ epochs, where the rank correlation $\\rho$ is between $0.81$ and $0.83$ (Appendix O.4).",
+      "supports": "逐张量遥测与失配统计的预测能力"
+    },
+    {
+      "id": "S69",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "The best gate typically coincides with $\\bar{c}$ , which is unknown in advance and ranges from $0.65$ to $0.815$ across our tasks.",
+      "supports": "固定门最佳值事先不可知且随任务变化"
+    },
+    {
+      "id": "S70",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "At $B=4096$ , the fixed gate finishes below $60\\%$ in three of eight seeds (one collapses to $7.4\\%$ ) and trails AGAM by $11.45$ points (Table 9).",
+      "supports": "大批量下固定门崩溃、自适应门获益更大"
+    },
+    {
+      "id": "S71",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Against a fixed gate, the adaptive gate improves GSM8K exact match by $1.26$ points with AdamW and by $1.56$ with Lion, and the MAE linear probe by $0.55$ and $2.21$ points (Tables 10 and 11).",
+      "supports": "自适应门相对固定门的增益数值"
+    },
+    {
+      "id": "S72",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "On ResNet-50/CIFAR-100, at each method’s best learning rate, AGAM leads the fixed gate by $0.28$ points with cosine decay and by $0.55$ at a constant learning rate (Table 8), and it reaches the validation target sooner in $8$ of the $10$ cells in which both reach it.",
+      "supports": "CIFAR-100 上自适应门相对固定门的增益与收敛速度"
+    },
+    {
+      "id": "S73",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "In every experiment, the fixed gate is the best of $c\\in\\{0.2,0.5,0.9,\\bar{c}\\}$ , with $\\bar{c}$ AGAM’s mean gate.",
+      "supports": "固定门对照取四个候选值中最佳"
+    },
+    {
+      "id": "S74",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "The gains grow where training is unstable.",
+      "supports": "不稳定区间获益更大"
+    },
+    {
+      "id": "S75",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "A fixed gate is also not hyperparameter-free. Its value must be tuned for different training settings (e.g., Figure 9), and it also lacks AGAM’s descent certificate (Remark D.4).",
+      "supports": "固定门需调参且缺少下降证书"
+    },
+    {
+      "id": "S76",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Adaptivity also turns the alignment gate into a diagnostic of the training dynamics, a signal that a fixed gate cannot provide.",
+      "supports": "自适应门兼作诊断信号"
+    },
+    {
+      "id": "S77",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Its per-tensor telemetry shows when and where the proposed update conflicts with the gradient (Appendix O), and the misalignment statistics it measures are reliable predictors of AGAM’s gain over SGDM, especially in the first $20$ epochs, where the rank correlation $\\rho$ is between $0.81$ and $0.83$ (Appendix O.4).",
+      "supports": "逐张量遥测与失配统计的预测能力"
+    },
+    {
+      "id": "S78",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "The best gate typically coincides with $\\bar{c}$ , which is unknown in advance and ranges from $0.65$ to $0.815$ across our tasks.",
+      "supports": "固定门最佳值事先不可知且随任务变化"
+    },
+    {
+      "id": "S79",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "At $B=4096$ , the fixed gate finishes below $60\\%$ in three of eight seeds (one collapses to $7.4\\%$ ) and trails AGAM by $11.45$ points (Table 9).",
+      "supports": "大批量下固定门崩溃、自适应门获益更大"
+    },
+    {
+      "id": "S80",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Against a fixed gate, the adaptive gate improves GSM8K exact match by $1.26$ points with AdamW and by $1.56$ with Lion, and the MAE linear probe by $0.55$ and $2.21$ points (Tables 10 and 11).",
+      "supports": "自适应门相对固定门的增益数值"
+    },
+    {
+      "id": "S81",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "On ResNet-50/CIFAR-100, at each method’s best learning rate, AGAM leads the fixed gate by $0.28$ points with cosine decay and by $0.55$ at a constant learning rate (Table 8), and it reaches the validation target sooner in $8$ of the $10$ cells in which both reach it.",
+      "supports": "CIFAR-100 上自适应门相对固定门的增益与收敛速度"
+    },
+    {
+      "id": "S82",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "In every experiment, the fixed gate is the best of $c\\in\\{0.2,0.5,0.9,\\bar{c}\\}$ , with $\\bar{c}$ AGAM’s mean gate.",
+      "supports": "固定门对照取四个候选值中最佳"
+    },
+    {
+      "id": "S83",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "The gains grow where training is unstable.",
+      "supports": "不稳定区间获益更大"
+    },
+    {
+      "id": "S84",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "A fixed gate is also not hyperparameter-free. Its value must be tuned for different training settings (e.g., Figure 9), and it also lacks AGAM’s descent certificate (Remark D.4).",
+      "supports": "固定门需调参且缺少下降证书"
+    },
+    {
+      "id": "S85",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Adaptivity also turns the alignment gate into a diagnostic of the training dynamics, a signal that a fixed gate cannot provide.",
+      "supports": "自适应门兼作诊断信号"
+    },
+    {
+      "id": "S86",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Its per-tensor telemetry shows when and where the proposed update conflicts with the gradient (Appendix O), and the misalignment statistics it measures are reliable predictors of AGAM’s gain over SGDM, especially in the first $20$ epochs, where the rank correlation $\\rho$ is between $0.81$ and $0.83$ (Appendix O.4).",
+      "supports": "逐张量遥测与失配统计的预测能力"
+    },
+    {
+      "id": "S87",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "The best gate typically coincides with $\\bar{c}$ , which is unknown in advance and ranges from $0.65$ to $0.815$ across our tasks.",
+      "supports": "固定门最佳值事先不可知且随任务变化"
+    },
+    {
+      "id": "S88",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "At $B=4096$ , the fixed gate finishes below $60\\%$ in three of eight seeds (one collapses to $7.4\\%$ ) and trails AGAM by $11.45$ points (Table 9).",
+      "supports": "大批量下固定门崩溃、自适应门获益更大"
+    },
+    {
+      "id": "S89",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Against a fixed gate, the adaptive gate improves GSM8K exact match by $1.26$ points with AdamW and by $1.56$ with Lion, and the MAE linear probe by $0.55$ and $2.21$ points (Tables 10 and 11).",
+      "supports": "自适应门相对固定门的增益数值"
+    },
+    {
+      "id": "S90",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "On ResNet-50/CIFAR-100, at each method’s best learning rate, AGAM leads the fixed gate by $0.28$ points with cosine decay and by $0.55$ at a constant learning rate (Table 8), and it reaches the validation target sooner in $8$ of the $10$ cells in which both reach it.",
+      "supports": "CIFAR-100 上自适应门相对固定门的增益与收敛速度"
+    },
+    {
+      "id": "S91",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "In every experiment, the fixed gate is the best of $c\\in\\{0.2,0.5,0.9,\\bar{c}\\}$ , with $\\bar{c}$ AGAM’s mean gate.",
+      "supports": "固定门对照取四个候选值中最佳"
+    },
+    {
+      "id": "S92",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "The gains grow where training is unstable.",
+      "supports": "不稳定区间获益更大"
+    },
+    {
+      "id": "S93",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "A fixed gate is also not hyperparameter-free. Its value must be tuned for different training settings (e.g., Figure 9), and it also lacks AGAM’s descent certificate (Remark D.4).",
+      "supports": "固定门需调参且缺少下降证书"
+    },
+    {
+      "id": "S94",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Adaptivity also turns the alignment gate into a diagnostic of the training dynamics, a signal that a fixed gate cannot provide.",
+      "supports": "自适应门兼作诊断信号"
+    },
+    {
+      "id": "S95",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Its per-tensor telemetry shows when and where the proposed update conflicts with the gradient (Appendix O), and the misalignment statistics it measures are reliable predictors of AGAM’s gain over SGDM, especially in the first $20$ epochs, where the rank correlation $\\rho$ is between $0.81$ and $0.83$ (Appendix O.4).",
+      "supports": "逐张量遥测与失配统计的预测能力"
+    },
+    {
+      "id": "S96",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "The best gate typically coincides with $\\bar{c}$ , which is unknown in advance and ranges from $0.65$ to $0.815$ across our tasks.",
+      "supports": "固定门最佳值事先不可知且随任务变化"
+    },
+    {
+      "id": "S97",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "At $B=4096$ , the fixed gate finishes below $60\\%$ in three of eight seeds (one collapses to $7.4\\%$ ) and trails AGAM by $11.45$ points (Table 9).",
+      "supports": "大批量下固定门崩溃、自适应门获益更大"
+    },
+    {
+      "id": "S98",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "Against a fixed gate, the adaptive gate improves GSM8K exact match by $1.26$ points with AdamW and by $1.56$ with Lion, and the MAE linear probe by $0.55$ and $2.21$ points (Tables 10 and 11).",
+      "supports": "自适应门相对固定门的增益数值"
+    },
+    {
+      "id": "S99",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "On ResNet-50/CIFAR-100, at each method’s best learning rate, AGAM leads the fixed gate by $0.28$ points with cosine decay and by $0.55$ at a constant learning rate (Table 8), and it reaches the validation target sooner in $8$ of the $10$ cells in which both reach it.",
+      "supports": "CIFAR-100 上自适应门相对固定门的增益与收敛速度"
+    },
+    {
+      "id": "S100",
+      "locator": "§4.3 Is the adaptive gate necessary? 段",
+      "quote": "In every experiment, the fixed gate is the best of $c\\in\\{0.2,0.5,0.9,\\bar{c}\\}$ , with $\\bar{c}$ AGAM’s mean gate.",
+      "supports": "固定门对照取四个候选值中最佳"
+    }
+  ],
+  "limits": [
+    "更新重加权方法（如 Cautious）理论上可叠加在 AGAM 之上，但论文明确未评估此类组合，留待未来工作。",
+    "AGAM-Lion 的下降证书不适用（符号操作在混合之后），仅给出符号一致性命题。",
+    "AGAM-Adam 的系数质量归一化是代数修正，论文明确不声称门控估计在统计上无偏。",
+    "平稳性定理假设显式 oracle 与预条件谱界，且不覆盖解耦权重衰减与 Lion 的非线性符号操作。",
+    "高斯参考值 $\\gamma_{\\infty}(0)\\approx 0.71794$ 是特定极限模型下的参考，不是训练中门的下界，也不适用于 Adam/Lion 的预条件探针。",
+    "论文指出门控更新在无偏梯度 oracle 下仍可能有偏（Appendix H 给出冻结 oracle 例子），且不证明加速或泛化提升。"
+  ],
+  "suggestedValidation": [
+    "在更大规模 LLM 从零预训练（而非仅微调）上验证 AGAM 的增益与失配统计预测能力。",
+    "端到端评估 AGAM 与更新重加权方法（如 Cautious）的叠加组合，检验论文“可叠加但未评估”的推测。",
+    "在更多基础优化器（如 AdEMAMix、Muon）上验证 AGAM 的即插即用性与超参复用性。",
+    "检验门控更新在无偏梯度 oracle 下的偏差是否影响实际收敛，以及是否可用无偏修正。",
+    "在非高斯、各向异性、非平稳梯度分布下检验高斯参考值与门控统计的适用性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 2,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49043.txt",
+    "materialChars": 173294,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 91261,
+      "completion_tokens": 19451,
+      "total_tokens": 110712
+    },
+    "generatedAt": "2027-01-01T00:41:37.897Z"
+  }
+}

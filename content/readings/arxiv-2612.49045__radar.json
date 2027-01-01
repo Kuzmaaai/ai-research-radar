@@ -1,0 +1,513 @@
+{
+  "paperId": "arxiv-2612.49045",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:39:53.238Z",
+  "deck": "这项工作改了什么：用编码智能体把视频写成可执行场景程序，在比特预算内联合优化代码与场景数据。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "视频压缩长期依赖通用编解码器（H.264/AVC、HEVC、VVC）通过运动补偿预测和残差变换编码来消除时空冗余。但在极低码率下，最小化像素失真往往会抹平细纹理；生成式视频编解码器借助学习先验合成缺失细节，能显著提升感知质量，却面临合成细节是否忠实于源、跨帧是否一致的问题。论文把这一现实问题放在“Agentic AI · arXiv cs.CV”方向下：让编码智能体（coding agent）理解视觉场景并生成代码来重建它，再问一个反向问题——能否用代码来压缩视频？"
+        },
+        {
+          "type": "p",
+          "text": "问题签名是：计算机图形学可以从一个紧凑的运动场景描述渲染出整段视频。论文的出发点是，既然图形学能用少量几何、材质和程序规则实时渲染复杂动态场景，那么反过来，把视频“逆向”成一个可执行的场景程序，理论上就能用远小于逐帧像素数据的表示来存储视频。早期模型基视频编码（如人脸参数化模型）受限于开放世界场景理解能力，只能处理预定义类别；而近年 LLM 与编码智能体已经能解读场景、写 3D 重建代码、检查渲染帧并迭代修正，使这一长期休眠的想法值得重新审视。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它没有停留在“让智能体写一个能重建视频的程序”，而是进一步处理了两个工程上真正卡住压缩的问题：一是程序里大量连续参数（几何、运动、神经纹理特征、着色器权重）靠视觉检查难以精确估计；二是比特预算必须覆盖所有视频专属代码、资产和网络权重，一个能忠实重建的程序仍可能远离率失真最优。VaC 用“先重建、再压缩”的两阶段闭环和“智能体改结构、梯度调参数”的双层优化来回应这两点。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分三条线：通用/神经视频编解码器、神经纹理与渲染、以及“代码作为表示”。论文指出，直接让智能体写一个能重建视频的程序并不等于压缩——动态场景的直接重建常产生稠密几何和高分辨率纹理，合起来可能和原始压缩视频一样大甚至更大；即使几何用参数曲面或程序规则压缩了，纹理贴图仍占码流大头，而过度压缩纹理会严重损害视觉保真度。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（据论文 Related Work）",
+          "items": [
+            "模型基视频编码（Harashima et al., 1989; Aizawa et al., 1989; Eisert & Girod, 1998）：用 3D 模型和运动参数替代逐帧像素，但需要预定义模型，只能处理人脸等少数类别，难以泛化到任意真实视频并复现细细节。",
+            "通用编解码器 H.264/AVC、HEVC、VVC：利用运动补偿预测和残差变换编码，但在极低码率下最小化像素失真会平滑掉细纹理。",
+            "神经视频编解码器（Lu et al., 2019; Li et al., 2021; Jia et al., 2025）：端到端优化和学习时序上下文提升效率，但极低码率下仍面临纹理平滑问题。",
+            "生成式视频编解码器（Yang et al., 2022; Qi et al., 2025; Dang et al., 2026; Xue et al., 2026; Li et al., 2026）：用学习先验合成缺失细节，感知质量大幅提升，但合成细节忠实于源和跨帧一致仍是挑战。",
+            "代码作为表示：Iachnyk et al. (2026) 用编码智能体设计无损编解码器；Leviathan (2026) 在单文件层面用程序再生可预测内容；CEVR (Cui et al., 2026) 从字幕写场景程序；4DCodeBench/4DCodeArena 评估智能体把动态视频翻译成可执行程序；Code-as-VAE (Yi et al., 2026) 用固定图像操作集把视频编码成程序。VaC 的区别是为每个视频生成渲染程序，并在单一比特预算下联合优化代码与场景数据。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有工作要么能写重建程序但不管码率，要么能压缩但依赖固定操作集或通用先验；缺的是把“程序结构修订 + 连续参数梯度优化 + 比特预算分配”放进同一个闭环，让编码智能体在给定比特预算下同时决定存什么、算什么。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是两阶段闭环。第一阶段不设码率约束，编码智能体用 3D 几何、运动、材质和程序规则描述场景及其随时间演化，通过重建误差反馈和梯度参数优化逐步修正对场景和程序的理解，得到参考重建 X^0。第二阶段利用重建阶段建立的跨帧对应和共享场景结构，在给定比特预算内寻找紧凑表示：引入可微着色模块，用共享神经着色器从紧凑神经纹理合成细局部细节，用可微图像处理调整亮度、颜色和对比度；量化压缩场景数据后，再次以源视频为监督微调场景参数以补偿压缩失真；智能体再根据重建误差和编码程序的实际大小迭代修订程序结构、调整组件容量、重新分配比特。最后，由于播放沿原始相机轨迹，丢弃从不进入视野的场景元素并消除冗余计算。所有 LLM 推理和参数优化都在编码端完成，解码端“代码就是全部所需”。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的关键改动不是“让智能体写代码”本身，而是把外观分解为“必须显式存储的”和“渲染时可计算的”：压缩后的基础纹理保留整体外观，一个全视频共享的轻量神经着色器结合几何信息与紧凑神经纹理合成细局部细节。同一着色函数在空间和时间上复用，就能用少量共享参数和局部特征编码大量视觉细节。这直接针对“纹理占码流大头、压狠了掉画质”的瓶颈。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文的设定是：给定视频和比特预算，沿原始相机轨迹重建；解码端需要执行场景程序（代码即解码器），因此播放器应隔离不可信场景程序（Impact Statement）。论文自述当前代理（3D proxy）为简单和一致起见不使用外部视觉模型构建，这限制了对象分割和几何初始化能力；合成细节可能错误表示文字或物体，需要精确记录的应用应保留源视频。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "VaC 的输入是一段视频 X=(I_1,...,I_T)（T 帧）和一个比特预算 B；输出是一个自包含的动态场景程序 P 及其数据 θ，打包成码流 b，解码后得到重建视频 X̂_b=(Î_1,...,Î_T)。程序 P 规定如何解码数据、构建场景、在给定时间渲染一帧；数据 θ 包括几何、运动控制、纹理和任何学习权重。所有视频共享解释器和运行时库，码流长度 R(b) 包括所有视频专属代码、数据和头部。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "视频 X=(I_1,...,I_T)，T 帧；比特预算 B"
+            ],
+            [
+              "输出",
+              "场景程序 P + 数据 θ，量化编码后打包为码流 b；解码重建 X̂_b"
+            ],
+            [
+              "码流包含",
+              "视频专属代码、几何、运动控制、纹理、学习权重、头部；共享解释器与运行时库不计入"
+            ],
+            [
+              "编码端",
+              "LLM 编码智能体（论文用 GPT-6.3 Astra in Codex）+ 梯度优化；所有 LLM 推理和参数优化在编码端"
+            ],
+            [
+              "解码端",
+              "执行场景程序，沿原始相机轨迹渲染；代码即解码器"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "方法操作步骤",
+          "items": [
+            {
+              "title": "步骤 1：动态场景重建（无码率约束）",
+              "text": "编码智能体比较帧间差异，分离相机运动与物体运动，用几何基元或由深度采样反投影得到的网格构建 3D 代理；刚性连接部件共享变换，铰接部件可沿独立轨迹运动。渲染器在时刻 t 产生表面对应图 U_t，每个像素 p 的 U_t(p) 标识可见表面及其局部纹理坐标，使不同帧中观测同一表面点的像素共享纹理位置。智能体用平方 RGB 差、LPIPS 区域贡献和 DISTS 结构项定位持续误差，并沿 U_t 跨帧追踪：跟随表面点的误差提示纹理问题，遮挡边界附近的误差可能来自运动或深度排序。修订程序后固定结构，反向传播像素和感知损失精调相机运动、表面颜色等参数，得到参考重建 X^0。"
+            },
+            {
+              "title": "步骤 2：可微着色与压缩表示",
+              "text": "学习一个全视频共享的神经着色器 Φ_ω，从粗 RGB 纹理和紧凑神经纹理 Z 合成细局部细节。时刻 t 渲染器产生基础 RGB 图像 Y_t 和几何线索 G_t（如表面身份）；对每个像素 p 在可见表面点 U_t(p) 采样 Z 得到特征图 F_t；着色器从 Y_t、F_t、G_t 的局部邻域预测 RGB 残差；可微图像处理算子 C_ψ 调整亮度、颜色、对比度。Z 和 ω 全视频只传一次。智能体选择 Z 的分辨率和覆盖的表面区域，也可以完全省略 Z（此时 F_t(p) 取固定默认值，着色器仍可从 Y_t 和 G_t 预测残差）；若禁用着色器，残差为零，解码器直接对 Y_t 应用 C_ψ。"
+            },
+            {
+              "title": "步骤 3：率失真优化与程序修订",
+              "text": "组件编码：智能体设置每个纹理的分辨率和编码质量、运动与外观的采样间隔、每组参数的量化步长；编码器跟踪各组件大小并在完整码流上测量 R。参数拟合：纹理压缩改变了着色器输入，因此用播放时可用的基础纹理拟合着色器，固定 P 后通过式 (2) 反向传播更新 Z、ω、ψ；用直通估计器在前向使用量化参数、反向把量化视为恒等。程序修订：智能体比较 X^0 和 X̂_b 相对源 X 的误差，用 U_t 把新误差追溯到来源；用每额外比特的失真下降 g(a,b) 比较不同组件的性价比，例如降低 RGB 分辨率以存储更密的神经纹理，并重新拟合共享着色器以评估组合变化；最后检查完整码流大小并在全片上评估所选程序。"
+            },
+            {
+              "title": "步骤 4：沿相机轨迹解码",
+              "text": "解码器只需要沿记录相机路径的表面对应。丢弃沿该路径从不可见的几何和纹理区域；对可见表面，常可把物体运动与相机投影合并为从运动控制直接映射到屏幕位置和深度的函数，解码器光栅化这些投影表面以恢复着色所需的 U_t，避免每帧重建完整 3D 场景的开销。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\min_{P,\\theta}\\ D(X,\\widehat{X}_{b})\\qquad\\text{subject to}\\quad R(b)\\leq B,$",
+          "plain": "白话解释：在码流长度 R(b) 不超过预算 B 的约束下，选择场景程序 P 和数据 θ，使重建视频 X̂_b 与源视频 X 的平均失真 D 最小。R(b) 包括所有视频专属代码、数据和头部；所有视频共享解释器和运行时库。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\displaystyle F_{t}(p)$ $\\displaystyle=Z\\bigl(U_{t}(p)\\bigr),$ $\\displaystyle\\widehat{I}_{t}$ $\\displaystyle=\\mathcal{C}_{\\psi}\\bigl(Y_{t}+\\Phi_{\\omega}(Y_{t},F_{t},G_{t})\\bigr),$",
+          "plain": "白话解释：第一式说，像素 p 在时刻 t 的神经特征 F_t(p) 是从神经纹理 Z 在可见表面点 U_t(p) 处采样得到的；第二式说，重建帧 Î_t 等于基础 RGB 图像 Y_t 加上着色器 Φ_ω 根据 Y_t、F_t、几何线索 G_t 预测的 RGB 残差，再经可微图像处理 C_ψ 调整亮度、颜色和对比度。Z 和 ω 全视频只传一次，表面移动时解码器用 U_t 为不同像素取回同一特征。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\displaystyle\\mathcal{L}_{\\mathrm{fit}}$ $\\displaystyle=\\lambda_{p}\\,\\mathrm{LPIPS}(\\widehat{A},A)+\\lambda_{d}\\,\\mathrm{DISTS}(\\widehat{A},A)$ $\\displaystyle+\\lambda_{1}\\langle|E|\\rangle+\\lambda_{2}\\langle E^{2}\\rangle,$",
+          "plain": "白话解释：A 和 Â 是从源帧和渲染帧跨片段采样的对应 RGB 块，E=Â−A；⟨·⟩ 对像素和通道取平均。拟合损失用 LPIPS 和 DISTS 两项感知相似度，加上一阶绝对误差和二阶平方误差两项像素保真度，λ 权重平衡感知与像素。直通估计器让前向使用量化参数、反向把量化视为恒等。"
+        },
+        {
+          "type": "formula",
+          "expression": "$g(a,b)=\\frac{D(X,\\widehat{X}_{a})-D(X,\\widehat{X}_{b})}{R(b)-R(a)}.$",
+          "plain": "白话解释：对两个候选码流 a 和 b（R(b)>R(a)），g(a,b) 是每多花一个比特带来的失真下降。智能体用它比较“在一个组件上多花比特的收益”与“在另一个组件上省比特的损失”，例如降低 RGB 分辨率去存更密的神经纹理。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：YachtRide 上的空间与时间比特分配",
+          "text": "在 YachtRide 中，相机平移时岸线上的同一点在图像中移动，但在表面坐标中外观不变，因此一张全景纹理就能覆盖整个镜头；水面即使在表面坐标中也在变化，所以智能体用“每次采样质量换更频繁更新”来权衡。附录 B 表 4 给出三个表面的分配：岸线 2968×178、1 个采样、AVIF 质量 47、6.816 kB；远处水面 1440×468、11 个采样、质量 30、46.012 kB；前景波浪 1366×358、17 个采样、质量 24、79.759 kB。前景波浪更新更频繁提升时间保真度，但每次纹理分到的比特更少；最终场景程序占 272.655 kB。这个例子说明，比特分配取决于表面的时间变化和每次观测的编码成本，而不是统一分辨率。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：使用 UVG 全部 7 个序列和 HEVC-B 5 个序列的前 96 帧，分辨率 1920×1080。对比 VVC 参考编码器 VTM-17.0、DCVC-RT，以及四个生成式编解码器 GLC-Video、GVC-RT、S2VC、YODA。指标为 LPIPS（AlexNet）、DISTS、RGB PSNR 和基于 patch 的 FID（按 S2VC 的 patch 采样）。编码智能体用 GPT-6.3 Astra in Codex，默认推理强度 Max。每个序列设六个比特预算，取自两个 GVC-RT 和四个 YODA 码流的大小。表 1 报告 0.010–0.015 bpp 区间内相对 VTM-17.0 的 BD 指标（对 log 码率取平均差），PSNR 单位为 dB。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1：相对 VTM-17.0 的 BD 指标（0.010–0.015 bpp，平均列）",
+          "headers": [
+            "方法",
+            "LPIPS ↓",
+            "DISTS ↓",
+            "PSNR ↑ (dB)",
+            "FID ↓"
+          ],
+          "rows": [
+            [
+              "DCVC-RT",
+              "+0.002",
+              "+0.009",
+              "+0.377",
+              "+14.829"
+            ],
+            [
+              "GLC-Video",
+              "−0.123",
+              "−0.059",
+              "−7.661",
+              "−34.933"
+            ],
+            [
+              "GVC-RT",
+              "−0.107",
+              "−0.064",
+              "−7.451",
+              "−40.636"
+            ],
+            [
+              "S2VC",
+              "−0.078",
+              "−0.049",
+              "−3.935",
+              "−26.675"
+            ],
+            [
+              "YODA",
+              "−0.147",
+              "−0.093",
+              "−8.107",
+              "−45.966"
+            ],
+            [
+              "Ours (VaC)",
+              "−0.162",
+              "−0.102",
+              "−3.967",
+              "−51.639"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在 0.010–0.015 bpp 区间，VaC 在 UVG 和 HEVC-B 上都取得最低的平均 LPIPS、DISTS 和 FID。相对 DCVC-RT，这些感知收益以 PSNR 为代价（DCVC-RT 的 PSNR 相对 VTM-17.0 为 +0.377 dB，VaC 为 −3.967 dB）。VaC 的平均 PSNR 与 S2VC 相近（−3.967 对 −3.935 dB），并比 GLC-Video、GVC-RT、YODA 高 3.48–4.14 dB。定性上，DCVC-RT 倾向平滑细纹理和模糊复杂结构；生成式编解码器恢复更丰富纹理但有时改变原内容（如 Cactus 中扑克牌文字被扭曲），VaC 保留原始字形并比 DCVC-RT 恢复更多罐子细纹理；在 ShakeNDry 和 BQTerrace 中，VaC 保留更多水花和涟漪，同时让栏杆与水面保持区分。时间稳定性上，GLC-Video、GVC-RT、YODA 出现不同程度的边缘抖动和颜色闪烁，VaC 与 DCVC-RT 保持更稳定的水平带。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "S1 支持“VaC 在 0.010–0.015 bpp 区间取得最低平均 LPIPS、DISTS、FID，并比三个生成式编解码器高 3.48–4.14 dB PSNR”；S2 支持表 1 中 VaC 平均列的具体数值（LPIPS −0.162、DISTS −0.102、PSNR −3.967、FID −51.639）。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 1 是相对 VTM-17.0 的 BD 指标，只在 0.010–0.015 bpp 的 log 码率区间上积分，且每个数据集等权平均；PSNR 单位是 dB，LPIPS/DISTS/FID 是原始单位差。GLC-Video 的码率是熵估计而非实测码流大小。S2VC 和 GVC-RT 的曲线取自已发表结果（Xue et al., 2026; Dang et al., 2026），GLC-Video 的 HEVC-B FID 曲线取自 Dang et al. (2026)。因此这些数字说明的是该低码率区间内的相对表现，不能外推到其他码率或未测数据集。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "可微着色：去掉神经纹理（w/o neural texture）",
+              "setup": "表 2，12 个序列、六个码率，固定码流；仅保留共享着色器与图像处理，不传神经纹理 Z",
+              "result": "LPIPS 从全模型 0.190 升至 0.230（2.17×10^-3 bpp），DISTS 从 0.101 升至 0.120，PSNR 从 26.386 降至 26.208；六个码率上趋势一致",
+              "conclusion": "神经纹理提供局部特征，去掉后感知指标变差，但 PSNR 反而略高，说明它主要贡献感知细节而非像素保真",
+              "status": "reported"
+            },
+            {
+              "name": "可微着色：去掉神经着色（w/o neural shading）",
+              "setup": "表 2，同上；禁用共享着色器，残差为零，解码器直接对基础图像应用图像处理",
+              "result": "LPIPS 从 0.190 升至 0.327，DISTS 从 0.101 升至 0.168，PSNR 从 26.386 升至 27.069",
+              "conclusion": "共享着色器是感知质量的主要来源；去掉后 PSNR 升高但 LPIPS/DISTS 大幅恶化，体现率失真—感知权衡",
+              "status": "reported"
+            },
+            {
+              "name": "可微着色：去掉图像处理（w/o image processing）",
+              "setup": "表 2，同上；禁用可微图像处理 C_ψ",
+              "result": "LPIPS 从 0.190 升至 0.196，DISTS 从 0.101 升至 0.103，PSNR 从 26.386 升至 26.443",
+              "conclusion": "图像处理带来较小但一致的感知增益，代价是略降 PSNR",
+              "status": "reported"
+            },
+            {
+              "name": "可微着色：同时去掉两个分支（w/o both branches）",
+              "setup": "表 2，同上；禁用神经着色和图像处理",
+              "result": "LPIPS 0.337，DISTS 0.171，PSNR 27.107（2.17×10^-3 bpp）；六个码率上均为最差感知指标",
+              "conclusion": "两个分支叠加贡献最大感知收益；论文报告在 0.011 bpp 启用两分支约使 LPIPS 和 DISTS 减半，PSNR 降 0.50 dB",
+              "status": "reported"
+            },
+            {
+              "name": "固定预算下把比特从基础纹理转向神经着色（ParkScene）",
+              "setup": "附录 B：方案一 94.0 kB 背景纹理 + 无局部特征的神经着色器；方案二纹理降到 80.6 kB，额外 11.4 kB 给神经着色（含二值神经纹理）",
+              "result": "着色前更细基础纹理 LPIPS 更低；优化后方案二 LPIPS 从 0.1955 降到 0.1805，DISTS 从 0.0919 降到 0.0853，程序大小从 133.7 降到 131.7 kB",
+              "conclusion": "只看基础纹理的编码器会做出相反分配；共享着色让更粗纹理在固定预算下获得更好感知质量",
+              "status": "reported"
+            },
+            {
+              "name": "两阶段编码 vs 直接编码（Two-stage coding）",
+              "setup": "表 3，ParkScene 和 YachtRide 固定预算（134.679 kB 和 147.789 kB）；比较直接编码与先重建再压缩",
+              "result": "ParkScene：Vanilla Agent LPIPS 0.4151、PSNR 22.598 → Two-stage 0.3448、26.141；YachtRide：Early direct 0.2562、22.398 → Two-stage 0.2388、24.681；论文称平均 PSNR 提升 3 dB",
+              "conclusion": "先重建场景再压缩的两阶段策略显著优于直接编码",
+              "status": "reported"
+            },
+            {
+              "name": "误差反馈（+ Error feedback）",
+              "setup": "表 3，在两阶段基础上加入误差反馈",
+              "result": "ParkScene LPIPS 0.3448→0.3139，DISTS 0.1528→0.1211，PSNR 26.141→26.154；YachtRide LPIPS 0.2388→0.2187，DISTS 0.0925→0.0788，PSNR 24.681→24.789",
+              "conclusion": "误差反馈帮助智能体恢复缺失结构（如 YachtRide 的顶棚支撑），改善感知质量",
+              "status": "reported"
+            },
+            {
+              "name": "比特反馈（+ Bit feedback）",
+              "setup": "表 3，在误差反馈基础上加入比特反馈",
+              "result": "ParkScene LPIPS 0.3139→0.2915，DISTS 0.1211→0.1126，PSNR 26.154→26.264；YachtRide LPIPS 0.2187→0.1809，DISTS 0.0788→0.0538，PSNR 24.789→24.839；论文称两种反馈合计相对两阶段平均降低 LPIPS 近 20%",
+              "conclusion": "比特反馈让智能体在固定预算下重新分配比特（ParkScene 更紧凑编码几何、更频繁更新骑行者外观；YachtRide 少花在尾流、多花在船体和岸线，RGB 纹理总大小变化不到 1%）",
+              "status": "reported"
+            },
+            {
+              "name": "完整模型（Full, differentiable shading）",
+              "setup": "表 3，在两阶段+两种反馈基础上启用可微着色",
+              "result": "ParkScene LPIPS 0.2915→0.1724，DISTS 0.1126→0.0779，PSNR 26.264→26.167；YachtRide LPIPS 0.1809→0.1278，DISTS 0.0538→0.0553，PSNR 24.839→26.439",
+              "conclusion": "可微着色在固定预算下进一步大幅改善感知质量，ParkScene 上 PSNR 略降，YachtRide 上 PSNR 也提升",
+              "status": "reported"
+            },
+            {
+              "name": "沿相机轨迹解码的专用解码器（Jockey）",
+              "setup": "附录 D：用直接计算投影位置、深度和纹理坐标替代完整物体坐标→3D→图像变换；丢弃隐藏部分，保留深度测试",
+              "result": "每帧三角形数从 187,820 降到 85,990；RTX 4080 SUPER 上中位端到端解码时间从 5.082 秒降到 4.184 秒（提升 17.7%），程序增加 505 字节（约 130 kB 基础上）；六个码率上 LPIPS/DISTS 变化低于 10^-5，PSNR 变化低于 10^-4 dB",
+              "conclusion": "沿轨迹解码在不损失质量的前提下减少计算和几何数据",
+              "status": "reported"
+            },
+            {
+              "name": "外部视觉模型辅助构建 3D 代理",
+              "setup": "论文结论与未来工作提到当前代理不使用外部视觉模型构建",
+              "result": "材料未报告使用分割、深度估计或前馈 3D 重建的对比实验",
+              "conclusion": "论文将其列为未来方向，当前材料无法判断其收益",
+              "status": "not_reported"
+            },
+            {
+              "name": "跨视频共享神经材质库",
+              "setup": "论文结论与未来工作提出学习共享神经材质库、只编码场景特定纹理变化",
+              "result": "材料未报告相关实验",
+              "conclusion": "属于未来工作，当前材料无法判断",
+              "status": "not_reported"
+            },
+            {
+              "name": "扩散模型引导生成细节",
+              "setup": "论文结论与未来工作提出用智能体 3D 代理引导扩散模型，使生成细节跟随运动表面以减少闪烁",
+              "result": "材料未报告相关实验",
+              "conclusion": "属于未来工作，当前材料无法判断",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：表 2 的消融显示，共享神经着色器是感知质量的主要来源——去掉它 LPIPS 从 0.190 升到 0.327，但 PSNR 反而从 26.386 升到 27.069；神经纹理在此基础上进一步降低 LPIPS/DISTS，却略降 PSNR；图像处理贡献较小但一致。这说明 VaC 的收益本质上是率失真—感知权衡：它用像素保真度换感知细节，而不是在所有指标上同时占优。表 3 的智能体变体消融则显示，两阶段编码、误差反馈、比特反馈和可微着色是逐级叠加的：两阶段相对直接编码平均提升 PSNR 3 dB；两种反馈合计相对两阶段平均降低 LPIPS 近 20%；可微着色在固定预算下把 ParkScene 的 LPIPS 从 0.2915 降到 0.1724。附录 B 的 ParkScene 分配实验进一步说明，只看基础纹理的编码器会做出相反决策，共享着色改变了比特分配的最优解。需要区分的是：这些消融都在论文设定的固定预算和特定序列上报告，材料没有给出跨更多序列的方差或置信区间。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（据 Conclusion and Future Work 与 Impact Statement）",
+          "items": [
+            "当前 3D 代理为简单和一致起见不使用外部视觉模型构建，限制了对象分割、深度估计或前馈 3D 重建的利用。",
+            "合成细节可能错误表示文字或物体，需要精确记录的应用应保留源视频。",
+            "播放器应隔离不可信场景程序（代码即解码器带来的安全边界）。",
+            "论文提出跨视频共享神经材质库、用 3D 代理引导扩散模型减少闪烁、改进代理本身，均列为未来工作。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在 UVG 和 HEVC-B 的 0.010–0.015 bpp 区间，VaC 取得所评估方法中最低的平均 LPIPS、DISTS 和 FID，并比 GLC-Video、GVC-RT、YODA 高 3.48–4.14 dB PSNR。",
+            "共享神经着色器是感知质量的主要来源；在固定预算下，更粗的基础纹理配合神经着色可以比更细的基础纹理获得更好感知质量（ParkScene：LPIPS 0.1955→0.1805，DISTS 0.0919→0.0853，程序 133.7→131.7 kB）。",
+            "先重建再压缩的两阶段策略相对直接编码平均提升 PSNR 3 dB；误差反馈和比特反馈合计相对两阶段平均降低 LPIPS 近 20%。",
+            "沿相机轨迹的专用解码器在 Jockey 上把每帧三角形数从 187,820 降到 85,990，中位端到端解码时间从 5.082 秒降到 4.184 秒（提升 17.7%），程序仅增加 505 字节，质量变化低于 10^-5（LPIPS/DISTS）和 10^-4 dB（PSNR）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "码率区间限定在 0.010–0.015 bpp；表 1 是相对 VTM-17.0 的 BD 指标，每个数据集等权平均。",
+            "视频为 UVG 7 个序列和 HEVC-B 5 个序列的前 96 帧、1920×1080；播放沿原始相机轨迹。",
+            "编码端使用 GPT-6.3 Astra in Codex（推理强度 Max），所有 LLM 推理和参数优化在编码端完成；解码端执行场景程序。",
+            "GLC-Video 码率为熵估计；S2VC 和 GVC-RT 曲线取自已发表结果；GLC-Video 的 HEVC-B FID 曲线取自 Dang et al. (2026)。",
+            "感知收益以 PSNR 为代价：VaC 平均 PSNR 相对 VTM-17.0 为 −3.967 dB，与 S2VC 的 −3.935 dB 相近，低于 DCVC-RT 的 +0.377 dB。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告编码端总耗时、LLM 调用成本或与基线编码时间的对比；只报告了解码端 Jockey 的中位时间。",
+            "材料未报告跨更多序列的方差、置信区间或失败案例分析；消融主要在 12 个序列平均（表 2）和 ParkScene/YachtRide 两个序列（表 3）上。",
+            "材料未报告使用外部视觉模型构建 3D 代理、跨视频共享神经材质库、扩散模型引导细节的实验结果，这些是论文自述的未来工作。",
+            "材料未报告在非原始相机轨迹、随机访问或交互式播放下的表现；解码器设计依赖沿记录相机路径。",
+            "材料未报告合成细节错误表示文字或物体的定量比例，只在 Impact Statement 中定性提示。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "VaC 的启示是：在极低码率下，把视频写成可执行场景程序并用共享神经着色器复用计算，可以在固定比特预算内用像素保真度换感知质量；但这一结论限定在 0.010–0.015 bpp、沿原始相机轨迹、编码端承担全部 LLM 与优化成本的设定下。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "Abstract 第 4 句",
+      "quote": "On UVG and HEVC-B at 0.010-0.015 bits per pixel, VaC achieves the lowest average LPIPS, DISTS, and FID among the evaluated methods, while surpassing GLC-Video, GVC-RT, and YODA by 3.48-4.14 dB in PSNR.",
+      "supports": "VaC 在 0.010–0.015 bpp 区间取得最低平均 LPIPS、DISTS、FID，并比三个生成式编解码器高 3.48–4.14 dB PSNR。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4 表 1 最后一行（Ours 平均列）",
+      "quote": "Ours | −0.148 | −0.102 | −4.169 | −42.444 | −0.175 | −0.101 | −3.766 | −60.834 | −0.162 | −0.102 | −3.967 | −51.639",
+      "supports": "表 1 中 VaC 在 UVG、HEVC-B 和平均列的具体 BD 指标数值。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.2 第 2 段",
+      "quote": "At 0.011 bpp, enabling both branches roughly halves LPIPS and DISTS while lowering PSNR by 0.50 dB.",
+      "supports": "可微着色两个分支同时启用约使 LPIPS 和 DISTS 减半，PSNR 降 0.50 dB。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.3 第 3 段",
+      "quote": "Together, the two feedback signals reduce LPIPS by nearly 20% on average relative to two-stage coding alone.",
+      "supports": "误差反馈和比特反馈合计相对两阶段编码平均降低 LPIPS 近 20%。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 第 1 段",
+      "quote": "As shown in Table 8, reconstructing the scene before compression improves PSNR by 3 dB on average.",
+      "supports": "先重建再压缩的两阶段策略相对直接编码平均提升 PSNR 3 dB。"
+    },
+    {
+      "id": "S6",
+      "locator": "附录 B 第 3 段",
+      "quote": "After optimization, however, the second allocation yields better perceptual quality, reducing LPIPS from 0.1955 to 0.1805 and DISTS from 0.0919 to 0.0853 over the full sequence, while reducing the program size from 133.7 to 131.7 kB.",
+      "supports": "固定预算下把比特从基础纹理转向神经着色可同时改善感知质量和程序大小。"
+    },
+    {
+      "id": "S7",
+      "locator": "附录 D 第 2 段",
+      "quote": "On an RTX 4080 SUPER, the specialized decoder reduces median end-to-end decoding time from 5.082 to 4.184 seconds, a 17.7% improvement, while adding only 505 bytes to the approximately 130 kB program.",
+      "supports": "沿相机轨迹的专用解码器在 Jockey 上把中位端到端解码时间从 5.082 秒降到 4.184 秒（提升 17.7%），程序仅增加 505 字节。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5 Conclusion and Future Work 第 2 段",
+      "quote": "For simplicity and consistency, VaC currently builds it without external vision models.",
+      "supports": "论文自述当前 3D 代理不使用外部视觉模型构建，这是其局限之一。"
+    },
+    {
+      "id": "S9",
+      "locator": "Impact Statement",
+      "quote": "Synthesized details may misrepresent text or objects, so applications that require an exact record should retain the source. Players should isolate untrusted scene programs.",
+      "supports": "论文自述合成细节可能错误表示文字或物体，且播放器应隔离不可信场景程序。"
+    }
+  ],
+  "limits": [
+    "当前 3D 代理为简单和一致起见不使用外部视觉模型构建，限制了对象分割、深度估计或前馈 3D 重建的利用（§5）。",
+    "合成细节可能错误表示文字或物体，需要精确记录的应用应保留源视频（Impact Statement）。",
+    "播放器应隔离不可信场景程序，因为解码端执行代码（Impact Statement）。",
+    "跨视频共享神经材质库、用 3D 代理引导扩散模型减少闪烁、改进代理本身均列为未来工作，尚未验证（§5）。"
+  ],
+  "suggestedValidation": [
+    "在 0.010–0.015 bpp 之外（更高和更低码率）复现表 1 的 BD 指标，检验结论是否外推。",
+    "报告编码端总耗时、LLM 调用次数与成本，并与基线编码时间对比；当前材料只报告了解码端 Jockey 的中位时间。",
+    "在更多序列上报告方差或置信区间，并分析失败案例（如文字、细结构、快速运动区域）。",
+    "验证使用外部视觉模型（分割、深度估计、前馈 3D 重建）构建 3D 代理对压缩效率和感知质量的影响。",
+    "测试非原始相机轨迹、随机访问和交互式播放下的解码质量与速度，检验沿轨迹解码设计的边界。",
+    "定量评估合成细节错误表示文字或物体的比例，验证 Impact Statement 中的定性提示。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49045.txt",
+    "materialChars": 50101,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 15428,
+      "completion_tokens": 9386,
+      "total_tokens": 24814
+    },
+    "generatedAt": "2027-01-01T00:39:53.238Z"
+  }
+}

@@ -1,0 +1,1036 @@
+{
+  "paperId": "arxiv-2612.49058",
+  "mode": "series",
+  "seriesId": "series-2027-01-01-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:57:52.554Z",
+  "deck": "本篇主线：模板生成基准可被程序归纳精确复现，但需用题面配方审计巧合拟合。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "许多推理基准由参数化模板生成：程序抽取数字、写出题目，并计算标准答案与中间步骤。FinReason Cup 的 Task 1 正是如此，题目用文字描述它期望的计算，评分要求最终答案在指定舍入后精确匹配，每个中间“trace slot”在精确有理数下匹配。这类基准的现实问题是：如果基准公开模板分类和已解实例，参赛者可能不靠“读懂题目”而靠“恢复生成程序”拿高分，从而让分数不再衡量推理能力。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它没有只报告一个高分，而是把“程序归纳能走多远、在哪里会骗过自己”做成了可测量的实验。作者构建了一条预测时不调用语言模型的可执行推理流水线，在 Task 1 的公开练习集、无金标的排行榜集和官方测试集上取得成绩；同时用“题面所述计算”的参考程序检查归纳结果，发现 290 个模板中有 38 个被搜索选中的公式只是拟合了已发布实例中的巧合，却在评测抽样上违背题面配方。"
+        },
+        {
+          "type": "p",
+          "text": "论文还覆盖 Task 3 的审计验证：给定 SEC XBRL 申报片段，报告实例文档给出的目标概念值以及申报自身计算关系所隐含的值。作者用确定性规则引擎执行公开的 XBRL US 数据质量规则，在官方评审下取得 96.62% 的测试集成绩。两条线共同说明：当题目或规则把期望计算写清楚时，执行程序比生成文本更可核验；但“与已解实例完全一致”并不自动等于“公式正确”。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于 LLM 基础方向下的“可执行推理 / 程序归纳与基准审计”研究线，任务来自 FinReason Cup 2026 的 Task 1 和 Task 3。Task 1 的输入是一道由模板生成的金融文字题，输出是最终答案以及最多三个中间 trace slot；成功标准是最终答案按指定小数位 half-up 舍入后与金标相等，slot 在精确有理数下相等，非终止值写成不可约分数。评分按模板→难度格→主题→领域→层级的层级聚合，组合分是 seen 与 hidden 两层的平均。"
+        },
+        {
+          "type": "p",
+          "text": "Task 1 的评测集分为两层：seen stratum 的模板结构出现在已发布训练数据中，hidden stratum 的结构不与任何已发布实例共享。官方测试集 928 例被评分器冻结为 580 个 seen 和 348 个 hidden；hidden 层占主指标的一半，并决定第一平局决胜项。Task 3 的输入是 SEC XBRL 申报片段（含实例文档和 linkbase），输出是目标概念在指定期间的两个数值：实例文档给出的值，以及申报计算关系隐含的值；两个数都必须在官方语言模型评审和确定性评审下精确匹配。"
+        },
+        {
+          "type": "p",
+          "text": "论文的路线约束很明确：预测路径不调用语言模型。Task 1 对 seen 模板用程序归纳，对 hidden 模板用 AI 辅助转录、作者审核的程序；Task 3 用确定性规则引擎执行公开 DQC 规则。因此它要回答的不只是“能不能拿分”，还包括“这种不调用模型的执行路线依赖什么假设、在什么条件下成立、哪些地方会失效”。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在三个地方。第一，模板生成基准虽然每次生成新实例，但如果公开模板分类和已解实例，seen 层就允许闭式恢复：每个组件只要复现已发布金标就能通过检查，分数可能衡量的是“恢复生成程序”而非“读懂新题”。第二，程序搜索通常用留出实例做控制，但留出实例与已发布实例来自同一个相关抽样器，无法暴露只在评测抽样中才被打破的参数关系。第三，即使程序与所有已解实例精确一致，也可能只是拟合了巧合，而题面文字已经写明正确计算；现有门控只看金标复现，不看题面配方。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "退化基线（hypothesis-only、choices-only、不看题目的数学求解器）能探测基准中的统计线索，但这里的规律是程序生成的精确规律，退化基线可以是闭式恢复出的程序本身。",
+            "程序搜索拟合已解实例是竞赛惯例（ARC、Nemotron 挑战），其控制通常是留出同一任务的另一实例；论文显示这种控制在相关抽样器下会漏掉大多数巧合拟合组件。",
+            "语义解析中的“虚假逻辑形式”与代数求解器的推导评分指出“答案对但理由错”的问题；但本杯赛的 trace slot 金标不提供与题面数字的对齐，46 个错误 slot 程序仍复现了全部 11 个金标值。",
+            "动态评测与污染文献主张用新生成实例评测；但论文指出，即使每次实例文本是新的，只要已发布实例共享评测抽样会打破的参数关系，恢复出的程序仍可能违背题面配方。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "模板生成基准的已解实例若与评测抽样共享参数关系，程序归纳可以精确复现全部金标却选错公式；现有门控和留出控制都抓不到这种“巧合拟合”，需要题面配方作为独立参照。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“验证环节”而不是改“搜索算法”。理由来自一个可检验的观察：门控的证据是方程组，11 个已解实例给出 11 个约束；如果抽样器在全部 11 个实例中把两个参数固定成某种关系，就没有约束能区分“读参数 A 的程序”和“读参数 B 的程序”，搜索会按自己的排序返回更小的那个，而两者都能通过门控。因此，单纯加强搜索或换留出实例都解决不了问题，必须引入一个独立于已解实例的参照。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“与已解金标一致”拆成两个检查：门控仍要求组件复现全部 11 个金标；另加“题面所述计算”的参考程序，在未标注的评测抽样上比较搜索组件与参考程序的输出。参考程序从题面文字（或 11 个模板的公开生成器函数）读出，也通过同一门控。两者都过门控时，参考程序优先，因为门控无法给两个都通过的公式排序。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点是题目本身用文字写明了期望计算，且杯赛发布了未标注的评测抽样，二者合起来提供了“区分输入 + 独立参照”。代价是参考程序依赖作者对题面的阅读，阅读错误可能被掩盖；论文报告了一个自身阅读错误被暴露并修正的例子。适用边界是：方法需要题目陈述计算、需要可用的未标注抽样；对不陈述计算的基准，这条检查不适用。"
+        },
+        {
+          "type": "p",
+          "text": "对 hidden stratum，恢复路线没有已解实例可用，论文改用 AI 辅助转录、作者审核的每模板程序；对 Task 3，则把公开数据质量规则直接执行为确定性引擎。三者共同的设计原则是：预测路径只执行程序或规则，不生成文本；每个输出都能被复现和检查。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Task 1 的流水线分三部分：识别模板、运行该模板归纳出的程序、按评分器契约序列化。问题正文中的所有数字被替换为占位符并压缩空白，得到“形状”作为索引键；索引由 3,190 个有金标实例构建，共 321 个精确键，没有键映射到两个模板。查找按精确形状、宽松键（大小写折叠、去复数、去标点）、相似度高于 0.93 的模糊匹配三级进行。数字分词器把有理数当作单个 token，避免把 $-3/17$ 这类字面分数拆成两个数。"
+        },
+        {
+          "type": "table",
+          "caption": "Task 1 输入输出与成功标准",
+          "headers": [
+            "环节",
+            "输入",
+            "输出",
+            "成功标准"
+          ],
+          "rows": [
+            [
+              "模板识别",
+              "题目正文（数字掩码后的形状）",
+              "模板 ID",
+              "与已发布模板标签一致；测试集 580 例匹配、348 例不匹配"
+            ],
+            [
+              "程序归纳",
+              "每模板 11 个已解实例（10 训练 + 1 练习）",
+              "最终答案程序与 trace slot 程序",
+              "在精确有理数下复现全部 11 个金标值"
+            ],
+            [
+              "题面配方检查",
+              "未标注评测抽样 + 参考程序",
+              "替换或保留组件",
+              "搜索组件与参考程序在全部 1,160 个未标注 seen 抽样上一致"
+            ],
+            [
+              "序列化",
+              "程序输出",
+              "提交文件",
+              "终止值写有限小数，非终止值写不可约分数；非法序列化会拒绝整个提交"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "程序归纳与审计的操作步骤",
+          "items": [
+            {
+              "title": "提取参数",
+              "text": "从题目正文按顺序抽出数字作为参数 $p_{0}..p_{k}$，把字面 true/false 追加为 1/0（9 个模板带布尔量）。"
+            },
+            {
+              "title": "自底向上枚举表达式",
+              "text": "在 $+$、$-$、$\\times$、$\\div$、min/max、$1\\pm x$ 增长偏移、零截断、整数或参数幂上枚举表达式，按表达式在全部 11 个实例上的值向量建键，观测等价的表达式合并为一个池条目。"
+            },
+            {
+              "title": "目标反演与槽位顺序求解",
+              "text": "池中缺少目标时用一个额外算子反演；half-up 舍入目标只知半 ulp 区间，用排序池上的二分搜索找操作数并精确验证。trace slot 按顺序求解，每个已解槽位作为后续槽位和最终答案的叶子，镜像生成器构建推理链的方式。"
+            },
+            {
+              "title": "保留最小表达式并通过门控",
+              "text": "保留复现全部金标值的最小表达式；每个组件对全部 11 个金标实例重放，slot 在精确有理数下、最终答案在评分器规范化下都通过才发布。"
+            },
+            {
+              "title": "题面配方检查与替换",
+              "text": "为 806 个带数值量的已发布组件写参考程序（从题面文字或 11 个模板的公开生成器函数读出），在 1,160 个未标注 seen 抽样上比较；不一致时参考程序优先，替换后仍须通过同一 11 实例门控。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "trace_1 = p1 * (p2 * 4); trace_2 = p3 + p3; final = (p0 - trace_1) / trace_2",
+          "plain": "白话解释：这是搜索在 corporate_finance.eps.eps_pref_div_split_weighted.advanced 模板上选中的程序。$p_{3}$ 是期初股数，$p_{4}$ 是拆股因子；已发布实例中 $p_{4}$ 恒为 2，所以 $p_{3}+p_{3}$ 与 $p_{3}*p_{4}$ 在 11 个实例上完全一致。题面配方要求 trace_2 = p3 * p4；当评测抽样出现 $p_{4}=3$ 时，搜索程序给出 1,200,000 调整股数和 5.79 的每股收益，而题面配方给出 1,800,000 和 3.86。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：三比一拆股暴露巧合拟合",
+          "text": "某模板的 11 个已解实例全部是二比一拆股，搜索因此把“期初股数翻倍”硬编码为 $p_{3}+p_{3}$，复现了全部金标。排行榜抽样出现 600,000 期初股数、拆股因子 3：搜索程序返回 1,200,000 调整股数和 5.79 的每股收益；题面文字要求乘以拆股因子，正确结果是 1,800,000 和 3.86。两个程序都通过 11 实例门控，只有题面配方检查能在未标注抽样上区分它们。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：Task 1 使用杯赛发布的 2,900 个训练案例（每模板 10 个）、290 个公开练习案例（每模板 1 个，带金标）、580 个排行榜案例（无金标）和 928 个测试案例（官方评分器冻结为 580 seen + 348 hidden）。所有分数由组织者未修改的评分、验证和打包代码作为子进程产生；论文报告其 harness 复现了杯赛发布的 baseline-b0 和 baseline-b1 练习集数字到最后一位。Task 3 使用 332 个练习案例、680 个开发案例和 680 个测试案例，官方评审为语言模型评审和确定性评审。"
+        },
+        {
+          "type": "table",
+          "caption": "Task 1 主要结果（组织者评分器）",
+          "headers": [
+            "数据集",
+            "最终答案分",
+            "步骤分",
+            "最终答案数",
+            "槽位数"
+          ],
+          "rows": [
+            [
+              "练习集 290 例（样本内）",
+              "1.0000",
+              "1.0000",
+              "290/290",
+              "518/518"
+            ],
+            [
+              "排行榜 580 例（无金标）",
+              "1.0000",
+              "1.0000",
+              "580/580",
+              "1,036/1,036"
+            ],
+            [
+              "排行榜最强组织者基线 Advanced",
+              "0.9844",
+              "0.9900",
+              "–",
+              "–"
+            ],
+            [
+              "官方测试集（组合）",
+              "0.9992",
+              "0.9954",
+              "927/928",
+              "–"
+            ],
+            [
+              "官方测试集 hidden 层",
+              "1.0000",
+              "–",
+              "348/348",
+              "456/456"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：练习集满分是样本内上限，因为练习实例就是每个组件复现的 11 个实例之一。排行榜 580 例无金标，流水线匹配全部最终答案和 1,036 个槽位，高于最强组织者基线的 0.9844 和 0.9900。官方测试集组合最终答案 0.9992、组合步骤 0.9954，927/928 个最终答案正确，排名 27 队中第 4，与另外三队并列最高最终答案分；hidden 层 348 个最终答案全部正确。Task 3 规则引擎在官方评审下测试集 96.62%，排名 23 队中第 5；开发集最终版在确定性评审下 97.21%（661/680），组织者规则基线为 31.76%。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持排行榜满分、官方测试集排名与 hidden 层满分、Task 3 测试集成绩这三项主结果。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "练习集满分是样本内结果，不能当作泛化证据。排行榜满分是在无金标条件下取得的，但未标注排行榜题目被用于决定 stage 5 替换哪些组件。官方测试集 hidden 层的 348 个答案来自 AI 辅助转录、作者审核的每模板程序，不是程序归纳；该层没有公开金标，组织者分数是唯一 ground truth。Task 3 的 96.62% 依赖官方评审，且测试集答案和规则名不公开，23 个错误中哪些来自规则选择、哪些来自数据问题无法逐例确认。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "搜索阶段消融（stage 1–3）",
+              "setup": "stage 1 成对池加一次反演；stage 2 加一层乘法；stage 3 加目标变换、三四项和积剥离、几何和、派生指数、分段条件。",
+              "result": "stage 1 验证 237/290 个最终答案，stage 2 到 260，stage 3 到 283；stage 4 用生成器形式补 7 个到 290。",
+              "conclusion": "搜索覆盖随阶段递增，但 7 个最终答案仍需生成器形式，说明纯枚举在深层表达式上有边界。",
+              "status": "reported"
+            },
+            {
+              "name": "有理数感知分词器",
+              "setup": "对比朴素数字正则与把有理数当单 token 的分词器。",
+              "result": "朴素分词使 12 个模板参数计数不稳定，形状索引碎片化为 457 个键，排行榜和测试 seen 集精确匹配分别为 572 和 560；有理数感知分词器消除不稳定模板，321 个键，精确匹配提升到 578。",
+              "conclusion": "分词器是模板识别精确匹配的关键组件。",
+              "status": "reported"
+            },
+            {
+              "name": "留出重建控制（held-out rebuild）",
+              "setup": "仅用 2,900 个训练案例重建 stage 1–3 搜索，留出练习实例，在 290 个练习案例上评分。",
+              "result": "留出构建自身有 86 个巧合拟合组件，其中 76 个仍精确复现留出实例，只抓到 10 个；练习集最终答案分从 0.9626 降到 0.9493，步骤分从 0.9906 降到 0.9820。",
+              "conclusion": "留出同一抽样器的实例作为控制会漏掉大多数巧合拟合，不能替代题面配方检查。",
+              "status": "reported"
+            },
+            {
+              "name": "题面配方检查与关系扫描",
+              "setup": "对 806 个带数值量的已发布组件写参考程序，在 1,160 个未标注 seen 抽样上比较；另扫描已发布参数列中的精确关系。",
+              "result": "关系扫描标记 101 个模板，其中 72 个程序正确；配方检查确认 38 个模板的搜索公式违背题面，替换 36 个模板的 72 个组件后，806 个组件在 1,160 个抽样上零不一致。",
+              "conclusion": "配方检查能抓到关系扫描漏掉的 9 个模板（舍入巧合、阈值巧合、词/标志代理、非线性恒等式），但依赖作者对题面的阅读。",
+              "status": "reported"
+            },
+            {
+              "name": "Task 3 规则范围与策略消融",
+              "setup": "在开发集上测试加入 DQC_US_0117 的 assertion 10093，以及 DQC_US_0015 多个合格负值事实的保留策略（保留最后一个、保留最大幅值）。",
+              "result": "加入 assertion 10093 增加 1 例且不改变练习预测；保留最后一个损失 2 例，保留最大幅值损失 3 例；最终策略保留无维度事实，否则保留文档顺序第一个。",
+              "conclusion": "规则范围扩展有小幅正收益，事实选择策略有可测代价，最终策略由开发集选择。",
+              "status": "reported"
+            },
+            {
+              "name": "hidden stratum 程序归纳消融",
+              "setup": "hidden stratum 的 348 个测试案例没有已解实例，形状匹配不命中任何模板。",
+              "result": "论文未报告对 hidden 层做程序归纳的消融；该层答案来自 AI 辅助转录、作者审核的每模板程序。",
+              "conclusion": "在该设定下程序归纳对 hidden 层不适用，因为缺少已解实例；这是设定限制而非组件无效。",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的核心结论不是“某个模块无效”，而是“门控的证据结构有盲区”。11 个已解实例给出 11 个约束；当抽样器在全部实例中固定两个参数的关系时，两个程序都通过门控，搜索按表达式大小排序选一个。留出重建之所以失败，是因为留出实例仍来自同一相关抽样器：86 个巧合拟合组件中 76 个仍复现留出实例。题面配方检查之所以有效，是因为它引入了独立于已解实例的参照和能打破关系的未标注抽样。关系扫描是筛查而非判决：101 个被标记模板中 72 个程序正确，每个标记仍需读题确认。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "练习集满分是样本内结果，由门控保证，不能当作泛化证据。",
+            "题面配方检查是与作者对题目阅读的一致，不是外部金标；阅读错误若与搜索错误在所有未标注抽样上巧合一致则不可见。",
+            "每个模板只有 4 个未标注抽样，未被任何抽样打破的巧合保持不可见，但也不会影响分数。",
+            "hidden stratum 的测试集不发布金标，程序依赖作者审核和检查，组织者 hidden 分数是唯一 ground truth。",
+            "设计观察只在一个杯赛上测量；关系扫描可迁移到其他发布已解实例的参数化生成基准，但需逐基准验证。",
+            "Task 3 的 held-out 分数在共享申报人的案例上测量，主要反映规则逻辑而非新申报人泛化；练习文件在 185/332 例中截断实例文档，45/52 个 held-out 错误源于此。",
+            "Task 3 测试集答案和规则名不公开，23 个错误中哪些来自规则选择、哪些来自数据问题无法逐例确认。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "对模板生成且题面陈述计算的基准，预测时不调用语言模型的程序归纳流水线可以在 seen 层精确复现已发布金标，并在无金标排行榜上匹配全部 580 个最终答案和 1,036 个槽位。",
+            "与已解实例精确一致不能保证公式正确：290 个模板中 101 个的已发布实例共享评测抽样会打破的参数关系，38 个模板的搜索公式违背题面配方。",
+            "留出同一抽样器的实例作为控制会漏掉大多数巧合拟合：留出重建的 86 个巧合拟合组件中 76 个仍复现留出实例。",
+            "题面配方检查在未标注抽样上识别出 38 个模板，替换 72 个组件后 806 个组件在 1,160 个抽样上零不一致。",
+            "Task 3 的确定性规则引擎在官方评审下测试集 96.62%，排名 23 队中第 5；开发集确定性评审 97.21%。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "题目用文字陈述期望计算，且基准发布已解实例和未标注评测抽样。",
+            "模板识别能通过数字掩码形状匹配到已发布模板；hidden stratum 不满足此条件，需改用转录程序。",
+            "参考程序由作者从题面或公开生成器函数读出并通过同一 11 实例门控；阅读错误需被暴露抽样检查。",
+            "Task 3 结论依赖公开 DQC 规则和申报结构；规则范围外的发现走固定顺序的回退证据。",
+            "官方分数依赖组织者评分器和评审；Task 1 测试集 hidden 层无公开金标。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "未被 4 个未标注抽样打破的巧合保持不可见；论文未报告其数量或影响。",
+            "hidden stratum 的 348 个答案没有公开金标，程序正确性只由作者审核、双模型阅读、裁决和盲审支持。",
+            "Task 3 测试集 23 个错误的具体归因未公开；DQC_US_0015 的事实选择策略在测试集上有 22 个答案依赖该策略，多于 15 个错误。",
+            "关系扫描和配方检查在其他生成基准上的迁移效果未测量；论文只在一个杯赛上报告。",
+            "与其他同方向工作的比较需与其他篇的证据对照后再比较；本篇材料不足以给出统一排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "当基准把期望计算写在题面里时，程序归纳可以精确复现已解实例，但“与金标一致”只是必要条件；用题面配方在未标注抽样上做独立检查，才能把恢复能力与巧合拟合分开。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 1 段",
+      "quote": "In the FinReason Cup at IEEE BigData 2026, the pipeline matches every final answer and reasoning step of the in-sample practice split and 580 leaderboard cases whose gold is withheld, and official Task 1 test scoring ranks it fourth of 27, tied for the most correct final answers.",
+      "supports": "Task 1 在练习集、排行榜和官方测试集上的主结果与排名。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要第 1 段",
+      "quote": "Its XBRL rule engine scores 96.62% on the Task 3 test set under the official judge, ranking fifth of 23.",
+      "supports": "Task 3 规则引擎的测试集成绩与排名。"
+    },
+    {
+      "id": "S3",
+      "locator": "§IV-A 第 3 段",
+      "quote": "the entry scores 1.0000 on hidden final answers, 0.9992 on combined ones and 0.9954 on combined steps, with 927 of 928 finals correct, a count no entry exceeds, and ranks fourth of 27 teams",
+      "supports": "官方测试集组合分、hidden 层满分与 927/928 最终答案数。"
+    },
+    {
+      "id": "S4",
+      "locator": "摘要第 1 段",
+      "quote": "The check identified 38 of 290 templates whose selected formula fit a coincidence that held in the released instances but not in evaluation draws; a separate held-out rebuild missed 76 of its own 86 coincidence-fitted components.",
+      "supports": "题面配方检查识别 38 个巧合拟合模板，留出重建漏掉 76/86。"
+    },
+    {
+      "id": "S5",
+      "locator": "§IV-C 第 1 段",
+      "quote": "Exact agreement with released solved instances can conceal a recovered formula that contradicts the question’s stated recipe, and on 38 of this benchmark’s 290 templates it did.",
+      "supports": "与已解实例精确一致不能保证公式正确。"
+    },
+    {
+      "id": "S6",
+      "locator": "§IV-C 第 4 段",
+      "quote": "The 5 September search selected a coincidence-fitted formula on 38 of the 290 templates, in 82 components.",
+      "supports": "38 个模板对应 82 个巧合拟合组件。"
+    },
+    {
+      "id": "S7",
+      "locator": "§IV-C 第 6 段",
+      "quote": "The held-out build carries 86 coincidence-fitted components of its own, and 76 of them reproduce the withheld instance exactly, leaving 10 that it catches.",
+      "supports": "留出重建只抓到 10 个，漏掉 76 个。"
+    },
+    {
+      "id": "S8",
+      "locator": "§IV-C 第 7 段",
+      "quote": "Every component the search shipped was compared with its reference on all 1,160 unlabelled seen-stratum draws, and the comparison first flagged 39 templates, 38 of them confirmed on a draw that exposes the coincidence, against 29 for the relation scan alone (Table IV).",
+      "supports": "配方检查在 1,160 个未标注抽样上比较，确认 38 个模板，关系扫描单独为 29 个。"
+    },
+    {
+      "id": "S9",
+      "locator": "§IV-C 第 8 段",
+      "quote": "The relation scan is a screen and not a verdict: 72 of the 101 templates it flags carry a correct program, so each flag still needs a reading of the question.",
+      "supports": "关系扫描是筛查而非判决，101 个标记中 72 个程序正确。"
+    },
+    {
+      "id": "S10",
+      "locator": "§IV-C 第 8 段",
+      "quote": "Where both programs clear the gate, the reference wins, because the gate cannot rank two programs that both clear it; 72 components in 36 templates were replaced and the other two templates take their generator form.",
+      "supports": "两者都过门控时参考程序优先，替换 36 个模板的 72 个组件。"
+    },
+    {
+      "id": "S11",
+      "locator": "§IV-C 第 8 段",
+      "quote": "After the replacement no shipped component with a reference form disagrees with it on any of the 1,160 draws.",
+      "supports": "替换后 806 个组件在 1,160 个抽样上零不一致。"
+    },
+    {
+      "id": "S12",
+      "locator": "§IV-C 第 3 段",
+      "quote": "On 101 templates some unlabelled draw breaks the relation, and those are the ones that matter here.",
+      "supports": "101 个模板的已发布实例共享评测抽样会打破的关系。"
+    },
+    {
+      "id": "S13",
+      "locator": "§IV-C 第 3 段",
+      "quote": "The breaks concentrate on the test draws: 676 there against 62 across the leaderboard draws, 101 templates against 14, so the leaderboard draws largely preserve what breaks on the test draws.",
+      "supports": "关系打破集中在测试抽样，排行榜抽样大多保留关系。"
+    },
+    {
+      "id": "S14",
+      "locator": "§IV-C 第 5 段",
+      "quote": "In the share-split case, every labelled instance of the earnings-per-share template splits two for one, so a program that doubles the beginning share count reproduces all eleven gold values, while the question text says to multiply beginning shares by the split factor.",
+      "supports": "拆股例子：搜索程序硬编码翻倍，题面要求乘以拆股因子。"
+    },
+    {
+      "id": "S15",
+      "locator": "§IV-C 第 5 段",
+      "quote": "On the leaderboard draw with 600,000 beginning shares and a factor of 3, the searched program returned 1,200,000 adjusted shares and earnings per share of 5.79, where the stated recipe gives 1,800,000 and 3.86.",
+      "supports": "拆股例子中两个程序的具体输出差异。"
+    },
+    {
+      "id": "S16",
+      "locator": "§IV-C 第 9 段",
+      "quote": "An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中 53 个最终答案和 78 个槽位来自违背参考程序的巧合拟合组件。"
+    },
+    {
+      "id": "S17",
+      "locator": "§IV-C 第 9 段",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标至少在 52/53 个最终答案上与参考程序一致。"
+    },
+    {
+      "id": "S18",
+      "locator": "§IV-C 第 8 段",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "作者自身阅读错误被暴露抽样检查发现并修正。"
+    },
+    {
+      "id": "S19",
+      "locator": "§IV-C 第 8 段",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "配方检查依赖作者阅读，若阅读错误与搜索错误在所有未标注抽样上巧合一致则不可见。"
+    },
+    {
+      "id": "S20",
+      "locator": "§III-A 第 2 段",
+      "quote": "The rational-aware tokeniser removes every unstable template, needs 321 keys and lifts exact matching on both sets to 578, with the remainder caught by the fuzzy tier.",
+      "supports": "有理数感知分词器将精确匹配提升到 578，其余由模糊层捕获。"
+    },
+    {
+      "id": "S21",
+      "locator": "§III-A 第 2 段",
+      "quote": "a naive number regex splits them in two, which destabilises the parameter count of twelve templates across their own instances and fragments the shape index to 457 keys, with 572 and 560 exact matches among the 580 seen cases of the leaderboard and test sets.",
+      "supports": "朴素分词器导致 12 个模板不稳定、索引碎片化为 457 键、精确匹配 572/560。"
+    },
+    {
+      "id": "S22",
+      "locator": "§III-B 第 2 段",
+      "quote": "Stage 1, the cheap pool, validates 237 of 290 finals. Stage 2 adds one multiplicative level over the question’s own quantities (the shape of weighted averages and discounted sums) and reaches 260. Stage 3 adds target transforms (solve $T\\cdot D$ for a question quantity $D$ , divide back), three- and four-term sum-of-products peeling, geometric sums, derived exponents such as $(1+r/(100m))^{mn}$ , and piecewise conditionals, and reaches 283.",
+      "supports": "搜索阶段消融：237→260→283 个最终答案。"
+    },
+    {
+      "id": "S23",
+      "locator": "§III-B 第 1 段",
+      "quote": "It validates 283 of the 290 template finals and 513 of the 518 slot definitions. The seven finals it does not reach are written from the public FinChain generator functions.",
+      "supports": "搜索验证 283/290 最终答案和 513/518 槽位，7 个最终答案来自生成器函数。"
+    },
+    {
+      "id": "S24",
+      "locator": "§III-C 第 1 段",
+      "quote": "Every component is replayed against all eleven gold instances: a slot is emitted at prediction time only if it reproduced all eleven gold slot values under exact rational equality, and a final answer only if it reproduced all eleven gold answers under the scorer’s own canonicalisation.",
+      "supports": "11 实例门控的逐组件重放规则。"
+    },
+    {
+      "id": "S25",
+      "locator": "§III-C 第 2 段",
+      "quote": "Writing a terminating value as a fraction is a validation error that rejects the whole submission rather than costing one wrong answer, and 9.6% of the labelled corpus’s gold slot values are non-terminating.",
+      "supports": "序列化契约：终止值写分数会拒绝整个提交，9.6% 金标槽位非终止。"
+    },
+    {
+      "id": "S26",
+      "locator": "§III-D 第 1 段",
+      "quote": "The ranked entry answers all 348 cases, every final answer and all 456 trace slots, with one program per hidden template, its output rounded and serialised under the same contract as the induced programs.",
+      "supports": "hidden 层 348 例、456 槽位由每模板程序回答。"
+    },
+    {
+      "id": "S27",
+      "locator": "§III-D 第 1 段",
+      "quote": "For the 116 hidden templates, the author directed the work throughout: an AI assistant transcribed each question’s stated calculation into a small deterministic program, and the author reviewed every program before submission, revising those her review questioned.",
+      "supports": "116 个 hidden 模板程序由 AI 辅助转录、作者审核。"
+    },
+    {
+      "id": "S28",
+      "locator": "§III-D 第 2 段",
+      "quote": "The adjudicator, who re-read all 116, confirmed the agreed reading on 107 and settled the other 9, and blind audits covered all 116.",
+      "supports": "双模型阅读、裁决和盲审覆盖全部 116 个 hidden 模板。"
+    },
+    {
+      "id": "S29",
+      "locator": "§IV-A 第 1 段",
+      "quote": "On the 290-case practice split the pipeline matches 290 of 290 final answers and 518 of 518 trace slots (Table II). That perfect score is the in-sample ceiling the gate guarantees, since the practice instance is one of the eleven that every shipped component reproduces.",
+      "supports": "练习集满分是样本内上限。"
+    },
+    {
+      "id": "S30",
+      "locator": "§IV-A 第 2 段",
+      "quote": "On the development leaderboard’s 580 cases, whose gold is withheld, the entry scores 1.0000 on final answers and on reasoning steps, matching all 580 finals and all 1,036 slots, against 0.9844 and 0.9900 for the strongest organizer baseline (Table II).",
+      "supports": "排行榜 580 例满分，对比最强组织者基线 0.9844/0.9900。"
+    },
+    {
+      "id": "S31",
+      "locator": "§IV-A 第 2 段",
+      "quote": "Because the upload is the entry’s first on that board, no board score or gold value informed any solver; the unlabelled leaderboard questions did inform which components stage 5 replaces (Section III-C).",
+      "supports": "排行榜分数未用于拟合，但未标注排行榜题目用于决定 stage 5 替换。"
+    },
+    {
+      "id": "S32",
+      "locator": "§IV-B 第 1 段",
+      "quote": "A template counts as fully validated only if its final and every slot reproduce all eleven gold instances, and all 290 do, at every difficulty level. Search misses seven finals, four advanced and three intermediate, none basic, where the induced expressions run deepest, such as discounted cash flows that add a Gordon terminal value.",
+      "supports": "全部 290 个模板在最终答案和槽位上完全验证；搜索漏掉 7 个最终答案，4 个 advanced、3 个 intermediate。"
+    },
+    {
+      "id": "S33",
+      "locator": "§IV-D 第 1 段",
+      "quote": "Table V gives template-match coverage per split: every training, practice, and leaderboard case matches a known shape, as do 580 of the 928 test cases, two for each of the 290 templates, and the 348 it cannot match equal the count the scorer freezes as the hidden stratum.",
+      "supports": "形状匹配覆盖 580/928 测试案例，348 个不匹配等于 hidden 层计数。"
+    },
+    {
+      "id": "S34",
+      "locator": "§IV-D 第 2 段",
+      "quote": "Once the literal words “true” and “false” are masked along with the numbers, the 348 unmatched cases are 116 templates of three draws each. They are new multi-step scenarios, such as the carbon price at which buying credits costs the same as abating internally, and none reaches 0.21 shape similarity to a seen template.",
+      "supports": "348 个不匹配案例是 116 个模板各 3 个抽样，与已见模板相似度不超过 0.21。"
+    },
+    {
+      "id": "S35",
+      "locator": "§V-A 第 2 段",
+      "quote": "Harder templates also carry relations that the evaluation draws break more often, and the search selected a coincidence-fitted formula on 4 of 116 basic templates, 16 of 116 intermediate and 18 of 58 advanced.",
+      "supports": "巧合拟合按难度分布：basic 4/116、intermediate 16/116、advanced 18/58。"
+    },
+    {
+      "id": "S36",
+      "locator": "§V-B 第 1 段",
+      "quote": "Because the combined score is the mean of the strata, a perfect seen score is worth 0.50 combined, and between entries whose seen scores tie, the hidden score decides both the combined-score order and the first tiebreaker.",
+      "supports": "组合分是两层平均，hidden 层决定平局排序。"
+    },
+    {
+      "id": "S37",
+      "locator": "§V-C 第 1 段",
+      "quote": "Parsing a stated formula needs one written out, which 46 of the 174 intermediate and advanced practice cases have after an equals sign, against 3 of the 348 hidden cases. The remaining route is the step that stage 5 applies to seen templates, a program written for each template from its question text; the ranked entry takes this route (Section III-D).",
+      "supports": "hidden 层只有“从题面文字写程序”这条路线满足全部 348 例的前提。"
+    },
+    {
+      "id": "S38",
+      "locator": "§VI 第 1 段",
+      "quote": "Task 3 [17] is “targeted numeric-fact verification”: given an excerpt of an SEC XBRL filing, with its instance document and linkbases, report the value the instance document gives for a target concept in a stated period and the value that the filing’s own calculation relationships imply.",
+      "supports": "Task 3 的任务定义与输入输出。"
+    },
+    {
+      "id": "S39",
+      "locator": "§VI 第 2 段",
+      "quote": "Our entry is a deterministic engine that reads only the case’s query, which carries the filing excerpt, and implements selected mechanisms of the three rules in exact decimal arithmetic, with explicit policies where a rule leaves a choice open.",
+      "supports": "Task 3 引擎是确定性规则执行，使用精确十进制算术。"
+    },
+    {
+      "id": "S40",
+      "locator": "§VI 第 4 段",
+      "quote": "On those cases the engine scores 53.15% under the deterministic judge (Table VI), against 6.31% for the organizers’ rule baseline rerun with their kit; on the full practice set the same rerun reproduces the 7.53% they publish.",
+      "supports": "Task 3 held-out 111 例 53.15%，组织者规则基线 6.31%。"
+    },
+    {
+      "id": "S41",
+      "locator": "§VI 第 4 段",
+      "quote": "Most held-out misses come from the practice files themselves, which cut the instance document at 32,768 characters in 185 of the 332 cases, often removing the target fact: 45 of the 52 held-out misses trace to that cut.",
+      "supports": "练习文件截断导致 45/52 个 held-out 错误。"
+    },
+    {
+      "id": "S42",
+      "locator": "§VI 第 4 段",
+      "quote": "The development and test files show no such cut, and on the 47 held-out cases with a complete instance document the engine scores 93.62%.",
+      "supports": "完整实例文档的 47 个 held-out 案例上 93.62%。"
+    },
+    {
+      "id": "S43",
+      "locator": "§VI 第 4 段",
+      "quote": "Its final version scores 97.21% (661 of 680) under the deterministic judge, and the organizers publish 31.76% and 33.09% for their rule baseline there under the deterministic and official judges.",
+      "supports": "Task 3 开发集最终版 97.21%，组织者规则基线 31.76%/33.09%。"
+    },
+    {
+      "id": "S44",
+      "locator": "§VI 第 5 段",
+      "quote": "Adding assertion 10093 of DQC_US_0117 gained one case and changes no practice prediction. Among several qualifying negative facts, keeping the last lost two cases and keeping the largest magnitude lost three, so the engine keeps the fact without dimensions and, failing that, the first in document order.",
+      "supports": "Task 3 规则范围与事实选择策略消融。"
+    },
+    {
+      "id": "S45",
+      "locator": "§VI 第 6 段",
+      "quote": "Seventeen groups of byte-identical queries, all with a cut instance document, carry conflicting gold pairs under DQC_US_0015 and DQC_US_0117, so no deterministic system that reads only the query can match more than 308 of the 332 practice cases exactly (92.77%), the most that one answer per distinct query can match.",
+      "supports": "练习集数据冲突使任何只读查询的确定性系统上限为 308/332。"
+    },
+    {
+      "id": "S46",
+      "locator": "§VI 第 6 段",
+      "quote": "The final test file, accepted on 3 October, scores 96.62% under the official judge and ranks fifth of 23. By rule, the organizers report 464 of 464 test cases correct for DQC_US_0126, all inside its implemented scope, 147 of 162 for DQC_US_0015 and 46 of 54 for DQC_US_0117.",
+      "supports": "Task 3 测试集 96.62%、排名第 5，以及按规则的正确数。"
+    },
+    {
+      "id": "S47",
+      "locator": "§VI 第 6 段",
+      "quote": "Under DQC_US_0015 the fact a case keeps is the open choice: 22 test answers depend on the fact-selection policy, more than the 15 misses, and both alternative policies lost on development.",
+      "supports": "DQC_US_0015 事实选择策略影响 22 个测试答案，多于 15 个错误。"
+    },
+    {
+      "id": "S48",
+      "locator": "§VI 第 6 段",
+      "quote": "For DQC_US_0117 the engine implements both of the rule’s assertions; across all rules, 11 test answers, against 2 on development, come from fallback evidence outside the implemented scopes, 10 of them a dimensional difference on a network DQC_US_0117 does not check.",
+      "supports": "11 个测试答案来自实现范围外的回退证据。"
+    },
+    {
+      "id": "S49",
+      "locator": "§VI 第 6 段",
+      "quote": "These are diagnostic groups, not identified errors: with test answers withheld, which of them account for the 23 misses is unknown.",
+      "supports": "测试集 23 个错误的具体归因未知。"
+    },
+    {
+      "id": "S50",
+      "locator": "§VII 第 4 段",
+      "quote": "The relation scan adds a second condition the remedy does not state: the released instances must be generic, holding no exact relation that evaluation draws are free to break.",
+      "supports": "关系扫描补充了“已发布实例必须通用”的基准设计条件。"
+    },
+    {
+      "id": "S51",
+      "locator": "§VIII 第 1 段",
+      "quote": "Four unlabelled draws exist per template, so a coincidence that none of them breaks stays invisible; it also cannot move the score.",
+      "supports": "每模板 4 个未标注抽样，未被打破的巧合不可见但不影响分数。"
+    },
+    {
+      "id": "S52",
+      "locator": "§VIII 第 1 段",
+      "quote": "The practice-split headline is in-sample by construction. On the hidden stratum, where the test split releases no gold, the programs rest on the review and checks of Section III-D, and the organizers’ hidden score (Section V-B) is the only ground truth there.",
+      "supports": "练习集样本内；hidden 层无公开金标，组织者分数是唯一 ground truth。"
+    },
+    {
+      "id": "S53",
+      "locator": "§VIII 第 1 段",
+      "quote": "Our design observations are measured on one cup. Any benchmark that publishes solved instances from a parametric generator admits the same relation scan, at the cost of one pass over its parameter columns.",
+      "supports": "设计观察只在一个杯赛上测量；关系扫描可迁移但需逐基准验证。"
+    },
+    {
+      "id": "S54",
+      "locator": "§IV-C 第 2 段",
+      "quote": "A scan of the released parameter columns finds an exact relation on 204 of the 290 templates; most of these relations are literal constants the template text itself fixes, such as 100, 12 or 365. On 87 templates the relation ties two or three parameters together instead of pinning one.",
+      "supports": "参数关系扫描：204 个模板有精确关系，87 个模板的关系连接两三个参数。"
+    },
+    {
+      "id": "S55",
+      "locator": "§IV-C 第 7 段",
+      "quote": "Nine of the 38 never surface in the parameter columns at all. Four are rounding coincidences, where a price rounds to 0.00 on every labelled draw, or half-up rounding absorbs an extra term, or a branch switches only on a one-cent edge.",
+      "supports": "38 个中有 9 个不出现在参数列，包括 4 个舍入巧合。"
+    },
+    {
+      "id": "S56",
+      "locator": "§IV-C 第 7 段",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 38 个中的 27 个。"
+    },
+    {
+      "id": "S57",
+      "locator": "§IV-C 第 8 段",
+      "quote": "Each flag was settled by working an exposing draw from the question text, and the worked values of ten templates are pinned as tests in the released code, beside the reference forms.",
+      "supports": "每个标记通过从题面文字演算暴露抽样来确认，10 个模板的演算值固定为测试。"
+    },
+    {
+      "id": "S58",
+      "locator": "§IV-C 第 9 段",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个 seen 层值全部与参考程序一致。"
+    },
+    {
+      "id": "S59",
+      "locator": "§IV-E 第 1 段",
+      "quote": "One command in the released code regenerates it from the shipped solver artifacts and the cup’s data and scorer release at dataset version task1-v4 (https://github.com/The-FinAI/IEEE-bigdata-cup), routing the 348 hidden cases to the 116 hidden-stratum programs; run from a clean unzip in a fresh environment, it reproduces the ranked prediction file and archive byte for byte.",
+      "supports": "排名归档可由一条命令逐字节复现。"
+    },
+    {
+      "id": "S60",
+      "locator": "§IV-E 第 1 段",
+      "quote": "A suite of 489 tests replays every induced component against gold, pins serialisation and answer policy against the organizers’ functions, and validates all three prediction files with the official tooling.",
+      "supports": "489 个测试重放每个归纳组件并验证三个预测文件。"
+    },
+    {
+      "id": "S61",
+      "locator": "§III-B 第 3 段",
+      "quote": "Enum answers are induced as decision lists: each round finds one expression whose sign exactly separates one remaining label, or, failing that, a disjunction or conjunction of two sign tests, as the questions word their rules, found on a sign-mask index of the pool.",
+      "supports": "枚举答案以决策列表归纳，21 个模板全部验证。"
+    },
+    {
+      "id": "S62",
+      "locator": "§III-B 第 3 段",
+      "quote": "Enum outputs appear in 21 of the 290 templates, and every one of them validates.",
+      "supports": "21 个枚举输出模板全部通过验证。"
+    },
+    {
+      "id": "S63",
+      "locator": "§III-B 第 4 段",
+      "quote": "Each call to the solver carries a fixed ceiling on candidate combinations in place of a wall-clock cutoff: the same inputs always explore the same candidates in the same order, and the build reproduces every program exactly.",
+      "supports": "求解器用固定候选组合上限替代墙钟截止，保证构建可复现。"
+    },
+    {
+      "id": "S64",
+      "locator": "§III-B 第 4 段",
+      "quote": "For a seen template the search took a median of 11 s, 42 minutes at the longest, and the check needs one reference form; a clean rebuild of all 290 took 2 h 14 min, and predicting all 928 test cases takes about two seconds on a laptop.",
+      "supports": "搜索耗时中位数 11 秒、最长 42 分钟；全量重建 2 小时 14 分；预测 928 例约 2 秒。"
+    },
+    {
+      "id": "S65",
+      "locator": "§III-D 第 3 段",
+      "quote": "The five recorded workflows (the transcription build, two further audits, a blind re-solve of all 116 and a referee panel on four contested templates) used 108 agents, 125 minutes of wall clock and 9.7 million tokens, 6.0 million of them in the 64-minute build; an earlier pilot is not counted.",
+      "supports": "hidden 模板转录与审计的工作量：108 个 agent、125 分钟、970 万 token。"
+    },
+    {
+      "id": "S66",
+      "locator": "§III-D 第 3 段",
+      "quote": "A new hidden template thus costs one program, 30 lines at the median, and its share of that build and review.",
+      "supports": "每个新 hidden 模板成本为一个程序，中位数 30 行。"
+    },
+    {
+      "id": "S67",
+      "locator": "§V-A 第 1 段",
+      "quote": "On seen structures the task reduces to recovering a fixed formula and evaluating it exactly, which is why a pipeline that reuses programs built once per template matches the labelled practice split and the gold-withheld leaderboard. On hidden structures recovery has no instances to work from, so success there requires reading a novel word problem, binding its quantities, and composing arithmetic that was never demonstrated",
+      "supports": "两层奖励不同能力：seen 层是恢复固定公式，hidden 层是读新题并组合算术。"
+    },
+    {
+      "id": "S68",
+      "locator": "§V-A 第 2 段",
+      "quote": "Structural novelty is what separates the strata: the hidden stratum contains intermediate and advanced cases only. A generated benchmark that wants to resist recovery gains more from new structures than from harder seen questions.",
+      "supports": "结构新颖性区分两层；hidden 层只含 intermediate 和 advanced。"
+    },
+    {
+      "id": "S69",
+      "locator": "§V-C 第 1 段",
+      "quote": "Shape matching reaches none of them (Table V). Reading a generator, the stage-4 route, is not possible: the published FinChain set holds 290 generator functions, one per public template. Borrowing the program of the nearest seen template works only between close neighbours: under leave-one-template-out, none of the 107 intermediate and advanced templates whose nearest same-arity neighbour falls below 0.30 in shape similarity gets all eleven gold finals from that neighbour’s program, and no unmatched shape reaches 0.21 against any labelled one.",
+      "supports": "hidden 层其他路线的前提检查：形状匹配、读生成器、借用最近模板均不满足。"
+    },
+    {
+      "id": "S70",
+      "locator": "§V-D 第 1 段",
+      "quote": "The blind spot is not specific to enumeration. Any method that keeps a program only because it reproduces solved examples, whether the program is enumerated, as here and in ARC program search [10], or written by a model, has the same blind spot: where every example holds a relation, agreement cannot separate a program that uses the relation from one that does not.",
+      "supports": "盲区不限于枚举：任何只靠复现已解实例保留程序的方法都有同样盲区。"
+    },
+    {
+      "id": "S71",
+      "locator": "§V-D 第 1 段",
+      "quote": "What separates them is a distinguishing input [16] together with an independent reference, and in this cup the unlabelled draws and each question’s stated recipe supplied both.",
+      "supports": "区分输入加独立参照是分离巧合拟合的手段；本杯赛由未标注抽样和题面配方提供。"
+    },
+    {
+      "id": "S72",
+      "locator": "§V-D 第 1 段",
+      "quote": "A leaderboard whose draws behave like the labelled ones separates few such programs: its draws here broke the relations on 14 templates, the test draws on 101.",
+      "supports": "排行榜抽样只在 14 个模板上打破关系，测试抽样在 101 个模板上打破。"
+    },
+    {
+      "id": "S73",
+      "locator": "§V-D 第 1 段",
+      "quote": "Fourth, make the released draws as generic as the evaluation draws: no parameter fixed and no pair in a fixed relation unless the question fixes it. Where the released draws hold a relation the evaluation draws break, as on 101 templates here (on 29 of which the search selected a wrong program), they pass programs that contradict the stated recipe on the evaluation draws, and a gate fitted on the labelled draws alone cannot tell such a program from the right one; agreement with the stated recipe can.",
+      "supports": "基准设计建议：已发布抽样应与评测抽样一样通用；仅靠金标门控无法区分。"
+    },
+    {
+      "id": "S74",
+      "locator": "§VII 第 3 段",
+      "quote": "Semantic parsing knows the failure as spurious logical forms, consistent with the gold answer for the wrong reason, and filters them using generated tables whose answers were crowdsourced [21]. Upadhyay and Chang score algebra solvers on derivations, which align coefficients with numbers in the text, since a wrong equation system can still answer correctly [22]; the cup’s trace-slot gold carries no such alignment, and 46 wrong slot programs reproduced all eleven of their gold values.",
+      "supports": "相关工作中的虚假逻辑形式与推导评分；本杯赛 46 个错误槽位程序复现全部 11 个金标。"
+    },
+    {
+      "id": "S75",
+      "locator": "§VII 第 4 段",
+      "quote": "Our measurement applies to a benchmark that already follows that remedy: the cup generates fresh instances, yet every seen template admits a closed-form program that matches all of its labelled draws, because the release exposes the generating structure even when every instance text is new.",
+      "supports": "即使每次实例文本是新的，已发布结构仍允许闭式恢复。"
+    },
+    {
+      "id": "S76",
+      "locator": "§VII 第 4 段",
+      "quote": "The effect also runs opposite to contamination: contamination lifts a score an entrant did not earn, while here the labelled draws pass a program the stated recipe contradicts.",
+      "supports": "巧合拟合与污染方向相反：污染抬高不应得的分，这里已发布抽样放行违背题面的程序。"
+    },
+    {
+      "id": "S77",
+      "locator": "§VIII 第 1 段",
+      "quote": "The recipe check is an agreement with our reading of the questions, and organizer scoring gives it an external check: gold agrees with it on the leaderboard draws, which expose 5 of the 38, and, by the published test totals, on at least 52 of the 53 finals stage 5 changed.",
+      "supports": "配方检查有外部验证：排行榜暴露 5/38，测试总分暗示至少 52/53 个被改最终答案与金标一致。"
+    },
+    {
+      "id": "S78",
+      "locator": "§VIII 第 1 段",
+      "quote": "Transfer to the seen test cases further rests on their being the same 290 structures under fresh parameter draws, which the coverage measurement supports.",
+      "supports": "向 seen 测试案例的迁移依赖它们是同样 290 个结构的新参数抽样，覆盖测量支持这一点。"
+    },
+    {
+      "id": "S79",
+      "locator": "§IX 第 1 段",
+      "quote": "An executable-reasoning pipeline that builds one exact program per template from eleven solved instances and the stated recipes matches every final answer and step of the cup’s gold-withheld development leaderboard, but exact agreement with those instances does not by itself show that a formula is right.",
+      "supports": "结论段重申：与已解实例精确一致本身不能证明公式正确。"
+    },
+    {
+      "id": "S80",
+      "locator": "§IX 第 1 段",
+      "quote": "A scan for exact parameter relations locates the risk, and the stated-recipe check on the unlabelled draws identified the 38. Shape matching shows where our recovery ends. It assigns a recovered template to as many test cases as the seen stratum holds and to none of the rest, so the hidden stratum is where this cup measures reading a new problem and composing its arithmetic; between recovery entries whose seen scores tie, it decides rank unless their hidden scores also tie.",
+      "supports": "关系扫描定位风险、配方检查确认 38 个；形状匹配界定恢复边界；hidden 层决定平局排序。"
+    },
+    {
+      "id": "S81",
+      "locator": "§IX 第 1 段",
+      "quote": "In Task 3, the published rules’ checks, executed in exact decimal arithmetic, score 96.62% on the test set under the official judge, and the engine’s held-out misses, like recovery’s coincidences, trace to the case data. Official scoring ranks the Task 1 entry fourth of 27 and the Task 3 entry fifth of 23.",
+      "supports": "Task 3 测试集 96.62%，held-out 错误源于案例数据；Task 1 第 4/27、Task 3 第 5/23。"
+    },
+    {
+      "id": "S82",
+      "locator": "§IX 第 1 段",
+      "quote": "We offer the seen-stratum programs as a recovery baseline, and the relation scan and the stratum count as design data for the next generated benchmark.",
+      "supports": "论文将 seen 层程序作为恢复基线，关系扫描和层计数作为基准设计数据。"
+    },
+    {
+      "id": "S83",
+      "locator": "§IV-C 第 1 段",
+      "quote": "The gate’s evidence is a system of equations: eleven instances give eleven constraints on the unknown program, and only a draw where two parameters differ separates a program that reads one of them from a program that reads the other.",
+      "supports": "门控盲区的机制解释：11 个实例给出 11 个约束，只有两参数不同的抽样能区分程序。"
+    },
+    {
+      "id": "S84",
+      "locator": "§IV-C 第 1 段",
+      "quote": "If the sampler behind the released instances holds the two parameters in a fixed relation on every one of the eleven, no constraint separates the programs, and the search returns whichever is smaller under its own ordering. Both programs pass the gate.",
+      "supports": "抽样器固定参数关系时两个程序都通过门控，搜索按大小排序选一个。"
+    },
+    {
+      "id": "S85",
+      "locator": "§IV-C 第 3 段",
+      "quote": "A quick-ratio template illustrates the pattern. All eleven labelled draws set current assets at exactly twice current liabilities, in round thousands such as 64,000 over 32,000 and 88,000 over 44,000, while the two test draws are 44,676 over 22,593 and 59,200 over 28,145.",
+      "supports": "速动比率模板例子：11 个已标注抽样流动资产恰为流动负债两倍，测试抽样打破。"
+    },
+    {
+      "id": "S86",
+      "locator": "§IV-C 第 3 段",
+      "quote": "Some test draws also cross constraints the question text states, one disclosing a twelve-year savings horizon beside wording that fixes the horizon at three, four or five years, and another counting 375 days where the same question allows an integer from 1 through 365.",
+      "supports": "部分测试抽样还越过题面文字约束（12 年 vs 3–5 年；375 天 vs 1–365）。"
+    },
+    {
+      "id": "S87",
+      "locator": "§IV-C 第 5 段",
+      "quote": "Each was checked against the question’s own text on a draw that exposes it: a three-for-one share split where the program had hard-wired a doubling, an option return that multiplied by a strike fixed at 100 in every labelled draw, four synergy lines in arithmetic progression.",
+      "supports": "38 个巧合拟合的典型例子：三比一拆股、行权价固定 100、四条协同线等差。"
+    },
+    {
+      "id": "S88",
+      "locator": "§IV-C 第 7 段",
+      "quote": "Two are threshold or range coincidences inside a decision rule, two are numeric proxies for a word or a flag that happens to track a score, and one is a nonlinear identity of the labelled draws.",
+      "supports": "9 个不出现在参数列的巧合类型：2 个阈值/范围、2 个词/标志代理、1 个非线性恒等式。"
+    },
+    {
+      "id": "S89",
+      "locator": "§IV-C 第 8 段",
+      "quote": "Where both programs clear the gate, the reference wins, because the gate cannot rank two programs that both clear it; 72 components in 36 templates were replaced and the other two templates take their generator form.",
+      "supports": "替换规则：两者都过门控时参考程序优先；36 个模板 72 个组件被替换，另 2 个模板用生成器形式。"
+    },
+    {
+      "id": "S90",
+      "locator": "§IV-C 第 9 段",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标至少在 52/53 个被改最终答案上与参考程序一致。"
+    },
+    {
+      "id": "S91",
+      "locator": "§IV-C 第 9 段",
+      "quote": "In the ranked archive, whose seen records are those of that archive’s corrected version, every seen-stratum value with a reference form matches it, 1,612 in all: 578 of the 580 final answers and their 1,034 slots.",
+      "supports": "排名归档中 1,612 个 seen 层值全部与参考程序一致。"
+    },
+    {
+      "id": "S92",
+      "locator": "§IV-C 第 8 段",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "作者自身阅读错误被暴露抽样检查发现并修正。"
+    },
+    {
+      "id": "S93",
+      "locator": "§IV-C 第 8 段",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "配方检查依赖作者阅读，若阅读错误与搜索错误在所有未标注抽样上巧合一致则不可见。"
+    },
+    {
+      "id": "S94",
+      "locator": "§IV-C 第 7 段",
+      "quote": "Nine of the 38 never surface in the parameter columns at all. Four are rounding coincidences, where a price rounds to 0.00 on every labelled draw, or half-up rounding absorbs an extra term, or a branch switches only on a one-cent edge.",
+      "supports": "38 个中有 9 个不出现在参数列，包括 4 个舍入巧合。"
+    },
+    {
+      "id": "S95",
+      "locator": "§IV-C 第 7 段",
+      "quote": "A substitution test puts each relation into the program and asks whether the emitted value moves. It reaches 27 of the 38, which is the scan’s 29 less the two templates where a literal stands in for a relation.",
+      "supports": "替换测试达到 38 个中的 27 个。"
+    },
+    {
+      "id": "S96",
+      "locator": "§IV-C 第 8 段",
+      "quote": "Each flag was settled by working an exposing draw from the question text, and the worked values of ten templates are pinned as tests in the released code, beside the reference forms.",
+      "supports": "每个标记通过从题面文字演算暴露抽样来确认，10 个模板的演算值固定为测试。"
+    },
+    {
+      "id": "S97",
+      "locator": "§IV-C 第 9 段",
+      "quote": "An earlier test archive, which passed the official checks, carried 53 final answers, for 9.1% of the 580 seen-stratum cases, and 78 trace slots from coincidence-fitted components that disagree with the reference forms, in 36 of the 38 templates.",
+      "supports": "早期测试归档中 53 个最终答案和 78 个槽位来自违背参考程序的巧合拟合组件。"
+    },
+    {
+      "id": "S98",
+      "locator": "§IV-C 第 9 段",
+      "quote": "The official totals imply that gold agrees with the reference forms on at least 52 of those 53 finals.",
+      "supports": "官方总分暗示金标至少在 52/53 个最终答案上与参考程序一致。"
+    },
+    {
+      "id": "S99",
+      "locator": "§IV-C 第 8 段",
+      "quote": "A reading error on its own does get caught: one of the first 39 flags was our own, a reference that capped a supply-chain net present value at five years where a test draw discloses a twelve-year horizon, and its correction turned 39 flags into 38.",
+      "supports": "作者自身阅读错误被暴露抽样检查发现并修正。"
+    },
+    {
+      "id": "S100",
+      "locator": "§IV-C 第 8 段",
+      "quote": "This is agreement with our reading of the questions rather than a score: a reading error that coincided with the search’s error on every unlabelled draw would be invisible to it.",
+      "supports": "配方检查依赖作者阅读，若阅读错误与搜索错误在所有未标注抽样上巧合一致则不可见。"
+    }
+  ],
+  "limits": [
+    "练习集满分是样本内结果，由门控保证，不能当作泛化证据。",
+    "题面配方检查是与作者对题目阅读的一致，不是外部金标；阅读错误若与搜索错误在所有未标注抽样上巧合一致则不可见。",
+    "每个模板只有 4 个未标注抽样，未被任何抽样打破的巧合保持不可见，但也不会影响分数。",
+    "hidden stratum 的测试集不发布金标，程序依赖作者审核和检查，组织者 hidden 分数是唯一 ground truth。",
+    "设计观察只在一个杯赛上测量；关系扫描可迁移到其他发布已解实例的参数化生成基准，但需逐基准验证。",
+    "Task 3 的 held-out 分数在共享申报人的案例上测量，主要反映规则逻辑而非新申报人泛化；练习文件在 185/332 例中截断实例文档，45/52 个 held-out 错误源于此。",
+    "Task 3 测试集答案和规则名不公开，23 个错误中哪些来自规则选择、哪些来自数据问题无法逐例确认。"
+  ],
+  "suggestedValidation": [
+    "在另一个发布已解实例的参数化生成基准上复现关系扫描与题面配方检查，验证 38/290 这一量级是否可迁移。",
+    "对 hidden stratum 的 348 个答案，在获得金标后逐例核对 AI 辅助转录程序与作者审核的准确率。",
+    "对 Task 3 的 23 个测试错误，在答案公开后按规则、事实选择策略和回退证据分组归因。",
+    "在更多未标注抽样（每模板超过 4 个）上重跑配方检查，估计未被打破的巧合数量。",
+    "将 seen 层程序作为恢复基线，与模型基线在同一评分器下并列报告，量化分数中恢复成分的占比。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49058.txt",
+    "materialChars": 63427,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 16475,
+      "completion_tokens": 17477,
+      "total_tokens": 33952
+    },
+    "generatedAt": "2027-01-01T00:57:52.554Z"
+  }
+}

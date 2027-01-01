@@ -1,0 +1,428 @@
+{
+  "paperId": "arxiv-2612.49054",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:33:52.762Z",
+  "deck": "这项工作改了什么：用分位数把经验测度编码成有限维 token，让标准 Transformer 在测度空间上获得通用逼近保证。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "很多现实系统只能通过样本观测到“分布”而非单个对象：细胞动力学受技术限制无法纵向追踪，社会经济数据受隐私约束，只能得到一系列横截面的分布测量；更一般地，分布可以概括大量观测而不丢失组内变异信息，AlphaFold 就用分布建模残基间距离。这类任务要求模型输入和输出都是概率测度序列，而不是普通向量序列。"
+        },
+        {
+          "type": "p",
+          "text": "论文属于 LLM 基础方向（arXiv cs.LG），问题签名是：提出 Quantile Transformer，一种面向经验测度学习的 Transformer 架构。具体任务是从有限样本观测到的 T 个概率测度序列出发，学习序列到序列的测度映射，并在 Wasserstein-2 距离下给出逼近保证。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：现有测度 Transformer 要么把每个原子当作 token，导致 O(T²M²d) 的粒子两两交互，要么依赖昂贵的 optimal transport 子过程；而理论上有保证的连续深度模型又只处理单个测度或独立输入输出对，缺少“既有理论保证、又能实际训练”的序列到序列测度架构。本文试图填上这个中间地带。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分三类，各有局限："
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "早期 measure-to-measure 网络（De Bie et al., 2019）以原子为基本单元，M 原子经验测度上需要 O(M²) 两两交互。",
+            "mean-field / measure-valued 自注意力（Geshkovski et al., 2024; Biswal et al., 2024; Castin et al., 2025; Bach et al., 2025）以及实用 Transformer（Vandergrift et al., 2026）同样把 token 等同于经验测度原子，T 个测度联合进入注意力时成本为 O(T²M²d)。",
+            "连续深度粒子 Transformer（Geshkovski et al., 2024; Rigollet, 2026）研究长期聚类行为；Geshkovski et al. (2026) 虽能插值有限对测度，但输入在共享映射下各自演化，而非被注意力联合耦合。",
+            "Vandergrift et al. (2026) 做独立输入–输出对上的 measure-to-measure 回归，通过相邻测度对回归处理时间性，而不是联合建模序列。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有工作缺少一种既有理论保证、又能实际处理测度序列的序列到序列架构：粒子级表示带来 O(T²M²d) 成本，连续深度模型又只覆盖单测度或独立对。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是把“测度”而不是“粒子”作为 token。对 R 上的测度，利用分位数函数与 W₂ 等距的经典事实，把每个经验测度编码为排序后的归一化次序统计量，得到一个 M 维欧氏 token；对 R^d 上的椭圆分布，用有限个一维投影（Fraiman et al., 2023 的 Cramér–Wold 型结果）把问题化归到一维情形。这样标准 Transformer 只需在欧氏 token 空间上训练，注意力在测度之间而非粒子之间进行，前向复杂度降为 O(T²Md²)，并可用普通欧氏损失训练。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "关键改动在“表示”而非“注意力”：把原子级表示换成与 W₂ 几何兼容的有限维测度表示后，编码器–解码器框架可以把欧氏 Transformer 的通用逼近定理直接搬到测度空间，同时避免训练时的 optimal transport 子问题和粒子级误差累积。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "理论保证只覆盖 R 上的任意 W₂-紧类，以及 R^d 上协方差正定的椭圆分布紧类；一般 R^d 测度类仍是开放问题。token 维度随 M 线性增长，且实验仅为合成数据。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法分三层：抽象框架（编码器–解码器条件）、一维分位数实例、高维椭圆分布扩展。核心是把测度序列学习约化为标准有限维序列学习，同时保持 M→∞ 时的一致性。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "T 个概率测度的 M 原子经验版本 {μ̂_{t,M}}_{t=1}^T，每个测度由 M 个样本点给出"
+            ],
+            [
+              "一维 token",
+              "E_M(μ̂_M) = (1/√M)(x_{π↑(1)},…,x_{π↑(M)})^T，即排序后的归一化次序统计量"
+            ],
+            [
+              "高维 token",
+              "对 L_d = d(d+1)/2 个投影方向分别排序，拼接成 ML_d 维向量"
+            ],
+            [
+              "输出",
+              "解码回 T 个 M 原子经验测度，用 W₂ 距离评估"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "编码：排序得到分位数 token",
+              "text": "对一维经验测度，把 M 个原子排序 x_{π↑(1)}≤…≤x_{π↑(M)}，除以 √M 得到 token；高维时对每个投影方向 s_ℓ 分别排序并拼接。"
+            },
+            {
+              "title": "Transformer 预测",
+              "text": "把 T 个 token 送入标准无掩码 softmax Transformer（带位置标签），用欧氏损失训练，预测下一时刻的 token。"
+            },
+            {
+              "title": "解码：token 回到测度",
+              "text": "一维直接 D_M(z) = (1/M)Σδ_{√M z_i}；高维对椭圆分布用三步重建：恢复均值 m 和协方差 C，恢复标准化边际 φ_{RU₁}，再用随机表示 X = m + R C^{1/2} u 生成点云。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "W_2(μ,ν) = ‖Φ(μ) − Φ(ν)‖_{L²(0,1)}，其中 Φ(μ)(z) = inf{x : F_μ(x) ≥ z}",
+          "plain": "白话：一维测度的分位数函数 Φ(μ) 把测度嵌入 L²(0,1)，且 Wasserstein-2 距离恰好等于两个分位数函数的 L² 距离。所以“测度之间有多远”和“token 之间有多远”是同一件事，这是整个构造的几何基础。"
+        },
+        {
+          "type": "formula",
+          "expression": "T_{M,θ}(μ̂_M) := (D_{r_M} ∘ T_θ ∘ E_{r_M})(μ̂_M)",
+          "plain": "白话：测度 Transformer 就是“编码器 E → 标准欧氏 Transformer T_θ → 解码器 D”的复合。通用逼近定理只需在欧氏 token 空间证明，再通过编码器一致性和解码器稳定性搬回测度空间。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一维高斯序列的下一步预测",
+          "text": "设 μ_t = N(c^T m_t, c^T P_t c + σ_v²)，m_{t+1} = A m_t，P_{t+1} = A P_t A^T + Q，p=10，每条序列独立重采样 m_0 和 P_0。对每个 μ̂_{t,M}，把 M 个样本排序除以 √M 得到 token；Transformer 输出下一时刻 token；解码为 M 个原子。由于分位数等距，token 空间的欧氏误差直接对应 W₂ 误差，训练无需任何 optimal transport 子过程。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验全部为合成 next-measure prediction：T=15，N_test=2048 条测试序列，损失为平均经验 W₂ 误差，3 个种子平均；与 M2M-W₂ 对比时用 1 个训练种子、N_test=10。基线包括 Persistence、Population oracle、因果 Moment Transformer 和 True distribution oracle。"
+        },
+        {
+          "type": "table",
+          "caption": "材料中报告的主要实验观察（数字仅来自材料）",
+          "headers": [
+            "设置",
+            "观察"
+          ],
+          "rows": [
+            [
+              "1D 高斯（稳定/临界/不稳定 A）",
+              "QT 与高斯感知的 Moment Transformer 表现不可区分，两者都接近 Population oracle"
+            ],
+            [
+              "1D Student-t、双峰混合、非线性均值方差动力学",
+              "QT 保持类似表现（材料称见附录 H.3–H.5）"
+            ],
+            [
+              "5D 高斯与 5D Student-t（固定椭圆类）",
+              "QT 几乎匹配分布感知预测器；QT 只假设椭圆性，Moment Transformer 假设高斯性"
+            ],
+            [
+              "5D 椭圆类变化（高斯→非高斯椭圆）",
+              "QT 保持接近 Population oracle，高斯 Moment Transformer 误差显著更大"
+            ],
+            [
+              "3D 非椭圆混合（c=0.25 与 c=1）",
+              "混合感知解码下 QT 接近 True distribution oracle；椭圆解码下两者误差都随偏离增大"
+            ],
+            [
+              "与 M2M-W₂ 对比（d∈{3,6}, M∈{32,128,500}）",
+              "QT 在所有设置下稳定占优且方差更小；M2M-W₂ 方差随维度急剧增大；M2M-W₂ 训练时间约为 QT 的 16 倍"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "解读：一维和高维固定椭圆类上，QT 在不知道分布族的情况下达到与分布感知基线相当的水平，说明分位数 token 保留了足够信息。椭圆类变化实验中，QT 的优势来自其解码器按构造适应任意椭圆径向律，而高斯 Moment Transformer 的解码器在 t≥2 后失配。非椭圆实验中，作者通过交叉解码区分了 token 预测误差与解码器失配误差：QT 在混合感知解码下接近 oracle，说明分位数表示本身适用，额外误差主要来自椭圆解码器失配。与 M2M-W₂ 的对比中，QT 的优势和更小方差被作者推测与避免中间粒子重建、防止递归 rollout 中粒子级误差累积有关。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持“QT 在 1D 高斯上与 Moment Transformer 不可区分且接近 Population oracle”；S2 支持“椭圆类变化时 QT 接近 oracle 而高斯 Moment Transformer 误差显著更大”；S3 支持“QT 相对 M2M-W₂ 有稳定优势、更小方差和约 16 倍训练时间差”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "所有结果均为合成数据、T=15、3 个种子（与 M2M-W₂ 对比仅 1 个训练种子、10 条测试序列）；Population oracle 和 True distribution oracle 拥有真实分布知识，Moment Transformer 需要预先指定参数族。材料未报告真实世界数据上的结果，也未报告与 M2M-W₂ 对比的方差数值。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "粒子数 M 的影响",
+              "setup": "M∈{32,128,512}，1D/5D 高斯与 Student-t 等设置",
+              "result": "图 2 报告三随机种子平均经验测试 W₂ 误差随 M 变化；材料正文未给出具体数值",
+              "conclusion": "材料只给出趋势图，未在正文报告逐点数值，无法据此给出定量结论",
+              "status": "reported"
+            },
+            {
+              "name": "椭圆解码器 vs 混合感知解码器（非椭圆实验）",
+              "setup": "3D 混合分布，c=0.25 与 c=1，分别用椭圆解码器和针对式 (18) 的混合感知解码器解码 Population oracle token 与 QT 预测",
+              "result": "混合感知解码下 Population oracle token 匹配 True distribution oracle，QT 也接近 oracle；椭圆解码下两者误差都随偏离增大",
+              "conclusion": "额外误差主要来自解码器失配而非 token 预测，分位数表示在非椭圆情形仍适用",
+              "status": "reported"
+            },
+            {
+              "name": "与粒子基线 M2M-W₂ 的对比",
+              "setup": "高斯保持的 McKean–Vlasov 动力学，d∈{3,6}，M∈{32,128,500}，W₂ 按 √d 归一化",
+              "result": "QT 在所有设置下稳定占优且方差更小；M2M-W₂ 方差随维度急剧增大；M2M-W₂ 训练时间约为 QT 的 16 倍",
+              "conclusion": "token 级训练避免粒子级误差累积的推测与观察一致，但作者明确表示未直接检验该假设",
+              "status": "reported"
+            },
+            {
+              "name": "分箱（B<M）降低 token 宽度的分析",
+              "setup": "用 B(M)<M 个等概率分箱存储平均分位数值，仍用全部 M 个粒子估计分位数",
+              "result": "材料仅给出理论论证：分箱误差在相关紧类上随 M→∞ 一致消失，通用逼近论证仍成立",
+              "conclusion": "token 宽度可随 M 亚线性增长而保留渐近保证，但材料未报告对应实验",
+              "status": "not_reported"
+            },
+            {
+              "name": "学习效率假设（QT 是否比粒子 Transformer 需要更多训练序列）",
+              "setup": "附录 A.2 提出：粒子 Transformer 的局部邻域注意力可能使局部动力学更易从有限数据学习",
+              "result": "作者明确写道“We do not explicitly test this hypothesis in our experiments.”",
+              "conclusion": "该假设未被实验检验",
+              "status": "not_reported"
+            },
+            {
+              "name": "一般 R^d 测度类的通用逼近",
+              "setup": "定理 4.1 仅覆盖椭圆分布紧类",
+              "result": "材料未给出非椭圆一般测度类的理论结果",
+              "conclusion": "论文自述为开放问题，不属于可消融组件",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：材料中真正可称为“消融/分析”的是非椭圆实验中的交叉解码设计，它把 token 预测误差与解码器失配误差分开，结论是分位数表示本身在非椭圆情形仍接近 oracle。M 的影响只以图 2 形式报告，正文未给数值。分箱降宽度和学习效率两个方向只有理论讨论或明确未检验的假设，不能当作已验证结论。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "measure-token parity 导致 token 维度随 M 线性增长，需要更紧凑且保持一致性的表示。",
+            "框架对更广泛的 R^d 测度类（非椭圆）的推广仍是开放问题。",
+            "QT 在真实世界实验中的“in-the-wild”表现尚待建立。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "Quantile Transformer 把经验测度编码为与 W₂ 兼容的有限维 token，使标准 Transformer 可在欧氏损失下训练。",
+            "对 R 上任意 W₂-紧类，定理 3.1 给出高概率通用逼近；加裁剪层后推论 3.1 给出期望意义下的通用逼近。",
+            "对 R^d 上协方差正定的椭圆分布紧类，定理 4.1 给出高概率通用逼近。",
+            "前向复杂度从 O(T²M²d) 降为 O(T²Md²)，训练避免 optimal transport 子问题。",
+            "合成实验中 QT 在 1D/5D 高斯、Student-t、椭圆类变化等设置下接近分布感知基线，并在与 M2M-W₂ 对比中占优。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "测度类需为 W₂-紧（Assumption 2.1）；高维情形还需椭圆分布且协方差正定。",
+            "通用逼近是渐近结论：M 需足够大，且 token 宽度随 M 增长（或分箱数 B(M)→∞）。",
+            "期望逼近需要额外的裁剪层。",
+            "实验结论仅基于合成数据、T=15、3 个种子（M2M-W₂ 对比为 1 个训练种子）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "真实世界数据上的表现未验证。",
+            "非椭圆的一般 R^d 测度类没有理论保证。",
+            "QT 是否比粒子 Transformer 需要更多训练序列（学习效率假设）未被检验。",
+            "分箱降 token 宽度的方案只有理论论证，无实验。",
+            "与 M2M-W₂ 对比的方差数值和 M=500 的完整结果在材料中被截断或未在正文给出。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "把测度编码成分位数 token，就能让标准 Transformer 在 W₂ 几何下获得通用逼近保证，并在合成测度序列任务上以更低计算成本匹配分布感知基线——前提是测度类为 W₂-紧（高维还需椭圆性），且 M 足够大。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5 One-dimensional measure sequences 第 2 段",
+      "quote": "In Fig. 2 (2)–(2), QT performs indistinguishably from the Gaussianity-aware Moment Transformer, despite having no class knowledge.",
+      "supports": "QT 在 1D 高斯设置下与高斯感知的 Moment Transformer 表现不可区分。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5 High-dimensional measure sequences with varying ellipticity class 第 1 段",
+      "quote": "Fig. 2 (2) shows that the QT remains close to the population oracle, while the Gaussian Moment Transformer incurs substantially larger errors.",
+      "supports": "椭圆类变化时 QT 接近 Population oracle，而高斯 Moment Transformer 误差显著更大。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5 Comparison with the particle-based M2M- $W_{2}$ 第 1 段",
+      "quote": "QT has a steady advantage and smaller variance across all settings.",
+      "supports": "QT 相对 M2M-W₂ 在所有设置下稳定占优且方差更小。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5 Comparison with the particle-based M2M- $W_{2}$ 第 1 段",
+      "quote": "M2M- $W_{2}$ requires $\\approx 16{\\times}$ the mean training time of QT for $10^{5}$ updates on an NVIDIA L4, including periodic validation.",
+      "supports": "M2M-W₂ 训练时间约为 QT 的 16 倍。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5 High-dimensional non-elliptical measure sequences 第 1 段",
+      "quote": "QT incurs a similar error degradation for elliptical decoding, suggesting that decoder misspecification, rather than token prediction, is the main source of excess error.",
+      "supports": "非椭圆实验中额外误差主要来自解码器失配而非 token 预测。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3 Computational complexity 第 1 段",
+      "quote": "forward-pass complexity is reduced from a potential $\\mathcal{O}\\left(T^{2}M^{2}\\right)$ to $\\mathcal{O}\\left(T^{2}M\\right)$",
+      "supports": "一维情形前向复杂度从 O(T²M²) 降为 O(T²M)。"
+    },
+    {
+      "id": "S7",
+      "locator": "§6 Conclusion, limitations and future work 第 2 段",
+      "quote": "First, measure-token parity incurs a linear-in- $M$ token dimension.",
+      "supports": "论文自述局限：token 维度随 M 线性增长。"
+    },
+    {
+      "id": "S8",
+      "locator": "§6 Conclusion, limitations and future work 第 2 段",
+      "quote": "Finally, QT’s “in-the-wild” performance remains to be established on real-world experiments.",
+      "supports": "论文自述局限：真实世界表现未验证。"
+    },
+    {
+      "id": "S9",
+      "locator": "Appendix A.2 第 2 段",
+      "quote": "We do not explicitly test this hypothesis in our experiments.",
+      "supports": "学习效率假设（QT 可能比粒子 Transformer 需要更多训练序列）未被实验检验。"
+    },
+    {
+      "id": "S10",
+      "locator": "§3 Discussion 第 2 段",
+      "quote": "Thus, token width can grow sublinearly in $M$ while retaining the asymptotic guarantee.",
+      "supports": "分箱降 token 宽度的方案只有理论论证，材料未报告对应实验。"
+    }
+  ],
+  "limits": [
+    "measure-token parity 导致 token 维度随 M 线性增长，需要更紧凑且保持一致性的表示。",
+    "框架对更广泛的 R^d 测度类（非椭圆）的推广仍是开放问题。",
+    "QT 在真实世界实验中的“in-the-wild”表现尚待建立。"
+  ],
+  "suggestedValidation": [
+    "在真实世界分布序列数据（如单细胞纵向数据或社会经济横截面序列）上验证 QT 的预测性能与计算成本。",
+    "检验学习效率假设：在相同训练序列数下比较 QT 与粒子 Transformer 的测试 W₂ 误差。",
+    "实验验证分箱（B(M)<M）方案在固定 M 下的存储/I/O 收益与精度损失。",
+    "将通用逼近结果推广到非椭圆的一般 R^d 测度类，并检验相应解码器的稳定性。",
+    "报告与 M2M-W₂ 对比的方差数值及 M=500 的完整结果，并增加训练种子数。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49054.txt",
+    "materialChars": 201262,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 46244,
+      "completion_tokens": 5524,
+      "total_tokens": 51768
+    },
+    "generatedAt": "2027-01-01T00:33:52.762Z"
+  }
+}

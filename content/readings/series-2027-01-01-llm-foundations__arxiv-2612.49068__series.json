@@ -1,0 +1,733 @@
+{
+  "paperId": "arxiv-2612.49068",
+  "mode": "series",
+  "seriesId": "series-2027-01-01-llm-foundations",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-01T00:56:40.269Z",
+  "deck": "本篇主线：CD-Spec用块间自推测流水线无损加速连续扩散语言模型，提速1.50×–4.94×。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "连续扩散与流匹配语言模型（CDLM）通过迭代式双向精炼生成文本，在推理、代码和指令遵循任务上表现强劲。但大规模CDLM普遍采用块因果设计：每个块内对B个连续token状态做T步双向精炼，块间则通过已提交离散token的因果KV缓存传递条件。这种设计在单请求解码时暴露了一个硬瓶颈——块m+1必须等块m跑完所有T步并提交前缀KV后才能开始，每个前向传播只为B个活跃token流式读取数GB权重，GPU处于内存带宽受限状态（论文举例：32步Lafa-8B仅4.9 tok/s）。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它抓住了一个经验观察：一个块的中间argmax token序列往往在T步结束前很久就已经与最终输出一致，尽管连续状态仍在演化。作者在四个基准、六个配置上做了轨迹剖析（每配置256条prompt），发现窄块（B=4）在仅一次评估后就有60%–63%的块中间读出与终态一致，宽块（B=32）在轨迹中点附近达到47%–52%。更关键的是，这种一致性是高度相关的——Sigma-8B中点处整块一致率比独立误差假设下的乘积预测高6.2×到73×。这提示：块间并行化的机会存在于离散读出层面，而不必触碰连续轨迹本身。"
+        },
+        {
+          "type": "p",
+          "text": "但早期一致并不永久：29.0%–36.9%的B=4块和49.5%–74.2%的B=32块会单调修正step-1读出，11.0%–38.4%的B=32块会非单调地回到早先读出。论文的立场是：既然块间条件只依赖已提交离散token的干净KV，那么用中间读出作为临时前缀提前启动下游块，只要最终验证前缀正确，下游块的连续状态就与串行解码完全一致。这构成了“算法无损”加速的理论基础，也是CD-Spec区别于所有修改采样轨迹的捷径方法的核心。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于LLM基础方向下的推理加速研究线，具体针对块因果连续扩散/流匹配语言模型（CDLM）的单请求解码吞吐问题。它不是提出新的扩散模型或训练目标，而是在不重训练、不改变原生采样规则的前提下，通过跨块流水线调度提升解码速度。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "prompt x_pre；已训练好的块因果CDLM（Φ_θ, F_θ）；块宽B、步数T、评估次数R；每块初始噪声种子ξ_m"
+            ],
+            [
+              "输出",
+              "与串行解码逐token一致的响应块序列 y_0, y_1, …（算法无损）；以及解码吞吐（tok/s）"
+            ],
+            [
+              "成功标准",
+              "1) 算法无损：执行精确原生采样规则，不跳步、不近似状态（Theorem 3.2）；2) 加速：相对匹配串行解码的macro decode speedup；3) 下游任务分数不退化（ΔScore在置信区间内）"
+            ],
+            [
+              "约束",
+              "training-free；不改变原生采样规则；单请求解码（B_req=1）为主；BF16、512 token上限、RTX 6000 Ada 48GB"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "需要区分“算法无损”与“逐位一致”：论文的Theorem 3.2在精确实数运算、相同全局位置编码和共享块种子的条件下证明跨块轨迹继承的精确性。但在BF16下，浮点加法非结合性会导致打包不同数量块时矩阵乘和注意力归约顺序变化，产生微小舍入差异，偶尔翻转接近平局的argmax。论文在FP32下验证了100% token一致，在BF16下报告了macro分数差异在[-1.04,+0.93]pp内，并指出固定矩阵批宽和注意力分块可恢复64/64逐位一致。这是理解“无损”主张时必须带上的条件。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有加速路线在块因果CDLM上各有卡点。最直接的问题是块间严格串行：块m+1不能提前启动，单请求下GPU内存带宽利用率低。已有的训练无关捷径要么修改采样轨迹（早停、步批处理、未验证状态提升），要么依赖不适用于CDLM的推测解码机制。论文明确指出，AR推测解码用token级因果掩码一次验证整个草稿续写，而CDLM块要确定精确输出必须从初始噪声种子跑完T步非线性轨迹；离散扩散推测解码依赖[MASK]解掩码顺序冻结部分token，而CDLM块内所有B个连续向量同步演化，没有[MASK]状态或部分token冻结。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "早停类（Adaptive Stop等）：预测稳定后截断剩余步数。论文实测保留任务分数但加速有限（1.25×–1.99×），且修改了原生轨迹。",
+            "步批处理/轨迹内并行（BatchStep等）：复用-预测交替步。论文实测在窄块模型上分数下降（Lafa-7B (4,4) -7.94pp，LLaCO-8B -1.23pp），且不保证逐样本轨迹等价。",
+            "未验证跨块状态提升（OBA）：用未提交状态条件化下一块。论文实测在窄块模型上分数大幅下降（LLaCO-8B -16.00pp，Lafa-7B (4,4) -11.62pp），宽块Sigma-8B上速度较高（1.89×–1.92×）但无逐样本轨迹等价。",
+            "两阶段自推测基线（DtV、Nat.-DtRV）：论文适配到同一后端并逐模型调参。DtV用粗步数草稿再从头验证，Nat.-DtRV用原生部分轨迹草稿再恢复验证。论文报告CD-Spec在全部24个配置-基准对上优于两者，快1.22×–2.44×。",
+            "AR推测解码与离散扩散推测解码：机制不直接适用——CDLM块内无因果掩码验证路径，也无[MASK]冻结顺序。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "块因果CDLM的块间串行瓶颈需要一种不修改原生T步轨迹、又能利用早期离散读出稳定性的跨块并行机制；现有捷径要么牺牲轨迹等价性，要么加速有限，而AR/离散扩散的推测解码机制在CDLM块内没有对应的验证路径。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“块间调度”而不是“块内步数”。理由来自两个结构性事实：第一，块间条件只通过已提交离散token的干净KV传递（Assumption 3.1），不依赖连续表示。这意味着只要临时前缀最终被验证为正确，下游块从原生噪声种子提前启动所得到的中间连续状态与串行解码完全相同（Theorem 3.2）。第二，单块解码每步只处理B个token，处于内存带宽受限区间，把多个推测未来块与活跃块合批进一次前向传播，边际延迟很小。因此，跨块重叠可以在不触碰块内T步轨迹的前提下获得加速。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "把“等块m跑完再启动块m+1”改成“用块m的中间读出作为临时前缀，让块m+1（乃至更远的块）在同一打包前向传播中提前演化”。验证发生在块m终态提交时：若临时前缀与终态一致，下游块保留已完成的评估步，直接沿原生轨迹继续；若不一致，热切换立即重定向下游块到更新后的前缀，Vault缓存被分离的轨迹以备前缀重现时恢复。这样，调度选择只影响墙钟速度，不影响目标采样规则。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：离散前缀边界充分性（Assumption 3.1）在Lafa、LLaCO、Sigma的块因果采样器中原生成立；早期整块读出高度相关（非独立误差）；内存带宽受限区间合批边际成本低。代价：需要处理中间读出修正（热切换）和非单调回退（Vault）；宽块模型合批会逼近计算饱和，需要边际成本门控（Auto-Roofline）；BF16下打包不同块数会引入舍入差异。适用边界：要求块间条件仅通过已提交离散token传递——论文明确指出潜空间模型（如Cola-2B）跨块传递连续latent，不满足该假设。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "CD-Spec是一个训练无关的跨块自推测轨迹流水线。核心操作是：在每一轮，把活跃根块m和级联的未来块(m+1,…,m+d)打包进一次块因果前向传播，用各父块的最新离散读出作为子块的临时前缀，并融合暂定的干净KV写入。块m到达终态评估R时提交y_m；若子块假设的前缀g_m等于y_m，子块保留已完成的评估步并晋升为新的根；否则级联失效，热切换把下游块重定向到更新后的前缀，被分离的轨迹存入有界Vault。Auto-Roofline用剖析的GPU步延迟决定推测深度。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键符号",
+          "headers": [
+            "符号/对象",
+            "含义"
+          ],
+          "rows": [
+            [
+              "x_pre",
+              "prompt"
+            ],
+            [
+              "y_m ∈ V^B",
+              "第m块提交的离散token序列"
+            ],
+            [
+              "S_m^(u)",
+              "块m在第u次评估后的连续块内状态（含自条件状态）"
+            ],
+            [
+              "L_m^(u) ∈ R^{B×|V|}",
+              "第u次评估的token级读出分数"
+            ],
+            [
+              "ŷ_m^(u)",
+              "第u次评估的中间离散读出（argmax）"
+            ],
+            [
+              "C_m = F_θ(x_pre, y_<m)",
+              "块间前缀条件状态（干净KV缓存）"
+            ],
+            [
+              "g_m",
+              "子块假设的父块临时前缀"
+            ],
+            [
+              "D (Vault)",
+              "有界休眠轨迹缓存，容量K_v=T，按未提交祖先前缀哈希索引"
+            ],
+            [
+              "c(M)",
+              "M个打包块的归一化步延迟，启动时剖析一次"
+            ],
+            [
+              "q_surv",
+              "前缀存活启发式代理，∏_j p̃_j(ŷ_j)，p̃用top-4归一化"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤1：打包前向传播",
+              "text": "对活跃级联(m,…,m+d)和待写入的干净KV执行一次静态CUDA-Graph前向传播。每个块k的评估计数u_k加1，读取中间读出ŷ_k（公式1）。使用无泄漏块树注意力掩码：干净KV写槽只因果关注已提交和祖先干净KV；每个噪声块关注其祖先干净KV链并在自身B个token内双向。全局RoPE位置精确对齐。"
+            },
+            {
+              "title": "步骤2：根块提交与验证/恢复",
+              "text": "当根块m完成终态评估u_m=R时，提交y_m←ŷ_m（若满足停止条件则终止）。清除Vault中g_m≠y_m的键。若活跃子块（d≥1）的假设g_m=y_m，追加缓存的KV(y_m)到KV_pre并晋升子块（d←d-1）；否则丢弃活跃后缀，尝试从Vault恢复键为(y_m)的轨迹（含其d'个后代），或入队KV(y_m)写入并从u_{m+1}=0启动块m+1。"
+            },
+            {
+              "title": "步骤3：级联失效与热切换",
+              "text": "每轮传播后，从根向下扫描活跃链k=m,…,m+d-1，比较父块最新读出ŷ_k与子块假设前缀g_k。在最浅的不匹配处，立即分离下游后缀(k+1,…,m+d)，把u_j≥1的节点存入Vault（键为未提交祖先前缀g_{m:j-1}），并设d←k-m。这样没有后代继续在过期前缀上演化。"
+            },
+            {
+              "title": "步骤4：Vault查找与深度门控",
+              "text": "若最深活跃块ℓ=m+d在本轮运行且1≤u_ℓ<R，查找键(g_{m:ℓ-1}, ŷ_ℓ)在Vault中是否有缓存u*≥1。若公式3成立（或根块u_m=R-1且Δc_init(u*)<1），则恢复（含后代）或入队KV(ŷ_ℓ)写入，并从u_{ℓ+1}=0启动块ℓ+1，设g_ℓ←ŷ_ℓ，更新d。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "(S_m^(u), L_m^(u)) = Φ_θ^(u)(S_m^(u-1), C_m, ξ_{m,u});  ŷ_{m,i}^(u) = argmax_{v∈V} L_{m,i}^(u)(v)",
+          "plain": "白话解释：块m在第u次评估时，用上一步的连续状态S_m^(u-1)、块间前缀条件C_m和该步的噪声ξ_{m,u}，经确定性更新算子Φ_θ^(u)得到新的连续状态和token级读出分数L；中间离散读出ŷ就是每个位置分数最大的token。这个读出不额外调用模型。"
+        },
+        {
+          "type": "formula",
+          "expression": "C_m = F_θ(x_pre, y_<m)",
+          "plain": "白话解释：Assumption 3.1（离散前缀边界充分性）——块m看到的块间条件只通过前面已提交的离散token序列y_<m决定，F_θ是这些token的干净KV缓存。这是跨块轨迹继承能成立的前提。"
+        },
+        {
+          "type": "formula",
+          "expression": "q_surv · (u* + h) > Δc_init(u*) + (h-1) · Δc_step",
+          "plain": "白话解释：Auto-Roofline的边际成本门控。左边是启发式预期步收益：前缀存活概率q_surv乘以（Vault缓存步数u* + 剩余horizon h）。右边是累计边际成本：启动新块的初始成本Δc_init（从step 0启动时含融合干净KV写块，从Vault恢复时等于Δc_step）加上后续h-1步的每步边际成本Δc_step。满足不等式才允许再推测一跳。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：R=4的级联交接",
+          "text": "论文Figure 1的示意例子：原生串行解码需要16次前向传播完成4个块（每块R=4步）。CD-Spec在一轮中同时推进B0（根，评估步u_0）和B1、B2、B3（各自在更早的评估步，条件于父块的临时读出）。当B0完成终态评估并验证y_0=g_0（✓），B1保留已完成的3次评估并晋升为根；类似地B1验证后B2保留其已完成步。一轮交接后，4个块在7次传播内提交，而非16次。若B0的中间读出从x修正为y，热切换立即分离假设x的下游草稿，把B1重定向到KV(y)，B1在y上保留评估1→2；若之后前缀又回到x，Vault恢复之前缓存的x轨迹，无需重新去噪。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验覆盖四个开源CDLM的六个配置：Lafa-7B (B=4,T∈{4,8})、Lafa-8B (B=4,T=32)、LLaCO-8B (B=4,T=8)、宽块蒸馏Sigma-8B (B=32,T∈{8,16})。基准为GSM8K (1,319)、HumanEval (164)、MBPP (500)、IFEval (541)，共2,524条prompt。单请求解码（B_req=1），BF16，512 token上限，NVIDIA RTX 6000 Ada 48GB。所有方法共享相同的静态KV缓存、块因果注意力和融合提交CUDA-Graph后端。"
+        },
+        {
+          "type": "table",
+          "caption": "Table 1：等权四任务macro解码吞吐（tok/s）、相对匹配Seq的加速（×）与macro分数差（ΔScore，百分点）",
+          "headers": [
+            "Model (B,T)",
+            "Seq (tok/s)",
+            "DtV (tok/s, ×)",
+            "Nat.-DtRV (tok/s, ×)",
+            "Ours (tok/s, ×) [95% CI]",
+            "ΔScore (pp) [95% CI]"
+          ],
+          "rows": [
+            [
+              "Lafa-7B (4,4)",
+              "39.2",
+              "45.9 (1.17×)",
+              "54.4 (1.39×)",
+              "90.9 (2.32×) [2.29,2.35]",
+              "-0.53 [-1.89,+0.86]"
+            ],
+            [
+              "Lafa-7B (4,8)",
+              "21.6",
+              "30.1 (1.39×)",
+              "32.4 (1.50×)",
+              "68.9 (3.19×) [3.14,3.23]",
+              "+0.22 [-1.04,+1.52]"
+            ],
+            [
+              "Lafa-8B (4,32)",
+              "4.9",
+              "11.2 (2.30×)",
+              "11.0 (2.25×)",
+              "24.1 (4.94×) [4.86,5.03]",
+              "+0.18 [-0.92,+1.34]"
+            ],
+            [
+              "LLaCO-8B (4,8)",
+              "19.4",
+              "27.3 (1.41×)",
+              "29.1 (1.51×)",
+              "54.1 (2.79×) [2.75,2.84]",
+              "+0.26 [-1.59,+2.08]"
+            ],
+            [
+              "Sigma-8B (32,8)",
+              "148.6",
+              "144.7 (0.97×)",
+              "171.1 (1.15×)",
+              "222.7 (1.50×) [1.49,1.51]",
+              "-1.04 [-2.05,-0.02]"
+            ],
+            [
+              "Sigma-8B (32,16)",
+              "78.5",
+              "80.2 (1.02×)",
+              "94.0 (1.20×)",
+              "122.6 (1.56×) [1.55,1.57]",
+              "+0.93 [+0.02,+1.85]"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：窄块（B=4）模型上macro加速2.32×–4.94×，32步Lafa-8B从4.9 tok/s提升到24.1 tok/s，峰值在HumanEval达6.45×、GSM8K达5.70×。宽块Sigma-8B上macro加速1.50×–1.56×，而调优后的DtV在粗步数整块不精确下仅0.97×–1.02×。在开放式IFEval上，静态Nat.-DtRV和DtV在B=4模型上接近串行速度（0.90×–1.18×），CD-Spec通过热切换达到1.70×–2.88×。论文报告在全部24个配置-基准对上优于两个两阶段基线，快1.22×–2.44×。"
+        },
+        {
+          "type": "p",
+          "text": "与修改轨迹的捷径对比（Table 2）：OBA在宽块Sigma-8B上原始加速更高（1.89×–1.92×）且macro分数相近，但无逐样本轨迹等价；在窄块模型上OBA分数大幅下降（LLaCO-8B -16.00pp，Lafa-7B (4,4) -11.62pp）。BatchStep在Lafa-7B (4,4)下降7.94pp。Adaptive Stop保留分数但加速仅1.25×–1.99×。CD-Spec在B=4模型上以2.32×–4.94×的算法无损加速明显更高。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "1) 加速数字是单请求解码（B_req=1）、BF16、512 token上限、RTX 6000 Ada上的macro平均；静态批处理下加速会缩小（B=4模型batch size 8时1.15×–1.49×，Sigma-8B在batch 4–8饱和时0.98×–1.00×）。2) “算法无损”指执行精确原生采样规则（Theorem 3.2），但BF16下打包不同块数会引入舍入差异，macro分数差在[-1.04,+0.93]pp；FP32下100% token一致。3) Sigma-8B (32,8)的ΔScore为-1.04pp，95% CI [-2.05,-0.02]不含0，是表中唯一CI不跨0的负值。4) 基线DtV和Nat.-DtRV经过逐模型调参，CD-Spec使用统一公式3和K_v=T。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "Table 1给出六个配置的macro吞吐、加速和分数差；正文报告24个配置-基准对全部优于两阶段基线；Table 2给出与轨迹修改捷径的对比。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "累积组件消融（Table 3a）",
+              "setup": "256-prompt分层子集，从串行解码（1.00×）逐级加入：1) 单跳（无热切换、Auto-Roofline、Vault）；2) +多跳（未修正）；3) +热切换；4) +Auto-Roofline；5) +Vault（K_v=T，完整版）",
+              "result": "Lafa-7B (4,4)：1.42→1.75→2.28→2.26→2.29；Lafa-8B (4,32)：1.44→1.43→4.49→4.54→4.80；Sigma-8B (32,16)：1.03→0.51→1.27→1.45→1.55",
+              "conclusion": "未修正多跳在宽块Sigma-8B上反而慢于串行（0.51×），因为合批过期下游块使平均传播延迟从24.03ms升到52.60ms；热切换是宽块多跳生效的关键；Auto-Roofline和Vault在宽块上贡献明显，在窄块上Auto-Roofline影响很小（≤2.2%）。",
+              "status": "reported"
+            },
+            {
+              "name": "多跳深度配对消融（Table 3b）",
+              "setup": "交错运行，配对相对吞吐变化100[¼Σ_t(v_A,t/v_B,t)-1]，比较匹配单跳控制（热切换、Auto-Roofline、Vault全开）与多跳",
+              "result": "B=4模型+41.4%到+167.2%；Sigma-8B (32,8) +8.5%，(32,16) +9.4%。仅热切换时Sigma-8B多跳变化+1.2%和-4.0%",
+              "conclusion": "多跳在窄块上收益巨大；宽块上多跳收益依赖Auto-Roofline和Vault稳定器，仅热切换不足以让宽块多跳获益。",
+              "status": "reported"
+            },
+            {
+              "name": "Auto-Roofline单因子消融（Table 3b）",
+              "setup": "Full vs Full w/o Auto-Roofline，配对相对吞吐变化",
+              "result": "B=4模型+0.1%到+2.2%；Sigma-8B (32,8) +9.1%，(32,16) +11.5%",
+              "conclusion": "Auto-Roofline在宽块模型上显著（在M≤4拐点前限制合批，避免c(M)在M=5跳升+0.41×），在窄块平坦延迟曲线上影响很小。",
+              "status": "reported"
+            },
+            {
+              "name": "Vault单因子消融（Table 3b）",
+              "setup": "Full vs Full w/o Vault，配对相对吞吐变化",
+              "result": "Lafa-8B +5.7%，Sigma-8B (32,16) +6.9%，其余+0.1%到+2.8%；Vault内存≤80MiB（<0.5%模型权重）",
+              "conclusion": "Vault在非单调回退较多的配置上有可测收益，内存开销有界；在回退较少的配置上收益小。",
+              "status": "reported"
+            },
+            {
+              "name": "Vault容量K_v的敏感性消融",
+              "setup": "论文固定K_v=T并论证K_v=T可保留所有可达分离节点（最多R-2≤T-1<T）",
+              "result": "材料未报告不同K_v取值的吞吐对比",
+              "conclusion": "论文只给出容量充分性的理论论证，未做K_v扫描实验；不能判断更小容量是否足够。",
+              "status": "not_reported"
+            },
+            {
+              "name": "热切换单独消融（无Auto-Roofline和Vault）",
+              "setup": "Table 3a第3行（+Hot-Swap）与第2行（+Multi-hop未修正）对比，以及Table 3b“Multi-hop vs. one-hop, Hot-Swap only”",
+              "result": "Table 3a：Sigma-8B (32,16)从0.51×升到1.27×；Table 3b仅热切换时Sigma-8B多跳+1.2%/-4.0%",
+              "conclusion": "热切换单独即可把宽块未修正多跳从严重退化拉回正加速，但不足以让宽块多跳相对单跳有显著增益；需要Auto-Roofline和Vault配合。",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的核心信息是“多跳不是免费午餐”。在窄块模型上，延迟曲线平坦，多跳直接带来+41.4%到+167.2%的配对吞吐提升，Auto-Roofline和Vault的边际贡献小（≤2.2%和≤5.7%）。在宽块Sigma-8B上，未修正多跳因合批过期块使传播延迟翻倍而退化到0.51×；热切换把退化拉回1.27×，但仅热切换时多跳相对单跳几乎无增益（+1.2%/-4.0%）；Auto-Roofline（+9.1%/+11.5%）和Vault（+2.8%/+6.9%）共同把宽块多跳变成正收益。论文还报告Auto-Roofline和Vault合计在Sigma-8B (32,16)上比仅热切换多跳增加+22.3%配对吞吐。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限与未覆盖项",
+          "items": [
+            "算法无损依赖Assumption 3.1（块间条件仅通过已提交离散token传递）；潜空间模型（如Cola-2B）跨块传递连续latent，不满足该假设。",
+            "BF16下打包不同块数会改变矩阵乘和注意力归约顺序，产生舍入差异，偶尔翻转接近平局的argmax；论文报告macro分数差在[-1.04,+0.93]pp，并指出固定批宽和注意力分块可恢复逐位一致，但标准动态合批下不保证逐位一致。",
+            "静态批处理下加速缩小：B=4模型batch size 8时1.15×–1.49×；Sigma-8B在batch 4–8饱和时0.98×–1.00×（需门控总合批块数避免退化到0.38×–0.49×）。",
+            "Auto-Roofline需要启动时按GPU和配置剖析c(M)一次；换GPU需重新剖析（论文在RTX 5090上重新剖析后报告1.43×–4.29×）。",
+            "论文未报告Vault容量K_v的敏感性扫描；未报告不同top-4归一化候选数对q_surv的影响。",
+            "实验限于单请求解码为主和四个基准；未报告多请求连续批处理下的完整结果（仅64-prompt子集静态批处理）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "块因果CDLM的中间离散读出在T步结束前很久就与终态一致，且整块一致率远高于独立误差乘积预测（Sigma-8B中点6.2×–73×）。",
+            "在Assumption 3.1下，用临时前缀提前启动下游块，若前缀最终验证正确，下游连续状态与串行解码精确一致（Theorem 3.2）。",
+            "CD-Spec在六个CDLM配置、四个基准上实现1.50×–4.94× macro解码加速，不改变原生采样规则；在全部24个配置-基准对上优于调优的DtV和Nat.-DtRV。",
+            "热切换、有界Vault和Auto-Roofline边际成本门控是宽块多跳从退化（0.51×）转为正收益（1.55×）的关键组件。",
+            "FP32下100% token一致；BF16下macro分数差在[-1.04,+0.93]pp，固定批宽和注意力分块可恢复逐位一致。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型必须是块因果CDLM且块间条件仅通过已提交离散token的干净KV传递（Assumption 3.1）；潜空间跨块传递连续latent的模型不适用。",
+            "加速数字对应单请求解码（B_req=1）、BF16、512 token上限、RTX 6000 Ada；静态批处理下加速缩小，宽块模型在batch 4–8饱和时接近串行。",
+            "Auto-Roofline的c(M)剖析需按GPU和配置做一次；换硬件需重新剖析。",
+            "“算法无损”是算法层面的精确性；BF16数值行为需单独看待，逐位一致需要固定批宽和注意力分块。",
+            "Vault容量K_v=T的充分性依赖每轮最多启动一个新草稿块且每次根提交剪枝不可达分支的结构性论证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "Vault容量K_v小于T时的吞吐影响未报告；top-4归一化候选数对q_surv和门控决策的影响未报告。",
+            "多请求连续批处理（continuous batching）下的完整结果未报告；静态批处理仅64-prompt子集、256 token上限。",
+            "更长生成（>1,024 token）和更多基准上的加速趋势未报告；论文仅报告IFEval在256/512/1,024 token上限下加速单调增长。",
+            "与同方向其他工作的相对位置需与其他篇的证据对照后再比较；本篇材料不足以做跨论文排名。",
+            "BF16舍入差异在更大规模或不同GPU架构上的统计行为未报告。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "CD-Spec的启示是：在块因果连续扩散模型中，块间条件只走离散前缀KV这一结构性事实，让“用早期离散读出提前启动下游块、验证后保留已完成步”成为算法无损的跨块并行路径；但多跳收益在宽块模型上不是自动的，需要热切换、有界轨迹缓存和硬件感知的边际成本门控三者配合，且BF16数值行为需与算法无损分开评估。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.2 表 1",
+      "quote": "Lafa-8B $(4,32)$ | $4.9$ | $11.2$ $(2.30\\times)$ | $11.0$ $(2.25\\times)$ | $\\mathbf{24.1}$ $(\\mathbf{4.94\\times})$ $[4.86,5.03]$ | $+0.18$ $[-0.92,+1.34]$",
+      "supports": "CD-Spec在32步Lafa-8B上从4.9 tok/s提升到24.1 tok/s，macro加速4.94×，ΔScore +0.18pp。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 正文第1段",
+      "quote": "outperforms both DtV and Nat.-DtRV on all $24$ configuration–benchmark pairs, running $1.22\\times$ to $2.44\\times$ faster than the stronger two-stage baseline on each",
+      "supports": "CD-Spec在全部24个配置-基准对上优于两个调优的两阶段基线，快1.22×–2.44×。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.3 表 2",
+      "quote": "LLaCO-8B | $(4,8)$ | $57.39$ | $1.30\\times$ | $57.43$ $(+0.04)$ | $1.95\\times$ | $41.39$ $(-16.00)$",
+      "supports": "OBA在LLaCO-8B上macro分数下降16.00pp，说明未验证状态提升在窄块模型上代价大。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.4 表 3a",
+      "quote": "$2$ $+$ Multi-hop (uncorrected) | $1.75$ | $1.71$ | $1.43$ | $1.63$ | $0.67$ | $0.51$",
+      "supports": "未修正多跳在宽块Sigma-8B上退化到0.67×和0.51×，慢于串行。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.4 表 3a",
+      "quote": "$5$ $+$ Vault ( $K_{\\mathrm{v}}{=}T$ , Full) | $\\mathbf{2.29}$ | $\\mathbf{3.13}$ | $\\mathbf{4.80}$ | $\\mathbf{2.71}$ | $\\mathbf{1.52}$ | $\\mathbf{1.55}$",
+      "supports": "完整版CD-Spec在256-prompt子集上达到2.29×–4.80×（窄块）和1.52×–1.55×（宽块）。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.4 表 3b",
+      "quote": "Full vs. Full w/o Auto-Roofline | $+0.4$ | $+0.1$ | $+2.2$ | $+0.4$ | $+9.1$ | $+11.5$",
+      "supports": "Auto-Roofline在宽块Sigma-8B上贡献+9.1%/+11.5%，在窄块上≤2.2%。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.4 表 3b",
+      "quote": "Full vs. Full w/o Vault | $+1.6$ | $+0.1$ | $+5.7$ | $+1.5$ | $+2.8$ | $+6.9$",
+      "supports": "Vault在Lafa-8B和Sigma-8B (32,16)上分别贡献+5.7%和+6.9%。"
+    },
+    {
+      "id": "S8",
+      "locator": "§3.1 Assumption 3.1",
+      "quote": "The inter-block conditioning state seen by block $m$ depends on preceding blocks solely through their committed discrete tokens:",
+      "supports": "跨块轨迹继承的前提是块间条件仅通过已提交离散token传递。"
+    },
+    {
+      "id": "S9",
+      "locator": "§3.1 Theorem 3.2",
+      "quote": "If block $m$ terminates with $y_{m}=g_{m}$ , then $\\widehat{C}_{m+1}=C_{m+1}$ and $\\widetilde{S}_{m+1}^{(s)}=S_{m+1}^{(s)}$ for all $1\\leq s\\leq u$",
+      "supports": "临时前缀验证正确时，下游块连续状态与串行解码精确一致。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.2 正文第2段",
+      "quote": "matching $100\\%$ of serial tokens in $\\mathrm{FP32}$ across all six configurations on a $100$ -prompt verification subset at a $128$ -token cap",
+      "supports": "FP32下CD-Spec与串行解码100% token一致。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.2 正文第2段",
+      "quote": "four-task macro scores remain within $[-1.04,+0.93]\\,\\mathrm{pp}$ of Seq (Table 1)",
+      "supports": "BF16动态合批下macro分数差在[-1.04,+0.93]pp内。"
+    },
+    {
+      "id": "S12",
+      "locator": "§1 Motivating observations",
+      "quote": "a block’s interim argmax token sequence already matches its terminal output $y_{m}$ after just one evaluation on $60\\%$ – $63\\%$ of narrow blocks ( $B{=}4$ )",
+      "supports": "窄块在仅一次评估后60%–63%的块中间读出与终态一致。"
+    },
+    {
+      "id": "S13",
+      "locator": "§1 Motivating observations",
+      "quote": "At the Sigma-8B midpoint, empirical whole-block agreement is $6.2\\times$ to $73\\times$ higher than the product of marginal per-position token agreement rates would predict under independent errors",
+      "supports": "整块一致率远高于独立误差乘积预测，说明早期一致高度相关。"
+    },
+    {
+      "id": "S14",
+      "locator": "§3.3 公式 3",
+      "quote": "$q_{\\text{surv}}\\cdot(u^{\\star}+h)\\;>\\;\\Delta c_{\\text{init}}(u^{\\star})+(h-1)\\,\\Delta c_{\\text{step}},$",
+      "supports": "Auto-Roofline门控条件：启发式步收益超过累计边际成本才允许再推测一跳。"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.4 正文第1段",
+      "quote": "uncorrected multi-hop chaining slows Sigma-8B $(32,16)$ to $0.51\\times$ (Row 2) because co-batching stale downstream blocks inflates mean pass latency from $24.03$ to $52.60\\,\\mathrm{ms}$",
+      "supports": "未修正多跳退化的机制：合批过期下游块使平均传播延迟从24.03ms升到52.60ms。"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.4 正文第2段",
+      "quote": "Together, Auto-Roofline and the Vault add ${+}22.3\\%$ paired throughput over hot-swap-only multi-hop pipelining on Sigma-8B $(32,16)$",
+      "supports": "Auto-Roofline和Vault合计在Sigma-8B (32,16)上比仅热切换多跳增加+22.3%配对吞吐。"
+    },
+    {
+      "id": "S17",
+      "locator": "§4.4 正文第3段",
+      "quote": "the same pipeline with unchanged settings accelerates every configuration and benchmark on the full test sets, reaching $1.43\\times$ to $4.29\\times$ macro speedup",
+      "supports": "在RTX 5090上重新剖析后，同一流水线在完整测试集上达到1.43×–4.29× macro加速。"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.4 正文第3段",
+      "quote": "retains $1.15\\times$ – $1.49\\times$ speedups at batch size $8$ on all $B{=}4$ models",
+      "supports": "静态批处理batch size 8时B=4模型保留1.15×–1.49×加速。"
+    },
+    {
+      "id": "S19",
+      "locator": "§4.4 正文第3段",
+      "quote": "Auto-Roofline matches batched serial throughput ( $0.98\\times$ – $1.00\\times$ , up to $397.5\\,\\mathrm{tok/s}$ ) and avoids slowing down to $0.38\\times$ – $0.49\\times$ under ungated speculation",
+      "supports": "Sigma-8B在batch 4–8饱和时Auto-Roofline匹配串行吞吐，避免无门控推测退化到0.38×–0.49×。"
+    },
+    {
+      "id": "S20",
+      "locator": "§3.1 Assumption 3.1 后正文",
+      "quote": "unlike latent-space models that pass continuous latents across blocks (e.g., Cola-2B; Guo et al., 2026a)",
+      "supports": "Assumption 3.1不适用于跨块传递连续latent的潜空间模型。"
+    },
+    {
+      "id": "S21",
+      "locator": "§4.2 正文第2段",
+      "quote": "holding matrix batch width and attention tiling fixed between Seq and our pipeline restores $64/64$ ( $32{,}768/32{,}768$ -token) bit-identical $\\mathrm{BF16}$ outputs even on wide-block Sigma-8B",
+      "supports": "固定批宽和注意力分块可恢复BF16逐位一致。"
+    },
+    {
+      "id": "S22",
+      "locator": "§4.1 正文第1段",
+      "quote": "totaling $2{,}524$ test prompts",
+      "supports": "四个基准共2,524条测试prompt。"
+    },
+    {
+      "id": "S23",
+      "locator": "§4.1 正文第1段",
+      "quote": "all runs execute single-request decoding ( $B_{\\mathrm{req}}{=}1$ ) in $\\mathrm{BF16}$ up to a $512$ -token generation cap on an NVIDIA RTX 6000 Ada ( $48\\,\\mathrm{GB}$ ) GPU",
+      "supports": "主实验条件：单请求解码、BF16、512 token上限、RTX 6000 Ada 48GB。"
+    },
+    {
+      "id": "S24",
+      "locator": "§4.4 正文第2段",
+      "quote": "Enabling the Vault ( $K_{\\mathrm{v}}{=}T$ ) adds ${+}5.7\\%$ on Lafa-8B and ${+}6.9\\%$ on Sigma-8B $(32,16)$ within $\\leq 80\\,\\mathrm{MiB}$ of Vault memory ( $<0.5\\%$ of model weights)",
+      "supports": "Vault内存开销≤80MiB（<0.5%模型权重）。"
+    },
+    {
+      "id": "S25",
+      "locator": "§4.4 正文第2段",
+      "quote": "Auto-Roofline curbs $B{=}32$ co-batching near the $M{\\leq}4$ knee before normalized step latency $c(M)$ jumps by ${+}0.41\\times$ at $M{=}5$",
+      "supports": "Auto-Roofline在M≤4拐点前限制宽块合批，避免c(M)在M=5跳升+0.41×。"
+    },
+    {
+      "id": "S26",
+      "locator": "§4.3 正文第1段",
+      "quote": "On wide-block Sigma-8B, OBA attains higher raw speedups ( $1.89\\times$ to $1.92\\times$ ) at similar macro scores, though without per-sample trajectory equivalence",
+      "supports": "OBA在宽块Sigma-8B上原始加速更高但无逐样本轨迹等价。"
+    },
+    {
+      "id": "S27",
+      "locator": "§4.3 正文第1段",
+      "quote": "Adaptive Stop preserves task scores, but limits speedup to $1.25\\times$ – $1.99\\times$",
+      "supports": "Adaptive Stop保留分数但加速仅1.25×–1.99×。"
+    },
+    {
+      "id": "S28",
+      "locator": "§4.2 正文第1段",
+      "quote": "peaking at $6.45\\times$ on HumanEval and $5.70\\times$ on GSM8K",
+      "supports": "Lafa-8B (4,32)在HumanEval达6.45×、GSM8K达5.70×。"
+    },
+    {
+      "id": "S29",
+      "locator": "§4.2 正文第1段",
+      "quote": "our pipeline achieves $1.70\\times$ – $2.88\\times$ via mid-flight hot-swap",
+      "supports": "在IFEval上CD-Spec通过热切换达到1.70×–2.88×。"
+    },
+    {
+      "id": "S30",
+      "locator": "§4.4 正文第1段",
+      "quote": "extending speculation beyond a matched one-hop control (with hot-swap, Auto-Roofline, and the Vault all active) increases throughput by ${+}41.4\\%$ to ${+}167.2\\%$ on $B{=}4$ models and by ${+}8.5\\%$ and ${+}9.4\\%$ on $B{=}32$ Sigma-8B",
+      "supports": "多跳相对匹配单跳的配对吞吐提升：B=4模型+41.4%到+167.2%，Sigma-8B +8.5%/+9.4%。"
+    },
+    {
+      "id": "S31",
+      "locator": "§4.4 正文第1段",
+      "quote": "with hot-swap alone, extending beyond one hop changes Sigma-8B throughput by only ${+}1.2\\%$ at $T{=}8$ and ${-}4.0\\%$ at $T{=}16$",
+      "supports": "仅热切换时宽块多跳相对单跳几乎无增益（+1.2%/-4.0%）。"
+    },
+    {
+      "id": "S32",
+      "locator": "§4.4 正文第1段",
+      "quote": "Adding hot-swap (Row 3) cuts both pass count ( $310.0$ ) and pass latency ( $32.79\\,\\mathrm{ms}$ ), reaching $1.27\\times$ on Sigma-8B $(32,16)$",
+      "supports": "热切换把Sigma-8B (32,16)从0.51×拉回1.27×。"
+    },
+    {
+      "id": "S33",
+      "locator": "§4.4 正文第3段",
+      "quote": "speedups also grow monotonically across all six configurations (from $1.12\\times$ – $2.89\\times$ at $256$ tokens to $1.50\\times$ – $3.03\\times$ at $1{,}024$ tokens)",
+      "supports": "IFEval上256/512/1,024 token上限下加速单调增长。"
+    },
+    {
+      "id": "S34",
+      "locator": "§1 Introduction 第3段",
+      "quote": "leaving the GPU memory-bandwidth bound (e.g., $4.9\\,\\mathrm{tok/s}$ on $32$ -step Lafa-8B)",
+      "supports": "单请求解码下GPU内存带宽受限，32步Lafa-8B仅4.9 tok/s。"
+    },
+    {
+      "id": "S35",
+      "locator": "§3.2 正文第1段",
+      "quote": "Speculating only one block ahead advances at most two blocks per pass, capping speedup below $2\\times$",
+      "supports": "单跳推测加速上限低于2×，需要多跳级联。"
+    },
+    {
+      "id": "S36",
+      "locator": "§3.2 正文第1段",
+      "quote": "committing four blocks in $7$ passes rather than $16$",
+      "supports": "R=4示意例子中，一轮交接后4个块在7次传播内提交而非16次。"
+    },
+    {
+      "id": "S37",
+      "locator": "§3.3 正文第1段",
+      "quote": "at most $R{-}2\\leq T{-}1<T$ reachable detached descendants can occupy $\\mathcal{D}$ at any round; thus $K_{\\mathrm{v}}{=}T$ retains every reachable detached node without overflow",
+      "supports": "Vault容量K_v=T可保留所有可达分离节点的理论论证。"
+    },
+    {
+      "id": "S38",
+      "locator": "§4.1 正文第2段",
+      "quote": "Since no prior speculative decoder preserves exact cross-block CDLM trajectories (even Lafa’s built-in self-speculation verifies drafts with an AR head, altering the target output rule)",
+      "supports": "此前没有推测解码器保持精确跨块CDLM轨迹；Lafa内置自推测用AR头验证，改变目标输出规则。"
+    },
+    {
+      "id": "S39",
+      "locator": "§4.1 正文第2段",
+      "quote": "Both commit verified blocks up to and including the first mismatch, with $(T^{\\prime\\star},\\gamma^{\\star})$ and $(d^{\\star},\\gamma^{\\star})$ tuned per model on the stratified $64$ -prompt subset at a $512$ -token cap",
+      "supports": "DtV和Nat.-DtRV基线经过逐模型调参。"
+    },
+    {
+      "id": "S40",
+      "locator": "§4.2 正文第2段",
+      "quote": "merely padding non-speculative serial decoding with dummy rows induces comparable $\\mathrm{BF16}$ drift",
+      "supports": "BF16漂移并非CD-Spec特有，串行解码加dummy行也会产生类似漂移。"
+    }
+  ],
+  "limits": [
+    "算法无损依赖Assumption 3.1（块间条件仅通过已提交离散token传递）；潜空间模型（如Cola-2B）跨块传递连续latent，不满足该假设。",
+    "BF16下打包不同块数会改变矩阵乘和注意力归约顺序，产生舍入差异，偶尔翻转接近平局的argmax；macro分数差在[-1.04,+0.93]pp，逐位一致需固定批宽和注意力分块。",
+    "静态批处理下加速缩小：B=4模型batch size 8时1.15×–1.49×；Sigma-8B在batch 4–8饱和时0.98×–1.00×，无门控推测会退化到0.38×–0.49×。",
+    "Auto-Roofline需要启动时按GPU和配置剖析c(M)一次；换GPU需重新剖析。",
+    "论文未报告Vault容量K_v的敏感性扫描和top-4归一化候选数的影响。",
+    "实验以单请求解码为主；静态批处理仅64-prompt子集、256 token上限；未报告多请求连续批处理完整结果。"
+  ],
+  "suggestedValidation": [
+    "在满足Assumption 3.1的其他块因果CDLM（不同模型家族、不同B/T组合）上复现加速与无损性，验证结论的可迁移性。",
+    "对Vault容量K_v做扫描（如K_v=T/2、T/4），检验理论充分性论证在实际吞吐上是否保守。",
+    "在连续批处理（continuous batching）和多请求并发场景下测量CD-Spec与门控策略的吞吐和延迟，补足静态批处理子集之外的证据。",
+    "在不同GPU架构（如H100、A100）上重新剖析c(M)，检验Auto-Roofline门控的硬件泛化性。",
+    "在更长生成（>1,024 token）和更多基准（如数学、代码、多语言）上验证加速趋势和BF16分数差的统计稳定性。",
+    "对BF16舍入差异做更大样本的逐token一致性统计，区分“算法无损”与“数值逐位一致”的边界。",
+    "与同方向其他加速工作在同一后端、同一模型和基准上做受控对比；本篇材料不足以做跨论文排名，需与其他篇的证据对照后再比较。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.49068.txt",
+    "materialChars": 65276,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 22015,
+      "completion_tokens": 12745,
+      "total_tokens": 34760
+    },
+    "generatedAt": "2027-01-01T00:56:40.269Z"
+  }
+}
