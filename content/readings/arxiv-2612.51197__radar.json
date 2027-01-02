@@ -1,0 +1,679 @@
+{
+  "paperId": "arxiv-2612.51197",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:23:29.785Z",
+  "deck": "这项工作改了什么：用一个可读写、可修订的在线3D高斯场景作记忆，让长程世界生成在回访时保持一致。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "视频世界模型能把一张图变成一段可随相机运动探索的长视频，应用包括内容创作、虚拟现实和具身智能体仿真。但问题签名点出了核心困难：世界被自回归地不断延长时，如何保持前后一致。模型必须记住自己生成过什么，否则再次回到同一地点时，画面可能被重新生成成另一个样子。"
+        },
+        {
+          "type": "p",
+          "text": "现有记忆分两类。上下文类方法保留最近帧、检索过去帧，或把历史压缩成学习到的 token 或循环状态，但它们不持有显式场景，回访处会被重新生成。3D 记忆类方法把生成帧写入显式 3D 表示，再在新相机处渲染作为条件，但表示保真度有限，条件可能稀疏、露出被遮挡表面，或在帧间不一致处把同一表面显示两次；早期写入的错误很少被修正，生成器又把这些错误写回记忆，形成相互强化的误差循环。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把“记忆”换成了一个可微分渲染、因而可被图像监督直接修订的 3D 高斯场景，并且同时学习“写”和“读”这两个环节：写的时候修订旧内容而不是追加，读的时候让生成器从场景取布局并修复局部错误。它还在 DL3DV、RealEstate10K 以及域外的 Mip-NeRF 360、Tanks and Temples 上报告了回访一致性与真实感结果，并给出一个 7 fps 的四步蒸馏学生模型。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作缺口可以拆成两条线。上下文类记忆（如 HY-WorldPlay、SANA-WM、LingBot-World 2.0、WorldCrafter）只保留或压缩历史帧，没有显式场景，回访地点会被重新生成；3D 记忆类方法（如 GEN3C、SPMem、Spatia、Lyra 2.0、Matrix-Game 3.5）虽然写入显式 3D 表示，但大多只追加不修订，少数尝试修正（Spatia 从全部生成帧重估点云、L3G-World 用学习模型更新记忆、Robust Dreamer 训练生成器容忍合成偏差），但没有把“修订持久 3D 高斯场景”和“训练生成器修复局部记忆错误、抵抗上下文漂移”合在一起。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（据材料 §1、§2.2）",
+          "items": [
+            "上下文类：HY-WorldPlay、SANA-WM、LingBot-World 2.0、WorldCrafter——保留/检索/压缩历史帧，无显式场景，回访处重新生成。",
+            "3D 记忆类：GEN3C、SPMem、Spatia、Lyra 2.0、Matrix-Game 3.5——写入显式 3D 表示并渲染作条件，但多为只追加，早期错误很少修订。",
+            "训练侧：Diffusion Forcing、Self Forcing、Stable Video Infinity、Lyra 2.0 等只作用于上下文，不利用显式 3D 场景指示布局。",
+            "在线重建：ReSplat、FreeSplat、ReCoSplat、OF3GS 等逐段处理视频，但材料指出其关注点不是修订早期预测错误的 Gaussian。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有记忆要么没有显式场景，要么只追加不修订，早期错误在生成与记忆之间相互强化；论文要补的正是“可修订的显式 3D 记忆 + 学会读写它”这一环。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是：用一个在线构建的 3D 高斯场景作为唯一记忆，并同时学习写和读。写：前馈场景更新器把每个新片段写入场景，并与它重叠的旧内容联合预测、修订旧内容，而不是追加，从而避免同一表面在视图不一致处出现两次。读：生成器在闭环训练中读取场景，从场景取世界布局并修复其局部错误，而不是复制错误。同一个场景在生成过程中就是可探索的 3D 输出。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "3D 高斯场景既提供稠密 3D 先验，又可微分渲染，因此“修订场景”可以直接用图像监督来学；这比只改上下文或只追加点云更直接地打断误差循环。材料还显示，生成器对场景条件的整体平移跟随 99%，对最近上下文帧的平移完全不跟随，说明布局确实来自场景。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "场景是静态的，回访一致性只适用于静态内容；运动物体（人、车、流水）没有自身状态，其运动不会跨回访保留。场景从输入图像的单目深度起步，更新器只能修订局部错误，无法从整体错误的初始深度先验中恢复。四步学生在单张 H100 上约 7 fps，尚不满足严格延迟要求的应用。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "WorldRW 遵循可探索世界模型的设定：从一张输入图像 I0 出发，相机轨迹随时间到达，模型自回归地生成世界；每组新相机对应的帧构成一个片段，片段内联合生成，并应与所有早期帧一致。系统由生成器 G 和前馈场景更新器 U 组成，二者共享一个在线构建的 3D 高斯场景 S 作为记忆，该场景随时可在 3D 中查看。场景初始为 I0 的单视图重建（用单目深度）。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出（据 §3.1、§3.2、§3.3）",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "生成器 G",
+              "上下文帧 C_k（片段前刚生成的 4 帧 + 与 Π_k 重叠最多的 2 个关键帧）、场景读取 Φ(S_{k-1}, Π_k)、相机 Π_k",
+              "片段帧 X_k"
+            ],
+            [
+              "场景更新器 U",
+              "当前场景 S_{k-1}、新片段帧 X_k、相机 Π_k",
+              "更新后的场景 S_k"
+            ],
+            [
+              "场景读取 Φ",
+              "场景 S_{k-1}、新相机 Π_k",
+              "每帧的场景条件 φ_t = (a_t, D_t, m_t)：颜色、深度、覆盖掩码"
+            ],
+            [
+              "最终 3D 输出",
+              "全部更新后的场景 S_K",
+              "可在生成过程中随时渲染探索的 3D 高斯场景"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "从输入到输出的操作步骤",
+          "items": [
+            {
+              "title": "初始化场景",
+              "text": "用输入图像 I0 和单目深度做单视图重建，得到初始 3D 高斯场景 S_0。场景按关键帧组织成一组视图，每个视图保存关键帧图像、相机和像素对齐的 3D 高斯网格，所有视图的高斯一起渲染为一个场景。"
+            },
+            {
+              "title": "读取场景作为条件",
+              "text": "对片段 k 的每个相机，从 S_{k-1} 渲染深度 D_t 和高斯不透明度，得到每个像素的表面点 x_t(u)；颜色 a_t(u) 不直接取高斯渲染，而是从观察该表面点方向最接近的关键帧取色（式 6），以避免逐段丢失细节。颜色、深度和覆盖掩码组成场景条件 φ_t，所有帧的条件集合为 Φ_k。"
+            },
+            {
+              "title": "生成新片段",
+              "text": "生成器 G 基于 Cosmos 3 Nano 潜视频扩散模型，输入上下文帧 C_k、场景条件 Φ_k 和相机 Π_k，生成片段帧 X_k（式 1）。上下文帧作为干净潜帧放在片段之前，场景条件编码后加到片段的噪声潜变量上（式 7）。"
+            },
+            {
+              "title": "写入并修订场景",
+              "text": "更新器 U 取新视图 V_k 以及与之相关的旧视图：观察新视图大部分点的 N_k 和部分重叠的 O_k。每个像素 token 加入场景当前高斯、其余场景的渲染和冲突提示（式 3），经点 transformer 关联所有更新视图后，高斯头 H_g 重新预测 V_k ∪ N_k 的高斯，残差头 H_r 为 O_k 预测残差（式 4），从而修订早期错误而不是追加。"
+            },
+            {
+              "title": "闭环训练生成器",
+              "text": "生成器在两类样本上训练（式 8、9）：一类对场景条件施加退化 R、对上下文施加伪影 A，学习补全和修复；另一类来自闭环 rollout，上下文漂移而场景来自真实帧，损失最低时生成器必须从场景取布局。rollout 定期用当前生成器重新生成（类似 DAgger）。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "X_k = G(C_k, Φ(S_{k-1}, Π_k), Π_k),  S_k = U(S_{k-1}, X_k, Π_k)",
+          "plain": "白话：第 k 个片段的帧 X_k 由生成器 G 根据上下文帧 C_k、从当前场景 S_{k-1} 在新相机 Π_k 处读出的条件 Φ、以及相机本身生成；随后更新器 U 把 X_k 写入场景得到 S_k。每生成一段就写一段，所以每个 S_k 就是到目前为止的 3D 输出。"
+        },
+        {
+          "type": "formula",
+          "expression": "q_j = f_j + E_s(s_j) + E_c(c_j) + E_e(e_j)",
+          "plain": "白话：更新器里每个像素 token q_j 由四部分组成：冻结编码器给出的像素特征 f_j；场景在该像素处已有的高斯 s_j（新视图为零）；其余场景在该视图的渲染 c_j；以及冲突提示 e_j，标记其他更新视图在该像素点后方观察到表面的位置。前两项让新视图与场景一致，冲突提示告诉网络哪里需要修订。"
+        },
+        {
+          "type": "formula",
+          "expression": "a_t(u) = I_{v*}(π_{v*}(x_t(u))),  v* = argmin_{v∈Ω_t(u)} ∠(x_t(u)-o_v, x_t(u)-o_t)",
+          "plain": "白话：像素 u 的颜色 a_t(u) 取自关键帧 v* 在对应像素处的颜色；v* 是在所有观察到该表面点的视图 Ω_t(u) 中，观察方向与当前相机方向夹角最小的那个。这样颜色来自细节更丰富的高斯关键帧，而不是较模糊的高斯渲染。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一次回访如何被保持",
+          "text": "假设从一张室内照片出发，相机先向前走 240 帧再原路返回。去程中，远处一面墙先被写入场景，但当时只看到局部、深度估计有误差；更新器在后续片段与它重叠时，用 N_k 重新预测位置、用 O_k 的残差修订外观，把错误改掉。回程时，生成器读取 S_{k-1} 在新相机处的深度、掩码和从最近方向关键帧取的颜色，生成回访帧；由于场景已被修订，回访帧与去程帧在同一相机处一致。材料报告 DL3DV 上回访 LPIPS 为 0.190，而最强基线为 0.379。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：生成器和更新器在 DL3DV 和 RealEstate10K 上训练（不含评测场景）。长程生成在 DL3DV 基准的 141 个场景和 RealEstate10K 的 150 个测试片段上评测，路线分别为 481 帧和 225 帧，沿真实相机并返回输入视图；闭环在 31 条 DL3DV 轨道上评测；域外泛化在 8 个 Mip-NeRF 360 和 2 个 Tanks and Temples 场景上评测。基线为 9 个近期世界模型（4 个上下文类、5 个 3D 记忆类），均用发布权重在同一路线上运行。生成器有 7.0B 微调参数，更新器有 98M 可训练参数；单张 H100 上一个 32 帧片段耗时 10.8 s（其中更新 0.9 s），四步学生为 4.4 s（7 fps）。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1（节选）：DL3DV 与 RealEstate10K 长程生成，数字来自材料 Table 1",
+          "headers": [
+            "方法",
+            "DL3DV 回访 PSNR↑",
+            "DL3DV 回访 LPIPS↓",
+            "DL3DV Recon. LPIPS↓",
+            "DL3DV Trans.↓",
+            "DL3DV FID↓",
+            "RE10K 回访 LPIPS↓",
+            "RE10K FID↓"
+          ],
+          "rows": [
+            [
+              "Real frames",
+              "–",
+              "–",
+              "0.132",
+              "0.11",
+              "–",
+              "–",
+              "–"
+            ],
+            [
+              "HY-WorldPlay",
+              "12.53",
+              "0.596",
+              "0.486",
+              "10.23",
+              "34.9",
+              "0.387",
+              "26.9"
+            ],
+            [
+              "SANA-WM",
+              "12.71",
+              "0.582",
+              "0.471",
+              "4.87",
+              "44.6",
+              "0.387",
+              "30.8"
+            ],
+            [
+              "LingBot-World 2.0",
+              "10.47",
+              "0.626",
+              "0.403",
+              "6.68",
+              "24.8",
+              "0.520",
+              "21.4"
+            ],
+            [
+              "WorldCrafter",
+              "16.07",
+              "0.379",
+              "0.332",
+              "1.78",
+              "23.3",
+              "0.160",
+              "23.6"
+            ],
+            [
+              "GEN3C",
+              "13.67",
+              "0.534",
+              "0.310",
+              "3.13",
+              "39.8",
+              "0.298",
+              "18.6"
+            ],
+            [
+              "SPMem",
+              "12.20",
+              "0.629",
+              "0.455",
+              "11.44",
+              "98.5",
+              "0.541",
+              "45.7"
+            ],
+            [
+              "Spatia",
+              "14.66",
+              "0.589",
+              "0.473",
+              "10.21",
+              "60.8",
+              "0.354",
+              "21.6"
+            ],
+            [
+              "Lyra 2.0",
+              "13.55",
+              "0.553",
+              "0.318",
+              "3.56",
+              "19.6",
+              "0.215",
+              "18.9"
+            ],
+            [
+              "Matrix-Game 3.5",
+              "15.10",
+              "0.539",
+              "0.348",
+              "4.09",
+              "40.6",
+              "0.288",
+              "25.3"
+            ],
+            [
+              "WorldRW (ours)",
+              "23.58",
+              "0.190",
+              "0.192",
+              "0.41",
+              "16.5",
+              "0.097",
+              "14.8"
+            ],
+            [
+              "WorldRW, 4-step student",
+              "24.26",
+              "0.184",
+              "0.186",
+              "0.35",
+              "20.8",
+              "0.084",
+              "15.0"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在 DL3DV 上，WorldRW 的回访 LPIPS 为 0.190，约为最强基线 WorldCrafter（0.379）的一半；回访 PSNR 23.58 对 16.07；相机平移误差 0.41 对 1.78，约为最佳基线的四分之一；FID 16.5 为最低。在 RealEstate10K 上，WorldRW 除成像质量（IQ 61.4 对 LingBot-World 2.0 的 64.2）外各列领先。四步学生在多数一致性指标上略优于完整模型，但 FID 更高（DL3DV 20.8 对 16.5），材料推测是因为其样本变化更少、高频细节略少。"
+        },
+        {
+          "type": "table",
+          "caption": "表 2/3/4（节选）：闭环、域外与在线重建，数字来自材料 Table 2、3、4",
+          "headers": [
+            "实验",
+            "指标",
+            "最强基线",
+            "WorldRW",
+            "四步学生"
+          ],
+          "rows": [
+            [
+              "DL3DV 轨道闭环（31 条）",
+              "Closure LPIPS↓",
+              "0.542（WorldCrafter）",
+              "0.374",
+              "0.365"
+            ],
+            [
+              "域外 Mip-NeRF 360 + Tanks and Temples",
+              "回访 LPIPS↓",
+              "0.356（Lyra 2.0）",
+              "0.175",
+              "0.178"
+            ],
+            [
+              "在线重建 DL3DV",
+              "LPIPS↓",
+              "0.343（ReCoSplat）",
+              "0.225",
+              "–"
+            ],
+            [
+              "在线重建 RealEstate10K",
+              "LPIPS↓",
+              "0.175（ReCoSplat）",
+              "0.160",
+              "–"
+            ],
+            [
+              "在线重建 Mip-NeRF 360",
+              "LPIPS↓",
+              "0.484（ReCoSplat）",
+              "0.391",
+              "–"
+            ]
+          ]
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持 DL3DV 回访 LPIPS 约为最强基线一半；S2 支持闭环 LPIPS 0.37 对 0.54；S3 支持域外回访 LPIPS 0.175 对 0.356。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字是在特定条件下得到的：所有方法在相同路线上运行，评测分辨率 832×480（RealEstate10K 为 640×352），指标在共同生成的中央区域计算；基线使用各自发布的设置，部分为少步蒸馏版本（材料 Table S4 显示少步版本在回访上比 50 步版本更一致）；DL3DV 路线为 481 帧、RealEstate10K 为 225 帧；四步学生无引导、完整模型 15 步带场景引导。跨论文比较时需注意这些差异。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "场景更新方式（Table 5，DL3DV 去程一半，同一生成器）",
+              "setup": "用固定规则（每段追加、只补洞、用最新视图覆盖、仅在 1.5× 更精细时覆盖）或 ReCoSplat 替换 WorldRW 更新器",
+              "result": "WorldRW 更新器在留出帧上 PSNR 22.22、LPIPS 0.304、平移误差 0.41、旋转误差 1.90；固定规则最高 18.80 dB（ReCoSplat），追加规则仅 14.73 dB",
+              "conclusion": "学习式修订优于固定规则和最强在线重建方法，且更好的写也改善生成（相机误差更低）",
+              "status": "reported"
+            },
+            {
+              "name": "固定更新规则在真实视频上的长期表现（Table S6）",
+              "setup": "把 DL3DV 141 个基准视频每第 4 帧依次写入一个场景，比较最新片段后和全部更新后的 LPIPS",
+              "result": "WorldRW 更新器 LPIPS 从 0.222 到 0.225 几乎不变；所有固定规则结束时 LPIPS 至少是其两倍（0.477–0.606）",
+              "conclusion": "只有学习式更新器在长期更新后仍保持准确",
+              "status": "reported"
+            },
+            {
+              "name": "生成器去掉场景条件（Table 6）",
+              "setup": "保留相机射线和全部上下文帧（包括重叠关键帧），去掉场景条件",
+              "result": "回访 LPIPS 从 0.190 升至 0.608（约三倍），PSNR 从 23.58 降至 12.72",
+              "conclusion": "场景条件是回访一致性的关键，仅靠上下文中的重叠关键帧不够",
+              "status": "reported"
+            },
+            {
+              "name": "生成器不在 rollout 上训练（Table 6）",
+              "setup": "去掉闭环 rollout 样本，仅用退化条件样本训练",
+              "result": "回访 LPIPS 从 0.190 升至 0.288（约一半），FID 从 16.5 升至 18.9，帧常偏离场景",
+              "conclusion": "闭环 rollout 训练对抵抗上下文漂移是必要的",
+              "status": "reported"
+            },
+            {
+              "name": "输入平移跟随测试（§4.5、附录 A.3）",
+              "setup": "对最近上下文帧或场景条件施加约 30 像素的随机 2D 相似变换，或平移最近写入段的 3D 高斯，测量生成帧跟随比例",
+              "result": "生成帧跟随场景条件平移的 99%，完全不跟随最近上下文帧（α=0）；对仅限最新段的场景错误只跟随 21%",
+              "conclusion": "生成器从场景整体取布局，而非复制与之不一致的局部",
+              "status": "reported"
+            },
+            {
+              "name": "3D 输出质量（Table S5）",
+              "setup": "在 DL3DV 141 条路线的留出帧上渲染最终场景 S_K，与生成帧和真实帧比较；并做逐场景 3D 高斯拟合",
+              "result": "S_K 对生成帧 PSNR 22.14、LPIPS 0.306，远高于 Lyra 2.0 重建的 15.04/0.525；不加更新器直接追加每段高斯仅 15.03 dB",
+              "conclusion": "更新器维护的场景本身就是一致的 3D 输出，追加式做法无法形成一致场景",
+              "status": "reported"
+            },
+            {
+              "name": "多视图输入（附录 A.4）",
+              "setup": "用更新器把 5 个真实视图写入初始场景，再从输入图像生成路线",
+              "result": "回程生成帧与同相机真实帧一致（材料仅给图 S2，未给数字）",
+              "conclusion": "场景也可从多视图起步，但材料未报告定量指标",
+              "status": "reported"
+            },
+            {
+              "name": "运动内容与动态场景",
+              "setup": "论文未做动态场景实验",
+              "result": "材料未报告",
+              "conclusion": "静态场景设定下该组件不存在，谈不上消融；论文在局限中说明运动内容无自身状态",
+              "status": "not_applicable"
+            },
+            {
+              "name": "初始深度先验整体错误时的恢复",
+              "setup": "论文未做此实验",
+              "result": "材料未报告",
+              "conclusion": "论文自述无法从整体错误的初始深度先验中恢复，但未给出定量消融",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融把“写”和“读”两条线分开验证。写的一侧，固定规则在真实视频上短期尚可（最新视图覆盖在最新片段后 LPIPS 0.233 接近更新器的 0.222），但到结束时翻倍到 0.486，说明只追加或只覆盖无法长期维持场景；学习式更新器几乎不退化。读的一侧，去掉场景条件使回访 LPIPS 约三倍，去掉 rollout 训练使其约增一半，说明场景提供布局、闭环训练教会生成器修复局部错误，两者缺一不可。平移测试进一步表明生成器跟随的是场景整体而非最近上下文。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（附录 C）",
+          "items": [
+            "场景是静态的，回访一致性只适用于静态内容；运动内容（人、车、流水）没有自身状态，其运动不会跨回访保留。",
+            "与从单目深度构建记忆的方法共享深度先验：场景从输入图像的单目深度起步，更新器只能修订局部错误，无法从整体错误的初始深度先验中恢复。",
+            "四步学生在单张 H100 上约 7 fps，尚不满足严格延迟要求的应用；已探索部分可交互渲染，但新探索区域仍需等待生成器。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "用一个在线 3D 高斯场景作为记忆，并学习读写它，可在 DL3DV 和 RealEstate10K 上取得比 9 个近期世界模型更低的回访 LPIPS、FID 和相机误差（Table 1）。",
+            "前馈场景更新器修订与新视图重叠的旧内容而非追加，在真实视频的在线重建上优于 ReCoSplat 等在线前馈 3D 高斯重建方法（Table 4）。",
+            "闭环训练使生成器在上下文漂移时仍从场景取布局并修复局部场景错误（Table 6、平移测试）。",
+            "同一个场景在生成过程中就是可探索的 3D 输出（Table S5）。",
+            "四步蒸馏学生在约 7 fps 下保持一致性，但 FID 高于完整模型（Table 1）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "场景为静态内容；运动物体的运动不跨回访保留。",
+            "初始单目深度先验没有整体性错误；更新器只能修订局部错误。",
+            "评测路线为沿真实相机的去程-回程（DL3DV 481 帧、RealEstate10K 225 帧）或完整轨道；基线使用各自发布设置，部分为少步版本。",
+            "指标在共同生成的中央区域计算，分辨率 832×480（RealEstate10K 640×352）。",
+            "四步学生无引导、完整模型 15 步带场景引导；7 fps 是在单张 H100 上测得。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "动态场景和运动内容的一致性未做实验，论文将其列为未来工作（4D 表示）。",
+            "初始深度先验整体错误时的表现未给出定量结果。",
+            "四步学生 FID 更高的原因材料只给出推测（样本变化少、高频细节略少），未做验证。",
+            "多视图输入（附录 A.4）只给图，未给定量指标。",
+            "延迟：7 fps 尚不满足严格延迟要求，更快扩散模型被列为未来工作。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "把记忆做成一个可微分渲染、因而可被图像监督修订的 3D 高斯场景，并同时学会写（修订而非追加）和读（取布局并修错），是这篇论文让长程世界生成在回访时保持一致的关键；其结论限定在静态场景和局部可修订的深度先验下。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.3 第 1 段",
+      "quote": "By letting the generator read one scene that the updater keeps revising, we obtain the lowest FID and, on DL3DV, half the revisit LPIPS of the best baseline.",
+      "supports": "WorldRW 在 DL3DV 上回访 LPIPS 约为最强基线一半，FID 最低。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.3 Loop closure and displaced returns 段",
+      "quote": "On the orbits, which continue past their start after a full turn, WorldRW and its student close the loop most consistently, with a loop-closure LPIPS of 0.37 against 0.54 for the best baseline (Tab. 2).",
+      "supports": "闭环 LPIPS 0.37 对最强基线 0.54。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.3 Out-of-domain scenes 段",
+      "quote": "WorldRW keeps its revisit consistency there (Tab. 3), with an LPIPS of 0.175 against 0.356 for the most consistent baseline, and has the highest imaging quality.",
+      "supports": "域外场景回访 LPIPS 0.175 对最强基线 0.356。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.1 Setup 第 3 段",
+      "quote": "The generator has 7.0B fine-tuned parameters, and the updater has 98M trainable parameters. On one H100, a 32-frame segment takes 10.8 s, including 0.9 s for the update, and 4.4 s with the four-step student (7 fps), which every table reports next to the full model.",
+      "supports": "模型规模与运行时间：生成器 7.0B、更新器 98M，32 帧片段 10.8 s（更新 0.9 s），四步学生 4.4 s（7 fps）。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.5 Scene condition and rollouts 段",
+      "quote": "Removing the scene condition triples the revisit LPIPS, even though the context still holds the overlapping keyframes (Tab. 6), and training without rollouts raises it by about half, with frames that often depart from the scene (Fig. 6b).",
+      "supports": "去掉场景条件使回访 LPIPS 约三倍，去掉 rollout 训练使其约增一半。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.5 WorldRW updater vs. alternatives 段",
+      "quote": "All of them produce a worse scene at held-out frames (at most 18.8 dB against 22.2 dB), and the rules also make the generated videos follow the cameras less accurately, so a better write also improves the generation.",
+      "supports": "固定规则和 ReCoSplat 作为更新器时留出帧 PSNR 最高 18.8 dB，WorldRW 更新器 22.2 dB，且更好的写改善生成。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.4 Online reconstruction 段",
+      "quote": "The updater has the highest PSNR and the lowest LPIPS on all three datasets and on the videos that WorldRW generates, with an LPIPS of 0.225 against 0.343 for the strongest baseline, ReCoSplat [9], on DL3DV.",
+      "supports": "更新器在在线重建上所有数据集最优，DL3DV LPIPS 0.225 对 ReCoSplat 0.343。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.3 第 1 段",
+      "quote": "Our four-step student is slightly more consistent than the full model in under half the time, but has a higher FID, likely because its samples vary less and have slightly less high-frequency detail.",
+      "supports": "四步学生一致性略优但 FID 更高，原因材料只给推测。"
+    },
+    {
+      "id": "S9",
+      "locator": "附录 C Limitations and future work 第 1 段",
+      "quote": "Like other world models with a 3D memory [40, 44], WorldRW keeps one static scene, so its consistency on revisits applies to the static content of a scene.",
+      "supports": "论文自述局限：场景静态，回访一致性只适用于静态内容。"
+    },
+    {
+      "id": "S10",
+      "locator": "附录 C Limitations and future work 第 1 段",
+      "quote": "However, it still cannot recover from an initial depth prior that is wrong throughout.",
+      "supports": "论文自述局限：无法从整体错误的初始深度先验中恢复。"
+    },
+    {
+      "id": "S11",
+      "locator": "附录 C Limitations and future work 第 1 段",
+      "quote": "Finally, the four-step student generates about 7 frames per second on one H100, which does not yet meet applications with strict latency requirements.",
+      "supports": "论文自述局限：四步学生约 7 fps，尚不满足严格延迟要求。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.5 Scene condition and rollouts 段",
+      "quote": "They follow a shift of the whole scene condition almost fully, ignore a shift of the recent context frames and follow only a fifth of a shift confined to the most recently updated part.",
+      "supports": "平移测试：生成器几乎完全跟随场景条件整体平移，忽略最近上下文帧平移，对仅限最新段的平移只跟随约五分之一。"
+    },
+    {
+      "id": "S13",
+      "locator": "§3.4 Degraded conditions for local errors 段",
+      "quote": "The degradation $R$ empties regions of the scene condition or replaces them with conflicting content that the mask still marks as covered, and $A$ gives the real context frames $\\bar{\\mathcal{C}}_{k}$ the artifacts of generated frames by noising them and denoising them in one step with the current model [44].",
+      "supports": "闭环训练中退化条件 R 和 A 的具体做法。"
+    },
+    {
+      "id": "S14",
+      "locator": "§3.2 Joint prediction 段",
+      "quote": "A Gaussian head $H_{g}$ then predicts one Gaussian $\\mathbf{g}_{j}$ per pixel of $\\mathcal{V}_{k}\\cup\\mathcal{N}_{k}$ anew, and a residual head $H_{r}$ predicts residuals $\\Delta\\mathbf{g}_{j}$ for the Gaussians of $\\mathcal{O}_{k}$ that the update views observe (zero for the others),",
+      "supports": "更新器联合预测新视图与重叠旧视图的高斯，并对部分重叠旧视图预测残差。"
+    },
+    {
+      "id": "S15",
+      "locator": "§3.3 Reading the scene 段",
+      "quote": "Each pixel therefore takes its color $\\mathbf{a}_{t}(u)$ from the keyframe that observes its surface point from the closest direction,",
+      "supports": "场景读取时颜色取自观察方向最接近的关键帧，而非高斯渲染。"
+    },
+    {
+      "id": "S16",
+      "locator": "附录 A.1 The 3D output 段",
+      "quote": "At held-out frames, $\\mathcal{S}_{K}$ reproduces the generated frames far more closely than the reconstruction that Lyra 2.0 builds from its video (22.14 against 15.04 dB PSNR), and it needs no time after generation.",
+      "supports": "最终场景 S_K 在留出帧上对生成帧 PSNR 22.14，远高于 Lyra 2.0 重建的 15.04。"
+    },
+    {
+      "id": "S17",
+      "locator": "附录 A.3 Fixed update rules 段",
+      "quote": "Overwriting with the newest views comes close to the updater right after each update, but its LPIPS doubles by the end. Every rule ends with at least twice the LPIPS of the updater, whose LPIPS barely changes.",
+      "supports": "固定更新规则在真实视频上结束时 LPIPS 至少是更新器的两倍，更新器几乎不退化。"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.1 Setup 第 1 段",
+      "quote": "Long-range generation is evaluated on the 141 scenes of the DL3DV benchmark and on 150 RealEstate10K test clips, with routes of 481 and 225 frames that follow the real cameras and return to the input view.",
+      "supports": "评测路线：DL3DV 141 场景 481 帧，RealEstate10K 150 片段 225 帧。"
+    },
+    {
+      "id": "S19",
+      "locator": "附录 D.2 Metrics 第 1 段",
+      "quote": "We evaluate all methods at $832{\\times}480$ ( $640{\\times}352$ on RealEstate10K) and compute every metric on the central region that all methods generate, $720{\\times}456$ ( $552{\\times}350$ on RealEstate10K), since methods with another native aspect ratio generate a crop of this view.",
+      "supports": "评测分辨率与中央区域计算条件。"
+    },
+    {
+      "id": "S20",
+      "locator": "附录 A.1 50-step models of the baselines 段",
+      "quote": "On both datasets, the 50-step models are less consistent on revisits than the few-step ones. The same holds for WorldRW, whose four-step student is more consistent on revisits than the full model, at a higher FID (Table 1 of the main paper).",
+      "supports": "少步版本在回访上比 50 步版本更一致，读数字需注意基线步数设置。"
+    }
+  ],
+  "limits": [
+    "场景是静态的，回访一致性只适用于静态内容；运动内容（人、车、流水）没有自身状态，其运动不会跨回访保留（附录 C）。",
+    "与从单目深度构建记忆的方法共享深度先验：场景从输入图像的单目深度起步，更新器只能修订局部错误，无法从整体错误的初始深度先验中恢复（附录 C）。",
+    "四步学生在单张 H100 上约 7 fps，尚不满足严格延迟要求的应用；已探索部分可交互渲染，但新探索区域仍需等待生成器（附录 C）。"
+  ],
+  "suggestedValidation": [
+    "在含运动物体的场景（人、车、流水）上验证回访一致性，检验静态场景假设的边界，并评估论文提出的 4D 表示方向。",
+    "构造初始单目深度整体错误的输入，定量测量更新器与生成器的退化程度，验证“无法从整体错误先验恢复”的自述局限。",
+    "在相同步数设置下（如完整模型 15 步 vs 基线 50 步）重新比较回访一致性，排除少步蒸馏版本带来的差异。",
+    "在更长路线（材料提到超过 900 帧的定性结果）上报告定量指标，检验误差是否随时间累积。",
+    "测量端到端延迟与显存占用随场景规模（材料报告 481 帧后 2.5M 高斯）的变化，评估交互式应用的可行性。",
+    "对四步学生 FID 更高的原因做受控实验（如样本多样性、高频细节度量），验证材料中的推测。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51197.txt",
+    "materialChars": 74286,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 24093,
+      "completion_tokens": 9117,
+      "total_tokens": 33210
+    },
+    "generatedAt": "2027-01-02T00:23:29.785Z"
+  }
+}

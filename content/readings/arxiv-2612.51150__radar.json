@@ -1,0 +1,612 @@
+{
+  "paperId": "arxiv-2612.51150",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:30:06.955Z",
+  "deck": "这项工作改了什么：GraphMeta用等价改写与溯源追踪，在代码生成前捕获智能体交接中的静默错误。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "多智能体系统（MAS）正被用于自动化软件开发和数据集成：MetaGPT、ChatDev、AutoGen 等框架把复杂任务拆给专门角色，角色之间在写代码前交接中间接口、字段映射和模块设计。问题在于，下游阶段直接依赖这些交接，早期的小错误很少导致崩溃，而是被带进可运行代码，静默地产生错误数据或破坏其他模块。论文开篇给出两个真实案例：Case A 中 Qwen3-4B 在端口改名时保持 900 出站、120 入站字节正确，但把列表顺序反转后仍填满六个字段却静默交换了入站与出站流量；Case B 中 DeepSeek-V4.1-Flash-1214 在 DBpedia games 表上把 id 映射到 wiki_ref，反转列表后丢掉链接，导致后续三条 SQL 查询对每查询 46,579 行全部返回 NULL。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把“测试”前移到了代码尚不存在的交接环节。传统做法要么等代码跑出来再查，要么依赖测试预言（oracle）或人工规则；而多智能体工作流的中间阶段恰恰没有标准答案。论文的切入点是变形测试（metamorphic testing）：不比较真值，而是对同一个交接做等价改写（改内部端口名、反转条目顺序），检查可靠智能体是否保持每个输出的来源或可达模块不变。"
+        },
+        {
+          "type": "p",
+          "text": "方向与任务：论文属于 agentic-ai 与 llm-foundations 交叉的 arXiv cs.SE 工作，问题签名是“随着 LLM 驱动的多智能体系统快速发展，自主智能体团队越来越多地被部署……”。它要回答的核心问题是：在可执行实现存在之前，开发者如何区分无害的接口变化与静默的交接失败？"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把自动检查交接的困难归纳为三点。第一，中间阶段缺少测试预言：不像 SWE-bench 那样有标准补丁可比对，真实工作流没有标准答案；失败归因和轨迹检测器只在失败已知后检查已完成的运行，而重复同一提示往往重复同一错误。第二，无害变化与真实错误难以区分：契约检查需要预先知道正确答案，LLM 裁判容易被重新格式化左右；智能体可以安全地改内部端口名，而软件模块可能保留所有直接链接却静默丢失几步之外的间接依赖。第三，被标记的错误难以安全修复：两次运行不一致时不知道哪边对，让开发者检查每个输出浪费时间，盲目自动修复又可能破坏本来正确的输出。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（材料所述）",
+          "items": [
+            "失败归因与轨迹检测器（Zhang et al., 2025；Ge et al., 2025 等）：只在失败已知后检查已完成的运行，不能提前拦截。",
+            "契约检查（Wang et al., 2026b；Wu et al., 2022）：需要预先知道正确答案或预定义规则。",
+            "LLM 裁判（Zheng et al., 2023；Shi et al., 2024）：容易被重新格式化影响。",
+            "轨迹级变形测试 MorphAgent（Marimuthu, 2026）：扰动整条轨迹，无法定位具体哪个字段或链接坏了。",
+            "数据溯源与依赖分析（Cheney et al., 2011；Müller et al., 2018）：需要可执行代码或查询才能运行。",
+            "自动模式匹配（Cupid、Similarity Flooding、Magneto）：可能自信地把错误列排第一并静默破坏有效字段。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法要么在代码生成后才发现错误，要么需要真值/规则/可执行代码，缺少一种在代码存在之前、无需测试预言、能定位到具体字段或模块的交接检查手段。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路：GraphMeta 把变形测试直接施加到智能体之间的中间消息上。核心观察是内部端口名和条目顺序不改变任务含义，因此可靠智能体在等价改写后应保持每个输出链接到同一来源列（表）或同一可达模块集合（依赖图）。做法是固定上游消息和下游模型，让同一智能体读取改名的、反转顺序的、两者组合的等价交接版本，然后把每个输出追溯到其公共来源或可达模块；无害改名会相互抵消，静默交换和缺失间接链接会凸显出来。对于分歧，GraphMeta 把被标记字段排在前面供开发者用少量示例核查，或在无人工示例时联合更新交接两侧并提前停止。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "把检查放在“交接”而不是“最终代码”，是因为下游直接依赖交接，错误会级联；而交接处恰好存在可构造的等价改写（端口名、条目顺序），使得无需真值也能定义“应该不变”的关系。这同时绕开了三个挑战：无预言（用等价关系代替真值）、区分无害变化（追踪公共来源而非表面名字）、安全修复（用判别性示例或联合优化）。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文自述：内部端口别名是作用域限于单个接口的临时名字，别名在部署的多智能体系统中的普遍程度不一；64 张 MaDI-Bench 表来自 16 个数据集并汇入固定连接报告，EvolTool 回放固定序列；扩展到计算表达式、自由文本交付物和动态工具轨迹仍是未来工作。此外，一致性的错误（在所有等价视图下都错）不会被变形测试发现，需要配合无端口直接查询或第二个消费者模型。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "GraphMeta 把一次交接抽象成图：扁平列字典表示为经过私有端口的短路径，软件架构表示为可能共享中间模块的有向链接。在这个公共依赖图上定义不变性，同一套测试流程就能统一用于表格接口、服务适配器和模块依赖列表。整体流程是三个测试阶段加两个互补的解决策略：等价消息扰动、公共依赖追踪、分歧定位，然后是有示例的定向检查或可选的自动联合修复（带精确提前停止）。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "固定上游消息 $H_{0}$、下游消费者模型 $F$、公共输入 $X$ 与公共输出 $Y$、等价改写集合 $\\mathcal{T}=\\{\\tau_{1},\\ldots,\\tau_{k}\\}$（只改内部端口名或条目顺序）"
+            ],
+            [
+              "中间产物",
+              "各等价视图 $H_{j}=\\tau_{j}(H_{0})$ 的消费者回复 $F(H_{j})$，以及确定性依赖追踪 $D_{j}=\\operatorname{Trace}(H_{j},F(H_{j}))$"
+            ],
+            [
+              "输出（测试）",
+              "警告集合 $W\\subseteq Y$，即至少在一个视图中追踪依赖与原始视图不一致的输出；结构解析错误单独报告"
+            ],
+            [
+              "输出（修复）",
+              "有示例时：经核验的公共绑定 $R:Y\\rightharpoonup X\\cup\\{\\bot\\}$；无示例时：最大权重单射分配 $M^{\\star}:Y\\hookrightarrow X$，平局时弃权"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "等价消息扰动",
+              "text": "固定生产者的决定，在全新对话中用相同任务指令和公共输出要求查询同一消费者。对字典交接构造三个后续视图：反转声明顺序、私有端口名循环移位一位、两者组合；对模块依赖列表反转依赖声明顺序。"
+            },
+            {
+              "title": "公共依赖追踪",
+              "text": "对扁平字段复制，沿输出 $y$ 经其绑定端口追溯到来源输入列，得到 $D_{j}(y)=A_{j}(B_{j}(y))$，任一链接缺失则记为 blocked。对软件依赖图，从每个根模块做 BFS 计算传递可达集，暴露几跳之外的缺失或损坏链接，同时容忍被替代有效路径保留的可达性。"
+            },
+            {
+              "title": "分歧定位",
+              "text": "比较所有 $k$ 个等价视图的追踪依赖，把至少在一个视图中与原始视图不一致的合格输出收入警告集 $W$。软件图先做结构筛查（缺失/畸形链接、类图环），把结构缺陷与语义漂移分开；Python 导入图允许互导入环。"
+            },
+            {
+              "title": "有示例的定向检查（Algorithm 1）",
+              "text": "在检查预算 $b$ 内先检查被警告字段，再检查其余字段。对每张源表选一行判别性最强的记录 $r$（该行内唯一值最多的列），向值预言 $O$ 请求 $a=O(y,r)$，若候选集 $C_{r}[a]$ 是单例且该列已导出或为 null，则记录公共绑定 $R[y]$。"
+            },
+            {
+              "title": "可选自动分配与提前停止",
+              "text": "无人工预言时，发一次无端口直接查询，结合名称余弦相似度、四视图路径投票和直接查询指示，求解最大权重单射分配 $M^{\\star}$；联合编辑同时改生产者和消费者。用当前下界权重和剩余视图最大可能增益验证当前分配是否严格最优，若最优则跳过剩余探测。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$A^{\\prime}(B^{\\prime}(y))=A(B(y))\\qquad\\text{for each }y\\in Y.$",
+          "plain": "白话：$A$ 把私有端口映射到公共输入，$B$ 是消费者从公共输出到端口的映射。端口改名后生产者映射变为 $A^{\\prime}=A\\circ\\rho^{-1}$。如果消费者忠实跟随改名（$B^{\\prime}=\\rho\\circ B$），置换会干净抵消，每个输出 $y$ 的公共来源不变。反转声明顺序则保持 $A$ 不变，检验消费者是否依赖位置捷径而非语义对齐。"
+        },
+        {
+          "type": "formula",
+          "expression": "$S_{i+1}(u)=S_{i}(u)\\,\\cup\\,\\bigcup_{v\\in S_{i}(u)}L_{j}(v)$",
+          "plain": "白话：$S_{0}(u)=\\{u\\}$，$L_{j}(v)$ 是视图 $j$ 中模块 $v$ 的直接依赖。反复把当前可达集合中每个模块的直接依赖并入，直到不动点，得到从根 $u$ 出发的传递可达集；$D_{j}(u)=S_{\\infty}(u)\\setminus\\{u\\}$。对 $n$ 个模块、$m$ 条链接，每个根做 BFS 代价 $O(n+m)$。"
+        },
+        {
+          "type": "formula",
+          "expression": "$W=\\bigcup_{j=1}^{k}\\left\\{u\\in E_{j}\\mid D_{j}(u)\\neq D_{0}(u)\\right\\}.$",
+          "plain": "白话：$E_{j}$ 是通过结构筛查、可与原始视图比较的合格输出集合。只要某个输出在任一视图中的追踪依赖与原始视图不同，就进入警告集 $W$，每个输出只记一次。注意：分歧只说明至少一边错，不说明哪边对。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：DBpedia games 表的 id 绑定",
+          "text": "原始字典把 id 经端口 k1 映射到 wiki_ref。端口改名后 wiki_ref 移到 k2，依赖保持不变；反转声明顺序后 id 未绑定。GraphMeta 在 SQL 合成前标记 id，在只有 wiki_ref 匹配的判别行上请求一个值，随后把生成 SQL 视图中的错误 NULL 投影替换为 k4（该布局中绑定到 wiki_ref 的别名），每个布局恢复 46,579 个标识符。重复运行和 MiniLM 加直接查询都漏掉了这个脆弱绑定。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：在 MaDI-Bench 的 64 张源表（892 个目标位置，其中 814 个需复制输入列、78 个需输出 null）上，每个任务单元打乱七个请求：原始呈现、三次重复、三次变形变换，每次请求在隔离对话中开始。主实验用 DeepSeek-V4.1-Flash-1214 在 JSON 模式、温度零下运行，默认与高推理努力交替，输出上限分别为 512 和 8,192 token。软件依赖图上用 Granite-3.3-2B 和 Qwen3-4B 读取类图和 Python 导入图；适配器上用 Granite-3.3-2B、Qwen3-4B、Qwen3-14B。基线包括重复查询、逆改名、直接链接、差分测试、MiniLM 加直接查询、Cupid、Similarity Flooding 等。"
+        },
+        {
+          "type": "table",
+          "caption": "表 2 Panel A 节选：MaDI-Bench 失败预测与修复（数字来自材料）",
+          "headers": [
+            "排序方法",
+            "Flags",
+            "SQL hits",
+            "At 89",
+            "Fixed",
+            "Pass"
+          ],
+          "rows": [
+            [
+              "GraphMeta (ours)",
+              "85",
+              "51",
+              "51.50",
+              "142.75",
+              "25.03"
+            ],
+            [
+              "Three repeats",
+              "10",
+              "8",
+              "20.90",
+              "39.90",
+              "20.49"
+            ],
+            [
+              "Direct disagreement",
+              "27",
+              "9",
+              "19.25",
+              "35.85",
+              "23.24"
+            ],
+            [
+              "MiniLM + direct",
+              "97",
+              "16",
+              "14.68",
+              "43.12",
+              "22.68"
+            ],
+            [
+              "Missing origin",
+              "78",
+              "8",
+              "9.95",
+              "35.53",
+              "20.08"
+            ],
+            [
+              "Input index",
+              "193",
+              "24",
+              "11.07",
+              "22.13",
+              "22.27"
+            ],
+            [
+              "Port index",
+              "92",
+              "10",
+              "9.67",
+              "22.25",
+              "20.97"
+            ],
+            [
+              "Assignment or repeats",
+              "104",
+              "21",
+              "17.97",
+              "50.49",
+              "22.44"
+            ],
+            [
+              "Assignment or GraphMeta",
+              "156",
+              "57",
+              "32.52",
+              "96.99",
+              "22.73"
+            ],
+            [
+              "Inverse renaming",
+              "85",
+              "51",
+              "51.50",
+              "142.75",
+              "25.03"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：GraphMeta 在 892 个字典位置中标记 85 个，预测了 152 个后续 SQL 失败中的 51 个，而三次重复只抓到 8 个。这一优势在五个 MaDI-Bench 域上都成立，并延伸到原始字典绑定看起来正确但后续回归的潜在错误：GraphMeta 预判 122 个后续 SQL 回归中的 28 个，重复为 3 个，MiniLM 加直接查询为 0。在 SQL 迁移列中，同样的 85 个字典警告在 SQL 写手看到别名时预测 47 个失败，只看到公共列名时预测 46 个，保持 54.1% 精度，说明警告反映真实语义不确定性而非别名伪影。在 10% 检查预算（89 次检查）下，GraphMeta 的期望 SQL 检出从重复的 20.90 提升到 51.50；在 1% 预算（9 次检查）下重复短暂领先（7.20 对 5.40），因为其 10 个标记中有 8 个是真失败，但用完后就退回均匀采样。修复方面，89 次示例检查下 GraphMeta 期望修复 142.75 个 SQL 投影，重复为 39.90，且零伤害。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "支持“GraphMeta 在代码生成前预测更多后续 SQL 失败，并在小检查预算下带来更多修复”这一主结果。"
+        },
+        {
+          "type": "p",
+          "text": "RQ2 结果：在 Python 导入图上，GraphMeta 相对未改动的重复（只找到 6 个故障根）抓到 112 个；与在完全相同的反转读数上检查直接链接相比，追踪完整传递路径净多发现 46 个故障模块，F1 从 44.00% 提升到 59.42%。按根定位警告避免标记整张图，节省 165 个误报。类图上，静态筛查在 212 张 MetaGPT 类图中已解决 562 个依赖错误中的 523 个，变形探测只带来两个额外命中。RQ3 结果：在 64 个原始适配器和全部 256 个映射上，GraphMeta 完成 188 个映射，而 MiniLM 加直接查询为 176 个；跨视图损坏字段从 28 降到 5。冻结发布者时 GraphMeta 只有 72 个通过，联合编辑提升到 188。提前停止在 64 个适配器中的 42 个上无需额外探测即认证最优分配，跳过 384 个请求中的 143 个，修复延迟从 26.79 秒降到 17.97 秒，且编辑完全等价。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字有明确条件：主实验用 Flash 在温度零、JSON 模式下运行，默认与高推理努力交替；At 9/At 89 是期望命中数而非单次运行结果；Fixed/Pass 基于 60 条新布局修复查询和 89 个示例；Panel B 的 92 个误报全部对应“原始回复正确、反转视图出错”的根，说明警告隔离的是消费者不稳定性，而不是证明反转回复更好；类图上的收益很小，因为静态筛查已解决大部分错误；适配器结果依赖校准的 $\\lambda=0.25$ 和联合编辑。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "去掉等价变换（w/o transformations）",
+              "setup": "字典测试中移除所有变形探测，只保留原始读数",
+              "result": "Flags 从 85 降到 10，SQL hits 从 51 降到 8，At 89 从 51.50 降到 20.90，Fixed 从 142.75 降到 39.90，ΔFixed 为 $-102.85$",
+              "conclusion": "等价改写是检测能力的根本来源，去掉后退化为重复查询",
+              "status": "reported"
+            },
+            {
+              "name": "去掉别名对齐（w/o alias alignment）",
+              "setup": "不抵消端口改名，直接比较表面端口名",
+              "result": "Flags 暴增到 810，SQL hits 143，At 89 降到 15.71，Fixed 降到 28.13，ΔFixed 为 $-114.62$",
+              "conclusion": "无害改名产生大量误报，同时静默交换被淹没，别名对齐必不可少",
+              "status": "reported"
+            },
+            {
+              "name": "去掉来源身份追踪（w/o origin identity）",
+              "setup": "不追踪输出到公共来源列",
+              "result": "Flags 37，SQL hits 23，At 89 为 30.85，Fixed 74.17，ΔFixed 为 $-68.58$",
+              "conclusion": "追踪公共来源而非表面绑定是区分真实错误的关键",
+              "status": "reported"
+            },
+            {
+              "name": "去掉字段定位（w/o field localization）",
+              "setup": "不把警告定位到具体字段",
+              "result": "Flags 280，SQL hits 129，At 89 为 41.00，Fixed 86.78，ΔFixed 为 $-55.97$",
+              "conclusion": "字段级定位对把警告转化为有效检查至关重要",
+              "status": "reported"
+            },
+            {
+              "name": "去掉单个探测（反转/改名/组合）",
+              "setup": "分别移除反转探测、改名探测、组合探测",
+              "result": "ΔFixed 分别为 $-9.36$、$-5.59$、$-13.87$",
+              "conclusion": "每个探测提供互补覆盖，组合探测贡献最大",
+              "status": "reported"
+            },
+            {
+              "name": "导入图去掉传递路径（w/o transitive paths）",
+              "setup": "在 962 个通过结构筛查的 Python 导入根上，只检查直接链接",
+              "result": "TP 从 112 降到 66，F1 从 59.42% 降到 44.00%，ΔF1 为 $-15.42$",
+              "conclusion": "传递可达性对发现几跳之外的缺失链接是必要的",
+              "status": "reported"
+            },
+            {
+              "name": "导入图去掉两跳以上路径（w/o paths past two links）",
+              "setup": "限制追踪深度不超过两跳",
+              "result": "TP 97，F1 54.65%，ΔF1 为 $-4.77$",
+              "conclusion": "更深的路径仍有额外贡献，但收益小于完整传递追踪",
+              "status": "reported"
+            },
+            {
+              "name": "导入图去掉探测有效性检查（w/o probe validity check）",
+              "setup": "跳过结构筛查直接做变形比较",
+              "result": "TP 150，FP 117，F1 68.18%，ΔF1 为 $+8.76$",
+              "conclusion": "去掉筛查提高召回但增加误报；论文选择分层筛查以可控地控制精度，而非追求最高 F1",
+              "status": "reported"
+            },
+            {
+              "name": "导入图去掉根定位（w/o root localization）",
+              "setup": "不按根定位警告",
+              "result": "FP 257，F1 44.20%，ΔF1 为 $-15.22$",
+              "conclusion": "按根定位避免标记整张图，显著减少误报",
+              "status": "reported"
+            },
+            {
+              "name": "SQL 编辑去掉警告优先级（w/o warning priority）",
+              "setup": "在相同测试行上用 89 个答案，不优先检查被警告字段",
+              "result": "Fixed 从 142.68 降到 27.94，Pass 从 25.03 降到 20.55，ΔPass 为 $-4.48$",
+              "conclusion": "警告优先级是修复收益的最大来源",
+              "status": "reported"
+            },
+            {
+              "name": "SQL 编辑去掉判别行选择（w/o row selection）",
+              "setup": "改为检查第一条记录",
+              "result": "Fixed 117.54，ΔPass 为 $-0.01$",
+              "conclusion": "判别行选择增加约 25.14 个修复，但对完整通过程序数影响很小",
+              "status": "reported"
+            },
+            {
+              "name": "SQL 编辑去掉唯一性检查（w/o uniqueness check）",
+              "setup": "不要求候选集为单例即记录绑定",
+              "result": "Fixed 略升到 143.70，但 Harm 从 0.00 升到 4.53，Cells Harm 9,716，Pass 降到 23.47",
+              "conclusion": "唯一性守卫以少量修复换取零伤害，是安全性的关键",
+              "status": "reported"
+            },
+            {
+              "name": "SQL 编辑去掉隐藏候选（w/o hidden candidates）",
+              "setup": "候选集不包含未导出的输入列",
+              "result": "Fixed 142.68、Pass 25.03，与 Full 相同",
+              "conclusion": "在该测试集上未观察到差异；论文解释其作用是防止可见错误列在省略列共享同值时默认胜出",
+              "status": "reported"
+            },
+            {
+              "name": "自动分配去掉发布者编辑（w/o publisher edits）",
+              "setup": "冻结发布者，只改消费者",
+              "result": "Correct 从 353 降到 263，Pass 从 47 降到 18，ΔPass 为 $-29$",
+              "conclusion": "发布者导出上限是瓶颈，联合编辑是适配器修复的决定性因素",
+              "status": "reported"
+            },
+            {
+              "name": "自动分配去掉名称相似度/直接查询/路径投票/联合优化",
+              "setup": "分别移除各组件",
+              "result": "ΔPass 分别为 $-12$、$-8$、$-3$、$-2$",
+              "conclusion": "各组件均有贡献，名称相似度和直接查询贡献较大",
+              "status": "reported"
+            },
+            {
+              "name": "去掉提前停止（w/o early stopping）",
+              "setup": "收集全部视图后再做分配",
+              "result": "Calls 从 241 升到 384，Saved 从 143 降到 0，Seconds 从 17.97 升到 26.79，Correct 和 Pass 不变",
+              "conclusion": "提前停止在保证编辑完全等价的前提下节省请求和延迟",
+              "status": "reported"
+            },
+            {
+              "name": "去掉导出限制（w/o export restriction）",
+              "setup": "提前停止时不限制只有已导出输入能获得路径投票",
+              "result": "Calls 255，Saved 129，Seconds 19.44，Correct 和 Pass 不变",
+              "conclusion": "导出限制使提前停止更早触发，节省更多请求",
+              "status": "reported"
+            },
+            {
+              "name": "类图上的组件消融",
+              "setup": "材料未给出类图单独的组件消融表",
+              "result": "材料未报告",
+              "conclusion": "无法判断类图上各组件贡献，只能从正文得知静态筛查已解决 523/562 个错误",
+              "status": "missing_material"
+            },
+            {
+              "name": "状态化工具回放的组件消融",
+              "setup": "材料给出 EvolTool 扩展结果但未给出逐组件消融",
+              "result": "材料未报告",
+              "conclusion": "无法判断写警告传播和类型化编解码器各自的独立贡献",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融结果呈现清晰的层次。在字典测试中，等价变换、别名对齐、来源身份和字段定位四个组件缺一不可，去掉任一个都会造成 55.97 到 114.62 个修复的损失；单个探测的贡献较小但互补，组合探测最大。在导入图上，传递路径带来 15.42 个 F1 点的提升，而探测有效性检查是一个有意的精度-召回权衡：去掉它 F1 反而升到 68.18%，但误报从 92 增到 117，论文选择分层筛查以便开发者可控地控制精度。在修复侧，警告优先级和发布者联合编辑是最大的两个杠杆；唯一性检查以极小的修复代价换取零伤害。提前停止在保证编辑完全等价的前提下节省 143 个请求。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（§7.6 Threats to validity）",
+          "items": [
+            "内部有效性：主实验在块内随机化处理顺序，但初始图、早期 Flash 适配器、Qwen3-4B 表匹配和 EvolTool 映射使用固定调度，导入队列共享底层邻域；次级 bootstrap 区间未调整，时间估计依赖并发服务。",
+            "外部有效性：内部端口别名是作用域限于单个接口的临时名字，别名在部署的多智能体系统中的普遍程度不一；64 张 MaDI-Bench 表来自 16 个数据集并汇入固定连接报告，EvolTool 回放固定序列。",
+            "扩展到计算表达式、自由文本交付物和动态工具轨迹仍是未来工作。",
+            "一致性的错误（在所有等价视图下都错）不会被变形测试发现，需要配合无端口直接查询或第二个消费者模型。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在 MaDI-Bench 上，GraphMeta 在 892 个字典位置中标记 85 个，预测 152 个后续 SQL 失败中的 51 个，三次重复为 8 个；在 10% 检查预算下期望 SQL 检出从 20.90 提升到 51.50。",
+            "在 Python 导入图上，追踪完整传递路径比在相同读数上检查直接链接净多发现 46 个故障模块，F1 从 44.00% 提升到 59.42%。",
+            "在 64 个适配器和 256 个映射上，GraphMeta 联合编辑完成 188 个映射，跨视图损坏字段从 28 降到 5；提前停止在 42/64 个适配器上跳过 143/384 个请求且编辑完全等价。",
+            "在 89 次示例检查下，GraphMeta 期望修复 142.75 个 SQL 投影，重复为 39.90，且零伤害。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "交接中存在可构造的等价改写（内部端口名、条目顺序），且公共输入输出保持不变。",
+            "消费者模型在等价视图下可能产生不稳定输出；一致性的错误需要额外检查。",
+            "有示例修复依赖少量可信示例和判别性行；无示例修复依赖严格适配器契约（每个输出需不同输入）和校准的 $\\lambda=0.25$。",
+            "类图上静态筛查已解决大部分错误，变形探测收益有限；导入图上传递追踪收益明显。",
+            "主实验条件为 Flash 温度零 JSON 模式、默认与高推理努力交替；高推理努力减少但不消除脆弱性（24 降到 3 个回归，仍有 5 个绑定在改写后断裂）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "别名在真实部署的多智能体系统中的普遍程度未知。",
+            "计算表达式、自由文本交付物和动态工具轨迹未覆盖。",
+            "类图和状态化工具回放缺少逐组件消融，无法判断各组件独立贡献。",
+            "一致性的错误（如 18 个固定 Flash 适配器错误中的 8 个）需要额外机制，变形测试单独无法发现。",
+            "采样温度实验只覆盖 32 个适配器发布者和 Qwen3 模型；时间估计依赖并发服务。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "当交接处存在可构造的等价改写时，变形测试可以在没有测试预言的情况下把静默的字段交换和间接链接丢失提前暴露出来，但一致性的错误仍需独立检查兜底。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§6.1 第 1 段",
+      "quote": "GraphMeta flags 85 of 892 dictionary positions and predicts 51 of 152 later SQL failures, whereas three repeated runs catch only eight.",
+      "supports": "GraphMeta 在代码生成前预测的后续 SQL 失败数远高于重复运行。"
+    },
+    {
+      "id": "S2",
+      "locator": "§6.1 第 3 段",
+      "quote": "By a practical 10% budget of 89 checks, GraphMeta more than doubles expected SQL detections over repeats from 20.90 to 51.50.",
+      "supports": "在 10% 检查预算下，GraphMeta 的期望 SQL 检出超过重复运行的两倍。"
+    },
+    {
+      "id": "S3",
+      "locator": "§6.2 第 2 段",
+      "quote": "Compared directly against checking immediate links on the exact same reversed readings, tracing full transitive paths uncovers 46 more faulty modules on balance and lifts F1 by 15.42 points from 44.00% to 59.42%",
+      "supports": "传递可达性追踪比直接链接检查多发现 46 个故障模块，F1 提升 15.42 个点。"
+    },
+    {
+      "id": "S4",
+      "locator": "§6.3 第 2 段",
+      "quote": "spending 89 example checks on GraphMeta warnings fixes an expected 142.75 SQL projections across 60 queries versus 39.90 for repeats, more than tripling recovery with zero harm",
+      "supports": "89 次示例检查下 GraphMeta 期望修复 142.75 个 SQL 投影，重复为 39.90，且零伤害。"
+    },
+    {
+      "id": "S5",
+      "locator": "§6.3 第 3 段",
+      "quote": "GraphMeta outperforms every schema matcher and voting baseline, completing 188 of 256 mappings while cutting broken fields across views from 28 for MiniLM with a direct query down to five.",
+      "supports": "在适配器自动修复上，GraphMeta 完成 188/256 个映射，跨视图损坏字段从 28 降到 5。"
+    },
+    {
+      "id": "S6",
+      "locator": "§6.3 第 4 段",
+      "quote": "Early stopping certifies the optimal assignment without extra metamorphic probes on 42 of 64 adapters, skipping 143 of 384 requests and reducing repair latency from 26.79 to 17.97 seconds while guaranteeing identical edits.",
+      "supports": "提前停止在 42/64 个适配器上跳过 143/384 个请求，延迟从 26.79 秒降到 17.97 秒，编辑完全等价。"
+    },
+    {
+      "id": "S7",
+      "locator": "§6.1 第 2 段",
+      "quote": "the same 85 dictionary warnings predict 47 failures when the SQL writer sees aliases and 46 when it sees only public column names, maintaining 54.1% precision without private ports.",
+      "supports": "字典警告在 SQL 写手只看到公共列名时仍保持 54.1% 精度，说明警告反映真实语义不确定性。"
+    },
+    {
+      "id": "S8",
+      "locator": "§6.2 第 3 段",
+      "quote": "all 92 false alarms correspond to roots where the original reply was right and the reversed view erred",
+      "supports": "警告隔离的是消费者不稳定性，而不是证明反转回复更好。"
+    },
+    {
+      "id": "S9",
+      "locator": "§7.1 第 1 段",
+      "quote": "enabling high reasoning effort cuts Flash regressions on jointly correct bindings from 24 down to three, yet five bindings still break under equivalent rewrites versus one under repeats",
+      "supports": "高推理努力减少但不消除变形脆弱性，仍有 5 个绑定在改写后断裂。"
+    },
+    {
+      "id": "S10",
+      "locator": "§7.3 第 1 段",
+      "quote": "equivalent rewrites expose 55 instabilities among 151 initially correct bindings where repeats expose zero, yet feeding perturbed views directly into majority voting lowers mean mapping F1 from 81.24% to 79.90%",
+      "supports": "变形探测适合暴露脆弱性，但不应直接用于无权重多数投票。"
+    },
+    {
+      "id": "S11",
+      "locator": "§7.6 第 2 段",
+      "quote": "Internal port aliases represent temporary names scoped to one interface; while public column transfer confirms that dictionary warnings hold without aliases, alias prevalence varies across deployed multi-agent systems.",
+      "supports": "论文自述外部有效性局限：别名在部署系统中的普遍程度不一。"
+    },
+    {
+      "id": "S12",
+      "locator": "§7.6 第 2 段",
+      "quote": "Extending GraphMeta to computed expressions, free text deliverables, and dynamic tool trajectories remains future work.",
+      "supports": "论文自述未覆盖计算表达式、自由文本交付物和动态工具轨迹。"
+    }
+  ],
+  "limits": [
+    "内部端口别名是作用域限于单个接口的临时名字，别名在部署的多智能体系统中的普遍程度不一。",
+    "64 张 MaDI-Bench 表来自 16 个数据集并汇入固定连接报告，EvolTool 回放固定序列。",
+    "扩展到计算表达式、自由文本交付物和动态工具轨迹仍是未来工作。",
+    "一致性的错误（在所有等价视图下都错）不会被变形测试发现，需要配合无端口直接查询或第二个消费者模型。",
+    "主实验在块内随机化处理顺序，但初始图、早期 Flash 适配器、Qwen3-4B 表匹配和 EvolTool 映射使用固定调度；次级 bootstrap 区间未调整，时间估计依赖并发服务。"
+  ],
+  "suggestedValidation": [
+    "在更多真实部署的多智能体系统中测量内部端口别名的普遍程度，验证 GraphMeta 的外部有效性。",
+    "将 GraphMeta 扩展到计算表达式、自由文本交付物和动态工具轨迹，检验等价改写与溯源追踪是否仍然适用。",
+    "在类图和状态化工具回放上补充逐组件消融，确认各组件独立贡献。",
+    "在更多模型和采样温度下重复变形脆弱性实验，检验高推理努力与温度对结果的影响是否稳定。",
+    "验证提前停止的精确最优性界在更大规模适配器（更多输出和输入）上的计算开销与节省效果。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51150.txt",
+    "materialChars": 90207,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 24617,
+      "completion_tokens": 8868,
+      "total_tokens": 33485
+    },
+    "generatedAt": "2027-01-02T00:30:06.955Z"
+  }
+}

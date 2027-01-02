@@ -1,0 +1,642 @@
+{
+  "paperId": "arxiv-2612.51122",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:37:34.727Z",
+  "deck": "这项工作改了什么：用离散潜动作与像素运动目标，让JEPA世界模型先看无标签视频、后学少量真实动作。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "世界模型要回答“执行某个动作后，世界会变成什么样”，规划器再在这个模型里搜索能到达目标的动作序列。JEPA（联合嵌入预测架构）把这件事放在紧凑的潜空间里做：预测下一帧图像的嵌入，而不是逐像素重建。LeWM 已经证明，端到端训练的小型 JEPA 世界模型可以比依赖大型冻结编码器的 DINO-WM 规划快几十倍。但它的动力学模型需要每个训练回合、每一步的真实动作标签。"
+        },
+        {
+          "type": "p",
+          "text": "问题签名说得很直白：从图像规划的世界模型，通常需要每个回合每一步的动作标签。现实里，带动作标签的遥操作日志昂贵且稀少，而无动作视频随处可见。本文要问的是：在见到任何动作标签之前，一个规划世界模型能从视频里学到多少？"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它不只提出“用逆动力学模型从两帧推断潜动作”这一常见配方，而是指出该配方在端到端 JEPA 里会以两种方式失败：逆模型可以把下一帧嵌入直接抄给动力学模型，使预测近乎完美但规划崩溃；编码器与码本一起学，码本可能用得很均匀却说不清状态如何变化。更关键的是，它发现当每个回合都有不同背景照片时，JEPA 会去描述背景而不是智能体，规划彻底失败，并给出一个来自像素的无标签修复目标。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作已经展示了 JEPA 世界模型的可行性，也展示了潜动作预训练的潜力，但两者结合时存在缺口。LeWM 需要每一步的真实动作；DINO-WM 依赖大型冻结编码器和全部标签；LAPO 用逆模型学潜动作来预训练策略，但它的前向模型在像素空间预测，且没有把逆模型与紧凑编码器端到端耦合起来；Garrido 等人的方法在冻结的 V-JEPA 2 编码器上学潜动作世界模型，编码器不随逆模型更新。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "LeWM：端到端 JEPA 世界模型，规划快，但动力学模型需要每个训练回合每一步的真实动作标签。",
+            "DINO-WM：在冻结 DINOv2 的 patch 特征上预测，规划成功率高，但依赖大型冻结编码器和全部标签，规划耗时远高于 LeWM。",
+            "LAPO：用逆模型学离散潜动作预训练策略，但前向模型在像素空间，且未与紧凑编码器端到端耦合。",
+            "Garrido 等人：在冻结 V-JEPA 2 编码器上学潜动作与动力学模型，编码器不随逆模型更新，PushT 上表现差。",
+            "已有背景鲁棒性补救：多数在每一步真实动作上加入逆动力学损失，仍需动作标签。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有 JEPA 世界模型要么需要每一步动作标签，要么在无标签端到端训练时让逆模型抄下一帧嵌入、让编码器忽略小智能体；当每个回合背景不同时，规划会彻底失败，而现有补救仍依赖真实动作。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路分两层。第一层是让潜动作在端到端 JEPA 里真正有用：用一个小离散码本限制逆模型能传递的信息量（最多 log2 K 比特），再用一个 LAM 解码器把码与下一状态绑定，并让逆模型和 LAM 的梯度回传到编码器，迫使编码器保留“什么在动”。第二层是当背景变化时，加一个来自像素的运动目标：预测两帧之间哪里变亮或变暗，静态背景在目标里抵消，不需要标签。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "关键不是换更大的模型或更多标签，而是改变无标签预训练时“什么信号训练编码器”。离散码本堵住抄近路，LAM 解码器让码必须解释下一状态，梯度回传让编码器对智能体敏感；像素运动目标则在编码器自己无法选择目标时，从外部强制它关注可见变化。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "运动目标需要按环境调权重，在 Cube 上会损失 7 到 8 个点；照片是淡的且回合内静止，更强照片或移动背景未测试；所有结果在仿真中，主要比较的目标距离是 15 步；多数结果基于一到两次预训练运行。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "LaFreeWM 分三阶段：先在无动作标签的回合上端到端预训练编码器、逆模型和动力学模型；再在 1% 或 10% 的有标签回合上把真实动作接回动力学模型；最后用交叉熵方法（CEM）在真实动作空间里规划。编码器和动力学模型沿用 LeWM：ViT-Tiny 把图像映射为一个 192 维 CLS 嵌入，6 层因果 transformer 根据过去嵌入和动作预测下一嵌入。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出/目标"
+          ],
+          "rows": [
+            [
+              "无标签预训练",
+              "连续两帧图像 x_t, x_{t+1} 及其嵌入 z_t, z_{t+1}",
+              "逆模型输出 24 维原始动作，量化到 K 个码本条目之一；动力学模型用该码预测 z_{t+1}"
+            ],
+            [
+              "LAM 解码器",
+              "码 a^(q) 与历史嵌入均值 c_t",
+              "预测下一嵌入 sg[z_{t+1}]"
+            ],
+            [
+              "运动头（可选）",
+              "当前嵌入 z_t 与码 a^(q)",
+              "预测两帧间局部对比度变化的运动图 m_t"
+            ],
+            [
+              "有标签接地",
+              "真实动作与当前状态",
+              "动力学模型用真实动作预测下一嵌入"
+            ],
+            [
+              "规划",
+              "起始图像与目标图像",
+              "CEM 搜索动作序列，使预测最终嵌入接近目标嵌入"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "逆模型与离散码本",
+              "text": "逆模型 f_IDM 读取两个连续嵌入 [z_t; z_{t+1}]，输出 24 维向量 a^(raw)，再用最近邻量化到 K 个码本条目 e_j。码本用指数移动平均更新，梯度通过直通估计器穿过量化。一个码最多携带 log2 K 比特（K=64 时为 6 比特），这限制了逆模型把下一帧嵌入直接传给动力学模型。"
+            },
+            {
+              "title": "把码与状态变化绑定",
+              "text": "LAM 解码器从码 a^(q) 和历史嵌入均值 c_t 预测下一嵌入 sg[z_{t+1}]；另一个小网络 f_phi 从码单独预测变化方向，与 sg[z_{t+1}-z_t] 做余弦对齐。两者都让码必须解释下一状态，而不是随便用。"
+            },
+            {
+              "title": "端到端预训练目标",
+              "text": "总损失是预测损失、SIGReg 防坍缩、LAM 解码损失、JEPA 方向损失和码本承诺损失的加权和。梯度通过逆模型的两个输入和 c_t 回传到编码器，迫使编码器保留“什么在动”。"
+            },
+            {
+              "title": "像素运动目标（背景变化时）",
+              "text": "计算两帧间局部对比度变化 d_t，取正负部分并按颜色和 8×8 像素平均，得到 2×28×28 的运动图 m_t。小 MLP g_psi 从 z_t 和码 a^(q) 预测 m_t。静态背景在 d_t 中抵消，不需要标签。"
+            },
+            {
+              "title": "有标签接地与规划",
+              "text": "预训练后保留编码器和动力学模型，丢弃逆模型、码本、LAM 和运动头，给动力学模型换一个真实动作输入层，在 1% 或 10% 有标签回合上用预测损失加 SIGReg 训练。规划时 CEM 搜索动作序列，使预测最终嵌入与目标嵌入的 L2 距离最小。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathbf{a}^{(\\mathrm{raw})}=f_{\\mathrm{IDM}}([\\mathbf{z}_{t};\\mathbf{z}_{t+1}]),\\quad\\mathbf{a}^{(\\mathrm{q})}=\\mathbf{a}^{(\\mathrm{raw})}+\\operatorname{sg}\\!\\left[\\mathbf{e}_{k}-\\mathbf{a}^{(\\mathrm{raw})}\\right],\\quad k=\\arg\\min_{j}\\|\\mathbf{a}^{(\\mathrm{raw})}-\\mathbf{e}_{j}\\|_{2}$",
+          "plain": "白话解释：逆模型看两帧嵌入，输出一个 24 维向量；量化时用最近码本条目替换它，但梯度按原向量回传（直通估计器），这样码本离散而训练仍可端到端。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}=\\mathcal{L}_{\\mathrm{pred}}+0.09\\,\\mathcal{L}_{\\mathrm{SIGReg}}+\\mathcal{L}_{\\mathrm{LAM}}+0.25\\,\\mathcal{L}_{\\mathrm{JEPA}}+0.25\\,\\mathcal{L}_{\\mathrm{commit}}$",
+          "plain": "白话解释：总损失由五项组成：预测下一嵌入的误差、防止嵌入坍缩的 SIGReg、LAM 解码器把码绑定到下一状态的误差、码预测变化方向的对齐损失、以及把原始动作拉向码本条目的承诺损失。权重 0.09、0.25、0.25 是论文默认值；TwoRoom 上 SIGReg 权重更小。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}_{\\mathrm{mot}}=\\tfrac{1}{2\\cdot 28\\cdot 28}\\bigl\\|g_{\\psi}(\\mathbf{z}_{t},\\mathbf{a}^{(\\mathrm{q})})-\\mathbf{m}_{t}\\bigr\\|_{2}^{2}$",
+          "plain": "白话解释：运动头从当前嵌入和码预测两帧间哪里变亮或变暗，与真实运动图的均方误差就是运动损失。静态背景不贡献变化，所以模型要预测变化就必须知道智能体在哪。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：PushT 里的小推子",
+          "text": "PushT 中一个很小的圆形推子推动 T 形块。无标签预训练时，逆模型看两帧嵌入，必须用 64 个离散码之一命名“推子从哪到哪”的变化；LAM 解码器要求这个码能预测下一帧嵌入；梯度回传迫使编码器把推子位置保留在嵌入里。若没有码本，逆模型直接把下一帧嵌入抄给动力学模型，预测误差近乎为零，但规划时没有未来帧可抄，成功率为 17.2%（无码本变体，10% 标签）。若每个回合背后换一张照片，编码器会去描述照片，推子位置线性读出 R²≈0，规划成功率只有 5% 到 8%；加上运动目标后，推子位置 R²≥0.96，规划恢复到 53.2%（1% 标签）和 64.4%（10% 标签）。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在 LeWM 的四个基准上进行：PushT（小推子推 T 形块）、TwoRoom（点穿过门）、Reacher（两连杆臂）、Cube（机械臂移动方块）。每个任务是一张起始图像和 15 步后的目标图像，规划器有 30 步预算；每个环境 500 个任务，来自 LaFreeWM 任何训练阶段都没见过的回合，分给三个规划器种子。规划器前瞻 3 步，300 个候选，30 次迭代。LaFreeWM 和 LeWM 在有标签回合上训练同样长：1% 标签 200 轮，10% 标签 20 轮。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1：规划成功率（%），三个规划器种子上的标准差，以及四环境平均",
+          "headers": [
+            "方法",
+            "标签",
+            "PushT",
+            "TwoRoom",
+            "Reacher",
+            "Cube",
+            "平均"
+          ],
+          "rows": [
+            [
+              "LeWM",
+              "1%",
+              "16.6 ± 0.5",
+              "94.4 ± 1.4",
+              "77.8 ± 0.5",
+              "75.0 ± 5.5",
+              "66.0"
+            ],
+            [
+              "Garrido et al. (Noisy)",
+              "1%",
+              "12.6 ± 0.5",
+              "89.8 ± 2.6",
+              "14.8 ± 3.7",
+              "71.0 ± 2.3",
+              "47.1"
+            ],
+            [
+              "LaFreeWM",
+              "1%",
+              "53.4 ± 5.7",
+              "94.4 ± 1.5",
+              "73.4 ± 4.5",
+              "79.8 ± 2.4",
+              "75.3"
+            ],
+            [
+              "LeWM",
+              "10%",
+              "23.0 ± 1.9",
+              "91.8 ± 1.6",
+              "70.6 ± 3.0",
+              "79.8 ± 3.3",
+              "66.3"
+            ],
+            [
+              "Garrido et al. (Noisy)",
+              "10%",
+              "20.4 ± 1.8",
+              "92.8 ± 1.7",
+              "52.8 ± 1.0",
+              "72.8 ± 3.0",
+              "59.7"
+            ],
+            [
+              "LaFreeWM",
+              "10%",
+              "63.2 ± 0.2",
+              "95.0 ± 1.6",
+              "62.6 ± 1.1",
+              "84.4 ± 2.3",
+              "76.3"
+            ],
+            [
+              "LeWM",
+              "100%",
+              "23.4 ± 2.5",
+              "84.6 ± 1.8",
+              "74.0 ± 1.9",
+              "75.6 ± 5.9",
+              "64.4"
+            ],
+            [
+              "PLDM†",
+              "100%",
+              "20.7 ± 4.1",
+              "80.0 ± 0.0",
+              "24.0 ± 10.7",
+              "68.7 ± 2.5",
+              "48.3"
+            ],
+            [
+              "DINO-WM†",
+              "100%",
+              "86.7 ± 3.8",
+              "99.3 ± 0.9",
+              "61.3 ± 6.2",
+              "74.7 ± 6.2",
+              "80.5"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "用 1% 回合的标签，LaFreeWM 平均解决 75.3% 的任务，高于用全部标签的 LeWM（64.4%）。只有 DINO-WM 平均更高（80.5%），但它用全部标签和大型冻结编码器的 patch 特征，一次规划耗时 20 到 43 秒，而 LaFreeWM 只需 0.3 秒。增益并不均匀：PushT 上 LaFreeWM 的成功率约为同标签 LeWM 的三倍；Cube 上领先近 5 个点；TwoRoom 上基本持平；Reacher 上 LeWM 反而好 4 到 8 个点。论文指出，在 Reacher 上两个模型用 10% 标签都比 1% 标签差，原因不明。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "表 1 显示 1% 标签的 LaFreeWM 平均 75.3%，高于 100% 标签的 LeWM 64.4%；正文指出增益主要来自 PushT，Reacher 上 LeWM 更好。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些成功率不能与 LeWM 原论文直接比较：本文用 frameskip 1、每步一个动作、目标 15 步、规划前瞻 3 步；Maes 等人用 frameskip 5、目标 25 步、规划 25 步、全部标签训练 10 轮。用他们的协议和发布权重，本文评估在 PushT 上得到 83.0%。另外，标准差描述的是任务和规划器种子，不是重复训练；多数结果基于一到两次预训练运行。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "无码本（No VQ）",
+              "setup": "去掉离散码本，逆模型输出连续动作直接给动力学模型；PushT，10% 标签，10 轮标签训练，一次预训练运行。",
+              "result": "推子位置 R² 从 0.88 降到 0.42，规划成功率相对 LaFreeWM 下降 39.2 个点；打乱推断动作后下一嵌入 R² 从 0.9999 降到 -0.38。",
+              "conclusion": "没有码本时逆模型把下一帧嵌入直接抄给动力学模型，预测误差低但规划崩溃；低预测误差不是好世界模型的标志。",
+              "status": "reported"
+            },
+            {
+              "name": "去掉 LAM 解码器",
+              "setup": "去掉 LAM 解码损失，保留其余损失；PushT，10% 标签。",
+              "result": "码本使用几乎不变（约 61/64 个码有效使用），但成功率下降 33.4 个点；推子 R² 降到 0.73。",
+              "conclusion": "码本使用率不能说明码是否有用；LAM 解码器把码绑定到下一状态，是规划成功的关键。",
+              "status": "reported"
+            },
+            {
+              "name": "逆模型与解码器梯度不回传编码器",
+              "setup": "在编码器处停止逆模型和 LAM 解码器的梯度；PushT，10% 标签。",
+              "result": "码本仍充分使用，但成功率下降 13.0 个点；用已完成 LaFreeWM 的码训练新编码器（无逆模型梯度）成功率减半。",
+              "conclusion": "大部分收益来自用逆模型训练编码器去推断动作，而不是码本身。",
+              "status": "reported"
+            },
+            {
+              "name": "去掉 JEPA 方向损失",
+              "setup": "去掉 L_JEPA；PushT 及 TwoRoom、Reacher、Cube，10% 标签。",
+              "result": "10% 标签下各环境成功率变化不超过 3 个点；PushT 1% 标签下反而高 7.4 个点（95% 区间 [3.0,11.8]）。",
+              "conclusion": "JEPA 方向损失对规划不是必需的；它改变码的均匀性，但规划不需要这种均匀性。",
+              "status": "reported"
+            },
+            {
+              "name": "去掉预测损失对逆模型的梯度",
+              "setup": "停止预测损失回传到逆模型的梯度；PushT，10% 标签。",
+              "result": "成功率下降 1.2 个点（表 7 中为 56.0% 对 59.3%）。",
+              "conclusion": "预测损失训练逆模型对规划影响很小。",
+              "status": "reported"
+            },
+            {
+              "name": "码本大小敏感性",
+              "setup": "K ∈ {8,16,64,128}；PushT、Reacher、Cube，10% 标签。",
+              "result": "K=16 总体平均最强，K=8 在 Reacher 峰值，K=128 在 Cube 峰值；表 1 使用按环境选择的 K。",
+              "conclusion": "码本大小需要按环境选择，没有单一最优值。",
+              "status": "reported"
+            },
+            {
+              "name": "运动目标在背景变化时的效果",
+              "setup": "每个回合加一张 ADE20K 背景照片（30% 强度，回合内固定）；PushT 和 Reacher，1%/10% 标签。",
+              "result": "无运动目标时 LeWM 和 LaFreeWM 成功率 5% 到 8%；加运动目标后 LaFreeWM+M 在 PushT 达 53.2%/64.4%，Reacher 达 55.7%/66.6%；LeWM 加运动目标也恢复到 45.2%/57.6% 和 54.8%/62.0%。",
+              "conclusion": "运动目标修复了背景变化导致的规划失败，且大部分增益来自目标本身。",
+              "status": "reported"
+            },
+            {
+              "name": "运动目标在原始图像上的代价",
+              "setup": "原始图像加运动目标；Cube、TwoRoom、Reacher。",
+              "result": "Cube 成功率下降 7 到 8 个点，几乎全在方块需移动超过 10 cm 的任务；TwoRoom 和 Reacher 下降不到 3 个点。",
+              "conclusion": "运动目标偏向变化像素最多的物体，当任务依赖更小物体时有代价。",
+              "status": "reported"
+            },
+            {
+              "name": "运动目标权重敏感性",
+              "setup": "在 PushT 和 Reacher 照片背景上尝试高、低、最低三档权重。",
+              "result": "Reacher 照片背景下低权重降到约 20%；高权重下 7 次运行中 6 次找到智能体，低权重 5 次中 3 次达到 R²≥0.5 且无一达到 0.9。",
+              "conclusion": "运动目标权重需要按环境选择，且存在运行间随机性。",
+              "status": "reported"
+            },
+            {
+              "name": "与 LAPO 的比较",
+              "setup": "用 LAPO 的逆模型码预训练本文动力学模型，或在像素空间用 LAPO 前向模型规划；PushT 等环境，1%/10% 标签。",
+              "result": "PushT 10% 标签下 LaFreeWM 比 LAPO 码高 32.7 个点，比像素空间 LAPO 高 22.7 个点；其他环境接近，Cube 1% 标签下 LAPO 码高 8.7 个点。",
+              "conclusion": "在 PushT 上，来自独立模型的码不能替代端到端耦合；其他环境码的来源影响较小。",
+              "status": "reported"
+            },
+            {
+              "name": "长标签训练下运动目标与 LaFreeWM+M 的交互",
+              "setup": "照片背景，比较短标签训练和长标签训练；PushT 和 Reacher。",
+              "result": "PushT 上长训练使 LaFreeWM+M 比短训练低 23.0（1%）和 26.0（10%）个点，并低于带运动目标的 LeWM 15.0 和 19.2 个点；推子仍可读出（R²=0.95）。",
+              "conclusion": "长标签训练与运动目标的交互在 PushT 上有害，原因不明。",
+              "status": "reported"
+            },
+            {
+              "name": "无潜动作的纯视频预训练（常数动作）",
+              "setup": "用固定常数动作替代潜动作，其余相同；七个环境设置，1%/10% 标签。",
+              "result": "TwoRoom、Reacher、Cube 原始图像上常数动作与 LaFreeWM 相差 4 个点以内；PushT 上潜动作提升 13 到 20 个点；照片背景下常数动作与 LaFreeWM 都失败。",
+              "conclusion": "潜动作的增益取决于纯视频预训练是否已经保留智能体；在智能体易读的环境里增益小。",
+              "status": "reported"
+            },
+            {
+              "name": "TwoRoom 上 SIGReg 权重敏感性",
+              "setup": "在 TwoRoom 上尝试 λ_sigreg ∈ {0.005, 0.01, 0.03, 0.09}。",
+              "result": "默认 0.09 下 LaFreeWM 跨房间导航改善但同房间目标欠佳；重调后 1% 标签从 76.7% 升到 96.7%，10% 从 83.3% 升到 99.3%。",
+              "conclusion": "TwoRoom 对 SIGReg 权重敏感，表 1 使用重调后的设置。",
+              "status": "reported"
+            },
+            {
+              "name": "移动背景或相机",
+              "setup": "论文未做移动背景或移动相机的实验。",
+              "result": "材料未报告。",
+              "conclusion": "运动目标在动态背景下的行为未知。",
+              "status": "not_reported"
+            },
+            {
+              "name": "更强背景照片下的方法比较",
+              "setup": "论文尝试 50% 强度全照片和模糊照片，但连真实动作逆动力学损失也无法让推子可读（R²<0），因此无法用于方法比较。",
+              "result": "材料只报告了 30% 强度下的比较。",
+              "conclusion": "更强背景下的方法比较缺失。",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "消融的主线很清楚：在 PushT 上，规划成功与编码器是否保留推子位置高度相关（十一个变体的秩相关 0.95）。码本堵住抄近路，LAM 解码器让码必须解释下一状态，梯度回传让编码器对智能体敏感；三者缺一不可。JEPA 方向损失和预测损失对逆模型的梯度则是可选的。运动目标在背景变化时是修复性的，但在原始图像上对 Cube 有代价，且权重需要按环境调。论文还报告，在 TwoRoom、Reacher、Cube 原始图像上，纯视频预训练（常数动作）已经能保留智能体，潜动作的额外增益很小；潜动作的明显增益集中在 PushT 和背景变化场景。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "所有结果在仿真中，主要比较的目标距离是 15 步。",
+            "潜动作在 PushT 上明显优于纯视频预训练，但在 TwoRoom、Reacher、Cube 原始图像上，无潜动作的预训练同样好。",
+            "照片是淡的（30% 强度）且在回合内静止；更强照片下连真实动作逆动力学损失也无法让推子早期可读，移动背景或相机未测试。",
+            "运动目标需要按环境调权重，并在 Cube 上损失性能；TwoRoom 照片背景下的 LeWM 和 Cube 照片背景下的所有方法未报告。",
+            "多数结果基于一到两次预训练运行。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "用 1% 回合的标签，LaFreeWM 在四个基准上平均解决 75.3% 的规划任务，高于用全部标签的 LeWM（64.4%）。",
+            "在 PushT 上，1% 标签的 LaFreeWM 成功率为 53.4%，约为同标签 LeWM（16.6%）的三倍；10% 标签为 63.2% 对 23.0%。",
+            "当每个回合有不同背景照片时，LeWM 和 LaFreeWM 都失败（5% 到 8%）；加入像素运动目标后，LaFreeWM+M 在 PushT 和 Reacher 上恢复到 53.2%/64.4% 和 55.7%/66.6%（1%/10% 标签）。",
+            "端到端 JEPA 里的潜动作需要离散码本、LAM 解码器和回传编码器的梯度；去掉码本成功率下降 39.2 个点，去掉 LAM 下降 33.4 个点，停止梯度下降 13.0 个点（PushT，10% 标签）。",
+            "部署时模型与 LeWM 一样紧凑（18.03M 活跃参数），规划耗时 0.3 秒，比 DINO-WM 的 20 到 43 秒快至少 70 倍。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "标签是回合级子集（1% 或 10%），且 LaFreeWM 与 LeWM 在有标签回合上训练同样长；短标签训练下 LeWM 远落后，长训练下差距缩小。",
+            "规划协议是 frameskip 1、目标 15 步、前瞻 3 步；与 LeWM 原论文的协议不可直接比较。",
+            "运动目标在背景变化或智能体小时推荐使用，但需要按环境调权重；在 Cube 原始图像上有 7 到 8 个点的代价。",
+            "在 TwoRoom、Reacher、Cube 原始图像上，纯视频预训练已经保留智能体，潜动作的额外增益小；LaFreeWM 在 Reacher 上落后于 LeWM 4 到 8 个点。",
+            "多数结果基于一到两次预训练运行，标准差描述任务和规划器种子，不是重复训练。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "移动背景或移动相机下的表现未测试。",
+            "更强背景照片下无法进行方法比较；TwoRoom 照片背景下的 LeWM 和 Cube 照片背景下的所有方法未报告。",
+            "Reacher 上 10% 标签比 1% 标签差的原因不明；PushT 照片背景下长标签训练使 LaFreeWM+M 变差的原因不明。",
+            "运动目标权重需要按环境选择，且 Reacher 照片背景下存在运行间随机性（7 次中 1 次未找到智能体）。",
+            "所有结果在仿真中，真实机器人部署未验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在端到端 JEPA 世界模型里，无标签预训练的关键不是让预测误差更低，而是用离散码本堵住抄近路、用解码器和梯度回传迫使编码器保留智能体；背景变化时再加一个来自像素的运动目标，就能用 1% 的动作标签达到甚至超过全标签基线。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.1 表 1",
+      "quote": "LaFreeWM | 1% | 53.4 $\\,\\pm\\,$ 5.7 | 94.4 $\\,\\pm\\,$ 1.5 | 73.4 $\\,\\pm\\,$ 4.5 | 79.8 $\\,\\pm\\,$ 2.4 | 75.3",
+      "supports": "1% 标签的 LaFreeWM 在四环境平均成功率为 75.3%。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.1 表 1",
+      "quote": "LeWM | 100% | 23.4 $\\,\\pm\\,$ 2.5 | 84.6 $\\,\\pm\\,$ 1.8 | 74.0 $\\,\\pm\\,$ 1.9 | 75.6 $\\,\\pm\\,$ 5.9 | 64.4",
+      "supports": "全部标签的 LeWM 平均成功率为 64.4%，低于 1% 标签的 LaFreeWM。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.1 正文第 2 段",
+      "quote": "On PushT, where the agent is small, LaFreeWM solves about three times as many tasks as LeWM with the same labels.",
+      "supports": "PushT 上 LaFreeWM 的成功率约为同标签 LeWM 的三倍。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.1 正文第 2 段",
+      "quote": "On Cube LaFreeWM is ahead by almost $5$ points, on TwoRoom the two are about level, and on Reacher LeWM is better by $4$ to $8$ points.",
+      "supports": "增益不均匀：Cube 领先近 5 点，TwoRoom 持平，Reacher 落后 4 到 8 点。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.2 表 2",
+      "quote": "LeWM | 6.4 | 5.0 | 8.2 | 6.8",
+      "supports": "照片背景下无运动目标的 LeWM 成功率只有 5% 到 8%。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.2 表 2",
+      "quote": "LaFreeWM+M (with motion target) | 53.2 | 64.4 | 55.7 | 66.6",
+      "supports": "运动目标使 LaFreeWM+M 在 PushT 和 Reacher 照片背景下恢复到 53.2%/64.4% 和 55.7%/66.6%。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.3 表（Figure 5 旁）",
+      "quote": "Without codebook | 0.42 | $-39.2$",
+      "supports": "去掉码本后推子 R² 降到 0.42，成功率下降 39.2 个点。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.3 表（Figure 5 旁）",
+      "quote": "Without decoder ( $\\mathcal{L}_{\\mathrm{LAM}}$ ) | 0.73 | $-33.4$",
+      "supports": "去掉 LAM 解码器后成功率下降 33.4 个点。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.3 表（Figure 5 旁）",
+      "quote": "IDM, decoder do not train the encoder | 0.80 | $-13.0$",
+      "supports": "停止逆模型和解码器对编码器的梯度后成功率下降 13.0 个点。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.3 正文第 3 段",
+      "quote": "Removing $\\mathcal{L}_{\\mathrm{LAM}}$ leaves the use of the codebook unchanged (about $61$ of $64$ codes effectively in use in both cases), yet success falls by more than half.",
+      "supports": "码本使用率不能说明码是否有用；去掉 LAM 后码本仍充分使用但成功率减半。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.3 正文第 2 段",
+      "quote": "If the inferred actions are shuffled between transitions, this variant can no longer predict anything ( $R^{2}=-0.38$ ), while LaFreeWM hardly notices ( $0.98$ )",
+      "supports": "无码本变体的低预测误差来自抄下一帧嵌入；打乱动作后预测崩溃。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.2 正文第 3 段",
+      "quote": "In LaFreeWM+M the agent position is readable again ( $R^{2}\\geq 0.96$ on PushT and Reacher), and the same pose now counts more than the same photo.",
+      "supports": "运动目标使智能体位置重新可读，编码器从关注照片转向关注姿态。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.2 正文第 4 段",
+      "quote": "On Cube the arm covers far more pixels than the cube, and success with the original images falls by 7 to 8 points, almost only in tasks where the cube has to travel far.",
+      "supports": "运动目标在 Cube 原始图像上有 7 到 8 个点的代价。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.1 正文第 1 段",
+      "quote": "One plan takes it $20$ to $43$ s, depending on the implementation. LaFreeWM needs $0.3$ s, because the deployed networks are those of LeWM",
+      "supports": "LaFreeWM 规划耗时 0.3 秒，DINO-WM 为 20 到 43 秒。"
+    },
+    {
+      "id": "S15",
+      "locator": "§4 实验设置 Protocol 段",
+      "quote": "Maes et al. (2026) group five control steps into one action, plan over the whole distance to the goal, and train five times longer on all labels; success rates in their paper are higher and cannot be compared with ours.",
+      "supports": "本文成功率不能与 LeWM 原论文直接比较。"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.3 正文第 1 段",
+      "quote": "The two go together (rank correlation $0.95$ over eleven variants): what helps planning is what keeps the pusher in the embedding.",
+      "supports": "规划成功与编码器保留推子位置高度相关。"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.3 正文第 4 段",
+      "quote": "On PushT with 10% labels, pretraining our dynamics model on the codes of a separately trained LAPO model (Schmidt and Jiang, 2024) gives less than half the success of LaFreeWM",
+      "supports": "PushT 上来自独立 LAPO 模型的码不能替代端到端耦合。"
+    },
+    {
+      "id": "S18",
+      "locator": "§6 Limitations 段",
+      "quote": "All results are in simulation, and the main comparisons have goals 15 steps away.",
+      "supports": "论文自述局限：所有结果在仿真中，主要比较目标距离 15 步。"
+    },
+    {
+      "id": "S19",
+      "locator": "§6 Limitations 段",
+      "quote": "Our photos are faint and stand still during an episode. With stronger ones, even a loss on true actions did not make the pusher readable early in training (Appendix D), and moving backgrounds or cameras are untested.",
+      "supports": "论文自述局限：照片淡且静止，更强照片和移动背景未测试。"
+    },
+    {
+      "id": "S20",
+      "locator": "§6 Limitations 段",
+      "quote": "The motion target needs a weight per environment and costs performance on Cube; LeWM on TwoRoom with photos and all methods on Cube with photos are not reported here. Most results rest on one or two pretraining runs.",
+      "supports": "论文自述局限：运动目标需按环境调权重、Cube 有代价、部分设置未报告、多数结果基于一到两次预训练运行。"
+    }
+  ],
+  "limits": [
+    "所有结果在仿真中，主要比较的目标距离是 15 步。",
+    "潜动作在 PushT 上明显优于纯视频预训练，但在 TwoRoom、Reacher、Cube 原始图像上，无潜动作的预训练同样好。",
+    "照片是淡的（30% 强度）且在回合内静止；更强照片下连真实动作逆动力学损失也无法让推子早期可读，移动背景或相机未测试。",
+    "运动目标需要按环境调权重，并在 Cube 上损失性能；TwoRoom 照片背景下的 LeWM 和 Cube 照片背景下的所有方法未报告。",
+    "多数结果基于一到两次预训练运行。"
+  ],
+  "suggestedValidation": [
+    "在移动背景或移动相机的视频上验证运动目标与潜动作预训练是否仍然有效。",
+    "在更强背景照片（如 50% 强度或全照片）下测试运动目标，并比较不同权重选择策略。",
+    "在真实机器人或更高保真仿真中验证 1% 标签接地的规划成功率与安全性。",
+    "增加预训练运行次数，报告重复训练间的方差，尤其是 Reacher 照片背景和 PushT 长标签训练设置。",
+    "测试更长目标距离（如 25 步）和不同规划前瞻下的表现，确认结论不依赖 15 步设置。",
+    "在 Cube 上探索运动目标的替代形式（如按物体区域加权），以减少对移动像素最多物体的偏向。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51122.txt",
+    "materialChars": 90192,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 28986,
+      "completion_tokens": 9593,
+      "total_tokens": 38579
+    },
+    "generatedAt": "2027-01-02T00:37:34.727Z"
+  }
+}

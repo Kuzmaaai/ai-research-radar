@@ -1,0 +1,561 @@
+{
+  "paperId": "arxiv-2612.51133",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:34:21.533Z",
+  "deck": "这项工作改了什么：把相对坐标子树挂到任意全局标记上，并用单趟解析RNEA线性化，让全局DAE既小又快。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "通用多体动力学求解器大多采用全局（笛卡尔）坐标：每个刚体带六个位姿坐标，运动副以代数约束进入，再用变阶BDF或广义-α格式隐式积分得到的微分-代数方程（DAE）。这种模块化的节点-单元架构让刚体、结构有限元、摩擦接触、Pfaffian约束和控制器都能把局部块装配进同一个稀疏牛顿矩阵，ADAMS类代码以及MBDyn、Chrono、Exudyn等开源框架都共享这一思路。代价是方程膨胀：每增加一个1自由度转动体，就引入六个坐标和五个乘子。"
+        },
+        {
+          "type": "p",
+          "text": "消去树关节可以反过来压缩维度，但会把下游载荷耦合到所有上游坐标，包括运动或变形的支撑。论文的问题签名正是：全局坐标DAE求解器通过局部接口耦合刚体、结构有限元、接触和非完整约束，而铰接子装配体又引入大量关节坐标与乘子。于是出现一个两难：保留全局坐标则方程数大，消去树关节则每个后代都挂在移动支撑上，重复的标记查询和数值微分可能把线性求解省下的时间全部吃掉。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它没有在“全局模块化”和“相对坐标紧凑性”之间二选一，而是提出派生刚体（DRB）公式：把相对坐标子树作为标准单元直接挂到任意全局标记上，包括变形六自由度结构有限元节点上的偏心安装座；同时用带代际戳的前序窗口做常数时间名义标记查询，并用移动点空间复合七元组在单趟牛顿-欧拉扫描中装配精确的隐式BDF切线。对VLA/机器人方向而言，这类工作直接关系到含接触、闭环和柔性结构的机器人仿真能否在隐式积分下保持可接受的步时。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作主要有两条混合路线。第一条是模型级半递归/广义递归公式：沿系统生成树传播运动学，再用速度变换或指标3增广拉格朗日投影闭合割环；因为树是模型骨架，RecurDyn这类广义递归代码在柔性接口处要插入无质量虚拟刚体和关节。第二条是局部嵌入：把相对子系统放进全局装配中，例如MBSLIM把自然坐标模型翻译成ALI3-P方程，Exudyn的ObjectKinematicTree使用固定地面偏置基座、把空间关节分解为串行1自由度链，且不做被消去六分量关节力旋量的解析恢复，其单元切线用数值微分。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（据材料表1与§1）",
+          "items": [
+            "半递归公式（García de Jalón等；Funes与García de Jalón）：模型级生成树，下副与割环乘子，柔性用FFRF，隐式DAE切线用有限差分/自动微分；冗余与代价未报告。",
+            "MBSLIM ALI3-P（Dopico等）：自然坐标翻译，下副与增广拉格朗日乘子，ODE灵敏度有报告但DAE未报告。",
+            "广义递归（Bae等）：模型级，柔性接口需虚拟刚体，递归解析切线，内部冗余未报告。",
+            "Exudyn ObjectKinematicTree（Gerstmayr）：固定偏置树对象，串行1自由度转动/移动副，六分量反应未报告，切线为数值微分。",
+            "空间算子逆动力学（Carpentier等；Singh等）：固定/浮动机器人树，1自由度与李群关节，ODE；刚体树，FEM/DAE未报告；单趟六维空间偏导，开树ODE，$O(d_{u}N_{u})$。",
+            "切线逆动力学（Boyer等；Mathew等）：机器人树（Cosserat、刚体），下副与应变，连续杆；DAE未报告；逐列切线RNEA，树ODE，$O(N_{u}^{2})$（$N_{u}$趟）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有解析切线方法面向开树ODE，而不是一次$(1,\\alpha,\\alpha^{2})$加权的BDF扫描，且要同时覆盖可变移动副臂、移动父体上重基的$\\mathrm{SO}(3)$球铰、仿射同余、材料标记速度偏导和偏心六自由度变形有限元根；同时单状态缓存会被数值探针与名义查询交错破坏，祖先键记忆化每次查询要检查$\\Theta(d_{M})$项。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是反其道而行之：不插虚拟刚体，而是让派生刚体直接引用已有标记——地面、刚体、六自由度结构有限元节点、模态载体或父DRB——从而把相对坐标树挂到任意全局标记上。具体改动有三层：其一，任意标记DRB嵌入，统一多列PoE对、主球重基$\\mathrm{SO}(3)$球铰、无环仿射同余、$t_{0}$秩揭示QR割环和六分量子树反力恢复；其二，带代际戳的前序窗口，把名义查询降到常数时间并隔离扰动求值；其三，移动点空间复合七元组与单趟解析RNEA，在一次前向加一次反向扫描中装配精确BDF切线，复杂度为$O((d_{u}+m_{0})N_{u}+m_{0}^{2})$。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文把瓶颈定位在装配而非线性求解：有限差分切线在关节消去后占步时的80%–98%，而单状态缓存又会被数值探针污染。因此它同时改两处——用解析RNEA切线替代数值微分，用代际戳前序窗口替代祖先键检查——并让子树直接挂在变形有限元节点上，避免虚拟刚体带来的额外坐标。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "解析切线覆盖PoE、螺旋、重基$\\mathrm{SO}(3)$和仿射森林，根可以是地面、DRB、六自由度刚体或六自由度有限元节点；但模态/四元数载体、浮动标记链、非光滑折点和遗留有限差分滚动单元会安全地转入隔离的数值差分。论文还指出，当全局坐标求解只占步时不到6%时（如Hand A），多列笛卡尔伺服投影可能得不偿失。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法的核心是把一个相对坐标子树包装成一个“派生刚体”单元，挂到宿主DAE的任意标记上。宿主节点拥有互不相交的状态切片$\\boldsymbol{y}=[\\boldsymbol{q}^{\\mathsf{T}},\\ \\boldsymbol{z}^{\\mathsf{T}},\\ \\boldsymbol{\\lambda}^{\\mathsf{T}},\\ \\bar{\\boldsymbol{\\lambda}}^{\\mathsf{T}}]^{\\mathsf{T}}$，元素只散射局部残差和$(1,\\alpha,\\alpha^{2})$切线，因此嵌入树只拥有自己的关节未知量，并通过标记与外部耦合。下面按输入、步骤、公式和例子展开。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "宿主全局坐标DAE状态$\\boldsymbol{y}$（机械坐标$\\boldsymbol{q}$、一阶状态$\\boldsymbol{z}$、完整约束乘子$\\boldsymbol{\\lambda}$、Pfaffian乘子$\\bar{\\boldsymbol{\\lambda}}$）；参考标记$R$（地面、刚体、六自由度有限元节点、模态载体或父DRB）；相对关节参数化（PoE、$\\mathrm{SO}(3)$球铰、仿射同余）；割环约束；外部载荷与接触"
+            ],
+            [
+              "输出",
+              "缩减后的树关节未知量及其残差；精确的BDF切线$\\boldsymbol{J}^{e}=c_{q}\\partial\\boldsymbol{Q}^{e}/\\partial\\boldsymbol{q}^{e}+c_{v}\\partial\\boldsymbol{Q}^{e}/\\partial\\dot{\\boldsymbol{q}}^{e}+c_{a}\\partial\\boldsymbol{Q}^{e}/\\partial\\ddot{\\boldsymbol{q}}^{e}$，$(c_{q},c_{v},c_{a})=(1,\\alpha,\\alpha^{2})$；被消去树关节的六分量反力旋量；标记雅可比与速度偏导"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "步骤1：任意标记嵌入与递归运动学",
+              "text": "用$n_{d}\\in\\{0,1,2,3\\}$个坐标$\\boldsymbol{q}_{B}$从参考标记$R$参数化刚体$B$。世界运动学按式(3)递归：$\\boldsymbol{r}_{B}=\\boldsymbol{r}_{R}+\\boldsymbol{d}$，$\\boldsymbol{A}_{B}=\\boldsymbol{A}_{R}\\boldsymbol{D}$，速度与加速度包含父体角速度、角加速度和相对速率项。材料标记$M$重复同一公式但相对速率为零，其雅可比$\\boldsymbol{G}_{M}$、$\\boldsymbol{H}^{\\prime}_{M}$把上游载体块从$\\boldsymbol{G}_{R}$平移到$\\boldsymbol{G}_{R}-[\\boldsymbol{r}_{M}-\\boldsymbol{r}_{R}]_{\\times}\\boldsymbol{H}^{\\prime}_{R}$，并按式(4)用虚功投影外力。"
+            },
+            {
+              "title": "步骤2：三种相对关节参数化与割环闭合",
+              "text": "常螺旋与多列PoE对用$\\prod_{a=1}^{n_{d}}\\exp(\\boldsymbol{\\xi}_{a}q_{a})\\in\\mathrm{SE}(3)$，每个因子轴跟随前一坐标系；主球重基$\\mathrm{SO}(3)$球铰用$\\boldsymbol{A}_{B}^{R_{J}}=\\exp([\\boldsymbol{\\phi}]_{\\times})$和左雅可比$\\boldsymbol{H}_{\\mathrm{L}}(\\boldsymbol{\\phi})$，并在接受步之间把$\\|\\boldsymbol{\\phi}\\|_{2}>\\pi$的状态按式(7)平移$2\\pi\\nu_{n}$到主球内，同时做精确速率回拉；无环标量仿射关系$q_{i}=s_{i}^{\\star}q_{\\mathrm{pri}(i)}+b_{i}$在初始化时解析为$\\boldsymbol{q}_{\\mathrm{full}}=\\boldsymbol{P}_{\\mathrm{m}}\\boldsymbol{q}^{e}+\\boldsymbol{b}_{\\mathrm{m}}$，按式(8)消去耦合器乘子。每个环切一个关节，在一致的$t_{0}$对$\\boldsymbol{C}_{\\boldsymbol{q}}(t_{0})^{\\mathsf{T}}$做列主元RRQR，保留$r$行约束。"
+            },
+            {
+              "title": "步骤3：带代际戳的前序窗口",
+              "text": "按深度优先前序给刚体编号，使子树$\\mathcal{S}(k)$映射到区间$[k,\\ k+|\\mathcal{S}(k)|-1]$。宿主给每个不可变名义状态$\\boldsymbol{y}_{\\mathrm{state}}=(t,\\boldsymbol{y},\\dot{\\boldsymbol{y}},\\ddot{\\boldsymbol{y}})$打代际令牌，在迭代更新、步拒绝、BDF步/阶变化或$\\mathrm{SO}(3)$重基时失效。首次名义查询填充扁平窗口（运动学、旋量$\\boldsymbol{S}_{c}$、根雅可比）；扰动副本携带独立求值上下文，守卫用$O(1)$比较令牌，把$\\boldsymbol{y}_{\\mathrm{loc}}\\neq\\boldsymbol{y}_{\\mathrm{state}}$的调用路由到不相交的状态键递归。"
+            },
+            {
+              "title": "步骤4：单趟移动点解析RNEA切线",
+              "text": "把重力融合进$\\boldsymbol{f}_{i}=m_{i}(\\boldsymbol{a}_{C_{i}}-\\boldsymbol{g})$和$\\boldsymbol{n}_{i}$，一次前向加一次反向扫描得到$O(N_{b})$残差。对每个标量螺旋列$c$，按式(14)形成$\\dot{\\boldsymbol{S}}$、$\\boldsymbol{Y}_{w,c}$、$\\boldsymbol{X}_{w,c}$、$\\boldsymbol{X}_{o,c}$、$\\boldsymbol{X}_{v,c}$；球铰列按式(15)处理。子树量用移动点空间复合七元组$\\mathcal{C}_{O}(\\mathcal{S})=(m^{\\Sigma},\\boldsymbol{h}_{O}^{\\Sigma},\\boldsymbol{I}_{O}^{\\Sigma},\\boldsymbol{p}_{\\mathrm{rel},O}^{\\Sigma},\\boldsymbol{B}_{O}^{\\Sigma},\\boldsymbol{F}_{r,O}^{\\Sigma},\\boldsymbol{M}_{r,O}^{\\Sigma})$表示，按式(13)做$O(1)$平行轴平移，按式(17)做五个$O(1)$收缩，再按式(18)–(19)沿祖先攀爬累加，球铰块按式(20)替换。"
+            },
+            {
+              "title": "步骤5：六自由度偏心根刚度与反力恢复",
+              "text": "对六自由度刚体或有限元根上的偏心标记$R_{0}$，按式(22)–(23)加入二阶几何刚度项，几何项在前三行消失、只在转动行$3+a$求值。被消去树关节的反力旋量按式(9)由子树$\\mathcal{S}(k)$的力与力矩平衡恢复，再旋转到测量标记$M_{\\mathrm{rm}}$；两标记载荷若都在$\\mathcal{S}(k)$内部则相互抵消。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "\\boldsymbol{J}_{\\alpha}=\\frac{\\partial\\boldsymbol{F}}{\\partial\\boldsymbol{y}}+\\alpha\\frac{\\partial\\boldsymbol{F}}{\\partial\\dot{\\boldsymbol{y}}}+\\alpha^{2}\\frac{\\partial\\boldsymbol{F}}{\\partial\\ddot{\\boldsymbol{y}}},\\qquad\\big(\\boldsymbol{D}_{r}\\boldsymbol{J}_{\\alpha}\\boldsymbol{D}_{c}\\big)\\widehat{\\delta\\boldsymbol{y}}=-\\boldsymbol{D}_{r}\\boldsymbol{F}",
+          "plain": "白话解释：隐式BDF把$\\dot{\\boldsymbol{y}}$和$\\ddot{\\boldsymbol{y}}$都写成$\\alpha\\boldsymbol{y}+\\beta$与$\\alpha^{2}\\boldsymbol{y}+\\beta_{2}$，所以牛顿矩阵是残差对$\\boldsymbol{y}$、$\\dot{\\boldsymbol{y}}$、$\\ddot{\\boldsymbol{y}}$三个偏导按$(1,\\alpha,\\alpha^{2})$加权之和。$\\boldsymbol{D}_{r}$和$\\boldsymbol{D}_{c}$是对角缩放，用来去掉指标3DAE在$h\\to0$时的$\\Theta(h^{-4})$病态缩放；机械坐标的试验列权重就是$(c_{q},c_{v},c_{a})=(1,\\alpha,\\alpha^{2})$。"
+        },
+        {
+          "type": "formula",
+          "expression": "\\mathcal{C}_{O}(\\mathcal{S})=\\left(m^{\\Sigma},\\ \\boldsymbol{h}_{O}^{\\Sigma},\\ \\boldsymbol{I}_{O}^{\\Sigma},\\ \\boldsymbol{p}_{\\mathrm{rel},O}^{\\Sigma},\\ \\boldsymbol{B}_{O}^{\\Sigma},\\ \\boldsymbol{F}_{r,O}^{\\Sigma},\\ \\boldsymbol{M}_{r,O}^{\\Sigma}\\right)",
+          "plain": "白话解释：这是子树$\\mathcal{S}$相对于移动参考点$O$的七个复合量：总质量、质量一阶矩、关于$O$的惯性张量、相对动量、陀螺耦合矩阵、相对力与相对力矩。因为扰动某一列$c$会让整个子树$\\mathcal{S}(c)$做同一个瞬时刚体运动，所以这些量可以按式(13)在$O(1)$内从一点平移到另一点，而不必重新遍历子树。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：五跨预扭柔性肋可展开拱桁架",
+          "text": "论文§4.3的算例把方法串起来：两根悬臂$2.0\\,\\mathrm{m}$铝Timoshenko肋（每根5个单元、共60个自由DOF、预扭$+28^{\\circ}/-22^{\\circ}$）托起一个24体五跨拱，重力$\\boldsymbol{g}=(1.5,-2.5,-9.81)\\,\\mathrm{m/s^{2}}$。十二个倾斜安装座直接挂在变形的有限元节点上（十个拱座偏心$84.9$–$95.5\\,\\mathrm{mm}$，两个平行四边形座$127.9$和$137.1\\,\\mathrm{mm}$），作为一棵DRB森林的根；森林里有五个冠部$\\mathrm{SO}(3)$割环、两个转动割环平行四边形、八个仿射比例和19个标记载荷。展开$1.5\\,\\mathrm{s}$产生$143.0\\,\\mathrm{mm}$竖向挠度、$107.7\\,\\mathrm{mm}$峰峰值侧摆和$50$–$90\\,\\mathrm{mrad}$安装座转角。丢弃六行冗余后DAE从$375$个未知量缩到$119$个（$-68.3\\%$，非零元$11{,}725\\to6{,}813$），134个通道与全局坐标参考的NRMSD不超过$7.76\\times10^{-5}$，根$\\partial_{\\boldsymbol{q}_{R_{0}}}$误差$2.44\\times10^{-11}$，$\\mathrm{LA}_{1}$/\\mathrm{UA}_{1}$反力范数（$363.5\\,\\mathrm{N}$、$148.0\\,\\mathrm{N\\,m}$）恢复到$2.45\\times10^{-5}$–$3.20\\times10^{-5}$ NRMSD。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：§4–§6的所有仿真在单线程Intel Core Ultra 7 265KF工作站上用同一个冻结二进制运行。全局坐标（GC）刚体与约束也使用解析切线，两种公式在稀疏性固定时复用符号稀疏直接LU。运行时间是预热后五次运行的中位数（§5.3的$1.0\\,\\mathrm{s}$扫描为三次中位数），由内部计时器记录雅可比装配$T_{A}$（每次调用$t_{A}$）、残差求值$T_{b}$（$t_{b}$）、线性求解$T_{s}$（$t_{s}$）和总积分时间$T$（含步/阶控制、历史更新、范数和缓冲）。轨迹偏差用NRMSD，解析导数块误差用中心差分（$\\delta=10^{-6}$）的$e_{\\max}$。"
+        },
+        {
+          "type": "table",
+          "caption": "主要结果（数字均取自材料表3、表5、表6与§4.3、§5.1）",
+          "headers": [
+            "基准",
+            "维度（GC→DRB）",
+            "总时间（GC→DRB）",
+            "关键加速/精度"
+          ],
+          "rows": [
+            [
+              "55连杆多重四杆网格",
+              "655→105",
+              "13.980→6.277 s",
+              "总时间$2.23\\times$；NRMSD $2.32\\times10^{-7}$；$e_{\\max}$ $2.45\\times10^{-11}$"
+            ],
+            [
+              "Jansen连杆",
+              "131→21",
+              "0.533→0.273 s",
+              "总时间$1.95\\times$；NRMSD $1.15\\times10^{-3}$"
+            ],
+            [
+              "Andrews挤压机",
+              "83→13",
+              "0.078→0.051 s",
+              "总时间$1.53\\times$；NRMSD $5.80\\times10^{-4}$"
+            ],
+            [
+              "Bricard 6R环",
+              "59→9",
+              "0.199→0.094 s",
+              "总时间$2.12\\times$；NRMSD $9.88\\times10^{-6}$"
+            ],
+            [
+              "飞球调速器（4体GC）",
+              "44→4",
+              "0.209→0.089 s",
+              "总时间$2.35\\times$；NRMSD $1.27\\times10^{-4}$"
+            ],
+            [
+              "飞球调速器（6体GC）",
+              "68→4",
+              "0.263→0.089 s",
+              "总时间$2.95\\times$；NRMSD $1.26\\times10^{-4}$"
+            ],
+            [
+              "自行车case 1",
+              "45→15",
+              "0.728→1.489 s",
+              "每次求解$2.67\\times$更快，但总时间慢$2.05\\times$；NRMSD $2.11\\times10^{-4}$"
+            ],
+            [
+              "刚柔四杆",
+              "98→78",
+              "0.440→0.455 s",
+              "总时间慢$3.4\\%$；NRMSD $1.79\\times10^{-5}$"
+            ],
+            [
+              "3D柔性肋桁架",
+              "375→119",
+              "0.697→0.496 s",
+              "总时间$1.40\\times$；NRMSD $7.76\\times10^{-5}$；$e_{\\max}$ $1.12\\times10^{-12}$"
+            ],
+            [
+              "64格四杆梯（梳状DRB）",
+              "1547→257",
+              "125.41→42.15 ms",
+              "比GC快$2.98\\times$；比串行DRB快$13.55\\times$"
+            ],
+            [
+              "64格四杆梯（串行DRB）",
+              "1547→257",
+              "125.41→571.22 ms",
+              "比梳状慢$13.55\\times$；LU慢$80.85\\times$"
+            ],
+            [
+              "人形行走（6肢）",
+              "281→31",
+              "0.329→0.317 s",
+              "比FD快$14.02\\times$；求解累计降$9.88\\times$"
+            ],
+            [
+              "Hand B（五环四杆）",
+              "192→32",
+              "0.567→0.482 s",
+              "比GC快$1.18\\times$；比FD快$2.71\\times$"
+            ],
+            [
+              "Hand A（开链）",
+              "192→32",
+              "0.713→0.797 s",
+              "比GC慢$11.8\\%$；比FD快$3.17\\times$"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在五个完整约束IFToMM算例上，DRB把维度压缩$66.7\\%$–$90.9\\%$（相对4体调速器基线；五个完整约束算例为$83.7\\%$–$90.9\\%$，相对6体飞球为$94.1\\%$），非零元压缩$79.1\\%$–$98.4\\%$，每次求解加速$5.43\\times$–$11.46\\times$，装配降到GC的$0.45$–$0.67$，总运行时间改善$1.52\\times$–$2.34\\times$（相对6体飞球$2.95\\times$；55连杆网格$2.23\\times$），NRMSD不超过$1.15\\times10^{-3}$。在3D柔性肋桁架上，同样的$2{,}045$步、$4{,}092$次求解下，键记忆化FD耗时$4.392\\,\\mathrm{s}$（比GC的$0.697\\,\\mathrm{s}$慢$6.30\\times$）；解析RNEA加祖先键把$T_{A}$降到$228.5\\,\\mathrm{ms}$（快$15.91\\times$），总时间$0.647\\,\\mathrm{s}$；再加前序读取把$T_{A}+T_{b}$从$382.6$降到$287.1\\,\\mathrm{ms}$（$T_{A}=176.4\\,\\mathrm{ms}$，比FD快$20.61\\times$），总时间$0.496\\,\\mathrm{s}$（比GC快$1.40\\times$，比FD快$8.85\\times$），其中$4.45\\times$的求解下降（$190.9\\to42.9\\,\\mathrm{ms}$，省$148.0\\,\\mathrm{ms}$）贡献了$201\\,\\mathrm{ms}$净节省的$74\\%$。"
+        },
+        {
+          "type": "p",
+          "text": "算子级验证（§4.1）单独审计了$(\\partial_{\\boldsymbol{q}},\\partial_{\\dot{\\boldsymbol{q}}},\\partial_{\\ddot{\\boldsymbol{q}}})$、重力切线和标记偏导，避免大$\\alpha^{2}$掩盖位置误差：斜置3D R–P–R加偏心六自由度根上，解析块与中心差分在根刚度上吻合到$1.32\\times10^{-11}$，整体$1.32\\times10^{-9}$（$17{,}662$次相同求解）；8自由度PoE链$e_{\\max}=8.32\\times10^{-11}$（$6{,}668$次求解）；原生$\\mathrm{SO}(3)$球铰复现45方程GC摆到NRMSD $4.37\\times10^{-5}$，比10个虚拟Z–Y–X欧拉链快$1.32\\times$且步数少$26.9\\%$；十级偏心齿轮系经仿射同余从$119$方程缩到1个ODE（快$8.21\\times$，$e_{\\max}=3.90\\times10^{-14}$）；式(9)恢复的120个全局与局部反力值与GC乘子误差在$1.07\\times10^{-5}$内。表3的八个动力学模型中解析与FD切线步数和求解次数完全相同，$e_{\\max}\\in[1.12\\times10^{-12},1.38\\times10^{-9}]$，标记偏导不超过$2.92\\times10^{-8}$；$61{,}995{,}128$次名义前序命中与未缓存重放相比零个IEEE-754位差异。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些加速不是无条件的。自行车case 1虽然每次求解快$2.67\\times$，总时间却慢$2.05\\times$，因为遗留环面-平面单元在残差和切线调用中对$7$个后轮和$8$个前轮列做Pfaffian数值微分，绕开了前序窗口（每次调用15次链扫描）。刚柔四杆只省了$4.8\\,\\mathrm{ms}$求解，总时间反而$+3.4\\%$，因为梁单元网格主导。Hand A的全局坐标求解只占$5.8\\%$，投影16个两标记笛卡尔伺服反而增加$107\\,\\mathrm{ms}$装配。人形行走的装配仍占约$90\\%$。此外，所有数字来自单线程、同一冻结二进制、五次运行中位数，且GC基线也使用解析切线，不是与数值微分基线比较。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持3D柔性肋桁架从375缩到119且反力恢复精度；S2支持前序查询对载荷链残差的15.11倍加速；S3支持相同257方程维度下梳状与串行生成树的13.55倍运行时间差。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "纯链装配五层消融（L0–L4）",
+              "setup": "N=8–128转动链（0.01 kg，0.02 m，tol_int=1e-8），比较未缓存FD、键缓存FD、前序FD、解析RNEA加键缓存逐体残差、解析RNEA加重力融合残差加前序。",
+              "result": "N=64链$t_{A}$从L1的$61.274\\,\\mathrm{ms}$降到L3的$0.03618\\,\\mathrm{ms}$和L4的$0.02449\\,\\mathrm{ms}$（斜率$p=1.58$，8星上$1.19$）；N=128链$t_{b}$从L3的$6.2002\\,\\mathrm{ms}$降到L4的$0.00709\\,\\mathrm{ms}$（$p=0.94$）；L1与L2斜率$3.06$与$3.13$接近，确认扰动隔离。",
+              "conclusion": "解析RNEA与重力融合分别把切线装配和残差从高阶多项式降到接近$O(N^{2})$与$O(N)$；前序读取在纯链上不改变FD斜率，因为扰动求值被隔离。",
+              "status": "reported"
+            },
+            {
+              "name": "载荷链前序局部性消融（M0–M3）",
+              "setup": "带$2N$个外部标记载荷的链（每连杆一个基座弹簧-阻尼器和一个标记力矩），比较未缓存FD、键缓存FD、键缓存解析RNEA加稀疏AD、再加前序读取。",
+              "result": "N=128时M2的$t_{b}=8.0629\\,\\mathrm{ms}$（$t_{b}\\propto N^{2.24}$），M3降到$0.5336\\,\\mathrm{ms}$，加速$15.11\\times$；N=128瞬态墙钟从$27.86\\,\\mathrm{s}$降到$10.55\\,\\mathrm{s}$（$2.64\\times$，$1{,}018$步、$2{,}042$次求解），剩余$N^{1.52}$来自把$N$个基座弹簧投影到$\\Theta(N^{2})$项。",
+              "conclusion": "在载荷链上，键检查是瓶颈，前序读取单独带来$15.11\\times$残差加速；但基座弹簧的稠密投影仍留下超线性项。",
+              "status": "reported"
+            },
+            {
+              "name": "宽树路径工作与稠密散射分解",
+              "setup": "35棵开树（$b=1$–$32$的星形与完全$b$叉树，$N=32$–$256$），回归$t_{A}$对$\\sum d_{i}$、$N$、$N_{\\mathrm{el}}^{2}$和调用开销。",
+              "result": "$t_{A}\\simeq7.38\\sum d_{i}+61.6N+1.12N_{\\mathrm{el}}^{2}+1729\\,\\mathrm{ns}$（$R^{2}=0.9980$，最大相对残差$10.8\\%$）；去掉$N_{\\mathrm{el}}^{2}$后最大残差升到$118.9\\%$；$1.12N_{\\mathrm{el}}^{2}$在256体32星上约占$96.1\\,\\mu\\mathrm{s}$调用的$76\\%$。",
+              "conclusion": "宽树上稠密缓冲清空/散射是主要成本，路径工作本身不是；这解释了为什么需要稀疏块散射。",
+              "status": "reported"
+            },
+            {
+              "name": "闭环四杆梯生成树拓扑消融",
+              "setup": "$n_{\\ell}=8$–$64$格平面四杆梯（$2n_{\\ell}+1$运动连杆，$t_{0}$处同样丢弃$3n_{\\ell}$行冗余），比较GC、浅梳状DRB（$d_{u}\\leq2$）和深串行DRB（$d_{u}=2n_{\\ell}+1$）。",
+              "result": "n_l=64时两种DRB都保留257方程、206步/411次求解；梳状$42.15\\,\\mathrm{ms}$（比GC的$125.41\\,\\mathrm{ms}$快$2.98\\times$），串行$571.22\\,\\mathrm{ms}$（比梳状慢$13.55\\times$，比GC慢$4.55\\times$），$t_{A}$慢$6.16\\times$，LU慢$80.85\\times$（$0.9196$对$0.0114\\,\\mathrm{ms}$），尽管非零元只多$1.46\\times$。",
+              "conclusion": "在相同方程数下，最小化树深度和闭合支撑比方程数本身更重要；串行前缀把上游坐标耦合到稠密惯性块上。",
+              "status": "reported"
+            },
+            {
+              "name": "3D柔性肋桁架四态装配消融",
+              "setup": "同一$2{,}045$步、$4{,}092$次求解的DRB运行，比较键记忆化FD、解析RNEA加祖先键、解析RNEA加前序读取。",
+              "result": "FD $4.392\\,\\mathrm{s}$（$T_{A}=3{,}635.5\\,\\mathrm{ms}$）；解析RNEA加祖先键$T_{A}=228.5\\,\\mathrm{ms}$（快$15.91\\times$），总时间$0.647\\,\\mathrm{s}$；加前序后$T_{A}+T_{b}$从$382.6$降到$287.1\\,\\mathrm{ms}$（$T_{A}=176.4\\,\\mathrm{ms}$，比FD快$20.61\\times$），总时间$0.496\\,\\mathrm{s}$（比GC快$1.40\\times$，比FD快$8.85\\times$）。",
+              "conclusion": "解析RNEA与前序读取各自贡献可分离的加速；求解下降贡献净节省的$74\\%$。",
+              "status": "reported"
+            },
+            {
+              "name": "多接触人形与灵巧手应用消融",
+              "setup": "26体浮动基人形行走（3树与6肢两种分组）、五环Hand B和开链Hand A，比较GC、键记忆化FD和完整DRB。",
+              "result": "行走6肢$0.317\\,\\mathrm{s}$对GC $0.329\\,\\mathrm{s}$，比FD快$14.02\\times$，求解累计降$9.88\\times$；Hand B $0.482\\,\\mathrm{s}$对GC $0.567\\,\\mathrm{s}$（$1.18\\times$），比FD快$2.71\\times$；Hand A $0.797\\,\\mathrm{s}$对GC $0.713\\,\\mathrm{s}$（慢$11.8\\%$），但比FD快$3.17\\times$。",
+              "conclusion": "当全局坐标求解占比很低时，多列笛卡尔伺服投影的装配成本可能超过求解节省；关节空间驱动可避免这些投影。",
+              "status": "reported"
+            },
+            {
+              "name": "模态/四元数载体列的解析切线消融",
+              "setup": "论文§3.3与§7说明模态和四元数载体列仍使用隔离的数值微分，未给出与解析切线的对比实验。",
+              "result": "材料未报告该对比。",
+              "conclusion": "这是论文自述的边界之一，但现有材料没有给出量化消融。",
+              "status": "not_reported"
+            },
+            {
+              "name": "多处理器并行验证",
+              "setup": "论文§7把多处理器验证列为未来工作，所有实验均为单线程。",
+              "result": "材料未报告并行实验。",
+              "conclusion": "单线程结论不能直接外推到并行环境。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：这些消融把加速拆成了可归因的机制。解析RNEA切线把切线装配从键缓存FD的$O(N^{3})$降到接近$O(N^{2})$（纯链$N=64$时$61.274\\to0.02449\\,\\mathrm{ms}$），重力融合把残差降到$O(N)$（$N=128$时$6.2002\\to0.00709\\,\\mathrm{ms}$），前序读取在载荷链上单独贡献$15.11\\times$残差加速。但消融也暴露了代价：宽树上$1.12N_{\\mathrm{el}}^{2}$的稠密散射占256体32星调用的约$76\\%$；深链上$O(N_{c}^{3})$直接LU在$N=128$时占运行时间$74.0\\%$（装配只占$24.0\\%$）；闭环梯上串行生成树在相同257方程下比梳状慢$13.55\\times$。因此“方程数少”不等于“快”，树深度、闭合支撑和稠密散射同样决定性能。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（§7）",
+          "items": [
+            "模态和四元数载体列仍使用隔离的数值微分；网格主导的柔性连杆（平面梁四杆只压缩$20.4\\%$）需要配套的弹性模型降阶。",
+            "宽树上的$1.12\\,\\mathrm{ns}\\cdot N_{\\mathrm{el}}^{2}$稠密缓冲散射和深链上的$O(N_{c}^{3})$直接LU（$N=128$时占$74.0\\%$）促使作者提出稀疏块散射和$O(N)$铰接体预条件。",
+            "遗留FD滚动单元（自行车慢$2.05\\times$）以及当GC求解占步时不到$6\\%$时的多列笛卡尔伺服投影（Hand A）促使作者提出把解析标记偏导(24)传给滚动接触并使用关节空间驱动。",
+            "旋转左零子集尖峰和依赖子集的过约束反力促使作者提出条件触发的在线RRQR重选主元或投影延拓，并需要多处理器验证。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "任意标记DRB嵌入可把相对坐标树直接挂到地面、刚体、偏心六自由度结构有限元节点或父DRB上，无需虚拟刚体或求解器改动，在关节主导装配上把DAE规模压缩$66.7\\%$–$90.9\\%$。",
+            "带代际戳的前序读取保证IEEE-754逐位等价（$61{,}995{,}128$次检查）、扰动隔离和$\\Theta(N_{b}+N_{u}+L)$查询，在载荷链上带来$15.11\\times$残差加速。",
+            "移动点七元组与六自由度偏心根刚度在$O((d_{u}+m_{0})N_{u}+m_{0}^{2})$内装配精确BDF切线，$e_{\\max}\\leq1.38\\times10^{-9}$；在375方程柔性肋桁架上解析RNEA加前序把$T_{A}$降$20.61\\times$，总时间比GC快$1.40\\times$。",
+            "生成树拓扑律：在相同257方程维度和206/411步/求解数下，浅梳状DRB比深串行DRB总时间快$13.55\\times$、稀疏LU快$80.85\\times$。",
+            "相对GC的净加速在完整约束IFToMM模型上为$1.52\\times$–$2.95\\times$，宽树上$6.21\\times$–$9.12\\times$，五环Hand B上$1.18\\times$。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "单线程、同一冻结二进制、五次运行中位数（§5.3为三次），GC基线也使用解析切线，且稀疏性固定时复用符号稀疏直接LU。",
+            "解析切线覆盖PoE、螺旋、重基$\\mathrm{SO}(3)$和仿射森林，根为地面、DRB、六自由度刚体或六自由度有限元节点；模态/四元数载体、浮动标记链、非光滑折点和遗留FD滚动单元会转入隔离数值差分。",
+            "加速依赖装配与求解的相对占比：当GC求解只占步时不到$6\\%$（Hand A）或网格主导（刚柔四杆）时，DRB可能更慢。",
+            "生成树拓扑律要求闭合支撑局部化；串行前缀会把上游坐标耦合到稠密惯性块，使相同方程数下性能大幅退化。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "模态/四元数载体列的解析切线对比未报告；多处理器并行验证未报告。",
+            "宽树稠密散射和深链直接LU的改进（稀疏块散射、$O(N)$预条件）只是作者提出的方向，材料未给出实测。",
+            "遗留FD滚动单元改用解析标记偏导、Hand A改用关节空间驱动的效果只是建议，材料未给出验证。",
+            "旋转左零子集尖峰和过约束反力依赖子集的问题，材料只给出条件数诊断和长度均衡的部分结果，在线重选主元或投影延拓未实测。",
+            "核心求解器未开源，基准规格与原始计时记录需向通讯作者索取。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "DRB的收益来自“局部嵌入+前序常数查询+单趟解析RNEA”三者的耦合，但它只在关节主导、闭合支撑局部化且装配占比高的场景中兑现；方程数少不等于快，树深度和稠密散射同样决定性能。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要",
+      "quote": "the DAE contracts from $375$ to $119$ unknowns with root reaction norms recovered to $3.20\\times 10^{-5}$ normalized root-mean-square deviation",
+      "supports": "3D柔性肋桁架DAE从375缩到119，反力范数恢复到3.20e-5 NRMSD。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要",
+      "quote": "Preorder lookup accelerates loaded-chain residuals by $15.11\\times$",
+      "supports": "前序查询对载荷链残差带来15.11倍加速。"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要",
+      "quote": "shallow and deep spanning trees of a closed-loop ladder differ by $13.55\\times$ in runtime at identical $257$-equation dimension",
+      "supports": "相同257方程维度下浅梳状与深串行生成树运行时间差13.55倍。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.3 第2段",
+      "quote": "Discarding six redundant rows contracts the DAE from $375$ to $119$ unknowns ( $-68.3\\%$ ; $\\mathrm{nnz}:11{,}725\\to 6{,}813$ )",
+      "supports": "柔性肋桁架丢弃六行冗余后维度压缩68.3%，非零元从11725降到6813。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.3 第3段",
+      "quote": "analytical RNEA with ancestor keys lowers $T_{A}$ to $228.5\\,\\mathrm{ms}$ ( $15.91\\times$ faster) and $T$ to $0.647\\,\\mathrm{s}$",
+      "supports": "解析RNEA加祖先键把切线装配降到228.5 ms（快15.91倍），总时间0.647 s。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.1 第2段",
+      "quote": "switching solely to preorder reads (M3) accelerates $t_{b}$ by $15.11\\times$ ( $0.534\\,\\mathrm{ms}$ )",
+      "supports": "仅切换到前序读取就把载荷链残差加速15.11倍。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.3 第2段",
+      "quote": "comb finishes in $42.15\\,\\mathrm{ms}$ ( $2.98\\times$ faster than GC’s $125.41\\,\\mathrm{ms}$ ) while serial takes $571.22\\,\\mathrm{ms}$ ( $13.55\\times$ slower than comb, $4.55\\times$ slower than GC)",
+      "supports": "64格四杆梯上梳状DRB 42.15 ms，串行DRB 571.22 ms，差13.55倍。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.2 第2段",
+      "quote": "On bicycle case 1 ( $45\\to 15$ equations) Meijaard et al. (2007), DRB matches weave motion ( $\\mathrm{NRMSD}=2.11\\times 10^{-4}$ ), halves energy drift, and solves $2.67\\times$ faster per call, yet runs $2.05\\times$ slower",
+      "supports": "自行车case 1每次求解快2.67倍但总时间慢2.05倍，原因是遗留FD滚动单元绕开前序窗口。"
+    },
+    {
+      "id": "S9",
+      "locator": "§6 第3段",
+      "quote": "Open-chain Hand A ( $n_{z}=16,m_{h}=0$ ) exposes a projection-density boundary distinct from the bicycle’s FD window diversion",
+      "supports": "Hand A暴露了与自行车不同的投影密度边界，GC求解占比低时笛卡尔伺服投影得不偿失。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.2 第1段",
+      "quote": "$t_{A}\\simeq 7.38\\sum_{i=1}^{N}d_{i}+61.6\\,N+1.12\\,N_{\\mathrm{el}}^{2}+1729\\ \\mathrm{ns}\\qquad\\left(R^{2}=0.9980,\\ \\text{max rel.\\ res.\\ }10.8\\%\\right),$",
+      "supports": "宽树切线时间回归显示稠密散射项1.12 N_el^2不可忽略。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.1 第2段",
+      "quote": "analytical blocks match central differences to $1.32\\times 10^{-11}$ on root stiffness (23), $1.20\\times 10^{-9}$ on $+c_{q}m_{c}^{\\Sigma}\\boldsymbol{g}\\times\\boldsymbol{S}_{o,c}$ , and $1.32\\times 10^{-9}$ overall ( $17{,}662$ identical solves)",
+      "supports": "解析块与中心差分在根刚度、重力项和整体上分别吻合到1.32e-11、1.20e-9和1.32e-9。"
+    },
+    {
+      "id": "S12",
+      "locator": "§7 第2条",
+      "quote": "Generation-stamped preorder reads ensure IEEE-754 bitwise equivalence ( $61{,}995{,}128$ checks), perturbation isolation, and $\\Theta(N_{b}+N_{u}+L)$ lookup",
+      "supports": "前序读取保证IEEE-754逐位等价（61,995,128次检查）、扰动隔离和线性查询复杂度。"
+    },
+    {
+      "id": "S13",
+      "locator": "§7 第3条",
+      "quote": "shallow comb DRB ( $d_{u}\\leq 2$ ) runs $13.55\\times$ faster overall and $80.85\\times$ faster in sparse LU than deep serial DRB ( $d_{u}=129$ )",
+      "supports": "生成树拓扑律：浅梳状DRB比深串行DRB总时间快13.55倍、稀疏LU快80.85倍。"
+    },
+    {
+      "id": "S14",
+      "locator": "§7 Limitations and future work",
+      "quote": "modal and quaternion carrier columns still use isolated numerical differentiation, and mesh-dominated flexible linkages ( $20.4\\%$ cut on the planar beam four-bar) need companion elastic model order reduction",
+      "supports": "论文自述局限：模态/四元数载体仍用数值微分，网格主导柔性连杆需要模型降阶。"
+    },
+    {
+      "id": "S15",
+      "locator": "§7 Limitations and future work",
+      "quote": "legacy FD rolling elements ( $2.05\\times$ on the bicycle) and multi-column Cartesian servo projections when GC solves take $<6\\%$ of step time (Hand A) motivate passing analytical marker partials (24) to rolling contact and using joint-space actuation",
+      "supports": "论文自述局限：遗留FD滚动单元和低求解占比下的笛卡尔伺服投影是性能边界。"
+    },
+    {
+      "id": "S16",
+      "locator": "§4.2 第2段",
+      "quote": "On the five holonomic cases, per-call solves accelerate by $5.43\\times$ – $11.46\\times$ , assembly drops to $0.45$ – $0.67$ of GC, and total runtime improves by $1.52\\times$ – $2.34\\times$",
+      "supports": "五个完整约束IFToMM算例上每次求解加速5.43–11.46倍，装配降到GC的0.45–0.67，总时间改善1.52–2.34倍。"
+    },
+    {
+      "id": "S17",
+      "locator": "§6 第2段",
+      "quote": "Key-memoized FD takes $4.157\\,\\mathrm{s}$ (3-tree) and $4.450\\,\\mathrm{s}$ (6-limb); analytical RNEA + AD lowers 3-tree time to $0.548\\,\\mathrm{s}$ , and preorder reads add $1.69\\times$ to $0.324\\,\\mathrm{s}$",
+      "supports": "人形行走上键记忆化FD为4.157/4.450 s，解析RNEA加AD降到0.548 s，前序再加1.69倍到0.324 s。"
+    },
+    {
+      "id": "S18",
+      "locator": "§4.3 第3段",
+      "quote": "the $4.45\\times$ solve drop ( $190.9\\to 42.9\\,\\mathrm{ms}$ , saving $148.0\\,\\mathrm{ms}$ ) provides $74\\%$ of the $201\\,\\mathrm{ms}$ net saving",
+      "supports": "柔性肋桁架上求解下降贡献净节省的74%。"
+    }
+  ],
+  "limits": [
+    "模态和四元数载体列仍使用隔离的数值微分；网格主导的柔性连杆（平面梁四杆只压缩20.4%）需要配套的弹性模型降阶。",
+    "宽树上的1.12 ns·N_el^2稠密缓冲散射和深链上的O(N_c^3)直接LU（N=128时占74.0%）促使作者提出稀疏块散射和O(N)铰接体预条件。",
+    "遗留FD滚动单元（自行车慢2.05倍）以及当GC求解占步时不到6%时的多列笛卡尔伺服投影（Hand A）促使作者提出把解析标记偏导(24)传给滚动接触并使用关节空间驱动。",
+    "旋转左零子集尖峰和依赖子集的过约束反力促使作者提出条件触发的在线RRQR重选主元或投影延拓，并需要多处理器验证。"
+  ],
+  "suggestedValidation": [
+    "在宽树和深链上实测稀疏块散射与O(N)铰接体预条件，验证能否消除1.12 N_el^2散射项和N=128时74.0%的LU占比。",
+    "把解析标记偏导(24)接入遗留FD滚动接触单元，复测自行车case 1的总时间是否从慢2.05倍转为加速。",
+    "在Hand A上改用关节空间驱动，验证能否避免107 ms的笛卡尔伺服投影开销并恢复相对GC的加速。",
+    "对模态/四元数载体列实现解析切线并与隔离数值微分做量化对比。",
+    "在多处理器环境下复现单线程的13.55倍生成树拓扑差和15.11倍前序加速，检验并行扩展性。",
+    "在旋转左零子集尖峰场景中实测条件触发在线RRQR重选主元或投影延拓，检验过约束反力是否不再依赖保留子集。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51133.txt",
+    "materialChars": 99960,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 32099,
+      "completion_tokens": 12432,
+      "total_tokens": 44531
+    },
+    "generatedAt": "2027-01-02T00:34:21.533Z"
+  }
+}

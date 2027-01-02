@@ -1,0 +1,600 @@
+{
+  "paperId": "arxiv-2612.51130",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:35:30.340Z",
+  "deck": "这项工作改了什么：Sapience 用可替换读者加版本化存储，把长上下文选择与持续学习从窗口扩宽中拆出来。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前沿模型处理长输入的主流做法是扩大上下文窗口，但论文开篇指出，在其基准测试的每个模型上，实测有效上下文都远低于标称值；更长的窗口也无法保留会话内学到的东西，会话结束即丢失。在顺序学习设定中，把新知识训练进权重还会抹掉大量先前知识。"
+        },
+        {
+          "type": "p",
+          "text": "论文借用互补学习系统（CLS）理论作为类比：单一基质无法同时服务快速情景回忆与慢速泛化，就像没有海马体的新皮层。Sapience 把标准 transformer 放在一个可替换槽位里负责组合答案，旁边放一个带自身状态和学习规则的结构化存储，决定模型看到什么、以后该学什么。作者明确说这是用于生成可检验预测的类比，不主张解剖学对应。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把长上下文推理拆成“选择”和“组合”两段：选择负责把正确事实以正确形式和顺序放到推理者面前，组合是在事实已组装好后做推断。强读者已经擅长组合，选择才是随输入增长而失效的阶段。论文据此给出可证伪预测：窗口内应打平，窗口外应保持精度；事实随时间变化时，应只从当前版本集合检索和回放。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作与现有系统的主要局限可以归为三类：纯 transformer 扩窗只扩注意力基质，不解决会话后知识丢失和顺序训练遗忘；现有记忆系统大多只在 L1 位置做检索注入，不发布 CLS 式回放原语，也不把存储耦合到权重级持续学习；相关性检索对变化事实会同时返回新旧版本，无法判断哪个是当前值。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限（材料所述）",
+          "items": [
+            "纯 transformer 扩窗：论文称 CLS 理论预测该设计点架构上不完整，单一基质不能同时服务快速情景回忆与慢速泛化。",
+            "现有记忆系统（Mem0、Letta、Cognee、Zep、Hindsight、HippoRAG-2 等）：材料称它们都操作在 L1，没有发布 CLS 式回放原语，也没有把存储耦合到权重级持续学习。",
+            "相关性检索：材料称在真实 Wikipedia 修订历史上，朴素检索在 72/72 无日期探针中同时保留新旧值，且无法判断哪个是当前值。",
+            "通用回放：材料称通用回放会连同过期值一起保护，81 个被取代探针中有 14 个返回旧值。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有系统把长上下文选择、事实版本管理和权重级持续学习分开处理，缺少一个由同一版本化存储同时驱动回答时检索与学习时回放的闭环。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是把长上下文推理拆成选择与组合：选择在模型外完成，包括摄入时抽取类型化事实、提问时在预算内挑选事实；组合交给可替换的强读者。存储维护单一版本化状态 current(S)，回答时只从该集合检索，学习时只从该集合抽取回放语料。这样窗口外精度由选择层维持，窗口内强读者本就能看到全部事实，系统应打平。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文的诊断显示，百万 token 窗口内读者找不到全部构成事实（7 个失败问题中 0 个可完全恢复，21 个单事实仅 8 个可恢复），但把同样事实直接给出时 7/7 能正确组合。瓶颈在长上下文中的构成事实访问，不在组合；把选择移出模型正好绕开这个失效模式。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文明确说混合架构的优势只出现在需要超出皮层跨度的任务族；代码合成、数学证明、短提示单次推理不触发该机制，论文不主张在这些任务上与纯皮层模型持平。窗口内等预算下 Sapience 与强 RAG 基线打平，写序优势只针对朴素相关性 RAG，不针对顺序感知 RAG。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Sapience 由五个组件围绕逐查询路由层组成：L1 海马体式结构化存储，保存知识对象（KO），用混合词法、稠密和边传播检索；L2 皮层回放，跨域聚类情景 KO 并合成高阶声明写入语义层；L3 睡眠阶段适应，做选择性权重或策略适应；路由器做逐查询路径选择；皮层槽是可替换 transformer 读者，在检索状态上组合最终答案。可选 A1 验证器在读者输出后做通过、提示重试或弃答。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "写入 Write(x)",
+              "一条观察文本 x",
+              "通过写入门的类型化单元 k=(s,r,v,ρ,τ)，键冲突时加 supersedes 边并标记旧单元 invalid"
+            ],
+            [
+              "检索 Retrieve(q,B)",
+              "问题 q、预算 B",
+              "从 current(S) 取 top-K（K≈20）并按预算打包，qa3/BEAM/L2 单元 B≈700 token"
+            ],
+            [
+              "整合 Consolidate(S,D_new)",
+              "存储 S、新域训练行 D_new",
+              "从 current(S) 抽回放行 D_rep，剂量搜索 k* 后交错微调得到 θ'"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "三个操作",
+          "items": [
+            {
+              "title": "写入：抽取并维护版本",
+              "text": "从观察 x 抽取类型化事实 f=(s,r,v)；若 admission(f)<θ_a 则丢弃，大部分文本在此被过滤。新单元 k'=(s,r,v,ρ(x),now) 写入；若 current(S) 中存在同键不同值的 k，则加 k'→k 的 supersedes 边并把 k 标记 invalid。旧值保留为证据但离开 current(S)。最后更新物化聚合。"
+            },
+            {
+              "title": "检索：只在当前集合上排序",
+              "text": "先令 C=current(S)，在排序前就排除被取代值；再按词法+稠密+边信号的混合分数取 top-K（K≈20）。若路由器选了多跳路径且 C 中出现新桥接实体，则抽取桥接实体重新查询并合并结果，迭代桥接跟随。最后按预算 B 打包给读者，qa3/BEAM/L2 单元 B≈700 token。"
+            },
+            {
+              "title": "整合：从当前集合回放",
+              "text": "D_rep 从 current(S) 抽取训练行；本论文实验中是第一阶段训练行逐字回放。用剂量搜索找最小 k，使微调后新域习得落在无回放习得的 95% Wilson 区间内；再以 D_new 与 k*·D_rep 交错微调，3 个种子确认后采用。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "current(S) = { k ∈ S : invalid(k)=∅ ∧ k ∉ targets(E_sup) }",
+          "plain": "白话：当前集合是存储中既没有被标记失效、也不是任何 supersedes 边目标的单元。论文说本文所有“当前性”结果都是因为在这个集合上操作，而基线在全集 S 上操作。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个默认值的三次变化",
+          "text": "三月，会话摄入项目配置讨论，写入门丢弃散文，只准入一个类型化单元 (server.max_tokens, default-is, 4096)，带来源行和写入时间。六月，查询“默认 token 上限是多少”，路由器识别为单事实查找，检索在约 20 个单元中返回该单元，读者从约 700 token 切片回答 4096。七月，默认值改为 256：新观察写入 (…, 256)，Write 第 5–6 行发现键冲突，加 supersedes 边并标记旧单元 invalid；旧值保留为证据但离开 current(S)。同一查询现在返回 256，不是因为删除或重新嵌入，而是因为 Retrieve 第 1 行把候选限制在 current(S)；纯相似度系统会检索到两个值然后猜。下一次整合触发时，Consolidate 从 current(S) 渲染训练行，回放语料包含 256 而不含 4096。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：BABILong qa3 在约 100 万 token 下，读者固定为 Claude Sonnet 4.6（温度 0），90 个问题，两臂只有读者看到的输入不同。存储选择约 700 token，原始窗口约 959K token。判分用 Opus 4.7，五个来自三个厂商的判官在全部 90 行上 κ=1.0。"
+        },
+        {
+          "type": "table",
+          "caption": "BABILong qa3 在 1M token 下的结果（表 5，n=90）",
+          "headers": [
+            "臂",
+            "读者看到的上下文",
+            "准确率",
+            "95% CI"
+          ],
+          "rows": [
+            [
+              "Sapience（原始运行）",
+              "存储选择的事实",
+              "66.7% (60/90)",
+              "[56.4, 75.5]"
+            ],
+            [
+              "Sapience 同日重跑",
+              "存储选择的事实，当前栈",
+              "66.7% (60/90)",
+              "[56.4, 75.5]"
+            ],
+            [
+              "全部抽取事实",
+              "每个唯一抽取事实",
+              "67.8% (61/90)",
+              "[57.6, 76.5]"
+            ],
+            [
+              "FlatRAG",
+              "混合排序抽取事实，数量匹配",
+              "60.0% (54/90)",
+              "[49.7, 69.5]"
+            ],
+            [
+              "原始窗口",
+              "约 959K token 原始文本",
+              "34.4% (31/90)",
+              "[25.4, 44.7]"
+            ],
+            [
+              "分块 RAG",
+              "约 250 字符原始文本块，字符匹配",
+              "7.8% (7/90)",
+              "[3.8, 15.2]"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：同一读者下，存储选择相对原始窗口的配对差为 +32.23pp（37 题仅存储对、8 题仅窗口对，精确 McNemar p=1.5×10^-5）。但把同样抽取事实用 BM25+稠密检索（FlatRAG）给读者，得 60.0%，与存储的 +6.7pp 差异不能与零区分（McNemar 13 vs 7，p=0.26）。给读者全部抽取事实得 67.8%，与存储的 -1.1pp 在 10pp 内。因此百万 token 增益主要来自摄入时的事实抽取，而非存储对抽取事实的选择；存储选择相对全给事实最多加 6.7pp（95% 上界）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持同一读者下存储选择相对原始窗口的 +32.23pp 配对差；S2 支持 FlatRAG 与存储的差异不显著；S3 支持全部抽取事实与存储接近，说明增益主要来自抽取。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "百万 token 匹配比较只用一个读者和 90 个问题；10M BEAM 比较只用 20 个非弃答项和单次前沿运行；前沿阶梯每格只有 5–30 个不同项，只支持方向。RULER 128K 的平局依赖读者：DeepSeek V4 Pro 下全响应 +2.0 [-0.8, +4.7] 为平局，Kimi K2.6 下 +3.9 [+1.6, +6.2] 领先，论文不主张读者无关的平局。温度 0 读者并非确定性，重抽翻转率已测量。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "存储选择 vs 全部抽取事实（BABILong qa3 1M）",
+              "setup": "同一 Sonnet 4.6 读者，90 题；一臂给存储选择的约 700 token，另一臂给每个唯一抽取事实（单次抽样）",
+              "result": "存储 66.7% (60/90)，全部事实 67.8% (61/90)，差 -1.1pp [-8.9, +6.7]，McNemar 6/7，p=1.0",
+              "conclusion": "存储的选择步骤相对“全给抽取事实”没有可测增益；增益主要来自摄入抽取",
+              "status": "reported"
+            },
+            {
+              "name": "存储选择 vs FlatRAG（同抽取事实）",
+              "setup": "同一读者、同一 90 题、同一判官；FlatRAG 用 BM25+MiniLM 倒数排名融合，给读者与存储相同数量的事实（中位 642 token）",
+              "result": "存储 66.7%，FlatRAG 60.0%，差 +6.7pp [-3.3, +16.7]，McNemar 13/7，p=0.26",
+              "conclusion": "差异不能与零区分；论文称存储选择相对普通检索最多加 6.7pp（95% 上界）",
+              "status": "reported"
+            },
+            {
+              "name": "分块 RAG vs 原始窗口（同预算）",
+              "setup": "约 250 字符原始文本块，字符匹配预算，同一读者和 90 题",
+              "result": "分块 RAG 7.8% (7/90)，原始窗口 34.4%，差 -26.7pp [-37.8, -15.6]，McNemar 4/28，p<10^-4",
+              "conclusion": "在匹配预算下，对原始文本做分块检索显著差于直接给原始窗口；该对比只在匹配预算下成立",
+              "status": "reported"
+            },
+            {
+              "name": "当前集合回放 vs 通用回放（过期值税）",
+              "setup": "真实配置和 API 事实，27 个冲突项，8B 基础模型，3 个种子；一臂从 current(S) 抽回放行，另一臂从全部 S 抽",
+              "result": "通用回放 14/81 被取代探针返回旧值；仅当前回放 0/81（合并项目聚类 95% CI [-27.2, -8.6]pp，3/3 种子方向一致）；持久保留 95.8% vs 92.6%，复合当前世界准确率 90.7% vs 87.1%",
+              "conclusion": "从 current(S) 抽回放消除了过期值税，且保留不劣；零观测不等于真实率为零（n=27 项时 95% 上界 12.5%）",
+              "status": "reported"
+            },
+            {
+              "name": "体积匹配对照（移除等量非被取代行）",
+              "setup": "从回放中移除 162 行（30.0% 回放行、22.8% 回放 token）的非被取代行，与仅当前回放对比；该臂未在锁定预注册中，构建时按哈希记录",
+              "result": "体积匹配臂过期值税仍为 13.6%，保留损失 7.9pp",
+              "conclusion": "效果来自排除了哪些内容，而非回放得更少；该臂是未注册验证臂",
+              "status": "reported"
+            },
+            {
+              "name": "两个回放关闭对照（Qwen2.5-7B）",
+              "setup": "一个对照匹配新域训练，另一个匹配回放的总优化器步数；n=256 合并 3 种子",
+              "result": "条件遗忘：顺序训练 85.2%，回放 9.8%，两个对照 86.3% 和 87.5%；四臂习得 0.80/0.84/0.85/0.82 区间重叠",
+              "conclusion": "保留增益由回放内容解释，额外训练和额外步数不能解释；回放集是第一阶段训练行逐字回放，未比较用其他措辞从存储写出的行",
+              "status": "reported"
+            },
+            {
+              "name": "L1/L1+L2/L1+L2+L3 堆叠消融表",
+              "setup": "论文称没有运行匹配的堆叠消融，候选单元来自不同谱系（不同读者、样本配置、来源）",
+              "result": "未报告堆叠表；各层证据在各自章节按各自来源报告",
+              "conclusion": "匹配的堆叠消融是未来工作；论文拒绝把不同谱系单元拼成不存在的匹配组件消融",
+              "status": "not_reported"
+            },
+            {
+              "name": "六个检索侧干预（BEAM-10M held-in）",
+              "setup": "交叉编码器重排、读者驱动的主动多轮检索、CoT 先规划提示、Haiku 驱动查询扩展、KO 重要性预排序、自一致性投票",
+              "result": "全部约 0pp 净效应",
+              "conclusion": "BEAM-10M 瓶颈不在检索集或重排层，而在上游摄入或下游读者组合",
+              "status": "reported"
+            },
+            {
+              "name": "A1 验证器（单种子 n=24）",
+              "setup": "BEAM-10M held-in，种子 1，Sonnet 4.6 验证器，默认关闭",
+              "result": "自信错误率从 58.3% 降到 12.5%（-45.8pp），净准确率 41.7% 两臂相同，McNemar p=1.0",
+              "conclusion": "选择性弃答是真实杠杆，但单种子、未跨多种子验证；幅度有信息量但功效有限",
+              "status": "reported"
+            },
+            {
+              "name": "L2 聚合门 vs 计算匹配 LLM 计数器",
+              "setup": "写入时聚合门物化精确去重计数；对照在相同语料上输出字节相同句子，6 个种子；180 个探针中 72 个被聚合索引覆盖",
+              "result": "覆盖组上 +22.8pp [+8.1, +38.2]（6/6 种子）；未覆盖组差 0.00pp；趋势问题 -3.3pp [-5.0, -1.7]；单情景对照精确中性；合并跨情景贡献 +9.7pp [-1.2, +21.1] 不显著",
+              "conclusion": "L2a（物化跨情景聚合）在覆盖组上测得正效应且有映射边界；超出通用写入时 LLM 通道的合并贡献不可分离；L2b 未建立",
+              "status": "reported"
+            },
+            {
+              "name": "L3 事实 LoRA V1 分布外迁移",
+              "setup": "Llama-3.1-8B 适配器 V7 和 Llama-3.3-70B 适配器 V8，在 BEAM-10M 上评估",
+              "result": "分布内 96–100%，BEAM-10M 上 V7 16.7%、V8 8.3%",
+              "conclusion": "监督 LoRA 过拟合 KO 模板结构，更多参数不解决；该训练配方失败，不是权重不能存事实的证据",
+              "status": "reported"
+            },
+            {
+              "name": "L3 回放课程 R4（权重级零结果）",
+              "setup": "内部预注册，准入过滤的轻量回放课程，post-cutoff 编码解析，django，n=30",
+              "result": "9 个过滤单元中 0 个支持 H1；准入过滤变体是预算跟踪退化",
+              "conclusion": "该回放课程是权重级零结果；L3 的机制验证正结果由单独的回放干扰线承载",
+              "status": "reported"
+            },
+            {
+              "name": "海马特征栈：全开 vs 逐查询条件路由",
+              "setup": "约 13 个机制；损伤研究把六个脑启发记忆特征作为通用乘子全开，对比逐查询条件路由",
+              "result": "全开最多损失 47.2pp P@1；逐查询条件路由按类别增益 13–31pp",
+              "conclusion": "路由是杠杆点，但出货路由器在头条配置中关闭；路由器移除损伤在 LongMemEval-S held-in n=180 上移动 +17.78pp（McNemar p=1.86×10^-7），论文称这是路由高杠杆的证据，不是出货路由器提升头条的证据",
+              "status": "reported"
+            },
+            {
+              "name": "LongBench v2 检索臂 vs 无文档",
+              "setup": "306 项，检索臂与无文档臂配对",
+              "result": "44.1% vs 43.1%，差 +1.0pp [-4.3, +6.3]，精确 McNemar p=0.81；升级配置复测中无文档 56.5% 高于路由臂 54.6% 和单遍检索 51.9%",
+              "conclusion": "论文称这是无法解决的零结果，不是负结果；仪器在主层级不能区分，不据此对架构下结论",
+              "status": "reported"
+            },
+            {
+              "name": "多会话编码（SWE-bench Verified）",
+              "setup": "两个预注册设计，每臂 96 和 126 会话，冻结 Qwen3-Coder-480B 皮层",
+              "result": "解决率上未检测到存储携带效应；第二设计在 3/7 实例达到预注册 STOP，p=0.77",
+              "conclusion": "编码域记忆主张限于知识当前性，不是解决率",
+              "status": "reported"
+            },
+            {
+              "name": "纵向自审计：持续整合存储 vs 一次性重抽取",
+              "setup": "预注册纵向自审计，n=1 案例研究",
+              "result": "未检测到持续整合存储相对一次性重抽取同一转录的优势",
+              "conclusion": "该零结果界定了架构帮助的范围；n=1 案例研究",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融证据呈现明显分层。L1 的检索侧干预全部约 0pp，说明 BEAM-10M 瓶颈不在检索集或重排；百万 token 增益主要来自摄入抽取而非选择，因为全给抽取事实与存储选择接近。L2 只有 L2a（物化去重计数）在覆盖组上测得正效应，L2b 未建立。L3 的事实 LoRA V1 分布外失败，回放课程 R4 是零结果，但回放干扰线在匹配习得下把遗忘降低 47.0pp [39.7, 54.0]（≤8B 两阶段 LoRA），72B 上降低 58.93pp [52.25, 65.62] 但带梯度裁剪不对称和固定负载混杂。论文明确说这些零结果既不建立也不证伪各层的一般架构必要性，因为当前基准可能没有覆盖 CLS 理论指定的长时程功能。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料 §12 与 §12.1）",
+          "items": [
+            "长上下文结果依赖已知结构的基准：BABILong 和 RULER 是模板构建，BABILong 摄入抽取器适配其事件词表，读者输入在每个长度都保持很小。",
+            "百万 token 匹配比较只用一个读者和 90 个问题；10M BEAM 比较只用 20 个非弃答项和单次前沿运行；前沿阶梯每格 5–30 个不同项，只支持方向。",
+            "前沿阶梯判官 Sonnet 4.6 与 Opus 4.7 同族，混杂已检查但未消除；前沿快照是 2026 年 4–6 月版本，后继模型未重评。",
+            "窗口内等预算下 Sapience 与强 RAG 基线打平；写序优势只针对朴素相关性 RAG，不针对顺序感知 RAG。",
+            "多数检索机制结果只用一个读者；只有 RULER、Wikipedia 修订网格和 BEAM-60 交换有第二读者。",
+            "权重结果限于 ≤8B 参数 4-bit 模型、LoRA、两阶段序列、每格 3 种子；72B 扩展带裁剪不对称和固定负载混杂；每个回放剂量来自单种子搜索并披露为暂定；习得非劣性边际是数据检查后选的 5pp。",
+            "L3 事实 LoRA V1 分布外不迁移；R4 回放课程是权重级零结果；L2 在 BEAM/LongMemEval 上未测量，L2b 未建立。",
+            "有序历史（轨迹）查询是明确弱点：深链上约 0%，而当前状态 96–100%。",
+            "LongBench v2 是无法解决的零结果，仪器在主层级不能区分；多会话编码未检测到解决率效应。",
+            "温度 0 抽样非确定性：Sapience 载荷臂重抽翻转率 4.2% [1.9, 8.8]，全读臂在判官下 18.1% [12.6, 25.1]、官方评分器下 9.7% [5.9, 15.7]。",
+            "预注册均为内部（带日期、哈希锁定、数据收集前提交），没有外部时间戳注册。",
+            "论文不主张在皮层纯任务（HumanEval、MATH、GPQA 短提示）上与纯皮层模型持平。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "同一读者下，存储选择约 700 token 相对约 959K token 原始窗口把 3-hop 准确率从 34.4% 提到 66.7%（n=90 配对，+32.23pp，McNemar p=1.5×10^-5），增益主要来自摄入时事实抽取：全给抽取事实 67.8%，FlatRAG 60.0% 与存储差异不显著。",
+            "在一个基准上，选择从 2M 到 1B token 历史保持约 82%（2M–10M 三种子，每尺度每种子 n=100），读者输入始终低于 700 token。",
+            "存储记录哪个值取代哪个值，在真实 Wikipedia 修订历史上比朴素相关性检索高 +40.4pp；朴素检索在 72/72 无日期探针中同时保留新旧值。",
+            "从存储回放（第一阶段训练行逐字回放）在 ≤8B 两阶段 LoRA 中把遗忘降低 47.0pp [39.7, 54.0]，习得非劣（点估计 +6.7pp，97.5% 单侧下界 +0.3pp 配对、-0.2pp 独立，事后 5pp 边际）。",
+            "通用回放保留过期值（14/81 被取代探针返回旧值）；仅从当前事实回放降到 0/81，体积匹配对照仍为 13.6%。",
+            "RULER 128K 11 个检索类任务上，存储选择与全上下文阅读在一个匹配读者下打平，在第二个读者下全响应领先 +3.9 [+1.6, +6.2]；平局依赖读者。",
+            "损伤研究中六个脑启发记忆特征全开最多损失 47.2pp P@1，逐查询条件路由按类别增益 13–31pp。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "长上下文结果依赖模板构建的基准（BABILong、RULER）和适配事件词表的抽取器；读者输入在每个长度都保持很小。",
+            "百万 token 匹配比较只用一个读者和 90 个问题；10M BEAM 比较只用 20 个非弃答项和单次前沿运行；前沿阶梯每格 5–30 项只支持方向。",
+            "权重结果限于 ≤8B 参数 4-bit 模型、LoRA、两阶段序列、每格 3 种子；72B 扩展带裁剪不对称和固定负载混杂。",
+            "每个回放剂量来自单种子搜索并披露为暂定；习得非劣性边际是数据检查后选的 5pp。",
+            "窗口内等预算下与强 RAG 基线打平；写序优势只针对朴素相关性 RAG，不针对顺序感知 RAG。",
+            "多数检索机制结果只用一个读者；只有 RULER、Wikipedia 修订网格和 BEAM-60 交换有第二读者。",
+            "预注册均为内部，没有外部时间戳注册；前沿快照是 2026 年 4–6 月版本，后继模型未重评。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "回答时和学时时结果在不同仪器上分别测量，一个存储同时驱动两者的纵向运行尚未测量。",
+            "L2 在 BEAM-10M 和 LongMemEval-S 上的贡献未测量；L2b（高阶语义合成、趋势抽象、跨域模式迁移、多读者迁移、下游基准提升）未建立。",
+            "L3 事实 LoRA V1 分布外不迁移；R4 回放课程是权重级零结果；L3 的机制验证正结果由单独的回放干扰线承载。",
+            "有序历史（轨迹）查询是明确弱点：深链上约 0%。",
+            "LongBench v2 是无法解决的零结果；多会话编码未检测到解决率效应；纵向自审计 n=1 未检测到持续整合优势。",
+            "温度 0 抽样非确定性：Sapience 载荷臂重抽翻转率 4.2%，全读臂在判官下 18.1%。",
+            "论文不主张在皮层纯任务（HumanEval、MATH、GPQA 短提示）上与纯皮层模型持平。",
+            "匹配的 L1/L1+L2/L1+L2+L3 堆叠消融未运行，是未来工作。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "Sapience 的证据支持一个带条件的结论：在模板构建的长上下文任务和 ≤8B 两阶段 LoRA 设定下，把选择移出模型并用同一版本化存储驱动回答与回放，能绕开长上下文构成事实访问失效并减少遗忘；但增益主要来自摄入抽取而非选择，且多数结果只用一个读者、一个基准或单种子剂量搜索。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.1 第 2 段",
+      "quote": "Given about 700 tokens selected by the store, the reader answered 66.67% [56.4, 75.6]. Given the raw window of about 959K tokens, the same reader answered 34.44% [25.5, 44.7].",
+      "supports": "同一读者下，存储选择约 700 token 相对约 959K token 原始窗口的准确率对比。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.1 第 3 段",
+      "quote": "It scores 60.0% (54/90), against 66.7% (60/90) for the store, a difference of +6.7pp [ $-3.3$ , +16.7] that the study cannot separate from zero (McNemar 13 vs 7, $p=0.26$ ).",
+      "supports": "FlatRAG 与存储选择的差异不能与零区分，存储选择相对普通检索最多加 6.7pp。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.1 第 3 段",
+      "quote": "Giving the reader every extracted fact (a descriptive arm, one draw) scores 67.8% (61/90), +33.3pp [+21.1, +45.6] over the raw window, which matches the store’s +32.2pp; the store’s selection adds at most 6.7pp over showing every fact (95% upper bound; point estimate $-1.1$ pp).",
+      "supports": "全部抽取事实与存储选择接近，说明百万 token 增益主要来自摄入抽取而非选择。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.2 第 1 段",
+      "quote": "At 1B tokens it is 82.0% [74.3, 89.0] on $n=100$ items, inside the pre-registered band.",
+      "supports": "选择在 1B token 历史下保持约 82% 准确率。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5 第 2 段",
+      "quote": "Sapience beats naive relevance retrieval by +40.4pp (McNemar $b=0$ , $c=40$ ).",
+      "supports": "真实 Wikipedia 修订历史上，从当前集合回答比朴素相关性检索高 +40.4pp。"
+    },
+    {
+      "id": "S6",
+      "locator": "§6 第 4 段",
+      "quote": "The pooled item-cluster bootstrap reduction is 47.0pp [39.7, 54.0], with per-seed McNemar $p<0.001$ .",
+      "supports": "从存储回放在 ≤8B 两阶段 LoRA 中把遗忘降低 47.0pp。"
+    },
+    {
+      "id": "S7",
+      "locator": "§7 第 2 段",
+      "quote": "Under generic replay 14 of 81 superseded probes across three seeds returned the old value. Under replay restricted to the facts the store marks current, none did (0/81; pooled item-cluster 95% CI on the difference [ $-27.2$ , $-8.6$ ]pp, direction-consistent on 3/3 seeds; 95% upper bound on the true rate 12.5% at $n=27$ items).",
+      "supports": "通用回放保留过期值，仅当前回放把过期值税降到 0/81。"
+    },
+    {
+      "id": "S8",
+      "locator": "§7 第 3 段",
+      "quote": "A volume-matched arm that removed an equal number of non-superseded rows left the tax at 13.6%.",
+      "supports": "体积匹配对照仍保留过期值税，说明效果来自排除了哪些内容而非回放得更少。"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.3 第 1 段",
+      "quote": "Over three corpus seeds and 264 paired items the store’s payload scores 95.8 against 93.9 for full-context reading, a paired difference of +2.0 [ $-0.8$ , +4.7] on the full response and $-0.3$ [ $-2.5$ , +1.8] on the answer line.",
+      "supports": "RULER 128K 上存储选择与全上下文阅读在一个匹配读者下打平。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.3 第 1 段",
+      "quote": "A second matched reader, Kimi K2.6, leads on the full response (+3.9 [+1.6, +6.2]).",
+      "supports": "第二个匹配读者下全响应领先 +3.9，说明平局依赖读者。"
+    },
+    {
+      "id": "S11",
+      "locator": "§2.4 第 1 段",
+      "quote": "a lesion study found that turning all six features on as universal multipliers costs up to 47.2pp of P@1, while per-query conditional routing gains +13 to +31pp by category, which is what motivates the router.",
+      "supports": "六个脑启发记忆特征全开最多损失 47.2pp P@1，逐查询条件路由按类别增益 13–31pp。"
+    },
+    {
+      "id": "S12",
+      "locator": "§9.1 第 1 段",
+      "quote": "We do not present a single stacked L1 / L1+L2 / L1+L2+L3 ablation table on BEAM-10M held-in, because no matched stacked ablation has been run",
+      "supports": "匹配的堆叠消融未运行，论文拒绝把不同谱系单元拼成不存在的匹配组件消融。"
+    },
+    {
+      "id": "S13",
+      "locator": "§9.2 第 1 段",
+      "quote": "Six independent retrieval-side interventions failed to move the BEAM-10M held-in aggregate: cross-encoder rerank, active reader-driven multi-pass retrieval, a CoT plan-first prompt, Haiku-driven query expansion, a KO-importance prerank, and self-consistency voting, all at ${\\sim}$ 0pp net.",
+      "supports": "六个检索侧干预全部约 0pp，瓶颈不在检索集或重排层。"
+    },
+    {
+      "id": "S14",
+      "locator": "§2.5 第 2 段",
+      "quote": "On the 72 of 180 probes whose target group the aggregate index covers, the gate beats the counter by +22.8pp [ $+8.1$ , $+38.2$ ] (6/6 seeds). On the 108 probes it does not cover the difference is exactly 0.00pp.",
+      "supports": "L2 聚合门在覆盖组上测得正效应，未覆盖组精确中性。"
+    },
+    {
+      "id": "S15",
+      "locator": "§2.6 第 1 段",
+      "quote": "its Llama-3.1-8B adapter (V7) scores 96–100% in distribution but 16.7% on BEAM-10M ( $n=36$ ), and its Llama-3.3-70B adapter (V8) 8.3%",
+      "supports": "L3 事实 LoRA V1 分布外不迁移。"
+    },
+    {
+      "id": "S16",
+      "locator": "§12 第 3 段",
+      "quote": "On LongBench v2 our retrieval arm is statistically indistinguishable from answering with no document (44.1% against 43.1%, exact McNemar $p=0.81$ )",
+      "supports": "LongBench v2 是无法解决的零结果，不据此对架构下结论。"
+    },
+    {
+      "id": "S17",
+      "locator": "§12.1 第 5 段",
+      "quote": "Sapience answers current-state at 96–100% but ordered-history at ${\\approx}$ 0% on deep chains, a mechanical gap with a concrete fix, off the headline path.",
+      "supports": "有序历史查询是明确弱点，深链上约 0%。"
+    },
+    {
+      "id": "S18",
+      "locator": "§12.1 第 8 段",
+      "quote": "The measured re-draw flip rates are 4.2% [1.9, 8.8] of items for the Sapience payload arm, and 18.1% [12.6, 25.1] under the judge and 9.7% [5.9, 15.7] under the official scorer for the full-read arm",
+      "supports": "温度 0 抽样非确定性，单次抽样是暂定的。"
+    },
+    {
+      "id": "S19",
+      "locator": "§6 第 2 段",
+      "quote": "Conditional forgetting was 86.3% and 87.5% for the controls against 85.2% for sequential training and 9.8% for replay ( $n=256$ pooled).",
+      "supports": "两个回放关闭对照回到顺序训练水平，保留增益由回放内容解释。"
+    },
+    {
+      "id": "S20",
+      "locator": "§6 第 5 段",
+      "quote": "replay cut conditional forgetting from 62.55% to 4.25%, an item-clustered reduction of 58.93pp [52.25, 65.62], with acquisition of the new domain matched or better on all three seeds.",
+      "supports": "72B 扩展上回放降低遗忘 58.93pp，但带裁剪不对称和固定负载混杂。"
+    }
+  ],
+  "limits": [
+    "长上下文结果依赖模板构建的基准（BABILong、RULER），BABILong 摄入抽取器适配其事件词表，读者输入在每个长度都保持很小。",
+    "百万 token 匹配比较只用一个读者和 90 个问题；10M BEAM 比较只用 20 个非弃答项和单次前沿运行；前沿阶梯每格 5–30 个不同项，只支持方向。",
+    "前沿阶梯判官 Sonnet 4.6 与 Opus 4.7 同族，混杂已检查但未消除；前沿快照是 2026 年 4–6 月版本，后继模型未重评。",
+    "窗口内等预算下 Sapience 与强 RAG 基线打平；写序优势只针对朴素相关性 RAG，不针对顺序感知 RAG。",
+    "多数检索机制结果只用一个读者；只有 RULER、Wikipedia 修订网格和 BEAM-60 交换有第二读者。",
+    "权重结果限于 ≤8B 参数 4-bit 模型、LoRA、两阶段序列、每格 3 种子；72B 扩展带裁剪不对称和固定负载混杂；每个回放剂量来自单种子搜索并披露为暂定；习得非劣性边际是数据检查后选的 5pp。",
+    "L3 事实 LoRA V1 分布外不迁移；R4 回放课程是权重级零结果；L2 在 BEAM/LongMemEval 上未测量，L2b 未建立。",
+    "有序历史（轨迹）查询是明确弱点：深链上约 0%，而当前状态 96–100%。",
+    "LongBench v2 是无法解决的零结果，仪器在主层级不能区分；多会话编码未检测到解决率效应。",
+    "温度 0 抽样非确定性：Sapience 载荷臂重抽翻转率 4.2%，全读臂在判官下 18.1%。",
+    "预注册均为内部（带日期、哈希锁定、数据收集前提交），没有外部时间戳注册。",
+    "论文不主张在皮层纯任务（HumanEval、MATH、GPQA 短提示）上与纯皮层模型持平。"
+  ],
+  "suggestedValidation": [
+    "运行一个纵向实验，让同一版本化存储同时驱动回答时检索和学习时回放，跨多次更新测量，因为论文称回答和学时的结果是在不同仪器上分别测量的。",
+    "在更多读者上复现百万 token 匹配比较和 RULER 128K 平局，因为多数检索机制结果只用一个读者，且 RULER 平局依赖读者。",
+    "在非模板构建的真实长上下文任务上验证选择层，因为 BABILong 和 RULER 是模板构建，BABILong 抽取器适配事件词表。",
+    "运行匹配的 L1/L1+L2/L1+L2+L3 堆叠消融，因为论文明确说没有运行匹配的堆叠消融。",
+    "在更多种子和更大样本上验证 A1 验证器的自信错误率降低，因为当前是单种子 n=24。",
+    "在更多模型规模和更长更新流上验证回放干扰线，因为当前限于 ≤8B 两阶段 LoRA，72B 扩展带裁剪不对称和固定负载混杂。",
+    "用多种子剂量搜索重新确认每个回放剂量，因为当前每个剂量来自单种子搜索并披露为暂定。",
+    "在真实语料上复现 L2 聚合门结果，因为当前仪器是合成的，论文称真实语料复现是未来工作。",
+    "在更多读者和更多任务族上验证 L2b（高阶语义合成、趋势抽象、跨域模式迁移、多读者迁移、下游基准提升），因为当前未建立。",
+    "在有序历史（轨迹）查询上验证具体修复，因为当前深链上约 0%。",
+    "在升级配置下重新测试 LongBench v2 零结果，因为当前仪器在主层级不能区分，论文称无法解决。",
+    "在更多会话和更大样本上验证多会话编码的存储携带效应，因为当前未检测到解决率效应。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51130.txt",
+    "materialChars": 124163,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 33254,
+      "completion_tokens": 10640,
+      "total_tokens": 43894
+    },
+    "generatedAt": "2027-01-02T00:35:30.340Z"
+  }
+}

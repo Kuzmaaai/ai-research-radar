@@ -1,0 +1,501 @@
+{
+  "paperId": "arxiv-2612.51110",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:44:20.931Z",
+  "deck": "这项工作改了什么：不改求解器内核，用导出线性化在物理变量中重建运动工作点上的真实谱。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于 VLA · arXiv cs.RO 方向，但它的核心不是视觉-语言-动作模型，而是约束刚柔多体系统在运动工作点上的线性化与稳定性判定。现实对象是滚动车辆、旋转旋翼、带闭环斜盘机构的柔性旋翼机：它们沿稳态或周期轨迹运动，全局坐标或节点坐标在构型空间中走出一条曲线，求解器内部选出的独立状态随时间变化。"
+        },
+        {
+          "type": "p",
+          "text": "问题签名是：多体求解器用数值主元或切空间正交化选择独立状态，再在这些状态上线性化约束刚柔系统；当工作点移动时，状态变换随时间变化，因此合法的线性化可能报告发散的冻结谱，或漏掉自激失稳。论文要回答的是：不改求解器代码，能否把导出的线性化在用户指定的物理变量中实现，并定量认证约化子空间闭合。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文把“冻结谱不可信”从经验现象推进到可检验的机制——区分冻结读出导出与移动读出导出，给出尺度不变的闭合残差，并用 Lean 4 机器检查 23 条声明；同时在 INSIDES、MSC Adams 2020、MuJoCo 4.2.0、Exudyn 1.14.6 和符号 Kane/Lagrange 模型上做了跨引擎验证。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作已经能做约束多体系统的 DAE 线性化，但大多把状态选择放在线性化之前，或只处理静态平衡点。论文指出：在静态平衡点，可容许状态选择之间只差一个常数可逆矩阵，特征值和传递函数不变；沿运动轨迹，状态变换随时间变化，单时刻线性化同时依赖状态选择和求解器读出语义。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "Ortiz 与 Negrut：在线性化前把用户/旋转坐标嵌入 DAE 求解器，只给输出灵敏度，没有导出后闭合检验。",
+            "Escalona 与 Chamorro：把稳态圆周运动投影到平衡点，未处理一般运动工作点。",
+            "Coleman / MBC 变换：在已知解析转子状态上做解析谐波变换，要求完整转子状态和固定解析图。",
+            "Agúndez 等：比较坐标划分下的独立集，未处理约化闭合。",
+            "Masarati 等：求解器切基上的最小坐标投影延拓，未处理导出后闭合。",
+            "Aoki / Wonham：常 LTI 系统的精确聚合条件，不适用于时变图。",
+            "Xiao 与 Ren 的 INSIDES：QR 主元线性化稳健，但谱解释只限静态平衡点。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有方法要么在线性化前改求解器，要么只处理静态平衡点或已知解析转子状态；缺少一种不改求解器、能处理任意导出图、并能定量认证约化闭合的后线性化实现理论。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是“后线性化物理状态实现”：求解器照常导出 A_exp、B 和读出/恢复映射 (C_y, E, X)；论文在导出之后，用用户指定的物理观测量 h(q,v,t) 构造 P(t)，再按导出约定补上或避免补上 P 的时间导数，得到 F = P_dot + P A_LTV，并解最小二乘得到 A_phys。若 p<n，用尺度不变的残差 rho_{P,inf} 判断约化子空间是否闭合；若不闭合，用预解式、Bauer-Fike 和 Duhamel 界给出近似误差。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "不改求解器内核，而是在导出之后补上“图的时间导数”和“闭合检验”。这样既保留现有求解器的数值稳健性，又能把冻结谱中的图伪影与真实物理失稳分开；对闭环斜盘和柔性梁这类求解器内部图未知的系统尤其关键。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "Procedure 1 要求轨迹光滑、有中心邻时导出（排除孤立快照）、局部横截图 sigma_min(Psi)>tau_chart，且在同一朝向分支内；当 R_P 非零时，Bauer-Fike 界会随特征向量条件数放大，在非正规近合并处偏保守；p<n 且精确闭合时，隐藏动态在另一个对角块，仍需单独检查 ker P 的稳定性。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法从约束刚柔多体系统的索引约化 DAE 出发：系统有广义坐标 q、准速度 v、完整约束 C_h=0 和非完整 Pfaff 约束 C_bar=0；沿名义轨迹线性化并消去依赖扰动和乘子后，得到 n 状态 LTV 系统 x_dot = A(t)x + B(t)u。求解器导出的是某个内部图下的 A_exp、B 以及恢复映射 E(t) 和读出映射 X(t)，满足 Delta s = E x、x = X Delta s、X E = I。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "求解器在 t0 及邻时导出的 A_exp(t0)、B(t0)、(C_y, E, X)；用户指定的 p 个光滑物理观测量 h(q,v,t)；导出约定 A 或 B"
+            ],
+            [
+              "中间量",
+              "P(t)=h_q Q_X + h_v V_X；F(t)=P_dot + P A_LTV；A_phys=(F D_x)(P D_x)^+；R_P=F-A_phys P"
+            ],
+            [
+              "输出",
+              "物理状态实现 z_dot=A_phys z+B_phys u；闭合残差 rho_{P,inf}；若 p<n 且不闭合，给出 Duhamel/预解式/Bauer-Fike 误差界"
+            ],
+            [
+              "认证",
+              "rho_{P,inf}<=max(10 eps_F, tau_tol) 通过闭合门；否则增广状态或报告近似模型"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "Procedure 1 操作步骤",
+          "items": [
+            {
+              "title": "邻时导出",
+              "text": "在 t0、t0±Δt、t0±Δt/2（六点导出再加 t0±Δt/4 做步长减半检查）导出 A_exp、B、(C_y,E,X)，且在同一连续朝向分支内。"
+            },
+            {
+              "title": "图与秩门",
+              "text": "约定 A 下设 P_use(t)=P(t)Psi^{-1}(t,t0)，要求 sigma_min(Psi)>tau_chart=1e-6；约定 B 下设 P_use(t)=P(t)。要求 P_use 行范数非零，且薄 SVD 秩 sigma_p(P_bar)>1e-10 sigma_1(P_bar)。"
+            },
+            {
+              "title": "导数与收敛门",
+              "text": "用四点 Richardson 公式从中心差分构造 P_dot^(4)；六点导出时用步长减半检查 eps_F<=tau_fd,max=1e-5。"
+            },
+            {
+              "title": "候选实现",
+              "text": "B_phys=P_use(t0)B(t0)；p=n 时 A_phys=F P_use^{-1}(t0)，p<n 时按式 (7) 和 (12) 计算 A_phys 与 rho_{P,inf}。"
+            },
+            {
+              "title": "闭合门",
+              "text": "若 rho_{P,inf}<=max(10 eps_F, tau_tol=5e-5，上限 1e-4) 则认证数值闭合；否则增广 z 或报告近似模型，并用式 (13) 和 Proposition 3 给界。"
+            },
+            {
+              "title": "时不变筛选与动力学检查",
+              "text": "在 M>=4 个非混叠时刻重复；若 delta_t0(A_phys) 小且无结构周期不对称，用 A_phys 特征值，否则算 Floquet 乘子或积分式 (8)；最后至少用一条轨迹或传递函数对照独立模型或非线性 DAE 扰动。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "F(t)=P_dot(t)+P(t)A_LTV(t),  A_phys=(F D_x)(P D_x)^+,  R_P=F-A_phys P",
+          "plain": "白话解释：P 把求解器内部状态 x 映射到用户物理观测量 z；F 是 z 对 x 的总导数，包含 P 自身随时间的变化。A_phys 是在列均衡后的最小二乘意义下，从 F 和 P 反解出的物理状态矩阵；R_P 是 F 不能被 A_phys P 表示的部分，R_P=0 当且仅当 ker P 包含于 ker F，即约化子空间闭合。"
+        },
+        {
+          "type": "formula",
+          "expression": "rho_{P,inf}=max_i ||e_i^T R_bar_P||_2 / max(tau_floor,i, ||e_i^T F_bar||_2)",
+          "plain": "白话解释：先把 P 按行归一化、再按列均衡，得到 R_bar_P 和 F_bar；然后逐行看残差相对于该行 F 的相对大小，取最大值。tau_floor,i 是防止中性静态模式分母为零的下限。这个量在物理单位对角缩放 z_tilde=D_z z 下不变。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：滚动圆盘",
+          "text": "自由滚动圆盘质量 m=2 kg、半径 r=0.3 m，沿直线以速度 v 滚动，Omega=v/r。求解器用全局旋转向量和 QR 主元导出 8 状态线性化。用户指定物理观测量 z=(phi, phi_dot, psi_dot)，其中 phi 是倾角、psi_dot 是偏航角速度。Procedure 1 在 v=0:0.5:10 m/s、t0∈{0.01,0.1,0.5} s 的 63 个工况上恢复 A_phys，误差 e_A<=3.55e-10、e_lambda<=2.44e-9 s^-1、rho_{P,inf}<=6.94e-9；而原始冻结特征值偏差可达 15.9 s^-1，并在 Omega t0=pi 的旋转向量分支切口处反号、在 pi/2 和 3pi/2 的 QR 主元切换处分裂成 ±5 s^-1 实对。若只取 z'=(phi, phi_dot)，p=2<n=8，偏航率扰动在 ker P' 中会诱导倾角加速度，rho_{P,inf} 保持 O(1)（0.314 到 0.933），正确拒绝非闭合输出。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置覆盖五类实现：INSIDES（PIVOT/MASS/INDEPENDENT_STATES）、MSC Adams 2020、MuJoCo 4.2.0、Exudyn 1.14.6 和符号 Kane/Lagrange 模型。基准包括自由滚动圆盘、旋转刚性转子、IFToMM 自行车直线与稳态转弯、分段柔性桨叶，以及 118 状态（265 坐标、九单元 3D Timoshenko 梁）四闭环斜盘旋翼机。所有验证在单线程 Intel Core Ultra 7 265KF 工作站上完成，约 0.11 s/工作点。"
+        },
+        {
+          "type": "table",
+          "caption": "代表性结果（数字均来自材料）",
+          "headers": [
+            "对象",
+            "冻结谱问题",
+            "实现后结果",
+            "闭合残差"
+          ],
+          "rows": [
+            [
+              "自由滚动圆盘",
+              "冻结偏差达 15.9 s^-1，分支切口反号",
+              "e_lambda<=2.44e-9 s^-1",
+              "rho_{P,inf}<=6.94e-9"
+            ],
+            [
+              "轴对称旋转转子",
+              "INSIDES 冻结漂移 85.4 rad/s；MuJoCo 158.1 rad/s",
+              "INSIDES 6.69e-10 rad/s；Adams 2.05e-12 rad/s；MuJoCo 1.41e-6 rad/s",
+              "<=1.96e-14"
+            ],
+            [
+              "细长非对称转子",
+              "Adams 冻结根纯虚，漏掉失稳",
+              "max|mu|=2.311380，+6.325210 s^-1",
+              "<=2.0e-14"
+            ],
+            [
+              "自行车直线 0-10 m/s",
+              "冻结误差 9.32 s^-1（生产 PIVOT）",
+              "e_lambda<=3.81e-8 s^-1",
+              "<=1.42e-9"
+            ],
+            [
+              "自行车稳态转弯",
+              "p=4 不闭合，rho 达 0.151",
+              "p=5 增广后闭合",
+              "<=1.50e-5"
+            ],
+            [
+              "10 状态 Coleman 旋翼",
+              "冻结谱漏掉地面共振",
+              "Exudyn e_lambda<=4.71e-3 s^-1；INSIDES<=2.94e-3 s^-1",
+              "—"
+            ],
+            [
+              "118 状态旋翼机",
+              "冻结 PIVOT 在 Omega=28 低估增长 479 倍，在 46/54 rad/s 反号",
+              "Omega=28 实现 MBC +1.8263 s^-1；Floquet +1.8455 s^-1；非线性 DAE +1.8702 s^-1",
+              "—"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：论文的核心观察是，原始冻结谱的偏差不是 DAE 线性化错误，而是图伪影。滚动圆盘的冻结分支不连续可由 SO(3) 左雅可比加式 (4) 映射到解析 8 状态模型，匹配到 1.10e-3 s^-1；自行车直线冻结误差随速度从 v=0 的 <=3.2e-11 s^-1 增长到 10 m/s 的 9.32 s^-1，保留 P_dot 后全速域降到 <=3.81e-8 s^-1。旋转转子和旋翼机则显示冻结谱会漏掉真实失稳：细长转子在 Omega/omega0=1.5 时冻结 Adams 根纯虚，而实现后恢复 +6.325210 s^-1；118 状态旋翼机在 Omega=28 rad/s 的 +1.8263 s^-1 增长被 8 片 Floquet 和非线性 DAE 独立确认。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持滚动圆盘冻结谱偏差是图伪影、实现后误差极小；S2 支持旋转转子跨三引擎恢复解析频率且约定互换会放大误差；S3 支持 118 状态旋翼机实现后捕获冻结谱漏掉的地面共振。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些误差数字依赖导出约定、图正则性和步长：约定 A 必须用 Psi^{-1} 固定图，约定 B 必须直接微分；自行车 MASS 模式下朴素微分 C_y 会把 e_lambda 从 3.97e-8 放大到 6.64-9.44 s^-1。118 状态旋翼机的 +1.8263 s^-1 是单快照实现 MBC 结果，Floquet 为 +1.8455 s^-1，非线性 DAE 拟合为 +1.8702 s^-1，三者相差 1.3%-2.4%，不是同一个数。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "导出约定互换（Convention A/B）",
+              "setup": "轴对称旋转转子，Adams 用约定 A、MuJoCo 用约定 B；互换约定后重算",
+              "result": "rho_{P,inf}<=2.82e-15 仍通过闭合门，但涡动频率误差膨胀到 158.1 rad/s",
+              "conclusion": "闭合残差不能替代导出约定兼容性检查；Proposition 1 的约定配对是必要的",
+              "status": "reported"
+            },
+            {
+              "name": "自行车 MASS 模式：固定图 Psi 对朴素微分 C_y",
+              "setup": "IFToMM 自行车直线 0-10 m/s，COORDINATES=MASS，约定 A",
+              "result": "固定图 Psi 得 e_lambda<=3.97e-8 s^-1、rho<=1.63e-9；朴素微分 C_y 得 e_lambda 6.64-9.44 s^-1、rho 6.23e-2 到 0.183，被 Step 5 拒绝",
+              "conclusion": "约定 A 下必须用跨时固定图因子 Psi(t,t0)，否则注入移动读出偏差",
+              "status": "reported"
+            },
+            {
+              "name": "非完整导数项：完整 / 仅 H_v / 不完整",
+              "setup": "自行车直线 v∈[0,10] m/s，诊断构建分别保留完整 H_q,H_v、仅 H_v、省略 H_q 和 H_v",
+              "result": "不完整模式 rho_{P,inf} 3.19e-4 到 8.12e-3，被分离；仅 H_v 模式 rho 7.19e-9 到 2.92e-6 与完整模式重叠，但 e_lambda 达 8.39 s^-1（t0=0.01 s）和 42.1 s^-1（t0=0.1 s）",
+              "conclusion": "rho_{P,inf} 能抓不完整模式，但因 E(2)=SE(2)⋊Z_2 对称性对仅 H_v 模式存在闭合盲区，必须配合 Step 7 动力学检查",
+              "status": "reported"
+            },
+            {
+              "name": "尺度不变残差 rho_{P,inf} 对未加权 rho_P",
+              "setup": "自行车不完整模式，把 (phi,delta) 缩放到毫弧度 D_z=diag(1e3,1e3,1,1)",
+              "result": "未加权 rho_P 从 6.33e-5 被压到 1.60e-7；rho_{P,inf}=3.19e-4 在 D_z 下不变到 <=8.7e-17",
+              "conclusion": "未加权残差会被单位缩放掩盖，rho_{P,inf} 的尺度不变性是必要的",
+              "status": "reported"
+            },
+            {
+              "name": "稳态转弯状态增广 p=4 到 p=5",
+              "setup": "自行车稳态转弯 v0=5.0 m/s，delta0∈[0,0.30] rad，kappa∈[0,0.3565] m^-1",
+              "result": "p=4 时 rho_{P,inf} 随 kappa 升到 0.151（世界图）/0.120（规范基）；增广 Delta v_r 后 p=5 闭合到 <=1.50e-5",
+              "conclusion": "Z_2 对称破缺导致横向四状态不闭合，增广前向速度扰动可恢复精确闭合",
+              "status": "reported"
+            },
+            {
+              "name": "柔性桨叶截断：反应无关惯性投影对朴素根铰传感器",
+              "setup": "分段不可伸长柔性桨叶，n=16 到 p=10，k_bend∈[25,1e4] N m/rad，Omega=24 rad/s",
+              "result": "朴素根铰传感器残差 O(1)（0.93 到 0.87）、模态误差 14.82-15.07 s^-1、误判稳定；反应无关投影 q_bar1=q1+M11^{-1}M12 q2 在柔度坐标下呈 O(k_bend^{-1}) 衰减（残差 1.57e-2 到 3.99e-5，模态误差 0.168 到 9.41e-4 s^-1）",
+              "conclusion": "截断内部弹性坐标时必须用反应无关惯性投影，否则保留 O(1) 弹性反力",
+              "status": "reported"
+            },
+            {
+              "name": "118 状态旋翼机：实现 MBC 对原始冻结 PIVOT",
+              "setup": "Omega∈[0,54] rad/s，跟踪 |lambda|<80 rad/s 的低频根",
+              "result": "Omega=28 rad/s 实现 MBC +1.8263 s^-1，冻结 PIVOT +0.00381 s^-1（低估 479 倍）；Omega=46/54 rad/s 实现 +4.269/+4.302 s^-1，冻结 -0.00014/-0.00109 s^-1 反号",
+              "conclusion": "冻结谱会漏掉或误判地面共振，后线性化 MBC 实现是必要的",
+              "status": "reported"
+            },
+            {
+              "name": "118 状态旋翼机：固定图 MASS 对朴素未固定 MASS",
+              "setup": "Omega=28 rad/s，约定 A",
+              "result": "固定图 MASS 与 PIVOT 在 16 个低频模态上差 1.65e-6 s^-1，0.1-20 Hz 传递函数差 2.68e-4；朴素未固定 MASS 误差 1.327 s^-1",
+              "conclusion": "Proposition 1 在 n=118 规模上仍成立，固定图因子不可省略",
+              "status": "reported"
+            },
+            {
+              "name": "118 状态旋翼机：欠仪表化连续梁传感器",
+              "setup": "Omega=28 rad/s，朴素 14 尖端传感器和 16 模态悬停基",
+              "result": "rho_{P,inf}=0.998 和 0.813，被 Step 5 拒绝；朴素传感器给出虚假 max Re=-10.5 s^-1",
+              "conclusion": "旋转科氏力把横向摆振速度耦合到刚性轴向拉伸，横向点传感器不能闭合，需全自由度 MBC 或轴向/模态凝聚",
+              "status": "reported"
+            },
+            {
+              "name": "118 状态旋翼机：8 片周期 LTV Floquet 对单快照",
+              "setup": "Omega=14 和 28 rad/s，对称转子与 +25% 叶片 1 质量失谐",
+              "result": "对称转子 delta_t0^(8)=0.00406>tau_tol，Floquet 给出 Omega=14 的 -4.50e-4 s^-1 和 Omega=28 的 +1.8455 s^-1；失谐后 delta_t0^(8)=0.3079，max|mu|=1.6951，增长 +2.3517 s^-1",
+              "conclusion": "单剪式 Hooke 铰和可伸长梁呼吸导致弱周期性，低频地面共振带需 8 片 Floquet 筛选",
+              "status": "reported"
+            },
+            {
+              "name": "双剪式平衡斜盘、预紧离心动态配平、非定常气动入流、非周期机动、直接输入前馈 D_y≠0",
+              "setup": "论文在局限中列为未来工作，未做实验",
+              "result": "材料未报告这些设定下的消融或验证",
+              "conclusion": "这些是论文明确未覆盖的扩展方向，不能据此判断方法在这些设定下的表现",
+              "status": "not_reported"
+            },
+            {
+              "name": "物理台架实验验证",
+              "setup": "论文自述所有验证依赖解析解、高阶非线性 DAE 积分和五求解器交叉检查，未包含仪器化车辆或旋翼机试验台测量",
+              "result": "材料未报告物理实验数据",
+              "conclusion": "方法目前只有数值与形式化验证，物理实验是作者指出的主要后续方向",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：这些消融共同说明三件事。第一，rho_{P,inf} 能抓不完整导数、未固定图和欠仪表化传感器，但它不是充分条件——约定互换和仅 H_v 模式都能通过闭合门却给出错误动力学，所以 Step 7 的独立动力学检查不可省。第二，尺度不变性不是装饰：未加权 rho_P 在毫弧度缩放下被压低两个数量级，而 rho_{P,inf} 保持不变。第三，柔性截断的 O(k_bend^{-1}) 衰减依赖反应无关惯性投影和柔度坐标；在原始弧度坐标下，列均衡会抵消柔度权重，rho_{P,inf} 反而报告 0.2280 并标记未凝聚弹性。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "Procedure 1 要求光滑轨迹、中心邻时导出和局部横截图 sigma_min(Psi)>tau_chart，且在同一朝向分支内；9.5 m/s 附近的奇异未缩放主元图只被标记，不在未修改求解器内核中修复。",
+            "R_P 非零时 Bauer-Fike 界随 kappa_2(V_phys) 放大，在非正规近合并处偏保守（如 delta0=0.300 rad 时 149 对 1.657 s^-1）；p<n 且精确闭合时隐藏动态在另一对角块，需单独检查 ker P 稳定性。",
+            "对称 118 状态旋翼机因单剪式 Hooke 铰和可伸长梁呼吸存在弱周期性（delta_t0^(8)=0.00406>tau_tol），需 8 片分段常值周期 LTV Floquet 筛选；分辨高频 3D TBEAM 模态需方位步长 Delta psi << Omega/omega_max。",
+            "双剪式平衡斜盘、预紧离心动态配平、非定常气动入流、非周期瞬态机动和直接输入前馈 D_y≠0 仍是未来工作。",
+            "所有验证依赖解析解、高阶非线性 DAE 积分和五求解器交叉检查，未包含仪器化车辆或旋翼机试验台的物理测量。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "冻结读出导出（约定 A）需配跨时固定图因子 Psi(t,t0)=X(t0)E(t)，移动读出 LTV 导出（约定 B）需直接微分；约定互换会通过闭合门却产生 158.1 rad/s 误差。",
+            "行归一化、列均衡残差 rho_{P,inf} 在物理单位对角缩放下不变，能分离不完整非完整导数、未固定图和欠仪表化连续梁传感器。",
+            "精确闭合时 A_phys 与图、行/列缩放和右逆无关；非零残差时用预解式、Bauer-Fike 和 Duhamel 界量化近似误差。",
+            "反应无关惯性投影 q_bar1=q1+M11^{-1}M12 q2 在柔度坐标下给出 O(k_bend^{-1}) 模态和频响误差衰减。",
+            "23 条声明（17 定理/推论、6 引理）在 Lean 4/Mathlib4 中机器检查，无 sorry。",
+            "跨五求解器验证：滚动圆盘、旋转转子、自行车直线/转弯、分段桨叶和 118 状态旋翼机；实现后捕获冻结谱漏掉的 +1.83 到 +4.30 s^-1 地面共振。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "轨迹光滑、有中心邻时导出、局部横截图 sigma_min(Psi)>tau_chart，且在同一朝向分支内。",
+            "导出约定与微分方式正确配对：约定 A 用 Psi^{-1} 固定图，约定 B 直接微分。",
+            "rho_{P,inf}<=max(10 eps_F, tau_tol) 通过闭合门，且 Step 7 独立动力学检查通过；闭合门本身不充分。",
+            "p<n 时需额外检查 ker P 中隐藏动态的稳定性；近似闭合时误差界依赖特征向量条件数和预解式有界性。",
+            "柔性截断需在柔度坐标下使用反应无关惯性投影；连续梁横向点传感器需全自由度 MBC 或轴向/模态凝聚。",
+            "弱周期系统需 8 片周期 LTV Floquet 筛选，不能只用单快照特征值。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "双剪式平衡斜盘、预紧离心动态配平、非定常气动入流、非周期瞬态机动和直接输入前馈 D_y≠0 未验证。",
+            "没有物理台架实验；所有结论来自解析解、非线性 DAE 积分和五求解器交叉检查。",
+            "高频 3D TBEAM 模态的 Floquet 分辨率要求 Delta psi << Omega/omega_max，论文未给出该条件下的完整收敛研究。",
+            "Bauer-Fike 界在非正规近合并处偏保守，论文未给出更紧的替代界。",
+            "9.5 m/s 附近奇异未缩放主元图只被标记，未在求解器内核中修复；该情形下的实际工程处理流程未报告。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在运动工作点上，物理稳定性指数属于经 rho_{P,inf} 和多时刻/Floquet 筛选共同认证的实现算子 A_phys，而不属于原始单快照冻结特征值；闭合残差是必要条件，不是充分条件。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.1 第 4 段",
+      "quote": "Procedure 1 recovers $\\bm{z}=(\\phi,\\dot{\\phi},\\dot{\\psi})$ with $e_{A}\\leq 3.55\\times 10^{-10}$ , $e_{\\lambda}\\leq 2.44\\times 10^{-9}$ $\\mathrm{s}^{-1}$ , and $\\rho_{P,\\infty}\\leq 6.94\\times 10^{-9}$",
+      "supports": "滚动圆盘上 Procedure 1 恢复物理状态的误差极小，支持冻结谱偏差是图伪影的判断。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.2 第 2 段",
+      "quote": "Procedure 1 recovers $\\omega_{f,b}$ within $6.69\\times 10^{-10}$ rad/s (INSIDES), $2.05\\times 10^{-12}$ rad/s (Adams), and $1.41\\times 10^{-6}$ rad/s (MuJoCo) with $\\rho_{P,\\infty}\\leq 1.96\\times 10^{-14}$ , whereas swapping Conventions A and B inflates Adams and MuJoCo errors to $158.1$ rad/s.",
+      "supports": "旋转转子跨三引擎恢复解析频率，且约定互换会放大误差，支持 Proposition 1 的约定配对必要性。"
+    },
+    {
+      "id": "S3",
+      "locator": "§6.3 第 2 段",
+      "quote": "bifurcate above $\\Omega\\approx 26$ rad/s into unstable wing-bending/blade-lag whirl ( $+1.8263\\pm 14.62\\mathrm{i}$ $\\mathrm{s}^{-1}$ at $\\Omega=28$ rad/s",
+      "supports": "118 状态旋翼机在 Omega=28 rad/s 实现后捕获 +1.8263 s^-1 地面共振增长，冻结谱低估 479 倍。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.4 表 3 第 4 行",
+      "quote": "MASS (naive $\\dot{\\bm{C}}_{y}$ )b | $42/42$ (–) | $1.49/8.35$ | $6.64/9.44$ | $6.23\\times 10^{-2}/0.183$ | – | rej. (Step 5)",
+      "supports": "约定 A 下朴素微分 C_y 导致大误差并被 Step 5 拒绝，支持固定图因子 Psi 的必要性。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.3 第 2 段",
+      "quote": "the $\\bm{H}_{v}$ -only mode passes closure ( $\\rho_{P,\\infty}\\in[7.19\\times 10^{-9},2.92\\times 10^{-6}]$ , overlapping the complete curve in Fig. 5c) despite $e_{\\lambda}$ reaching $8.39$ $\\mathrm{s}^{-1}$ at $t_{0}=0.01$ s and $42.1$ $\\mathrm{s}^{-1}$ at $t_{0}=0.1$ s.",
+      "supports": "仅 H_v 模式通过闭合门却有大特征值误差，支持闭合残差不是充分条件、需 Step 7 动力学检查。"
+    },
+    {
+      "id": "S6",
+      "locator": "§6.2 第 1 段",
+      "quote": "the reactionless inertial projection $\\bar{\\bm{q}}_{1}=\\bm{q}_{1}+\\bm{M}_{11}^{-1}\\bm{M}_{12}\\bm{q}_{2}$ of Eq. (19) in compliance coordinates",
+      "supports": "反应无关惯性投影在柔度坐标下给出 O(k_bend^{-1}) 衰减，支持柔性截断消融结论。"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.4 第 4 段",
+      "quote": "17 core theorems/corollaries and 6 supporting lemmas (23 verified declarations) with zero sorry tokens",
+      "supports": "23 条声明在 Lean 4/Mathlib4 中机器检查，支持形式化验证主张。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.5 第 3 段",
+      "quote": "restoring exact closure ( $\\rho_{P,\\infty}^{\\mathrm{world}}(\\bm{z}_{5})\\leq 1.50\\times 10^{-5}<\\tau_{\\mathrm{tol}}$ , $\\delta_{t_{0}}\\leq 2.72\\times 10^{-7}$ ) across all turns.",
+      "supports": "稳态转弯增广 Delta v_r 后 p=5 恢复精确闭合，支持状态增广消融结论。"
+    }
+  ],
+  "limits": [
+    "Procedure 1 要求光滑轨迹、中心邻时导出和局部横截图 sigma_min(Psi)>tau_chart，且在同一朝向分支内；9.5 m/s 附近的奇异未缩放主元图只被标记，不在未修改求解器内核中修复。",
+    "R_P 非零时 Bauer-Fike 界随 kappa_2(V_phys) 放大，在非正规近合并处偏保守（如 delta0=0.300 rad 时 149 对 1.657 s^-1）；p<n 且精确闭合时隐藏动态在另一对角块，需单独检查 ker P 稳定性。",
+    "对称 118 状态旋翼机因单剪式 Hooke 铰和可伸长梁呼吸存在弱周期性（delta_t0^(8)=0.00406>tau_tol），需 8 片分段常值周期 LTV Floquet 筛选；分辨高频 3D TBEAM 模态需方位步长 Delta psi << Omega/omega_max。",
+    "双剪式平衡斜盘、预紧离心动态配平、非定常气动入流、非周期瞬态机动和直接输入前馈 D_y≠0 仍是未来工作。",
+    "所有验证依赖解析解、高阶非线性 DAE 积分和五求解器交叉检查，未包含仪器化车辆或旋翼机试验台的物理测量。"
+  ],
+  "suggestedValidation": [
+    "在双剪式平衡斜盘和预紧离心动态配平旋翼机上重复 Procedure 1，检验弱周期性和高频模态下的 Floquet 收敛性。",
+    "加入非定常气动入流状态和非周期瞬态机动，检验后线性化实现与 LTV 稳定性判据的适用性。",
+    "对 D_y≠0 的直接输入前馈情形扩展 Proposition 1 和 Procedure 1，并做数值验证。",
+    "在仪器化自行车或旋翼机试验台上做物理测量，与实现后的 A_phys 和 Floquet 预测对比。",
+    "对 9.5 m/s 附近奇异未缩放主元图，比较标记后换用质量缩放主元或投影延拓的实际工程流程。",
+    "在高频 3D TBEAM 模态上系统扫描方位步长 Delta psi，给出 Floquet 分辨率的定量收敛曲线。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51110.txt",
+    "materialChars": 115677,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 39018,
+      "completion_tokens": 8853,
+      "total_tokens": 47871
+    },
+    "generatedAt": "2027-01-02T00:44:20.931Z"
+  }
+}

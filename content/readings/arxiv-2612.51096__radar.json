@@ -1,0 +1,498 @@
+{
+  "paperId": "arxiv-2612.51096",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:46:11.066Z",
+  "deck": "这项工作改了什么：GRPO压缩循环Transformer的CoT靠脚手架压缩而非隐式多跳组合",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "推理语言模型通常靠“横向”扩展测试时计算：生成更长的思维链（CoT）。代价是解码延迟和KV-cache内存随输出长度线性增长。循环Transformer（looped transformers）提供了一条“纵向”扩展路径：把共享的层块对每个token重复执行L次，用隐藏循环换取额外计算。2026年11月，Thinking Machines Lab发布了TML-d24-varloop-research——一个26.4B的MoE模型，其中间12层可以按任意pass数L运行，并明确把跨pass数的匹配RL留作未来工作。"
+        },
+        {
+          "type": "p",
+          "text": "这引出一个直接的问题：当可验证RL压缩一个可变循环模型的可见CoT预算时，额外的循环会不会把顺序推理步骤“吸收”进隐藏pass？如果会，那么循环深度就能替代文本推理，带来真正的隐式多跳组合；如果不会，那么循环只是让模型把同样的步骤写得更短。这个问题对LLM基础方向（cs.CL）很重要，因为它决定了循环架构在测试时计算扩展中的真实角色，也决定了它在延迟和KV-cache上的系统收益边界。"
+        },
+        {
+          "type": "p",
+          "text": "论文的问题签名是：可变循环Transformer通过每token重复循环层块L次来纵向花费测试时计算，而不是通过更长的CoT轨迹横向花费。作者在同一个模型、同一批提示、同一LoRA布局和同一种子下做受控GRPO，比较无约束L=3（R0）、预算压缩L=1（R1）和同样压缩的L=3（R2），在程序生成的d跳有向指针追踪任务（d∈{2,4,6,8,12,16}）上同时观察行为、硬件延迟和内部状态。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作只覆盖了这个问题的一部分。在非循环LLM上，渐进式token预算GRPO可以压缩口头轨迹；在预训练循环模型上，Xu等人对Ouro-Thinking检查点做固定循环深度的分阶段长度塑形GRPO（SelfLoop-RL），观察到输出变短，但明确回避了“被省略的步骤是否移入隐藏状态”的检验。Sesodia等人探测小型从零训练的循环模型上的排列遍历，Zhu等人评估冻结的TML-d24-varloop-research权重上的上下文查找，Chandradevan和Ghosh则论证冻结的预训练循环模型很少在隐藏pass内组合多跳。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "Hammoud等（非循环LLM）：渐进token预算GRPO压缩口头轨迹，但不涉及循环深度。",
+            "Xu等 SelfLoop-RL：在固定循环深度上做长度塑形GRPO，观察到输出变短，但明确不检验省略步骤是否进入隐藏状态。",
+            "Sesodia等：探测小型从零训练循环模型的排列遍历，规模与任务不同。",
+            "Zhu等：评估冻结TML-d24-varloop-research权重上的上下文查找，未做RL压缩。",
+            "Chandradevan和Ghosh：论证冻结预训练循环模型很少在隐藏pass内组合多跳，但未与RL压缩联动。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "没有人把“长度惩罚RL压缩CoT”和“循环深度L”放在同一个受控实验里，同时检验行为、硬件和内部状态，因此无法判断额外循环是吸收了推理步骤，还是只压缩了表达。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是做一个严格匹配的对照实验：从完全相同的TML-d24-varloop-research权重、提示流、LoRA架构和种子出发，只改变循环数（L=1 vs L=3）和token压缩（λ=0 vs 渐进课程），得到R0、R1、R2三条轨迹。然后从三个层面取证：行为层面看held-out深度和未见d=16的准确率与token数；硬件层面看A100墙钟延迟和KV-cache；内部状态层面用双层逐循环线性探针检查起始节点s0和未来跳s1…s6在隐藏状态中的可解码性。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "把循环数L和压缩强度λ做成2×2中的三个角（R0、R1、R2），就能把“循环带来的收益”从“压缩带来的收益”里分离出来：R1 vs R2只差L，R0 vs R2只差压缩。再配合测试时把R2的L从3降到1或升到5、7，就能直接检验循环的因果作用，而不是只看相关性。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "实验只覆盖一个合成线性状态追踪任务（d跳有向指针追踪），只探测最终prefill token而非生成中的decode token，只通过4-bit仅注意力QLoRA适配0.03%参数、90步GRPO、单种子、每深度n=24。结论能否推广到分支搜索、GSM8K数学或更大规模RL，论文明确留作未来工作。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法的核心是一个受控GRPO实验加一套内部状态探测。模型是TML-d24-varloop-research：26.4B MoE，24个解码层（d_model=2304），中间12层（core_start=6, core_end=18）按L=num_passes重复。作者用layers[17]的前向hook调用次数、logit差异和L∈{1,3,5}的单调延迟缩放确认num_passes确实改变执行。基座以4-bit QLoRA加载（Unsloth FastModel，max_seq_length=1024，单张A100-SXM4-40GB），在所有24层的q_proj、k_proj、v_proj、o_proj上加仅注意力LoRA（r=16, α=32, dropout 0；8.75M可训练参数，0.03%）。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "程序生成的d跳有向指针追踪提示：2字符节点ID（A1-Z9，234状态），出度≤1，无环目标路径s0→s1→…→sd，打乱边列表，4-8条干扰边；要求最终节点sd出现在\\boxed{}内"
+            ],
+            [
+              "模型",
+              "TML-d24-varloop-research，中间12层循环L次；L∈{1,3}训练，测试时扫L∈{1,3,5,7}"
+            ],
+            [
+              "训练信号",
+              "GRPO（G=4，有效batch 4 prompts/step，micro-batch 2，grad-accum 2，lr=4e-5余弦+5% warmup，β=0.01，temperature 0.8）"
+            ],
+            [
+              "输出",
+              "带\\boxed{}答案的CoT文本；同时记录token数、A100墙钟延迟、KV-cache，以及prefill末token的逐循环残差状态用于线性探针"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "构造任务与数据划分",
+              "text": "确定性生成器创建有向图：2字符节点ID、出度≤1、无环目标路径、打乱边列表（防止从左到右扫描）、4-8条干扰边（防止猜汇点）。不相交种子划分：Train（seed=42，d∈{6,8,10,12}）、Fixed Val（5条未见提示，每15-30步记录）、Held-Out Test（seed=2000，每深度n=24，d∈{2,4,6,8,12,16}，d=16严格OOD）、Probe Set（seed=5000，400条未见d=6提示，记录s0…s6）。"
+            },
+            {
+              "title": "设计防坍缩的GRPO奖励",
+              "text": "长度惩罚只在\\boxed{}答案正确时生效：无有效\\boxed{}得0.0，答案错误得0.1，答案正确得1.0−min(0.5, λ_t·max(0, tok(y)−B_t))。这样每个正确答案得分在[0.5,1.0]，严格高于任何错误答案（≤0.1），避免模型为了省token而放弃作答。"
+            },
+            {
+              "title": "渐进压缩课程",
+              "text": "压缩运行（R1、R2）在90步内收紧目标预算B_t、动态斜率λ_t和生成上限C_t：Phase A（步0-24：B=160, C=320, λ=0.00313）、Phase B（步25-59：B=80, C=288, λ=0.005）、Phase C（步60-89：B=25, C=224, λ=0.010）。R0为无约束对照（λ=0, C=320，30步）。"
+            },
+            {
+              "title": "三条匹配运行",
+              "text": "R2（L=3，压缩，90步，96.0 s/step，35.02 GiB）、R1（L=1，压缩，90步，46.9 s/step，34.95 GiB）、R0（L=3，无约束，30步，141.7 s/step，35.02 GiB）。基座在d∈{4,6,8}上准确率已超93%且>93%有效\\boxed{}，因此不需要SFT预热。"
+            },
+            {
+              "title": "双层逐循环线性探针",
+              "text": "在400条未见d=6提示、L=3下，用prefill前向hook（use_cache=False，左填充batch 8）捕获每个pass ℓ∈{1,2,3}后最终prompt token的残差状态h^(ℓ)∈R^2304，位置在核心出口（Block 3, layers[17]）和核心中点（Block 2, layers[11]），并断言hook调用次数=L。每个状态s_k分解为Digit（1-9，随机11.1%）和Letter（A-Z，随机3.8%）。75/25划分（N_train=300, N_test=100），仅在训练集标准化，用薄SVD旋转到精确正交行空间（Z_train=UΣ∈R^{300×300}，Z_test=X_test V^T，保持L2范数且零泄漏），再用闭式RidgeClassifierCV（α∈{10^-1…10^4}，精确LOOCV）拟合。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "R(y,y*;B_t,λ_t) = 0.0（无有效\\boxed{}）；0.1（ŷ≠y*）；1.0 − min(0.5, λ_t·max(0, tok(y)−B_t))（ŷ=y*）",
+          "plain": "白话解释：答错或格式不对只拿0.0或0.1；答对才进入长度惩罚分支。tok(y)是tokenizer精确长度，B_t是当前目标预算，λ_t是惩罚斜率。超出预算的部分按λ_t扣分，但最多扣0.5，所以正确答案永远在[0.5,1.0]，严格高于错误答案。这样压缩不会把模型逼到“不答更划算”。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：d=12的指针追踪",
+          "text": "假设提示给出一条12跳路径s0→s1→…→s12，边列表被打乱并混入干扰边。无约束R0会先写约150 token的铺垫，再逐条抄边（如“V1->A7 (2)”），总长常撞320 token上限，在d=12上只有12.5%准确率。压缩后的R2在同样320 token上限下只写约93.9 token：删掉铺垫，把边抄写缩成裸目标列表（如“2 A7”），但每一跳仍然口头打印。测试时把R2的L从3降到1，CoT立刻回涨到153.1 token（+63.0%），说明那三个循环正是让“裸目标列表”仍能被可靠解析的原因。探针进一步显示，R2在Loop 2把起始节点s0的Letter可解码性从35%提到56%（+21 pp），但未来跳s1…s6在所有循环里都停在随机水平——循环帮的是“记住起点、读短语法”，不是“在隐藏状态里预演后续跳”。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：held-out贪心评估，每深度n=24，A100-40GB，batch size 8，320-token生成上限；d=16是训练最大d=12之外的严格OOD。训练动态上，无约束R0（L=3）保持冗长（248-291 token，65-80%准确率；Step 30 fixed-val：80.0%，247.8 token），长d=12轨迹撞上320 token上限。压缩下R2（L=3）在Step 41-90达到200/200（100.0%）训练准确率，结束于98.1训练token（fixed-val 76.6 token，比Step 1的265.8下降3.47倍）；R1（L=1）为187/200（93.5%），结束于125.3训练token（fixed-val 103.8）。"
+        },
+        {
+          "type": "table",
+          "caption": "Held-out贪心评估（n=24/深度，A100-40GB，batch 8，上限320 token；d=16为未见OOD）",
+          "headers": [
+            "d",
+            "Base(L=1) Acc/Tok",
+            "Base(L=3) Acc/Tok",
+            "R0(L=3,无约束) Acc/Tok/Lat",
+            "R1(L=1,压缩) Acc/Tok/Lat",
+            "R2(L=3,压缩) Acc/Tok/Lat"
+          ],
+          "rows": [
+            [
+              "2",
+              "100% / 174.6",
+              "100% / 130.6",
+              "100% / 127.7 / 9.24s",
+              "100% / 60.1 / 1.93s",
+              "100% / 49.5 / 3.82s"
+            ],
+            [
+              "4",
+              "100% / 186.3",
+              "100% / 168.5",
+              "100% / 159.1 / 11.93s",
+              "100% / 75.3 / 2.39s",
+              "100% / 64.1 / 5.24s"
+            ],
+            [
+              "6",
+              "100% / 235.2",
+              "95.8% / 255.6",
+              "95.8% / 202.2 / 18.26s",
+              "100% / 97.0 / 3.30s",
+              "95.8% / 66.6 / 4.57s"
+            ],
+            [
+              "8",
+              "79.2% / 273.8",
+              "100% / 254.8",
+              "95.8% / 250.1 / 20.30s",
+              "100% / 111.0 / 3.63s",
+              "100% / 76.0 / 5.24s"
+            ],
+            [
+              "12",
+              "29.2% / 313.0",
+              "37.5% / 318.8",
+              "12.5% / 319.5 / 21.12s",
+              "100% / 148.5 / 4.35s",
+              "95.8% / 93.9 / 6.73s"
+            ],
+            [
+              "16*",
+              "0.0% / 320.0",
+              "0.0% / 320.0",
+              "0.0% / 320.0 / 21.11s",
+              "100% / 185.5 / 5.53s",
+              "95.8% / 129.8 / 13.79s"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：Base和R0在d=12掉到12.5-37.5%、d=16掉到0.0%，但日志中的Boxed%与贪心准确率在每个深度都相等（例如R0在d=12为12.5% boxed且12.5%正确，d=16为0.0% boxed）。这说明只要它们在320 token内写完就是对的，掉分严格来自固定预算截断，而不是无界预算下不会做。R1和R2则远低于320 token上限，所有深度Boxed%为100%（即使未见d=16也还剩135-226 token余量）。R1达到100.0%（144/144），R2保持95.8-100.0%，且在d∈{6,8,12,16}上比R1少用31.3%、31.5%、36.8%、30.0%的token（d≤12时约5.0 vs 约9.0 token/跳）。"
+        },
+        {
+          "type": "p",
+          "text": "系统延迟悖论：在L=3内部，压缩带来3.14倍真实加速（d=12上R0 21.12 s → R2 6.73 s），同时把固定预算准确率从12.5%提到95.8%。但跨循环数看，12层核心跑三遍使每token成本约2.45倍（68.6-77.1 ms/tok vs R1的29.3-34.0 ms/tok），省下30-37% token不足以在墙钟时间上击败L=1。R1在每个深度都赢原始延迟（d=12：4.35 s vs 6.73 s；d=16：5.53 s vs 13.79 s），而R2赢在输出token和KV-cache预算。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持R2比R1少用30-37% token且保持95.8-100%准确率；S2支持R0在d=12/d=16因320 token上限截断；S3支持R2在d=12上比R0快3.14倍但墙钟仍慢于R1。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "所有准确率都在320-token生成上限下测得，且是贪心解码、每深度n=24、单种子、4-bit仅注意力QLoRA（0.03%参数）、90步GRPO。Base和R0的“低准确率”是截断效应而非能力上限；R2的95.8%在d=12和d=16上各对应24条中1条错误。延迟数字是A100-40GB、batch 8的墙钟时间，不能直接外推到其他硬件或批大小。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "测试时循环消融（R2从L=3降到L=1）",
+              "setup": "训练好的R2适配器不动，测试时把num_passes从3改为1，在d=12和d=16上评估",
+              "result": "准确率保持（d=12 100.0%，d=16 95.8%），但CoT立即回涨：d=12从93.9到153.1 token（+63.0%，接近R1的148.5），d=16从129.8到172.6（+33.0%）",
+              "conclusion": "额外循环对压缩是因果性的：去掉循环，模型退回冗余边语法",
+              "status": "reported"
+            },
+            {
+              "name": "测试时循环外推（R2从L=3升到L=5、7）",
+              "setup": "同一R2适配器，测试时L∈{5,7}，d=12和d=16",
+              "result": "d=12保持95.8%（93.0、93.5 token，变化-1.0%、-0.4%）；未见d=16从95.8%升到100.0%（164-184 token）；每token解码延迟线性增长（d=12上38→72→105→149 ms/tok）",
+              "conclusion": "更多循环在OOD深度上还能提升准确率，但延迟线性增长，收益有边界",
+              "status": "reported"
+            },
+            {
+              "name": "逐循环线性探针：起始节点s0 vs 未来跳s1…s6",
+              "setup": "400条未见d=6提示，L=3，Layer 17（核心出口）和Layer 11（核心中点），75/25划分，RidgeClassifierCV",
+              "result": "s0在Layer 17的Letter可解码性：Loop 1 14%→30%（+16 pp），Loop 2 35%→56%（+21 pp），Loop 3 40%→54%（+14 pp）；Digit +12/+16/+6 pp。s1…s6在所有循环、两层都停在随机水平（Digit 10.7-13.5% vs 11.1%，Letter 3.0-5.2% vs 3.8%）",
+              "conclusion": "压缩增强的是起点检索，不是隐藏状态里的多跳组合；排除“隐式多跳组合”假说",
+              "status": "reported"
+            },
+            {
+              "name": "转录文本分析（脚手架压缩）",
+              "setup": "Step-90在相同验证提示上的转录检查",
+              "result": "R2不跳过中间跳，而是删掉约150 token铺垫，把显式边抄写（V1->A7 (2)）缩成裸目标列表（2 A7）；约5 vs 约9 token/跳",
+              "conclusion": "节省来自脚手架压缩，每跳仍口头打印，token数仍为O(d)",
+              "status": "reported"
+            },
+            {
+              "name": "无约束L=3对照（R0）",
+              "setup": "L=3，λ=0，C=320，30步GRPO",
+              "result": "保持冗长（248-291 token），d=12仅12.5%、d=16为0.0%，均因320 token截断",
+              "conclusion": "没有压缩时，L=3本身不会自动变短；压缩是触发条件",
+              "status": "reported"
+            },
+            {
+              "name": "压缩L=1对照（R1）",
+              "setup": "L=1，同样渐进压缩课程，90步",
+              "result": "100.0%（144/144），但token比R2多30-37%，墙钟延迟更快",
+              "conclusion": "压缩本身有效，但L=3在token效率上额外获益，代价是每token约2.45倍解码成本",
+              "status": "reported"
+            },
+            {
+              "name": "生成中decode token的探针",
+              "setup": "论文只探测最终prefill token，未探测生成过程中的decode token",
+              "result": "材料未报告",
+              "conclusion": "无法判断decode阶段隐藏状态是否短暂编码未来跳；这是论文自述局限",
+              "status": "not_reported"
+            },
+            {
+              "name": "其他任务上的消融（分支搜索、GSM8K数学）",
+              "setup": "论文只测试一个合成线性状态追踪任务",
+              "result": "材料未报告",
+              "conclusion": "结论能否迁移到分支搜索或数学推理未知；论文明确留作未来工作",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：这些消融共同指向一个机制解释。无约束R0开头有约150 token的填充，导致prompt末状态几乎不编码s0；压缩剥掉铺垫，迫使R2在第一个token就检索s0（Loop 2 +21 pp），但没有建立零CoT的多跳prefill电路。解码时，每token三次循环让R2能从裸目标token（2 A7, 3 N2）可靠地做单跳指针查找，而L=1退回到冗余边语法（把R2降到L=1时+63%回涨）。因为脚手架压缩只把CoT按常数因子缩放（约0.63倍 token/跳）而仍保持O(d)输出token，2.45倍的每token解码成本无法在原始A100墙钟延迟上击败L=1；要在延迟上赢L=1，需要亚线性的跳跳过（o(d) token）或自适应每token早退。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "只测试一个合成线性状态追踪任务；分支搜索或GSM8K数学的对比留作未来工作。",
+            "只探测最终prefill token，不探测生成中的decode token。",
+            "通过4-bit仅注意力QLoRA只适配0.03%参数，90步GRPO，单种子，每深度n=24。",
+            "作者同时指出，每个主要效应（30-37% token减少、+63%消融回涨、3.14倍对R0加速、+21 pp s0探针偏移）都很大且跨深度一致。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在受控GRPO下，L=3比L=1因果性地支持30-37%更紧的CoT压缩，并在未见d=16上保持95.8-100%准确率（320 token上限内）。",
+            "压缩带来的收益来自脚手架压缩（更强的起始节点检索、更短的每跳语法），而不是隐藏状态里的多跳组合：s1…s6探针在所有循环都停在随机水平。",
+            "测试时把R2从L=3降到L=1会使CoT回涨+63.0%（d=12），升到L=5、7可把未见d=16提到100.0%，但每token延迟线性增长。",
+            "L=3在输出token和KV-cache上领先，但因每token约2.45倍解码成本，在A100墙钟延迟上仍慢于压缩L=1（d=12：6.73 s vs 4.35 s）。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "任务为程序生成的d跳有向指针追踪（出度≤1、无环、打乱边、4-8干扰边），d∈{2,4,6,8,12,16}，d=16为OOD。",
+            "模型为TML-d24-varloop-research，4-bit仅注意力QLoRA（0.03%参数），90步GRPO，单种子，每深度n=24，320-token生成上限，贪心解码。",
+            "延迟数字来自单张A100-SXM4-40GB、batch 8；探针只覆盖最终prefill token、Layer 11和17、400条d=6提示。",
+            "压缩课程为三阶段（B=160→80→25，C=320→288→224，λ=0.00313→0.005→0.010），奖励只在答案正确时施加长度惩罚。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "生成中decode token的隐藏状态是否短暂编码未来跳，论文未探测。",
+            "分支搜索、GSM8K数学等更复杂任务上的行为未知。",
+            "单种子、每深度n=24的统计稳定性未报告；R2在d=12和d=16的95.8%各对应24条中1条错误。",
+            "更大规模RL、全参数微调或不同LoRA布局下结论是否保持，材料未报告。",
+            "亚线性跳跳过或自适应早退能否让L=3在墙钟延迟上击败L=1，论文只作为方向提出，未验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在受控GRPO下，循环深度让模型把CoT写得更短（脚手架压缩），而不是把推理藏进隐藏循环；因此它赢token和KV-cache，却因每token成本更高而在墙钟延迟上输给压缩的L=1。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第1段",
+      "quote": "R2 uses 30-37% fewer tokens than R1 across depths (93.9 vs. 148.5 at d=12; 129.8 vs. 185.5 at unseen d=16) while holding 95.8-100% accuracy under a 320-token cap",
+      "supports": "R2比R1少用30-37% token且保持95.8-100%准确率"
+    },
+    {
+      "id": "S2",
+      "locator": "§3.1 第1段",
+      "quote": "Whenever those models finished within 320 tokens, they were right; their drop at $d=12,16$ is strictly fixed-budget truncation rather than inability under an unbounded budget.",
+      "supports": "Base和R0在d=12、d=16的低准确率是320 token截断效应"
+    },
+    {
+      "id": "S3",
+      "locator": "§3.2 第1段",
+      "quote": "Within $L=3$, squeezing gives a $3.14\\times$ real speedup on $d=12$ (R0: 21.12 s $\\to$ R2: 6.73 s) while lifting fixed-budget accuracy from 12.5% to 95.8%.",
+      "supports": "压缩在L=3内部带来3.14倍加速并提升固定预算准确率"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.2 第1段",
+      "quote": "R1 wins raw latency at every depth ( $4.35\\,\\text{s}$ vs. $6.73\\,\\text{s}$ at $d=12$ ; $5.53\\,\\text{s}$ vs. $13.79\\,\\text{s}$ at $d=16$ ), while R2 wins on output-token and KV-cache budget.",
+      "supports": "R1在墙钟延迟上每个深度都赢R2，R2赢在token和KV-cache"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.2 第2段",
+      "quote": "Dropping loops ( $L=3\\to 1$ ) preserves accuracy (100.0% on $d=12$ , 95.8% on $d=16$ ) but immediately forces R2 to re-expand CoT by +63.0% on $d=12$ ( $93.9\\to 153.1$ tokens, matching R1’s 148.5) and +33.0% on $d=16$ .",
+      "supports": "测试时去掉循环导致CoT回涨+63.0%（d=12）和+33.0%（d=16）"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.2 第2段",
+      "quote": "Extrapolating upward ( $L=5,7$ ) causes zero collapse on $d=12$ (95.8%, 93.0-93.5 tokens) and raises unseen $d=16$ from 95.8% to 100.0%",
+      "supports": "外推到L=5、7保持d=12稳定并把未见d=16提到100.0%"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.3 第1段",
+      "quote": "Even under a 25-token target, R2 doesn’t skip the intermediate hops in text. Instead, it deletes $\\sim 150$ tokens of preamble and shortens explicit edge copies (V1->A7 (2)) into bare destination listings (2 A7).",
+      "supports": "R2不跳过中间跳，而是删铺垫、缩短边抄写，属于脚手架压缩"
+    },
+    {
+      "id": "S8",
+      "locator": "§3.3 第1段",
+      "quote": "Letter jumps from $14\\%\\to 30\\%$ ( $+16$ pp) in Loop 1, $35\\%\\to\\textbf{56\\%}$ ( $+21$ pp) in Loop 2, and $40\\%\\to\\textbf{54\\%}$ ( $+14$ pp) in Loop 3",
+      "supports": "压缩增强起始节点s0的Letter可解码性，Loop 2 +21 pp"
+    },
+    {
+      "id": "S9",
+      "locator": "§3.3 第1段",
+      "quote": "Across all six future hops $s_{1}\\dots s_{6}$ , however, probe accuracy stays flat at chance in both R0 and R2, at both Layer 11 and Layer 17",
+      "supports": "未来跳s1…s6在所有循环和两层都停在随机水平，排除隐式多跳组合"
+    },
+    {
+      "id": "S10",
+      "locator": "§4 Discussion 第1段",
+      "quote": "Because scaffolding compression scales CoT by a constant factor ( $\\sim 0.63\\times$ tokens/hop) while keeping $O(d)$ emitted tokens, a $2.45\\times$ per-token decode cost cannot beat $L=1$ in raw A100 wall-clock latency",
+      "supports": "脚手架压缩只按常数因子缩放且保持O(d) token，所以2.45倍每token成本无法在墙钟延迟上赢L=1"
+    },
+    {
+      "id": "S11",
+      "locator": "§4 Limitations",
+      "quote": "This study tests one synthetic linear state-tracking task (contrasting branching search or GSM8K math is left to future work), probes only the final prefill token (not mid-generation decode tokens), and adapts 0.03% of parameters via 4-bit attention-only QLoRA over 90 GRPO steps on a single seed ( $n=24$ /depth).",
+      "supports": "论文自述局限：单一合成任务、只探测prefill末token、0.03%参数QLoRA、90步、单种子、n=24"
+    },
+    {
+      "id": "S12",
+      "locator": "§2 Anti-Collapse GRPO Curriculum 公式(1)",
+      "quote": "Every correct answer scores in $[0.5,1.0]$ and strictly beats every wrong answer ( $\\leq 0.1$ ).",
+      "supports": "奖励设计保证正确答案得分严格高于错误答案，防止零token坍缩"
+    },
+    {
+      "id": "S13",
+      "locator": "§3.1 第1段",
+      "quote": "Under squeezing, R2 ( $L=3$ ) achieves 200/200 (100.0%) training accuracy over Steps 41-90 and ends at 98.1 train tokens (76.6 fixed-val tokens, a $3.47\\times$ drop from Step 1’s 265.8), whereas R1 ( $L=1$ ) scores 187/200 (93.5%) and ends at 125.3 train tokens (103.8 fixed-val).",
+      "supports": "训练动态：R2达到100%训练准确率并比R1压缩更多token"
+    }
+  ],
+  "limits": [
+    "只测试一个合成线性状态追踪任务（d跳有向指针追踪）；分支搜索或GSM8K数学的对比留作未来工作。",
+    "只探测最终prefill token，不探测生成中的decode token。",
+    "通过4-bit仅注意力QLoRA只适配0.03%参数，90步GRPO，单种子，每深度n=24。",
+    "作者指出主要效应很大且跨深度一致，但未报告多种子或更大样本的统计稳定性。"
+  ],
+  "suggestedValidation": [
+    "在分支搜索、GSM8K数学等非线性的多跳任务上重复R0/R1/R2对照，检验脚手架压缩结论是否迁移。",
+    "在生成过程中的decode token上做逐循环探针，检查隐藏状态是否短暂编码未来跳。",
+    "多种子、更大n（如每深度n≥100）重复held-out评估，报告置信区间。",
+    "全参数微调或不同LoRA布局/秩下重复实验，检验0.03%参数适配的结论是否保持。",
+    "在更多硬件和批大小上测墙钟延迟与KV-cache，验证2.45倍每token成本与3.14倍加速的普适性。",
+    "验证亚线性跳跳过或自适应每token早退能否让L=3在墙钟延迟上击败L=1。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51096.txt",
+    "materialChars": 23178,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 9979,
+      "completion_tokens": 8683,
+      "total_tokens": 18662
+    },
+    "generatedAt": "2027-01-02T00:46:11.066Z"
+  }
+}

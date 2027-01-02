@@ -1,0 +1,582 @@
+{
+  "paperId": "arxiv-2612.51172",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:28:16.340Z",
+  "deck": "这项工作改了什么：用只读语义目录、规范中间表示与显式实现契约，让语言模型代理跨五类求解器建模、转换并验证多体动力学模型。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "多体系统（MBS）动力学模型很少只活在一个软件包里。工程实践中，同一个机构可能要在最大坐标微分代数方程（DAE）引擎（如 MSC Adams、Exudyn、MBDyn）、最小坐标递归引擎（如 MuJoCo）和符号网络工具（如 Simscape Multibody、Modelica）之间来回转换，用于跨团队复用或独立验证与确认（V&V）。问题在于，这些求解器各自采用不同的惯性约定、姿态表示、闭环规则和求解器选项，转换既繁琐又容易出错。"
+        },
+        {
+          "type": "p",
+          "text": "论文的问题签名是：多体动力学模型经常在最大坐标 DAE 引擎、最小坐标递归公式和符号网络工具之间交换，而它们的参考系、惯性约定和约束表示差异很大。当语言模型代理直接从记忆里写或转换求解器输入时，常常引入语法错误、约定不匹配和未经核验的动力学。现有中性格式既不提供机器可检查的近似假设，也不提供面向代理的查找指引；近期的多体语言模型研究则集中在单求解器代码生成。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它没有让代理直接写求解器原生文件，而是把建模、转换和验证组织成一个闭环四阶段工作流：查询只读语义目录、编写求解器无关的刚体模型并做初始运动学闭合检查、在显式实现契约和拒绝边界下向前投影、再对质心位置和空间姿态做跨求解器验证。它同时给出了确定性转换层的数值验证和语言模型代理的多层级评测，把“转换层是否可靠”和“代理是否会用”分开考察。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作在单求解器代码生成和中性交换格式两条线上都有积累，但都没有解决跨求解器建模与验证的完整闭环。单求解器语言模型研究证明了 LLM 能生成可运行脚本，也暴露了 API 参数幻觉和关节坐标系与初始位姿错位等问题；中性格式则干净地分离了刚体、坐标系、关节和力元，却缺少机器可检查的实现契约、显式拒绝边界和面向代理的查找流程。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "单求解器多体 LLM 研究（Exudyn/SciPy、PyChrono、Pasimodo 等）：聚焦单求解器脚本生成，未覆盖跨求解器文件转换与验证。",
+            "中性多体模式（MechXML、MbsML/MbsLab、本体/SysML）：分离了刚体、坐标系、关节和力元，但缺少机器可检查的实现契约、显式拒绝边界和代理查找程序。",
+            "Modelica MultiBody：在单一方程编译器族内工作，不翻译求解器原生机械拓扑。",
+            "FMI/SSP：在端口层耦合编译后的黑盒 FMU，而非翻译求解器原生机械拓扑。",
+            "成对导入器（如 Chrono 的 Adams 解析器）：只桥接一种方言，没有契约类型。",
+            "模块化 CAE 代理技能：每个技能面向单一工具，没有跨求解器契约与验证闭环。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有工作要么只做单求解器代码生成，要么只提供缺少机器可检查近似假设和代理查找指引的中性格式，没有把跨求解器建模、转换和验证组织成带显式契约与拒绝边界的闭环工作流。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是改变代理的主要输出：不再让代理从记忆里写求解器原生语法，而是让它先查询只读语义目录，再编写一个求解器无关的规范中间表示 mbd.text/1，经过初始运动学闭合检查后，由确定性的前向投影器生成各求解器输入，同时记录逐元素的实现契约或显式拒绝。最后在 SO(3) 上对质心位置和空间姿态做跨求解器验证。这样，机械建模意图与目标语法被解耦，约定变换和近似假设由确定性代码负责，代理只负责建模意图和诊断。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "直接写求解器文件时，一个漏掉的负号或一个未声明的近似（如正则化切割关节、小角度衬套）会在不触发解析错误的情况下改变物理。把代理输出改成带闭合检查和契约记录的规范 IR，等于把最容易出错的约定变换和近似声明从语言模型手里拿走，交给可验证的确定性层。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "当前可执行 mbd.text/1 配置只覆盖 60 个刚体概念，不支持从旧原生文件反向导入；柔性体、摩擦接触和联合仿真接口只在 377 概念目录中索引用于查找和能力感知，不在当前可执行投影器范围内，会被显式拒绝而不是近似。固定绝对阈值 L_ref=10^-4 m、Theta_ref=10^-3 rad 针对 0.1–10 m 工程机构尺度，亚毫米微机构或十米级结构需要重新缩放。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法的核心是一个跨求解器多体领域技能 multibody-backends。它把求解器能力、约定变换、实现契约和姿态验证暴露为确定性命令行算子，放在标准工具调用循环里。代理在任何建模或转换提示下都遵循四阶段闭环：S1 查询语义目录，S2 编写规范 mbd.text/1 JSON 模型直到初始运动学闭合通过，S3 调用带类型的向前投影器并记录契约或显式拒绝，S4 在不同求解器公式之间交叉验证质心位置和 SO(3) 姿态。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "S1 目录查询",
+              "建模或转换提示、只读语义目录（377 概念、1,033 参数选项、1,565 结构关系、1,822 有向选项映射链接）",
+              "概念映射、等价层级、未解决选项记录"
+            ],
+            [
+              "S2 规范建模",
+              "SI 单位下的刚体机构描述",
+              "mbd.text/1 JSON 模型；初始闭合检查通过或逐关节残差诊断"
+            ],
+            [
+              "S3 前向投影",
+              "通过闭合检查的规范模型",
+              "求解器原生输入 + 逐元素实现契约记录，或 not_convertible 拒绝"
+            ],
+            [
+              "S4 交叉验证",
+              "不同求解器的质心轨迹与姿态输出",
+              "SO(3) 位置/姿态差异、利用率 u 与通过/失败判定"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "四阶段操作步骤",
+          "items": [
+            {
+              "title": "S1 查询只读语义目录",
+              "text": "代理查询覆盖四个已索引后端的语义并集目录，获取概念、参数选项、结构关系和等价层级。目录把映射分为 exact（48.6%）、same_limit（34.0%）、calibrated（7.1%）和 qualitative（10.3%），qualitative 禁止自动转换；114 条未解决选项-目标记录被隔离为开放记录，不猜测。"
+            },
+            {
+              "title": "S2 编写规范 mbd.text/1 并做初始闭合检查",
+              "text": "代理以 SI 单位编写刚体机构：每个刚体有质量、体坐标系质心偏移和质心惯性张量，初始位姿、速度和欧拉参数。预求解可接受性检查分别验证平移约束行和关节轴角失配行，阈值 eps_pos=eps_vel=10^-6、eps_rot=10^-6 rad、eps_omega=10^-6 rad/s；任何违反 Eq. (3) 的模型在投影前被拒绝，并返回逐关节残差诊断。"
+            },
+            {
+              "title": "S3 带契约的前向投影",
+              "text": "每个通过检查的模型由前向投影器生成原生求解器输入，同时记录逐元素实现契约，或中止并给出 not_convertible 拒绝。拒绝区分求解器数学极限 [S]（如 MuJoCo 的 I=0、变阶 DAE 引擎的固定步显式 RK）和投影器当前范围 [P]（如 Exudyn 轻量投影器的万向节）。"
+            },
+            {
+              "title": "S4 在 SO(3) 上交叉验证",
+              "text": "把各求解器输出映射到世界坐标系质心轨迹，在公共均匀网格上用 C1 三次 Hermite 样条插值位置、用 C1 四阶左乘空间三次 Hermite 插值姿态，再用 atan2 测地角计算姿态差异。最坏情况位置和姿态差异按固定工程容差 L_ref=10^-4 m、Theta_ref=10^-3 rad 归一化为利用率 u，u<=1 为通过。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "M v_dot + A(q,t)^T lambda = Q_a(q,v,t) - Q_v(v),  Phi(q,t) = 0",
+          "plain": "白话解释：这是规范 IR 的刚体动力学方程。M 是质量与惯性张量的块对角矩阵，v 是混合坐标系速度（世界系质心速度 + 体坐标系角速度），A 是切空间约束雅可比，lambda 是拉格朗日乘子，Q_a 是外力与力矩，Q_v 是陀螺项，Phi 是理想关节和规定运动约束。它定义了所有后端要共同实现的参考动力学。"
+        },
+        {
+          "type": "formula",
+          "expression": "||Phi_pos(q0,0)||_inf <= eps_pos L0,  ||Phi_rot(q0,0)||_inf <= eps_rot,  ||(A v0 + Phi_t)_pos||_inf <= eps_vel V0,  ||(A v0 + Phi_t)_rot||_inf <= eps_omega",
+          "plain": "白话解释：这是投影前的初始运动学闭合检查。平移约束残差和速度残差按尺度 L0、V0 归一化，角失配和角速度残差用绝对阈值。四个阈值都是 10^-6（位置/速度无量纲，角度 rad，角速度 rad/s）。任何模型在写原生文件前先过这一关，避免下游积分器把装配不一致吸收成瞬态漂移。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：同一个规范元素在不同后端得到不同契约",
+          "text": "规范 mbd.text/1 中有一个单边压缩缓冲器 sd_bumper（spring_damper，stiffness=80，damping=2，free_length=1，branch=compression_only）和一个闭环转动关节 joint_P5（ideal_joint，revolute）。投影到 MuJoCo 时，sd_bumper 得到 class=exact、target=spatial tendon dead-band，joint_P5 作为闭环弦关节得到 class=soft、target=2x connect；投影到 Simscape 时，sd_bumper 得到 class=composite、target=Sensor+Fcn+InternalForce，joint_P5 得到 class=exact。同一个规范元素因此在不同后端产生机器可读的不同契约，S4 可以据此区分预期公式差异和真正的建模错误。若把 I=0 的平面摆投影到 MuJoCo，则立即以 not_convertible 拒绝。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验分两层。第一层是确定性转换层的独立验证：在 34 条基本定律、19 个组合特征运行、6 个多体装配和 7 个 IFToMM 基准上，从每个机构一个规范 mbd.text/1 文件投影到五个后端（自研 DAE、Adams 2020、MuJoCo 3.3.3、Simscape R2023b、Exudyn 1.14.6），用利用率 u<=1 判定通过。第二层是语言模型代理评测：在 L0–L4 难度阶梯、16 模型开放权重扫描、技能路由和组件移除消融上，用自动化检查评估命令执行、规范文件与契约、数值一致性，不使用 LLM 评判。"
+        },
+        {
+          "type": "table",
+          "caption": "确定性转换层关键结果（数字均来自材料）",
+          "headers": [
+            "测试",
+            "结果",
+            "条件"
+          ],
+          "rows": [
+            [
+              "34 条基本定律，精确契约对 Adams 的中位质心位置一致性",
+              "自研 DAE 1.51×10^-7 m (n=22)；MuJoCo 2.08×10^-9 m (n=9)；Simscape 1.87×10^-9 m (n=21)",
+              "双方均持有 exact 契约"
+            ],
+            [
+              "Exudyn 对 Adams",
+              "27/27 通过，中位 2.08×10^-7 m",
+              "Exudyn 拒绝 5 个点积关节和 2 个点-线/面距离定律"
+            ],
+            [
+              "Exudyn–MuJoCo 免许可路径",
+              "默认步长 26/27 通过，中位 7.81×10^-8 m；收紧到 Δt=2×10^-5 s 后 27/27，中位 9.85×10^-8 m，最大 4.75×10^-5 m / 3.47×10^-4 rad",
+              "默认 Δt=10^-4 s、τ=2×10^-4 s；收紧后 τ=4×10^-5 s"
+            ],
+            [
+              "19 个组合运行",
+              "16 个可接受案例在 4.2×10^-5 m 内一致；3 个运行记录 4 次预期拒绝",
+              "四个已索引后端"
+            ],
+            [
+              "6 个多体装配（2–8 体）",
+              "全部 18 个跨求解器比较对 Adams 通过位置和姿态容差",
+              "MuJoCo 起重机 Δt=20 μs"
+            ],
+            [
+              "7 个 IFToMM 基准",
+              "每个可接受运行满足对应官方准则",
+              "含 I=0 与正则化 I=10^-8 平面摆"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "代理评测方面，配备完整技能的 DeepSeek-Flash 端到端解出所有层级：L0–L2 17/17（平均每任务 15.6 轮），L3 运动学装配探针 3/3，L4 多环工业装配 3/3。关键条件是：在两个多环 L4 装配（7 体双叉臂悬架和 3-RRS 并联平台）上，没有 Python 数值计算工具的初始运行在 12–13 轮时因每轮输出长度耗尽而终止；授予 Python 数值辅助后，DeepSeek-Flash 在 43–45 轮内闭合两个空间环并通过多求解器 SO(3) 验证（55 轮上限内）。开放权重方面，16 模型扫描在对称 Common-49 分母上把聚合准确率从 41.6% 提到 47.1%（+5.5 pp），在预算匹配的 L0–L2 子集上 Common-36 从 51.4% 提到 59.0%（+7.6 pp）；全部 6/64 严格任务通过都发生在 +Skill 臂（Bare 为 0/64）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持确定性转换层在精确契约基本定律上达到亚微米中位一致性；S2 支持 Exudyn–MuJoCo 免许可路径在收紧步长后达到 27/27；S3 支持 DeepSeek-Flash 在完整技能下端到端解出 L0–L4。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字有明确条件：每个评测单元是单次运行（n=1），非加载模型有 2–6 pp 解码波动，16 模型扫描的 49 个领域检查集中在 4 个任务上而非 49 个独立试验；+Skill 在 L3 上多给了轮次和 token 预算，但预算匹配的 L0–L2 比较不受影响；DeepSeek-Flash 是 L0–L4 的可解性见证而非跨厂商排名；所有消融都在规范 IR CLI 内执行，不是零样本原生语法生成。固定容差 L_ref=10^-4 m、Theta_ref=10^-3 rad 针对 0.1–10 m 工程机构尺度。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "DeepSeek-Flash 组件移除：no_catalog（隐藏 377 概念目录）",
+              "setup": "5 个任务（Q02、Q04、Q12、Q15、Q17），40 轮上限，豁免单个隐藏资源检查",
+              "result": "78/81；平均建模轮次 17.7（完整 15.3）；2/5 严格通过，3/3 建模物理检查通过但 Q15、Q17 仅缺交叉验证命令检查；Q02 查找任务失败，代理用外部 xfrc_applied 步进循环替代阶段同步 mjcb_passive 回调",
+              "conclusion": "目录对查找任务和回调语义选择有实质作用；对建模任务物理轨迹影响较小，但会增加轮次并导致命令格式遗漏",
+              "status": "reported"
+            },
+            {
+              "name": "DeepSeek-Flash 组件移除：no_skill（同时隐藏工作流和目录）",
+              "setup": "同上 5 个任务，40 轮上限，保留文档和 CLI",
+              "result": "77/77；平均建模轮次 29.3（约 1.9 倍于完整 15.3）；5/5 严格通过",
+              "conclusion": "强工具训练代理可借助文档和 CLI 迭代测试弥补工作流缺失，但轮次成本接近翻倍",
+              "status": "reported"
+            },
+            {
+              "name": "DeepSeek-Flash 组件移除：no_skill_no_docs（仅 CLI）",
+              "setup": "同上 5 个任务，40 轮上限",
+              "result": "73/77；Q15 在 40 轮上限失败，Q17 在第 40 轮通过；4/5 严格通过",
+              "conclusion": "仅靠 CLI --help 和运行时错误信息，强代理仍能完成大部分任务，但接近轮次上限",
+              "status": "reported"
+            },
+            {
+              "name": "qwen4:35b-a3b 匹配预算移除：Q02 查找任务 no_catalog",
+              "setup": "35 轮上限，豁免单个隐藏资源检查",
+              "result": "9/10（90.0%）→ 3/9（33.3%，触顶）；同分母下降 66.7 pp",
+              "conclusion": "中等开放权重模型对目录依赖陡峭，移除目录后丢失 solref 和回调语义并耗尽轮次",
+              "status": "reported"
+            },
+            {
+              "name": "qwen4:35b-a3b 匹配预算移除：Q12 驱动机构 no_skill_no_docs",
+              "setup": "35 轮上限",
+              "result": "11/14（78.6%）→ 3/13（23.1%，触顶）；同分母下降 53.8 pp",
+              "conclusion": "仅 CLI 时中等模型在驱动机构任务上大幅退化并耗尽轮次",
+              "status": "reported"
+            },
+            {
+              "name": "qwen4:35b-a3b 匹配预算移除：Q15 反馈弹簧 no_skill_no_docs",
+              "setup": "35 轮上限",
+              "result": "16/17（94.1%）→ 11/16（68.8%，触顶）；同分母下降 25.0 pp",
+              "conclusion": "反馈弹簧任务对工作流和文档的依赖相对较小，但仍显著退化",
+              "status": "reported"
+            },
+            {
+              "name": "16 模型开放权重扫描：Bare vs +Skill",
+              "setup": "4 个任务（L0–L3 各一），7 个 MoE 和 9 个 Dense，128 次运行，预算匹配",
+              "result": "Common-49 41.6%→47.1%；Common-36（L0–L2）51.4%→59.0%；严格任务通过 0/64→6/64；L3 0/16",
+              "conclusion": "技能收益呈阈值效应而非均匀提升；弱模型仍在单次解码噪声内，跨过多轮工具使用阈值后技能解锁完整任务完成",
+              "status": "reported"
+            },
+            {
+              "name": "30B 级 ext6 架构对比",
+              "setup": "6 个任务、95 个检查、25 轮上限，四个约 30B 内存足迹模型",
+              "result": "Qwen3.8-27B 90/95（94.7%，3/6 严格通过）、Qwen3.5-27B 86/95（90.5%，4/6）vs Qwen3-32B 44/95（46.3%，0/6）、Qwen3.5-35B 44/95（46.3%，1/6）",
+              "conclusion": "在可比内存足迹下，密集活跃容量加多轮工具训练优于稀疏 MoE 的总参数量",
+              "status": "reported"
+            },
+            {
+              "name": "技能触发路由检查",
+              "setup": "与 6 个兄弟工程技能共装，16 提示首轮测试，扩展 18 提示套件，三种路由器层级",
+              "result": "首轮词法路由 16/16，轻量和完整 LLM 路由 15/16（误路由一个专利分类提示）；锐化负触发边界后 18/18",
+              "conclusion": "技能元数据中的负触发边界对避免误触发有效",
+              "status": "reported"
+            },
+            {
+              "name": "L3 闭环曲柄滑块探针的开放权重通过率",
+              "setup": "16 个开放权重模型，+Skill，30 轮/6,144 token 每轮，480–840 s 墙钟",
+              "result": "0/16 通过；qwen4:35b-a3b 在自由漂浮 6-DOF 航天器对接任务 24 轮通过 9/10，但在两个运动学耦合多体装配任务上耗尽 45 轮未获得收敛轨迹",
+              "conclusion": "通过文本迭代编辑求解耦合非线性闭环方程 Phi(q0,0)=0 到 10^-6 是 L3 的决定性障碍",
+              "status": "reported"
+            },
+            {
+              "name": "转换层消融：Exudyn 投影器范围限制",
+              "setup": "34 条基本定律中 Exudyn 拒绝 5 个点积关节案例和 2 个点-线/面距离定律",
+              "result": "27/27 可接受定律对 Adams 通过，中位 2.08×10^-7 m",
+              "conclusion": "显式拒绝边界把投影器范围限制与求解器数学极限分开，可接受部分保持高精度",
+              "status": "reported"
+            },
+            {
+              "name": "转换层消融：MuJoCo 软切割关节时间尺度 τ 的影响",
+              "setup": "Exudyn–MuJoCo 路径，默认 Δt=10^-4 s、τ=2×10^-4 s vs 收紧 Δt=2×10^-5 s、τ=4×10^-5 s",
+              "result": "默认 26/27（平面四杆 1.27×10^-3 rad）；收紧后 27/27，平面四杆差距降到 2.13×10^-6 m 和 4.03×10^-5 rad",
+              "conclusion": "软闭环契约的近似误差随 τ 收敛，收紧步长可恢复精确一致性",
+              "status": "reported"
+            },
+            {
+              "name": "转换层消融：求解器选项层对奇异共线交叉的作用",
+              "setup": "双四杆和 55 体多四杆基准，默认 DAE 设置 vs 逐案例求解器选项 [T]",
+              "result": "默认设置下 Simscape ode15s 奇异停机/超时、Adams WSTIFF 和自研默认漂移；[T] 选项下五个后端全部完成 10 s 轨迹并满足官方能量准则（1.48×10^-4–0.640 J）",
+              "conclusion": "奇异交叉需要暴露求解器选项；默认设置不足以完成长时程轨迹",
+              "status": "reported"
+            },
+            {
+              "name": "转换层消融：反向导入（从旧原生文件到规范 IR）",
+              "setup": "材料未报告任何反向导入实验",
+              "result": "材料明确说明当前可执行配置不支持从旧原生文件反向导入",
+              "conclusion": "反向导入是论文自述的范围外能力，不是被验证为无效的组件",
+              "status": "not_reported"
+            },
+            {
+              "name": "转换层消融：柔性体、摩擦接触和联合仿真接口的可执行投影",
+              "setup": "这些概念在 377 概念目录中索引，但不在当前可执行投影器范围内",
+              "result": "材料说明它们被显式拒绝而非近似，未报告可执行投影实验",
+              "conclusion": "这些组件在当前设定下不存在可执行投影，谈不上组件消融",
+              "status": "not_applicable"
+            },
+            {
+              "name": "代理评测：多随机种子重复",
+              "setup": "材料说明每个评测单元是单次运行（n=1）",
+              "result": "论文未报告多随机种子重复实验",
+              "conclusion": "单次运行限制了小差异的统计解释，论文自述将其视为诊断性结果",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "消融分析的主线是：目录和工作流对强代理主要影响轮次成本和命令格式合规，对中等开放权重模型则影响物理语义选择（如回调 vs 外部力循环）和任务完成率；技能收益在开放权重扫描中呈阈值效应，弱模型仍在解码噪声内，跨过多轮工具使用阈值后技能才解锁完整任务完成。转换层方面，显式拒绝边界、软契约时间尺度收敛和求解器选项层都被报告为有效设计，而反向导入、柔性体/接触/联合仿真投影和多种子重复属于未报告或当前不适用，不能写成“无效”。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "每个评测单元是单次运行（n=1），非加载模型有 2–6 pp 解码波动；16 模型扫描的 49 个领域检查集中在 4 个任务上而非 49 个独立试验，小差异按噪声处理。",
+            "DeepSeek-Flash 是 L0–L4 的可解性见证而非跨厂商排名；所有消融在规范 IR CLI 内执行，不是零样本原生求解器语法生成。",
+            "当前可执行 mbd.text/1 配置只覆盖 60 个刚体概念，不支持从旧原生文件反向导入；柔性体、摩擦接触和联合仿真接口只在目录中索引，不在可执行投影器范围内。",
+            "固定绝对阈值 L_ref=10^-4 m、Theta_ref=10^-3 rad 针对 0.1–10 m 工程机构尺度，亚毫米微机构或十米级结构需要重新缩放。",
+            "L3 闭环空间装配在全部 16 个开放权重模型上 0/16 通过，文本迭代求解耦合非线性闭环方程仍是未解决障碍。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "确定性转换层在精确契约基本定律上达到亚微米中位质心位置一致性（自研 DAE 1.51×10^-7 m、MuJoCo 2.08×10^-9 m、Simscape 1.87×10^-9 m），并在 6 个多体装配和 7 个 IFToMM 基准上满足位置、姿态和能量准则。",
+            "Exudyn–MuJoCo 免许可路径在收紧软切割关节时间尺度后达到 27/27 可接受基本定律通过。",
+            "配备完整技能的 DeepSeek-Flash 端到端解出 L0–L4（17/17、3/3、3/3），但多环 L4 装配需要 Python 数值辅助。",
+            "16 模型开放权重扫描中技能收益呈阈值效应：Common-36 从 51.4% 到 59.0%，全部 6/64 严格通过发生在 +Skill 臂；活跃参数量与求解器执行相关（r_act,solver=0.808），总参数量不相关（r_tot=-0.01）。",
+            "中等开放权重模型在 L0–L2 已有较高物理可靠性（qwen4:35b-a3b 物理有效性 82.4%，72.7% 严格未通过是命令格式错误），但 L3 闭环装配 0/16 通过。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "转换层结论依赖显式实现契约和拒绝边界：可接受运行满足容差，不可接受构造被显式拒绝而非近似。",
+            "代理结论依赖预算匹配和单次运行诊断性解释：小差异在 ±6 pp 内视为噪声，结论基于大而一致的对比（0/64 vs 6/64、约两倍 ext6 检查率、25–57 pp 匹配预算消融）。",
+            "L4 可解性依赖 Python 数值计算辅助；没有它，多环空间装配在 12–13 轮因输出长度耗尽终止。",
+            "固定容差针对 0.1–10 m 工程机构尺度；奇异共线交叉需要逐案例求解器选项 [T]。",
+            "所有代理消融在规范 IR CLI 内执行，不是零样本原生语法生成。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "多随机种子重复实验未报告，单次运行的统计稳定性有限。",
+            "反向导入、柔性体、摩擦接触和联合仿真接口的可执行投影未覆盖。",
+            "L3 闭环非线性装配的确定性求解器（如阻尼 Newton–Raphson 投影）只是论文提出的未来方向，未实测。",
+            "跨厂商模型排名未建立；DeepSeek-Flash 只是可解性见证。",
+            "开放权重扫描的 49 个领域检查集中在 4 个任务上，任务级泛化性有限。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "把代理输出从求解器原生语法改成带闭合检查、显式契约和 SO(3) 交叉验证的规范 IR，能让确定性转换层达到亚微米一致性，并让强代理端到端解出 L0–L4；但中等开放权重模型的瓶颈不在物理语义而在多步工具执行和闭环空间装配，且所有代理结论都受单次运行和预算条件约束。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.1 第 2 段",
+      "quote": "pairs where both solvers hold an exact contract achieve sub-micrometre median COM position parity relative to Adams: $1.51\\times 10^{-7}$ m for the in-house DAE solver ( $n=22$ ), $2.08\\times 10^{-9}$ m for MuJoCo ( $n=9$ ), and $1.87\\times 10^{-9}$ m for Simscape ( $n=21$ )",
+      "supports": "确定性转换层在精确契约基本定律上达到亚微米中位质心位置一致性。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.1 第 3 段",
+      "quote": "tightening MuJoCo to $\\Delta t=2\\times 10^{-5}$ s ( $\\tau=4\\times 10^{-5}$ s) reduces the planar four-bar gap to $2.13\\times 10^{-6}$ m and $4.03\\times 10^{-5}$ rad, bringing the licence-free Exudyn–MuJoCo path to 27/27 (median $9.85\\times 10^{-8}$ m, max $4.75\\times 10^{-5}$ m / $3.47\\times 10^{-4}$ rad).",
+      "supports": "Exudyn–MuJoCo 免许可路径在收紧软切割关节时间尺度后达到 27/27 通过。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.2 第 1 段",
+      "quote": "Equipped with the full skill, DeepSeek-Flash solves every tier end to end: 17/17 on L0–L2 (mean $15.6$ turns per task), 3/3 on L3 kinematic assembly probes, and 3/3 on L4 multi-loop industrial assemblies (Table 6(a)).",
+      "supports": "配备完整技能的 DeepSeek-Flash 端到端解出 L0–L4。"
+    },
+    {
+      "id": "S4",
+      "locator": "§5.2 第 1 段",
+      "quote": "an initial run without a Python numerical calculation tool terminated at turns 12–13 after exhausting per-turn output length while attempting to solve 3D loop-closure trigonometry in chain-of-thought text; granting Python numeric assistance enabled DeepSeek-Flash to close both spatial loops and pass multi-solver $SO(3)$ verification in 43–45 turns (under the 55-turn cap).",
+      "supports": "多环 L4 装配的可解性依赖 Python 数值计算辅助。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.2 第 3 段",
+      "quote": "Across the three modelling tasks (Q12, Q15, Q17), it averaged $15.3$ turns with both resources available and $29.3$ with both hidden.",
+      "supports": "工作流和目录对强代理主要影响轮次成本，隐藏后轮次接近翻倍。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.2 第 4 段",
+      "quote": "Withholding the catalogue drops Q02 accuracy by 56.7 percentage points (pp) (losing both solref and callback semantics), while restricting access to the CLI alone lowers Q12 and Q15 by 55.5 pp and 25.4 pp (same-denominator drops of $66.7$ , $53.8$ , and $25.0$ pp), with all three removal runs exhausting the turn budget.",
+      "supports": "中等开放权重模型对目录和工作流的依赖陡峭，移除后大幅退化并耗尽轮次。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5.3 第 1 段",
+      "quote": "On the symmetric Common-49 denominator, equipping the skill lifts aggregate accuracy from $41.6\\%$ to $47.1\\%$ ( $+5.5$ pp); on the strictly budget-matched L0–L2 subset, Common-36 accuracy rises from $51.4\\%$ to $59.0\\%$ ( $+7.6$ pp; Table 6), confirming that the larger L3 turn cap does not inflate the overall gain.",
+      "supports": "16 模型开放权重扫描中技能收益在预算匹配下仍成立。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.3 第 1 段",
+      "quote": "all 6/64 strict task passes occur under +Skill (versus $0/64$ in Bare), led by Qwen3.5-27B ( $+40.8$ pp, passing $3/4$ tasks and reaching $100\\%$ across L0–L2), Qwen3.8-27B ( $2/4$ ), and Qwen3.5-35B ( $1/4$ ).",
+      "supports": "技能收益呈阈值效应，全部严格任务通过发生在 +Skill 臂。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.3 第 2 段",
+      "quote": "linear total parameter count shows no correlation with task accuracy ( $r_{\\text{tot}}=-0.01$ , $p=0.96$ )",
+      "supports": "总参数量与任务准确率不相关。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.3 第 2 段",
+      "quote": "whereas $\\log_{10}$ active parameter count correlates positively with both L0–L2 accuracy ( $r_{\\text{act}}=0.762$ , $p=0.010$ ; nonparametric Spearman $\\rho=0.578$ , $p=0.080$ , non-significant at $\\alpha=0.05$ ) and graded end-to-end solver execution ( $r_{\\text{act,solver}}=0.808$ , $p=0.005$ with half-credit MBD $=0.5$ ; strict binary pass $r=0.653$ , $p=0.041$ ; Table 6).",
+      "supports": "活跃参数量与求解器执行相关，密集活跃容量优于稀疏 MoE 总参数量。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.4 第 3 段",
+      "quote": "The same barrier holds across all 16 open-weight models on the closed-loop crank-slider probe (0/16 passes), where even the strongest dense checkpoints run out of wall-clock time, reasoning tokens, or interaction turns while manually editing joint coordinates.",
+      "supports": "L3 闭环装配在全部 16 个开放权重模型上 0/16 通过。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.4 第 2 段",
+      "quote": "Combining strict passes with these CLI-only misses gives 82.4% ( $14/17$ , or $14/16=87.5\\%$ on pure cross-solver tasks) passing all physical, numerical, and file-output checks, with genuine numerical failures confined to three tasks that exhaust the 35-turn budget.",
+      "supports": "中等开放权重模型在 L0–L2 已有较高物理可靠性，严格未通过多为命令格式错误。"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.1 第 4 段",
+      "quote": "Across all six multibody assemblies spanning 2 to 8 bodies (Fig. 3(d)), all 18 cross-solver comparisons against Adams pass both position and orientation tolerances.",
+      "supports": "6 个多体装配的全部 18 个跨求解器比较通过位置和姿态容差。"
+    },
+    {
+      "id": "S14",
+      "locator": "§4.1 第 5 段",
+      "quote": "Every admissible run satisfies the official IFToMM criterion across all five backends.",
+      "supports": "7 个 IFToMM 基准的每个可接受运行满足官方准则。"
+    },
+    {
+      "id": "S15",
+      "locator": "§6.2 第 1 段",
+      "quote": "Each evaluation cell represents a single run ( $n=1$ ), with non-loading models showing $2$ – $6$ pp decoding variation, and the 49 domain checks in the 16-model sweep are clustered across four tasks rather than 49 independent trials.",
+      "supports": "代理评测的单次运行和任务聚集条件限制统计解释。"
+    },
+    {
+      "id": "S16",
+      "locator": "§6.2 第 2 段",
+      "quote": "the executable mbd.text/1 profile currently covers 60 rigid-body concepts under forward projection and does not support reverse import from legacy native decks.",
+      "supports": "当前可执行配置只覆盖 60 个刚体概念且不支持反向导入。"
+    },
+    {
+      "id": "S17",
+      "locator": "§3.2 第 1 段",
+      "quote": "Where vendor manuals leave an option’s semantics incomplete, 114 unresolved option–target records are isolated as open records rather than guessed (Fig. 2(d)).",
+      "supports": "未解决选项记录被隔离而非猜测，体现显式拒绝边界。"
+    },
+    {
+      "id": "S18",
+      "locator": "§3.3 第 3 段",
+      "quote": "Projecting the same canonical element thus yields backend-specific contracts (exact vs. composite or soft) that remain machine-readable in S4, whereas projecting an unsupported construct such as $I=0$ to MuJoCo terminates immediately with a not_convertible refusal.",
+      "supports": "同一规范元素在不同后端产生机器可读的不同契约，不支持构造被显式拒绝。"
+    },
+    {
+      "id": "S19",
+      "locator": "§4.2 第 2 段",
+      "quote": "Flipping the sign of a single off-diagonal inertia term $I_{xy}$ on an asymmetric 3D pendulum amplifies trajectory error by five orders of magnitude without raising a parser error, motivating automated per-backend inertia layout in S3.",
+      "supports": "约定变换错误可在不触发解析错误的情况下放大轨迹误差，支持自动化惯性布局。"
+    },
+    {
+      "id": "S20",
+      "locator": "§5.1 第 4 段",
+      "quote": "Sharpening negative trigger boundaries in the skill metadata eliminated this false positive and achieved 18/18 trigger-routing accuracy across all three router tiers on the expanded 18-prompt suite.",
+      "supports": "技能元数据中的负触发边界对避免误触发有效。"
+    }
+  ],
+  "limits": [
+    "每个评测单元是单次运行（n=1），非加载模型有 2–6 pp 解码波动；16 模型扫描的 49 个领域检查集中在 4 个任务上而非 49 个独立试验，小差异按噪声处理。",
+    "DeepSeek-Flash 是 L0–L4 的可解性见证而非跨厂商排名；所有消融在规范 IR CLI 内执行，不是零样本原生求解器语法生成。",
+    "当前可执行 mbd.text/1 配置只覆盖 60 个刚体概念，不支持从旧原生文件反向导入；柔性体、摩擦接触和联合仿真接口只在目录中索引，不在可执行投影器范围内。",
+    "固定绝对阈值 L_ref=10^-4 m、Theta_ref=10^-3 rad 针对 0.1–10 m 工程机构尺度，亚毫米微机构或十米级结构需要重新缩放。",
+    "L3 闭环空间装配在全部 16 个开放权重模型上 0/16 通过，文本迭代求解耦合非线性闭环方程仍是未解决障碍。"
+  ],
+  "suggestedValidation": [
+    "在 S2 中嵌入确定性非线性运动学装配求解器（如阻尼 Newton–Raphson 投影到 Phi(q0,0)=0），验证能否打破 L3 闭环装配的 0/16 瓶颈。",
+    "对代理评测进行多随机种子重复，检验单次运行下 2–6 pp 解码波动之外的小差异是否稳定。",
+    "扩展带类型投影器到柔性体、摩擦接触和联合仿真接口，并保持显式实现契约与拒绝边界。",
+    "在亚毫米微机构和十米级结构上重新缩放固定容差 L_ref、Theta_ref，验证跨尺度适用性。",
+    "在预算匹配条件下对更多开放权重模型和不同厂商前沿模型做跨厂商比较，检验活跃参数量相关性的泛化性。",
+    "验证反向导入（从旧原生求解器文件到规范 IR）的可行性与契约记录完整性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51172.txt",
+    "materialChars": 100358,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 29931,
+      "completion_tokens": 10367,
+      "total_tokens": 40298
+    },
+    "generatedAt": "2027-01-02T00:28:16.340Z"
+  }
+}

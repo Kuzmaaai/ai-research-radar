@@ -1,0 +1,555 @@
+{
+  "paperId": "arxiv-2612.51082",
+  "mode": "series",
+  "seriesId": "series-2027-01-02-vla",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T01:02:06.705Z",
+  "deck": "本篇主线：记录机器人任务中MoE专家选择频率，无重训剪掉低分专家，让大模型在单卡本地运行。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文关心一个很实际的部署问题：让大语言模型（LLM）直接当机器人操作代理（robot-use agent, RUA），靠通用能力零样本完成新任务，而不需要针对机器人做专门训练。但能胜任这类任务的模型通常非常大。材料给出的例子是 DeepSeek V4.1 Flash 1214：763B 参数，即使 1-bit 版本也需要 140 GB GPU 显存，超过普通工作站 GPU 的容量。"
+        },
+        {
+          "type": "p",
+          "text": "作者提出的判断是：这种规模可能是训练阶段需要的，而不是部署阶段需要的。操作一台机器人比 LLM 被训练覆盖的全部知识窄得多，因此一个训练好的大模型在具体机器人任务上可能只用到一部分专家。如果能把很少被选中的专家删掉，显存占用会大幅下降，本地部署才可能。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文把“机器人闭环任务中 MoE 专家是否稀疏可用”这个问题做成了可复现的测量与剪枝流程，并在六个开源 MoE 模型、超过 10,000 个仿真回合、另一个仿真器以及真实机械臂上做了验证。它不训练新模型，也不改 harness，只改“保留哪些专家”和“专家放在哪里”。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于 VLA / LLM-foundations 这条线中的“robot-use agent”分支：不训练端到端动作策略，而是让通用 LLM 通过一个 harness 观察场景、写代码调用感知与运动函数，再根据返回结果决定下一步。论文同时涉及 MoE 专家剪枝与单 GPU 部署。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "项目",
+            "材料中的设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "任务指令、机器人描述、预算；每回合的场景图像与代码执行反馈"
+            ],
+            [
+              "模型输出",
+              "每回合的推理文本与 Python 代码，调用感知/运动函数"
+            ],
+            [
+              "执行环境",
+              "PyRUA-Lean 改造的轻量 harness；代码在隔离进程中运行，故障后重启"
+            ],
+            [
+              "成功标准",
+              "仿真中官方任务检查在预算内任一步通过；真实机器人按任务完成计"
+            ],
+            [
+              "预算",
+              "每回合 100 次请求、每次回复 16,384 tokens（96/64/32 专家时 4,096）、200 次 Python 调用、240 次运动调用、5 小时"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "关键约束是：harness 对所有模型相同，且不包含任何任务解法；论文还替换了 PyRUA-Lean 中 15 个任务的任务完成提示，改成一条通用提示，避免 harness 给任务特定帮助。这样比较的是模型本身，而不是 harness 的差异。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在“能力”和“可部署性”之间的张力上。一方面，能零样本操作机器人的通用 LLM 往往很大；MoE 架构虽然每 token 只激活少量专家，但所有专家都必须常驻内存，因为任何 token 都可能选中任何专家。另一方面，已有专家剪枝工作主要在数学、代码、医学等语言任务上验证，机器人任务需要理解图像、推理 3D 场景并在闭环中写代码，是否同样稀疏并不清楚。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "端到端 VLA 策略（如 OpenVLA）：依赖机器人示范训练，不是零样本通用代理；论文不沿这条线。",
+            "代码式机器人代理与 harness（Code as Policies、HexaShell、Auriga、The Harness、PyRUA-Coder）：改进代理或接口，但没有回答“模型本身需要多少专家”。",
+            "语言域 MoE 专家剪枝（EASY-EP、REAP、SEER-MoE 等）：在数学/代码/医学等域显示少量示例可识别专家，但未覆盖机器人闭环、多模态输入与代码执行。",
+            "MoE 卸载与缓存（Fiddler、HybriMoE、DALI）：保留全部专家、在 CPU/GPU 间搬运，降低的是延迟而非显存占用；论文把剪枝与卸载结合用于 32 GB 卡。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "已有工作要么改进机器人代理的接口，要么在语言任务上剪专家，要么只做卸载；没有人系统回答“机器人闭环任务中，一个训练好的 MoE 大模型到底需要多少专家、删掉后还能不能操作机器人”。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“部署时保留哪些专家”这个环节，而不是改模型训练、改 harness 或改动作策略。理由来自一个可检验的假设：训练好的大模型在具体机器人任务上只激活一小部分专家，且这种选择在任务间稳定。如果假设成立，删专家不需要重训，也不会改变每 token 的计算量（router 仍在剩余专家中选 k 个），只改变显存占用。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "MoE 的显存瓶颈来自“所有专家都必须加载”，而不是“每 token 计算太多”。因此最直接的杠杆是删掉很少被选中的专家：计算量不变，权重体积按保留专家数近似线性下降。论文进一步把同一套排名用于 GPU 内专家放置，解决剪枝后仍放不进消费级显卡的情况。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：MoE 路由天然给出每个 token 的专家选择记录；已有工作表明选择频率在单任务设定下是有用的剪枝准则。代价：剪枝是一次性的、任务相关的，换任务可能需要重新选专家；论文没有测量机器人任务之外的能力损失，也明确说不知道剪枝模型为何更少“过度思考”，删掉的专家可能贡献了谨慎性，因此安全性未验证。适用边界：只适用于 MoE 架构；只验证了六个开源模型和有限任务集。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法主线是四步：用基础模型在机器人 harness 中跑一批回合并记录每层每个 token 选了哪些专家；按三阶段等权频率给每层专家打分排序；删掉每层低分专家且不重训；如果剩余专家仍放不进 GPU，用同一排名决定哪些专家常驻 GPU、哪些放 RAM 并按需换入。"
+        },
+        {
+          "type": "table",
+          "caption": "输入输出与关键对象",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "记录",
+              "基础模型、RoboTwin 50 任务×3 场景=150 回合",
+              "每层每 token 的专家选择记录，分 prefill/thinking/answer 三阶段"
+            ],
+            [
+              "排序删除",
+              "选择记录、每层保留数 K",
+              "每层保留的 K 个专家；其余权重删除"
+            ],
+            [
+              "部署",
+              "剪枝后模型、GPU 显存容量",
+              "GPU 常驻专家集合 + RAM 专家按需换入策略"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "跑基础模型并记录专家选择",
+              "text": "让未剪枝模型通过同一 harness 尝试 RoboTwin 2.0 的 50 个任务、每个 3 个场景，共 150 回合；成功和失败回合都计入，避免选择依赖结果。记录每层每个 token 选中的专家，并把 token 按 prefill、thinking、answer 三阶段分开。"
+            },
+            {
+              "title": "按三阶段等权频率给专家打分",
+              "text": "对每层每个专家，计算它在三个阶段中分别被选中的 token 比例，再取三者平均作为分数。这样避免 thinking 阶段 token 多（DeepSeek 中占 59%）而代码阶段 token 少（仅 7%）导致排序偏向某一阶段。"
+            },
+            {
+              "title": "每层保留前 K 个专家并删除其余",
+              "text": "每层按分数取前 K 个专家，其余从权重中删除，不重训。router 之后只在剩余专家中选 k 个，因此每 token 计算量不变，显存按保留专家数近似线性下降。"
+            },
+            {
+              "title": "单 GPU 部署时用同一排名做专家放置",
+              "text": "若剩余专家仍放不进 GPU，先把每层排名最高的专家放 GPU，其余放 RAM；运行时选中 RAM 专家就复制到 GPU 并替换最近少用的专家。论文在 RTX 5090 上报告每 token 240 次选择中只有 22 次需要复制。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$s(\\ell,e)=\\tfrac{1}{3}\\left(f_{\\mathrm{prefill}}(\\ell,e)+f_{\\mathrm{think}}(\\ell,e)+f_{\\mathrm{answer}}(\\ell,e)\\right)$",
+          "plain": "白话：第 ℓ 层第 e 个专家的分数，等于它在 prefill、thinking、answer 三个阶段各自被选中的 token 比例的平均。三个阶段权重相同，所以写代码阶段用到的专家不会因为 token 少而被埋没。"
+        },
+        {
+          "type": "formula",
+          "expression": "$M(K)=M_{0}+L\\,K\\,m$",
+          "plain": "白话：剪枝后权重体积 = 非专家部分 M0 + 层数 L × 每层保留专家数 K × 单个专家字节数 m。因为大部分权重是专家，显存几乎随 K 线性下降；DeepSeek 从 140 GB 降到 51 GB。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：DeepSeek 从 384 专家剪到 128",
+          "text": "DeepSeek V4.1 Flash 1214 每层 384 个专家，每 token 激活 6 个。在 150 个 RoboTwin 回合中，每层最常用的三分之一（128 个）拿到 85.8% 的选择。按三阶段等权打分后保留这 128 个、删掉其余 256 个，不重训。剪枝后模型在 500 个 RoboTwin 回合上成功率从 57.6% 降到 56.0%，显存从 140 GB 降到 51 GB。若继续剪到 96 个，成功率降到 45.2%；剪到 64 个只剩 11.0%。这说明“三分之一”附近是 DeepSeek 的拐点。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：六个开源 MoE 模型，专家统一在 RoboTwin seeds 1–3（150 回合）上选择一次，之后固定用于所有测试。RoboTwin 跑 seeds 1–10 共 500 回合/模型，其中 seeds 4–10 未参与选择；LIBERO-Pro 跑 80 个任务×5 回合=400 回合/模型。基础模型与剪枝模型使用同一 harness、同一预算。DeepSeek 以 1-bit 版本本地运行。"
+        },
+        {
+          "type": "table",
+          "caption": "主结果：六个模型剪枝前后成功率（材料 Table 1 与 Table 10 汇总）",
+          "headers": [
+            "模型",
+            "保留专家/层",
+            "RoboTwin 基础→剪枝",
+            "LIBERO-Pro 基础→剪枝"
+          ],
+          "rows": [
+            [
+              "DeepSeek V4.1 Flash 1214",
+              "128/384（1/3）",
+              "57.6→56.0（-1.6）",
+              "60.3→58.5（-1.8）"
+            ],
+            [
+              "Nemotron 3.5 Super VL",
+              "171/512（1/3）",
+              "19.8→18.2（-1.6）",
+              "9.0→6.3（-2.7）"
+            ],
+            [
+              "Qwen3.8-Flash-Next",
+              "256/512（1/2）",
+              "41.2→40.4（-0.8）",
+              "27.0→29.0（+2.0）"
+            ],
+            [
+              "MiniMax M3.1 Flash",
+              "64/128（1/2）",
+              "36.0→33.6（-2.4）",
+              "19.0→19.0（-1.3）"
+            ],
+            [
+              "GLM-5.3-Flash",
+              "144/288（1/2）",
+              "29.4→31.0（+1.6）",
+              "16.8→16.8（-0.7）"
+            ],
+            [
+              "Ling 3.3 Flash",
+              "256/512（1/2）",
+              "54.2→50.4（-3.8）",
+              "35.8→35.8（-5.7）"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：六个模型中至少一半专家可删，RoboTwin 最大损失 3.8 个百分点（Ling）。DeepSeek 和 Nemotron 只需保留三分之一，各损失 1.6 点。Qwen、MiniMax、GLM、Ling 保留一半时损失分别为 0.8、2.4、-1.6（GLM 反而升 1.6）、3.8 点。但保留三分之一时 Qwen 和 Ling 分别掉 11.2 和 10.2 点，MiniMax 和 GLM 更差（0/51 和 13/141），说明“三分之一”不是对所有模型都安全。论文还指出，保留专家的选择占比不能单独预测需要多少专家：Qwen 保留三分之一时占比 79.1% 却掉 11.2 点，MiniMax 保留一半时占比 79.1% 只掉 2.4 点。"
+        },
+        {
+          "type": "p",
+          "text": "跨场景与跨基准：在未参与选择的 RoboTwin seeds 4–10 上，DeepSeek 从 57.1% 到 54.3%，其他模型变化在 -3.4 到 +3.7 点之间。LIBERO-Pro 上剪枝模型仍使用在 RoboTwin 选出的专家，DeepSeek 从 60.3% 到 58.5%，Ling 掉 5.7 点，其余四个模型变化在 -2.7 到 +2.0 点之间。真实 UR7e 机械臂上，DeepSeek 基础与剪枝版本都是 20/30 成功，失败主要集中在“把红环套到柱上”（基础 1/10，剪枝 2/10）。"
+        },
+        {
+          "type": "p",
+          "text": "速度与显存：在 96 GB RTX PRO 6000 上，剪枝 DeepSeek 全部专家放 GPU，decode 从基础模型“popular experts”基线的 60.5 token/s 升到 86.9 token/s，单任务回合时间从 326 秒降到 181 秒。在 32 GB RTX 5090 上，约 60/128 专家放 GPU，配合专家缓存和 prefill batch 512，达到 59.9 token/s，回合 274 秒。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3",
+            "S4",
+            "S5"
+          ],
+          "note": "S1 支持“DeepSeek 保留三分之一损失 1.6 点、显存 140→51 GB”；S2 支持“六个模型至少一半可删、最大损失 3.8 点”；S3 支持“少于 128 专家时 DeepSeek 成功率快速下降”；S4 支持“真实机器人 20/30 与基础持平”；S5 支持“单 GPU 速度提升”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些成功率是在 RoboTwin 的 50 个任务上测的，而专家选择也来自同样的 50 个任务（只是场景不同）；论文自述“new scenes but not with new tasks”。LIBERO-Pro 是不同任务和不同仿真器，但专家仍是在 RoboTwin 上选的。真实机器人只测了一个模型、三个任务、每个十回合。MiniMax 和 GLM 保留三分之一时分别只跑了 51 和 141 回合就提前停止，不能把它们的 0.0 和 9.2 当作完整 500 回合的估计。DeepSeek 是 1-bit 量化版本，与官方 API 的原始权重不同。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "保留专家数 K（DeepSeek，RoboTwin 500 回合）",
+              "setup": "同一批 150 回合选择，测试 K=384/192/128/96/64/32；32 专家只测 250 回合，96/64/32 时回复上限降为 4,096 tokens",
+              "result": "成功率 57.6 / 58.4 / 56.0 / 45.2 / 11.0 / 0.0",
+              "conclusion": "192 和 128 接近基础模型，低于 128 快速崩塌；三分之一附近是拐点",
+              "status": "reported"
+            },
+            {
+              "name": "选择专家所需回合数",
+              "setup": "用 150、50、25 个 RoboTwin 回合选择，比较与 150 回合选择的专家重合率和 500 回合成功率",
+              "result": "重合率 98.1%（50 回合）和 97.6%（25 回合）；成功率 56.0 / 57.2 / 55.0，基础 57.6",
+              "conclusion": "几十个回合足以稳定选出专家",
+              "status": "reported"
+            },
+            {
+              "name": "选择数据来源跨仿真器迁移",
+              "setup": "在 RoboTwin 150 回合或 LIBERO-Pro 240 回合上选择，交叉测试两个基准",
+              "result": "RoboTwin 选择：56.0 / 58.5；LIBERO-Pro 选择：55.4 / 59.0；基础：57.6 / 60.3；96.5% 专家重合",
+              "conclusion": "选择可跨仿真器迁移，但 LIBERO-Pro 选择在 RoboTwin 上略低",
+              "status": "reported"
+            },
+            {
+              "name": "三阶段等权打分 vs 简单计数",
+              "setup": "论文指出 thinking 占 59% token、answer 仅 7%，因此采用三阶段等权；材料未给出“简单计数”的对照实验数字",
+              "result": "材料只报告了等权打分的最终结果，没有报告简单计数的消融数字",
+              "conclusion": "等权打分的动机有 token 占比数据支撑，但缺少直接对照，无法量化其收益",
+              "status": "not_reported"
+            },
+            {
+              "name": "专家放置策略（layer offload / popular experts / all on GPU / expert cache）",
+              "setup": "同一剪枝模型在不同 GPU 与放置策略下测速度；论文说明放置只改变存储与计算位置，不改变保留哪些专家",
+              "result": "PRO 6000：基础 layer offload 24.2 token/s、popular experts 60.5、剪枝全放 GPU 86.9；RTX 5090 expert cache 59.9",
+              "conclusion": "剪枝后全放 GPU 最快；消费级卡上缓存策略可接近基线速度",
+              "status": "reported"
+            },
+            {
+              "name": "剪枝对机器人任务之外能力的影响",
+              "setup": "论文未做语言/数学/代码等非机器人任务的剪枝前后对比",
+              "result": "材料未报告",
+              "conclusion": "论文自述未测量机器人任务之外的能力损失",
+              "status": "not_reported"
+            },
+            {
+              "name": "剪枝对安全性的影响",
+              "setup": "论文观察到剪枝模型过度思考更少（>100,000 tokens 的回合 69 vs 33），但未做安全性实验",
+              "result": "材料未报告安全性测量",
+              "conclusion": "论文自述不知道剪枝模型为何更少过度思考，删掉的专家可能贡献谨慎性，安全性未验证",
+              "status": "not_reported"
+            },
+            {
+              "name": "非 MoE 架构的组件消融",
+              "setup": "方法依赖 MoE 路由记录，非 MoE 模型没有“专家”可删",
+              "result": "不适用",
+              "conclusion": "该组件在非 MoE 设定下不存在",
+              "status": "not_applicable"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析结论：最硬的证据是“保留专家数”的扫描——DeepSeek 在 192 和 128 时接近基础，96 时掉到 45.2%，64 时 11.0%，说明稀疏性存在但拐点明显。选择数据量方面，25 回合与 150 回合的专家重合率 97.6%，成功率 55.0% 对 56.0%，说明选择成本很低。跨仿真器迁移方面，96.5% 专家重合，成功率接近，说明选出的专家不是对某个仿真器过拟合。但“选择占比不能预测需要多少专家”是一个重要负面观察：Qwen 和 MiniMax 在相同占比下损失差很多，说明仅看频率不够，论文没有进一步解释原因。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "RoboTwin 测试使用与选择相同的 50 个任务，只是新场景，没有新任务。",
+            "真实机器人测试只覆盖一个模型和三个任务，每个十回合。",
+            "没有测量剪枝模型在机器人任务之外损失了什么。",
+            "没有验证剪枝模型是否更不安全；删掉的专家可能聚焦于这类能力。",
+            "论文明确说不知道剪枝模型为何更少过度思考。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在六个开源 MoE 模型中，至少一半专家可在不重训的情况下删除；RoboTwin 上最大损失 3.8 个百分点。",
+            "DeepSeek 和 Nemotron 只需保留三分之一专家，各损失 1.6 点；DeepSeek 显存从 140 GB 降到 51 GB。",
+            "几十个机器人回合（25–50）足以稳定选出专家，且选择可跨仿真器迁移（96.5% 重合）。",
+            "剪枝 DeepSeek 在真实 UR7e 机械臂上 20/30 成功，与基础模型持平。",
+            "剪枝后 DeepSeek 在单张 RTX PRO 6000 上 86.9 token/s，在 32 GB RTX 5090 上 59.9 token/s。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "模型必须是 MoE 架构，且 router 在每 token 选择少量专家。",
+            "专家选择来自与部署任务同分布或相近的机器人回合；论文的 RoboTwin 测试与选择共享 50 个任务。",
+            "保留比例需按模型调整：DeepSeek/Nemotron 三分之一可行，Qwen/MiniMax/GLM/Ling 三分之一会大幅掉点，需保留一半。",
+            "DeepSeek 结果是 1-bit 量化版本；其他模型使用 4-bit 或 8-bit，精度条件不同。",
+            "真实机器人结论只覆盖一个模型、三个任务、每个十回合。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "剪枝模型在机器人任务之外（语言、数学、代码等）的能力损失未测量。",
+            "剪枝是否降低安全性未验证；论文观察到过度思考减少但不知道原因。",
+            "没有在全新机器人任务上测试剪枝模型；RoboTwin 只换了场景。",
+            "选择占比不能预测所需专家数，论文未给出更好的选择准则。",
+            "真实机器人只测了一个模型和三个任务，泛化性有限。",
+            "与其他同方向工作的比较需结合各篇证据后再判断，本篇材料不足以做统一排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "对 MoE 机器人代理，部署时不必加载全部专家：用几十个机器人回合记录选择频率、按三阶段等权打分、每层保留前 K 个且不重训，就能在损失很小的情况下把大模型压到单卡可运行；但 K 要按模型调，且任务外能力与安全性尚未验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 1 段",
+      "quote": "Without two thirds of its experts, DeepSeek operates the robot almost as well as before: its success rate over 500 simulated episodes goes from 57.6% to 56.0%. It now needs only 51 GB of GPU memory.",
+      "supports": "DeepSeek 保留三分之一专家时成功率仅降 1.6 点，显存从 140 GB 降到 51 GB。"
+    },
+    {
+      "id": "S2",
+      "locator": "§1 Introduction 第 4 个要点",
+      "quote": "In all six models, half or more of the experts can be deleted. DeepSeek and Nemotron need only a third of them, and the other four models need about half.",
+      "supports": "六个模型至少一半专家可删，DeepSeek 和 Nemotron 只需三分之一。"
+    },
+    {
+      "id": "S3",
+      "locator": "§3.2 第 4 段",
+      "quote": "Over 500 episodes, it is 57.6% for the base model, 45.2% with 96 experts and 11.0% with 64 (Figure 1b and Table 9).",
+      "supports": "DeepSeek 保留少于 128 专家时成功率快速下降。"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.5 第 1 段",
+      "quote": "Both versions succeed in 20 of 30 episodes, and most of their failures come from putting the ring on a peg (Table 5).",
+      "supports": "真实机器人上剪枝与基础模型成功率持平（20/30）。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.4 第 1 段",
+      "quote": "The pruned model fits on the GPU completely and reaches 87.",
+      "supports": "剪枝 DeepSeek 在 RTX PRO 6000 上达到 87 token/s。"
+    },
+    {
+      "id": "S6",
+      "locator": "§2.3 公式 (1) 前一段",
+      "quote": "We therefore give the three phases equal weight, so that an expert used mainly for writing code can still rank high.",
+      "supports": "三阶段等权打分的动机：避免 thinking 阶段 token 多而主导排序。"
+    },
+    {
+      "id": "S7",
+      "locator": "§3.3 第 2 段",
+      "quote": "Success is 56.0% with the selection on 150 episodes, 57.2% with 50 and 55.0% with 25, against 57.6% for the base model.",
+      "supports": "25–50 个回合足以选出与 150 回合效果接近的专家。"
+    },
+    {
+      "id": "S8",
+      "locator": "§3.2 第 3 段",
+      "quote": "The share of selections alone does not predict how many experts a model needs, because the kept experts receive 79% of the selections both in Qwen with a third and in MiniMax with half, but Qwen loses 11.2 points and MiniMax only 2.4.",
+      "supports": "选择占比不能单独预测所需专家数，是论文报告的负面观察。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5 Limitations",
+      "quote": "The RoboTwin tests use the same 50 tasks as the selection, in new scenes but not with new tasks.",
+      "supports": "论文自述局限：RoboTwin 测试未使用新任务。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5 Limitations",
+      "quote": "We did not measure what the pruned models lose outside robot tasks, or whether they are less safe, as the deleted experts may focus on such tasks.",
+      "supports": "论文自述未测量任务外能力损失与安全性。"
+    },
+    {
+      "id": "S11",
+      "locator": "§3.5 第 2 段",
+      "quote": "We do not know why the pruned model overthinks less. Some of the deleted experts may contribute to caution, in which case a pruned model could also be less safe.",
+      "supports": "论文明确不知道剪枝模型为何更少过度思考，并提示安全性风险。"
+    },
+    {
+      "id": "S12",
+      "locator": "§3.4 第 2 段",
+      "quote": "With this placement and a prefill batch of 512 instead of 64 tokens, the pruned model reaches 60 tokens per second, as many as the baseline on the PRO 6000, and an episode takes 274 seconds.",
+      "supports": "32 GB RTX 5090 上剪枝模型配合专家缓存达到约 60 token/s。"
+    },
+    {
+      "id": "S13",
+      "locator": "§3.2 第 2 段",
+      "quote": "With only a third, Qwen and Ling lose 11.2 and 10.2 points. MiniMax and GLM then succeed in only 0 of 51 and 13 of 141 episodes, against 20 and 45 for their base models, so we stopped these two runs early.",
+      "supports": "保留三分之一对 Qwen/Ling/MiniMax/GLM 不安全，且 MiniMax/GLM 提前停止。"
+    },
+    {
+      "id": "S14",
+      "locator": "§3.3 第 3 段",
+      "quote": "The selection also transfers between simulators, since 96.5% of the experts selected on RoboTwin are also selected on LIBERO-Pro.",
+      "supports": "专家选择可跨仿真器迁移，重合率 96.5%。"
+    }
+  ],
+  "limits": [
+    "RoboTwin 测试使用与专家选择相同的 50 个任务，只是新场景，没有新任务。",
+    "真实机器人测试只覆盖一个模型和三个任务，每个十回合。",
+    "没有测量剪枝模型在机器人任务之外损失了什么。",
+    "没有验证剪枝模型是否更不安全；删掉的专家可能聚焦于这类能力。",
+    "论文明确说不知道剪枝模型为何更少过度思考。"
+  ],
+  "suggestedValidation": [
+    "在未参与专家选择的机器人任务集上测试剪枝模型，验证任务级泛化而非仅场景级泛化。",
+    "对剪枝模型做语言、数学、代码等非机器人任务的剪枝前后对比，量化任务外能力损失。",
+    "设计安全性相关测试（如碰撞、误操作、长时间犹豫），检验删掉的专家是否贡献谨慎性。",
+    "在更多真实机器人平台和更多任务上重复真实机器人实验，扩大样本量。",
+    "比较不同专家打分准则（简单计数、gate 值、输出方差等）在同一机器人设定下的效果，解释为何选择占比不能预测所需专家数。",
+    "在更多 MoE 架构和不同量化精度下验证“至少一半可删”的结论是否成立。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51082.txt",
+    "materialChars": 44724,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 15557,
+      "completion_tokens": 7581,
+      "total_tokens": 23138
+    },
+    "generatedAt": "2027-01-02T01:02:06.705Z"
+  }
+}

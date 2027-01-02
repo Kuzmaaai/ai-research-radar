@@ -1,0 +1,522 @@
+{
+  "paperId": "arxiv-2612.51103",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:45:24.164Z",
+  "deck": "这项工作改了什么：持续学习三关：防遗忘最易，学会变更需明说，用上变更最难。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "部署后的语言模型是一个冻结的快照，而它训练时依赖的库和事实仍在变化：函数被重命名、默认值被翻转、测量值被修订。通常的补救是用当前数据重新训练，但论文指出这留下一个未回答的问题——新数据必须怎样陈述一次变更，模型才会真正按变更行动。论文的问题签名正是：A deployed language model stays fixed, whereas the libraries and facts it was trained on continue to change."
+        },
+        {
+          "type": "p",
+          "text": "这篇论文属于 LLM 基础（cs.LG）方向，把持续学习拆成三个可分别检验的要求：保留先前知识（retain）、学会某个事实已经改变（learn that a fact has changed）、把变更应用出去（apply the change）。作者在互补学习系统（complementary-learning-systems）框架下工作：事实写入带版本的存储，旧值旁保留新值并用一条边标记旧值已被取代（superseded），LoRA 适配器从该存储生成的训练行中学习。"
+        },
+        {
+          "type": "p",
+          "text": "值得读的地方在于它把“知道”和“会用”分开测量，并且用真实变更做测试床：从 git 历史挖掘的重命名 API 与翻转默认值、2025 年及以后发布的库变更、修订后的科学数值，以及六个月的 Wikidata 编辑流。软件是主测试床，因为“用上”可以通过运行代码来判定；论文还比较了“在提问时读取存储”与“把知识训练进权重”两条路线。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作与既有做法留下的缺口：重放（rehearsal）能减少遗忘早已为人所知（Robins, 1995），但“重放里到底要写什么”没有被系统回答。作者从自己此前的记忆系统出发：只重放当前事实（把变更事实从 git 历史中识别出来）在更新冲突时消除了所有陈旧答案，但用新值回答变更事实的比例只从 45.7% 升到 58.0%，而完全不重放反而有 61.7%。"
+        },
+        {
+          "type": "list",
+          "title": "前作与相关做法及其局限（据论文 §8 与 §1）",
+          "items": [
+            "重放/排练（Robins, 1995；Rolnick et al., 2019；van de Ven et al., 2020；Ibrahim et al., 2024）：能减少遗忘，但未回答重放行必须陈述什么才能让模型学会并应用变更。",
+            "只给新值的更新（Meng et al., 2023 的反事实编辑；Zhang et al., 2026 的 LoRA 微调 150 对/事实）：在匹配行数与步数、每事实六行的设定下，论文观察到只给新值的重放没有教会新名字；论文明确说这个零结果只在该设定成立，不是一般结论。",
+            "CURE（Tran et al., 2026）与 masked fine-tuning（Pan et al., 2025a）：最接近的前作，但论文没有把它们作为基线运行。",
+            "CodeUpdateArena（Liu et al., 2024）：报告 API 更新难以到达程序合成，论文尚未运行它。",
+            "知识编辑（ROME、MEMIT 等八种编辑器）：论文实测它们在可执行任务上 0/180 通过，只说明没有仅靠纠正的方法改善可执行使用。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "既有工作知道“重放能防遗忘”，但没有回答“重放行必须怎样陈述一次变更，模型才会学会它、并在需要时用上它”——只把旧值从重放里删掉并不够。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是控制变量地比较重放行的内容：在第二阶段，每个变更事实都以新形式出现在新事实中（所有条件相同），条件之间只在“重放额外加了什么”上不同——只加未变更事实的 phase-1 行（current-only）、只给新值的改写、把旧值和新值并列陈述的成对改写、裸的 old -> new 行、以及故意配错的 old -> 另一个事实的新符号。匹配行数的条件也匹配优化器步数，每个种子从同一个 phase-1 适配器出发。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文把“变更”当作一条需要被陈述的对应关系，而不是一个需要被删除的旧值。因为模型会照抄训练行里写的配对（包括故意写错的），所以重放行的内容与方向直接决定模型学到什么；这把问题从“要不要重放”改成了“重放里写什么、按什么方向写、写多少行”。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "更新实验使用 Llama-3.1-8B 与 Qwen2.5-7B，4 位量化加 LoRA rank 16，两个阶段而非长更新流（除了一条 31 夜 Wikidata 流）；探针、描述短语和代码任务由同一模型家族的实例撰写和评分，没有人类参与；值翻转在 current-only 重放下已接近天花板，因此论文报告的增益是重命名的增益，翻转仍未测试。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法的核心是一个两阶段整合循环：事实写入带版本的存储，存储保留旧值并用 supersedes 边标记；整合时训练一个 LoRA 适配器，phase 1 在事实最初的样子上训练（包括后来会改变的值），phase 2 在新事实加上从存储抽取的重放集上训练。评分用确定性匹配器匹配符号和数字，没有语言模型评判任何答案。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "带版本的原子事实存储（含 provenance 与 supersedes 边）；从 git 历史挖掘的变更及其配对；基座模型 Llama-3.1-8B-Instruct / Qwen2.5-7B-Instruct（4 位，LoRA）"
+            ],
+            [
+              "处理",
+              "phase 1 在事实最初状态上训练适配器；phase 2 在新事实 + 重放集上继续训练，重放集按条件不同而不同"
+            ],
+            [
+              "输出",
+              "一个 LoRA 适配器；在保留（persistent facts）、获取（novel facts）、更新正确性（新值）、陈旧持续（旧值）四类指标上评分；代码任务用隐藏测试运行判定"
+            ],
+            [
+              "对照",
+              "提问时读取同一存储（检索）与训练进权重的比较；共享存储与权重整合的比较"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "写入带版本的事实",
+              "text": "把原子事实写入存储；当同一 key 下记录一次变更时，保留两个值，并用一条边把旧值标记为 superseded。论文中的变更与配对来自 git 历史。"
+            },
+            {
+              "title": "phase 1：在最初状态上训练",
+              "text": "在事实最初的样子上训练 LoRA 适配器，包括后来会改变的值。每个种子从同一个 phase-1 适配器出发，后续条件只改 phase 2 的重放内容。"
+            },
+            {
+              "title": "phase 2：按条件构造重放集",
+              "text": "每个变更事实都以新形式出现在新事实中；重放额外加入的内容按条件变化：current-only 只加未变更事实的 phase-1 行；其他条件为每个变更事实加六行新值改写、成对改写（旧值旁写新值）、裸 old -> new 行，或故意配错的 old -> 另一事实的新符号。匹配行数的条件也匹配优化器步数。"
+            },
+            {
+              "title": "评分与守卫",
+              "text": "用确定性匹配器在保留、获取、更新正确性、陈旧持续上评分；保留的非劣性要求单侧 97.5% 下界越过预注册的 $-5$ pp 边界。守卫是预注册检查，例如未变更事实的保留或 HumanEval 上的通用编码能力；增益越过预注册门槛而守卫未过时，论文会在增益旁说明。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "paired rephrasing: “In {repo}, the API for this operation was old; it is now new”",
+          "plain": "白话解释：成对改写把旧值和新值放在同一行里陈述，而不是只写新值。论文中每个变更事实加六行这样的改写；与之对照的是只给新值的改写、裸的 old -> new 行，以及故意把旧符号配到另一个事实新符号上的行。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个 langchain 重命名",
+          "text": "2024-01-05 的一次提交中，langchain 弃用了 agent 类 OpenAIMultiFunctionsAgent，并指定 create_openai_tools_agent 为替代。未训练的 Llama-3.1-8B 基座回答 OpenAIModelAgent；用 current-only 重放整合后，三个种子中有两个回答 create_openai_functions_agent（同一提交中另一个兄弟类的替代）。六行把旧类与新类并列陈述的行在三个种子上都修正了答案，无论是流畅改写还是裸 old -> new 行。模型也照字面执行：六行把旧类与另一个事实的新符号 ainvoke 配对，就教会它在三个种子上都回答 ainvoke。换一种问法答案不同：用操作描述提问、不点旧类名时，裸行学习者在三个种子中两个答对、一个答 create_agent；问“create_openai_tools_agent 替代了哪个旧 API”时，裸行和成对改写都没有在任何种子上说出 OpenAIMultiFunctionsAgent。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：两个从仓库历史挖掘的数据集，变更日期都在基座 2023-12-01 截止之后，并筛选到未训练基座两个值都不知道。第一个数据集 150 项、27 个变更事实；第二个 247 项、56 个变更事实（46 个重命名），来自 polars、scikit-learn、pandas、langchain、pydantic 的 20 次提交，预注册在挖掘前锁定。基座是 Llama-3.1-8B-Instruct 与 Qwen2.5-7B-Instruct，4 位加 LoRA，三个种子（部分五个）。对比是保留同一种子在一起的配对 bootstrap，报告 95% 区间。"
+        },
+        {
+          "type": "table",
+          "caption": "学习纠正：更新正确性的配对对比（pp，95% 配对 bootstrap 区间，三个种子；除注明外为第二个数据集）",
+          "headers": [
+            "对比",
+            "Llama-3.1-8B",
+            "Qwen2.5-7B"
+          ],
+          "rows": [
+            [
+              "六行成对改写 vs current-only",
+              "+41.7 [+32.7, +50.6]，39.9 到 81.5%",
+              "重命名 +58.7 [+47.1, +69.6]，31.2 到 89.9%"
+            ],
+            [
+              "同上，五个种子",
+              "+47.5 [+38.9, +56.1]，36.4 到 83.9%",
+              "重命名 +63.9 [+55.2, +72.6]，26.1 到 90.0%"
+            ],
+            [
+              "第一个数据集",
+              "+37.0 [+19.8, +54.3]",
+              "+38.3 [+23.5, +54.3]；五个种子、家族重采样 [-1.1, +58.1]"
+            ],
+            [
+              "只算重命名，第二个数据集",
+              "+51.5 [+42.8, +60.1]，26.8 到 78.3%",
+              "同第一行"
+            ],
+            [
+              "六行新值改写 vs current-only",
+              "$-7.1$ [-14.3, -0.0]",
+              "重命名 $-2.6$ [-9.0, +3.9]"
+            ],
+            [
+              "一行裸行 vs current-only",
+              "+17.9 [+9.5, +26.2]，成对增益的 0.43",
+              "+23.1 [+12.2, +34.0]，39.1 到 62.2%，成对增益的 0.45"
+            ],
+            [
+              "六行改写减六行裸行",
+              "$-5.4$ [-10.7, 0.0]",
+              "$-4.5$ [-9.6, 0.0]"
+            ],
+            [
+              "六行错误配对 vs current-only",
+              "$-16.1$ [-23.8, -8.9]，降到 23.8%",
+              "$-22.4$ [-31.4, -13.5]，降到 16.7%"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：学会一次变更需要把纠正陈述出来。六行成对改写把 Llama 在第二个数据集上的更新正确性从 39.9% 提到 81.5%，而只给新值的六行改写是 32.7%，所以相对新值对照的成对增益是 +48.8pp [+39.9, +57.7]。纠正不需要流畅文本：每个变更事实一行裸 old -> new 行就把 39.9% 提到 57.7%（成对增益的 0.43），六行裸行达到 86.9%（Llama）和 95.5%（Qwen），匹配行数与步数的六行改写并不更好。模型照抄陈述的配对：六行故意配错的行把更新正确性降到 23.8%（Llama）和 16.7%（Qwen），低于 current-only 也低于不重放；168 个答案中有 64 个给出被教的错误符号，没有一个给出旧符号。"
+        },
+        {
+          "type": "p",
+          "text": "防遗忘是三者中最容易的：在从 7B 到 72B 的五个基座和 Qwen3.5-397B-A17B 上，重放把条件遗忘从无重放的 50 到 85% 降到 4 到 18%（397B 从 94.2% 降到 11.2%），每个种子项目配对 $p<0.001$，获取在每个种子上通过预注册门槛。在 Qwen2.5-7B 上，两个无重放对照（匹配新域训练、匹配总优化器步数）分别遗忘 86.3% 和 87.5%，顺序训练 85.2%，重放 9.8%，所以额外训练或额外步数不能解释保留。"
+        },
+        {
+          "type": "p",
+          "text": "用上变更比知道它难得多：训练后的模型在代码探针上把新调用排在第一的比例是 59 到 88%，但在桩处写出它的比例只有 15 到 30%，没有重放条件达到预注册的 50% 门槛。在可执行合成任务上，只有过程性代码行（调用被纠正 API 的多样可执行任务）提高了通过率，绝对通过率仍停在 7 到 17%。在 2025 年及以后发布的真实库变更上，过程性行修复了 22.2%（Llama）和 31.2%（Qwen）的程序，而成对陈述是 6.5% 和 2.2%，但两个家族的 HumanEval 守卫都未满足。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字有明确条件：更新实验是 4 位加 LoRA rank 16、两个阶段而非长更新流；增益是重命名的增益，值翻转在 current-only 重放下已接近天花板而未测试；探针与代码任务由同一模型家族撰写和评分，没有人类参与；后期实验多为三个种子、20 到 56 个事实，数百个区间除注明外没有多重性校正，排除零的区间是描述性的；每个在训练臂上满足主指标的实验，至少在一个家族上有守卫未满足。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3",
+            "S4"
+          ],
+          "note": "S1 支持“成对陈述把更新正确性从 39.9% 提到 81.5%”；S2 支持“六行裸行达到 86.9% 且改写并不更好”；S3 支持“模型照抄错误配对，降到 23.8%”；S4 支持“重放把遗忘从 50 到 85% 降到 4 到 18%”。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "重放来源（CUR / REND / RAW / RAWM / NR）",
+              "setup": "Qwen2.5-7B-Instruct 4 位 LoRA，三个种子，相同步数（每臂 6,600 次迭代）与匹配训练 token（389K 到 401K），在 700 个未变更第一域事实上测条件遗忘（F700）",
+              "result": "CUR 3.1% [2.4, 4.0]；REND 5.0% [4.1, 6.1]；RAW 7.4% [6.3, 8.7]；RAWM 18.6% [16.9, 20.4]；NR 73.8% [71.8, 75.8]。主对比 REND 减 CUR 为 +2.1 pp [+0.5, +3.6]，在 5 点非劣性边界内；陈旧答案 RAW 26.0% 对 CUR 与 REND 各 4.0%",
+              "conclusion": "从存储当前事实渲染的行可以替代保留的训练行（在 5 点边界内），且不像保留含被取代值的行那样带回旧值；等字节下渲染保留更多（RAWM 少 11.5% 字符）",
+              "status": "reported"
+            },
+            {
+              "name": "重放行内容：成对改写 vs 只给新值 vs 裸行 vs 错误配对",
+              "setup": "Llama-3.1-8B 与 Qwen2.5-7B，第二个数据集，每个变更事实六行，匹配行数与优化器步数，三个种子（部分五个）",
+              "result": "成对改写 +41.7 [+32.7, +50.6]（Llama）；只给新值 $-7.1$ [-14.3, -0.0]；一行裸行 +17.9 [+9.5, +26.2]；六行裸行 86.9%；六行错误配对 $-16.1$ [-23.8, -8.9] 降到 23.8%",
+              "conclusion": "纠正必须被陈述；只给新值在匹配行数与步数、六行设定下没有教会新名字；模型照抄陈述的配对，包括错误的",
+              "status": "reported"
+            },
+            {
+              "name": "方向与行预算：成对改写 vs 描述在前 vs 新在前 vs 组合重放",
+              "setup": "Llama-3.1-8B 与 Qwen2.5-7B，三个种子；操作探针（48/43 项）、反向探针（38/36 个重命名）；组合重放每六行含两行 old-to-new、两行 new-to-old、两行描述在前，与成对改写匹配行数与迭代（12 与 18 行/事实）",
+              "result": "描述在前减符号在前 +34.7 [+26.4, +43.8]（Llama）与 +27.9 [+17.8, +38.8]（Qwen）；六行中一半新在前把反向回答从 0 提到 59.6% 与 71.3%；组合重放在旧名问题上落后 9 到 15 点、在操作探针上领先 12.5 到 19.4 点，全部十二个种子对比同向；没有配方达到预注册的完全采纳规则",
+              "conclusion": "方向与行预算竞争，是论文认为对实践最重要的结果",
+              "status": "reported"
+            },
+            {
+              "name": "可执行使用：过程性代码行 vs 通用代码行 vs 成对陈述",
+              "setup": "60 个可执行合成任务、20 个事实，环境固定在变更的库版本；2×2 设计，所有臂收到相同纠正、名字与签名；另在 2025 年后发布的真实库变更上比较（Llama 43、Qwen 41 个变更）",
+              "result": "过程性行主效应 +7.5 [+3.3, +12.5]（Llama）与 +13.6 [+8.3, +19.4]（Qwen）；通用代码行 +0.8 与 +1.9（未检测到效应）；绝对通过率 7 到 17%；真实变更上过程性行修复 22.2% 对 6.5%（Llama）、31.2% 对 2.2%（Qwen），HumanEval 守卫未满足",
+              "conclusion": "只有过程性代码行提高了可执行使用，但绝对水平低且守卫未过",
+              "status": "reported"
+            },
+            {
+              "name": "知识编辑基线（ROME、MEMIT 等八种编辑器）",
+              "setup": "60 个留出可执行任务，每个家族三个种子；八种编辑器与未编辑模型",
+              "result": "八种编辑器与未编辑模型在两个家族都通过 0/180 个留出任务，过程性臂为 6.7% 与 12.2%；每个编辑器都提高了更新正确性（+4.2 到 +38.1 点）但低于 old-to-new 成对陈述",
+              "conclusion": "测试只记录没有仅靠纠正的方法（编辑或训练）改善了可执行使用",
+              "status": "reported"
+            },
+            {
+              "name": "值翻转（flipped defaults）",
+              "setup": "两个数据集中的默认值翻转",
+              "result": "在 current-only 重放下处于或接近天花板，论文报告增益是重命名的增益",
+              "conclusion": "翻转仍未测试，不能从现有结果推断",
+              "status": "not_reported"
+            },
+            {
+              "name": "CodeUpdateArena 与 CURE、masked fine-tuning 基线",
+              "setup": "论文 §8 与 §9 说明未运行",
+              "result": "材料明确说 CodeUpdateArena 尚未运行，CURE 与 masked fine-tuning 未作为基线运行",
+              "conclusion": "缺少与最接近前作的直接对比",
+              "status": "not_reported"
+            },
+            {
+              "name": "适配器秩（rank 32 / 64 / 128）",
+              "setup": "工作存储 2026-11-14 快照（28,298 个事实），Qwen2.5-7B-Instruct 4 位，学习率 $10^{-4}$，LoRA scale 2.0；rank 64 三个种子，rank 32 一个种子，rank 128 一个种子",
+              "result": "rank 64 保留 199 个早期事实的 73.0%（82.4、65.8、70.9%），rank 32 为 61.3%；rank 64 把 120 个通用技能探针降到 84.2%，rank 32 为 92.5%，两者都未达到 95% 门槛；rank 128 保留 61.3%、通用技能 75.0%（单种子，暂定）",
+              "conclusion": "预注册结论是混合、不可采纳；在固定 scale 下秩与有效步长未分离，更大适配器是否提升容量上限仍开放",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融把“重放什么”拆得很清楚。防遗忘方面，只要重放覆盖了模型知道的事实，保留就成立；从存储当前事实渲染的行在 5 点边界内替代保留的训练行，而保留含被取代值的行会带回旧值（26% 对 4%）。学会变更方面，成对陈述与裸行都有效，只给新值在匹配设定下无效，错误配对会被照抄——这说明模型学的是行里写的对应关系。方向与行预算的竞争是实践上最关键的：组合重放在旧名问题上落后、在操作探针上领先，没有配方达到完全采纳规则。用上变更方面，只有过程性代码行提高了可执行通过率，但绝对水平低、守卫未过；知识编辑基线在可执行任务上全部为 0/180。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（据 §9 表 5 与附录 A.14）",
+          "items": [
+            "更新结果使用每个家族一个 8B 级基座、4 位加 LoRA rank 16，两个阶段而非长更新流（除一条 31 夜流）。",
+            "值翻转在 current-only 重放下处于或接近天花板，仍未测试。",
+            "探针、描述短语和代码任务由同一模型家族的实例撰写和评分，没有人类撰写或评分。",
+            "后期实验多为每个家族三个种子、20 到 56 个事实，数百个区间除注明外没有多重性校正，排除零的区间是描述性的。",
+            "在真实截止后变更、修订科学数值和两贡献者实验中，每个在训练臂上满足主指标的实验都带有至少在一个家族未满足的守卫。",
+            "第二个预注册工具 CodeUpdateArena 未运行；CURE 与 masked fine-tuning 未作为基线运行。",
+            "存储对比比较同一接收者有无检索，没有自己的守卫，结果主要依赖少数库。",
+            "更大适配器是否提升容量上限仍开放（rank 64 三个种子平均提高保留但损失通用技能，混合、不可采纳；rank 128 只有一个种子）。",
+            "配置历史结果依赖一个 68 探针的基准和合成存储；历史感知与稠密准入结果是暂定的，未在真实用户存储上测试。",
+            "重要性、遗忘和贡献者测试各使用一个 7B 或 8B 基座和三个种子；重要性测试的相关性由一个模型评判者标记，没有一致性检查。",
+            "对保留效应如何随规模变化不作声明。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "保留先前知识是持续学习三个要求中最容易的：重放覆盖了模型知道的事实时，遗忘从无重放的 50 到 94% 降到 4 到 18%，在 7B 到 397B 混合专家模型的每个基座上成立。",
+            "学会一个事实已经改变需要把纠正陈述出来：六行成对改写把 Llama 的更新正确性从 39.9% 提到 81.5%，六行裸 old -> new 行达到 86.9%（Qwen 95.5%）；只给新值的重放在匹配设定下没有教会新名字。",
+            "模型照抄陈述的配对与方向：六行错误配对降到 23.8%（Llama）与 16.7%（Qwen）；六行中一半新在前把反向回答从 0 提到 59.6% 与 71.3%；固定行预算下方向竞争。",
+            "用上变更比知道它难：训练后的模型把新调用排在第一的比例是 59 到 88%，写出它的比例是 15 到 30%；只有过程性代码行提高了可执行通过率，绝对水平 7 到 17%。",
+            "在 Wikidata 31 夜流上，提问时读取存储（99.5%）匹配或超过训练进权重（97.3%）；在两贡献者测试中，共享存储把联合通过从 0% 提到 24.6%（Qwen）与 22.1%（Llama），而仅权重增益在该剂量下未越过校正阈值。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "更新实验是 Llama-3.1-8B 与 Qwen2.5-7B，4 位加 LoRA rank 16，两个阶段；增益是重命名的增益，值翻转未测试。",
+            "重放行与优化器步数匹配，每个种子从同一个 phase-1 适配器出发；只给新值的零结果只在该设定成立，不是一般结论。",
+            "探针与代码任务由同一模型家族撰写和评分，没有人类参与；后期实验多为三个种子、20 到 56 个事实，区间除注明外无多重性校正。",
+            "真实截止后变更、修订科学数值和两贡献者实验中，每个训练臂主指标都带有至少一个家族未满足的守卫。",
+            "存储对比没有自己的守卫，结果主要依赖少数库；配置历史结果依赖一个 68 探针基准和合成存储。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "值翻转、长更新流、软件之外的知识上的裸行配方尚未测试。",
+            "CodeUpdateArena 未运行；CURE 与 masked fine-tuning 未作为基线运行。",
+            "更大适配器是否提升容量上限仍开放（rank 64 混合、不可采纳；rank 128 单种子）。",
+            "保留效应如何随规模变化不作声明（基座家族、大小、适配器位置和知识负载沿阶梯一起变化）。",
+            "当存储可读时权重应携带什么仍是开放问题：在 Wikidata 流上权重学会了更新但没有超过检索；在 Qwen 上纠正训练的适配器仍能提供完整写出者所需的东西。",
+            "历史感知与稠密准入结果未在真实用户存储上测试；重要性测试的相关性没有一致性检查。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "防遗忘靠重放覆盖，学会变更靠把纠正写进重放行，用上变更靠过程性代码示例——而且行预算有限时，这些需求会互相竞争。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§3.1 第 1 段",
+      "quote": "After training with six paired rephrasings per changed fact, which state the old value beside the new, Llama-3.1-8B answered 95.1% of changed facts with the current value on the first dataset (77 of 81 answers over three seeds) and 81.5% on the second, against 58.0% and 39.9% under current-only replay",
+      "supports": "成对陈述把 Llama 在第二个数据集上的更新正确性从 39.9% 提到 81.5%"
+    },
+    {
+      "id": "S2",
+      "locator": "§3.1 第 3 段",
+      "quote": "Six bare rows reached 86.9% on Llama and 95.5% on Qwen, and six rephrasings at matched rows and steps were not better.",
+      "supports": "六行裸 old -> new 行达到 86.9%（Llama）与 95.5%（Qwen），匹配行数与步数的改写并不更好"
+    },
+    {
+      "id": "S3",
+      "locator": "§3.1 第 4 段",
+      "quote": "Six bare rows that pair each old symbol with another changed fact’s new symbol lowered update-correctness to 23.8%, below current-only replay and below no replay.",
+      "supports": "模型照抄陈述的配对，错误配对把更新正确性降到 23.8%"
+    },
+    {
+      "id": "S4",
+      "locator": "§3.2 “Replay keeps what the model knew.” 段",
+      "quote": "Without replay the dense bases forgot 50 to 85% and with replay 4 to 18%; the 397B base forgot 94.2% without replay, a ceiling-bounded estimate, and 11.2% with it.",
+      "supports": "重放把遗忘从 50 到 85% 降到 4 到 18%，397B 从 94.2% 降到 11.2%"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.2 表 2",
+      "quote": "REND | store’s current facts, held-out templates | 5.0% [4.1, 6.1] | 9.2% [6.0, 14.0] | 4.0% (2/50) | pass 3/3",
+      "supports": "从存储当前事实渲染的行遗忘 5.0%，陈旧答案 4.0%"
+    },
+    {
+      "id": "S6",
+      "locator": "§3.2 表 2",
+      "quote": "RAW | all kept phase-1 rows incl. 240 superseded | 7.4% [6.3, 8.7] | 14.6% [10.4, 20.0] | 26.0% (13/50) | pass 3/3",
+      "supports": "保留含被取代值的行带回旧值 26.0%"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.2 第 1 段",
+      "quote": "Across the trained conditions recognition ranged from 59 to 88% and writing from 15 to 30%, and no replay condition reached the pre-registered threshold of 50%.",
+      "supports": "训练后的模型识别新调用 59 到 88%，写出只有 15 到 30%"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.2 第 2 段",
+      "quote": "Procedural rows raised executable pass on both families and generic code rows had no detected effect, but absolute pass rates stayed at 7 to 17% for the procedural arms and pass counts are small",
+      "supports": "只有过程性代码行提高了可执行通过率，绝对水平 7 到 17%"
+    },
+    {
+      "id": "S9",
+      "locator": "§4.2 第 3 段",
+      "quote": "Procedural rows beat pairing on repair, 31.2% against 2.2% on Qwen and 22.2% against 6.5% on Llama, both significant after Holm correction",
+      "supports": "真实截止后变更上过程性行修复 31.2% 对 2.2%（Qwen）与 22.2% 对 6.5%（Llama）"
+    },
+    {
+      "id": "S10",
+      "locator": "§3.1 “Thirty-one nights on a public stream.” 段",
+      "quote": "At night 31 the nightly model answered 97.3% (95% item-clustered bootstrap [96.2, 98.2]) of 417 current-fact questions correctly, against 3.6% for the untrained base",
+      "supports": "31 夜 Wikidata 流上夜间模型回答 97.3%，未训练基座 3.6%"
+    },
+    {
+      "id": "S11",
+      "locator": "§3.3 第 1 段",
+      "quote": "Retrieving the top four of the seventeen shared notes from the store at question time raised joint pass from 0% to 24.6% on Qwen and to 22.1% on Llama",
+      "supports": "共享存储把两贡献者联合通过从 0% 提到 24.6%（Qwen）与 22.1%（Llama）"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.1 第 3 段",
+      "quote": "In the pre-registered test, writing half of six link rows new-before-old raised reverse answering from 0 to 59.6% on Llama and 71.3% on Qwen.",
+      "supports": "六行中一半新在前把反向回答从 0 提到 59.6% 与 71.3%"
+    },
+    {
+      "id": "S13",
+      "locator": "§4.1 第 4 段",
+      "quote": "The composed replay set trailed by 9 to 15 points on that question and led by 12.5 to 19.4 points on the operation probe, on all twelve seed contrasts.",
+      "supports": "固定行预算下方向竞争：组合重放在旧名问题落后、在操作探针领先"
+    },
+    {
+      "id": "S14",
+      "locator": "§6 “Adapter rank on the working store.” 段",
+      "quote": "Rank 64 lowered accuracy on 120 general-skill probes to 84.2% (99, 104 and 100 correct) against 92.5% for rank 32, worse on all three seeds (significant on two), and neither met the 95% gate.",
+      "supports": "rank 64 提高保留但降低通用技能，两者都未达到 95% 门槛"
+    },
+    {
+      "id": "S15",
+      "locator": "§4.2 第 3 段",
+      "quote": "Eight knowledge editors (ROME, MEMIT (Meng et al., 2023) and six variants) and the unedited model passed 0 of 180 held-out executable tasks in both families, against 6.7% and 12.2% for the procedural arm",
+      "supports": "八种知识编辑器与未编辑模型在可执行任务上 0/180，过程性臂 6.7% 与 12.2%"
+    }
+  ],
+  "limits": [
+    "更新结果使用每个家族一个 8B 级基座、4 位加 LoRA rank 16，两个阶段而非长更新流（除一条 31 夜流）。",
+    "值翻转在 current-only 重放下处于或接近天花板，仍未测试。",
+    "探针、描述短语和代码任务由同一模型家族的实例撰写和评分，没有人类撰写或评分。",
+    "后期实验多为每个家族三个种子、20 到 56 个事实，数百个区间除注明外没有多重性校正，排除零的区间是描述性的。",
+    "在真实截止后变更、修订科学数值和两贡献者实验中，每个在训练臂上满足主指标的实验都带有至少在一个家族未满足的守卫。",
+    "第二个预注册工具 CodeUpdateArena 未运行；CURE 与 masked fine-tuning 未作为基线运行。",
+    "存储对比比较同一接收者有无检索，没有自己的守卫，结果主要依赖少数库。",
+    "更大适配器是否提升容量上限仍开放（rank 64 三个种子平均提高保留但损失通用技能，混合、不可采纳；rank 128 只有一个种子）。",
+    "配置历史结果依赖一个 68 探针的基准和合成存储；历史感知与稠密准入结果是暂定的，未在真实用户存储上测试。",
+    "重要性、遗忘和贡献者测试各使用一个 7B 或 8B 基座和三个种子；重要性测试的相关性由一个模型评判者标记，没有一致性检查。",
+    "对保留效应如何随规模变化不作声明。"
+  ],
+  "suggestedValidation": [
+    "在值翻转数据集上测试裸行配方，筛选到 current-only 重放起点低于天花板。",
+    "在更大基座和长更新流上测试裸行与过程性配方。",
+    "运行 CodeUpdateArena，并把 CURE 与 masked fine-tuning 作为基线在可执行工具上运行。",
+    "由人类撰写探针并做人类有效性评分，覆盖每个工具的一个样本。",
+    "在新鲜项目上以单一声明的多重性校正对头条对比做确认性重跑。",
+    "在 HumanEval 守卫满足的条件下重跑真实截止后变更实验，例如在纠正期间保持散度惩罚。",
+    "用更多事实集簇重跑存储对比，使没有单一库承载存储效应。",
+    "在匹配步长下测试 rank 128，并增加 rank 32 与 128 的种子数。",
+    "在真实用户存储上测试配置历史对比，按读者准确率评分。",
+    "用第二个基座重跑重要性、遗忘和贡献者测试，并对相关性做人类或第二评判者的一致性检查。",
+    "做同家族规模扫描并固定适配器位置，以检验保留效应如何随规模变化。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51103.txt",
+    "materialChars": 202329,
+    "materialTruncated": true,
+    "usage": {
+      "prompt_tokens": 40290,
+      "completion_tokens": 9531,
+      "total_tokens": 49821
+    },
+    "generatedAt": "2027-01-02T00:45:24.164Z"
+  }
+}

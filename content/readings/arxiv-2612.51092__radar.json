@@ -1,0 +1,1060 @@
+{
+  "paperId": "arxiv-2612.51092",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:49:55.018Z",
+  "deck": "这项工作改了什么：SERG用双知识图记录修复及其适用上下文，不改权重实现跨组织持续适应。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文面向 agentic-ai 方向中的一个具体部署问题：同一个 agent 要在多个组织、客户或业务单元里反复执行同一套工作流，但每个组织都有自己的政策例外。论文举的例子很直白：一个客户允许 50 美元以下退款无需升级，另一个客户则要求任何退款都要经理批准。工作流本身大体标准，规则却随上下文变化，而且常常是隐性的，只有在被违反时才被发现。"
+        },
+        {
+          "type": "p",
+          "text": "问题签名是“Agents deployed across organizations face a structured stability-plasticity problem.” 也就是说，agent 必须同时保留“到处都成立”的流程知识，又学习“只在本地成立”的规则。论文把一条规则成立的上下文集合称为 scope（作用域）。难点在于：agent 遇到一条规则时，并不知道它的 scope 是全局还是局部；一条被错误限定作用域的规则，往往要到别处被误用时才暴露，而且输出可能仍然流畅、程序上合法。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文没有去微调模型权重，而是提出一个训练无关的修正层 SERG，用两张知识图分别表示可执行工作流和“错误—修复”经验，并把每次修复的上下文一起记录下来，供后续任务判断是否适用。作者还构造了 OrgWorld 两个企业基准（OrgWorld-AdOps 与 OrgWorld-Ledger），让合成组织在共享工作流下执行不同政策，且每条规则的真实 scope 对评测者已知、对 agent 隐藏。这使“跨组织适应”可以被受控测量。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作已经证明 agent 可以在不重训的情况下从经验中改进：把反思、洞察、可复用工作流、规则手册或长期记忆存到外部，再按任务相关性检索。论文认为这些工作通常按任务或环境组织记忆、按相关性检索，这只提供了隐式的 scoping；它们没有显式记录“这条修复在哪些上下文里被验证过”，因此难以区分跨上下文验证过的通用修复与只在单一组织验证过的局部修复。"
+        },
+        {
+          "type": "list",
+          "title": "论文直接对话的前作线索",
+          "items": [
+            "经验累积型 agent：Reflexion 的言语反思、ExpeL 从成功与失败中提取洞察、可复用技能与工作流、诱导规则与手册、演化 playbook 与策略记忆、长期记忆管理。论文承认它们能在不重训下显著改进，但指出其记忆通常按任务或环境组织、按相关性检索。",
+            "模型编辑中的 scope 概念：GRACE 只在编辑输入的邻域内应用存储的编辑，SERAC 用学习到的 scope 分类器判断编辑是否适用于新输入。论文把 scope 从事实编辑带到 agent 工作流的程序性规则，并增加“修复在哪些上下文被验证”这一证据来源。",
+            "上下文提供的政策与护栏系统：在运行时执行指定规则。论文把设定扩展到共享工作流下跨上下文变化的政策，其中局部规则可能文档不全，并可能覆盖标准做法。",
+            "执行期验证与恢复：自批评、工具或执行反馈、步骤级验证器、LLM 裁判。论文的验证组件结合机械检查与有证据支撑的裁判，不要求参考答案，并保留已验证修复供后续复用。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有经验累积型 agent 能记住“怎么修”，但通常不显式记录“这条修复在哪些组织上下文里被验证过”，因此无法可靠判断一条局部修复能否跨组织复用。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是给 agent 加一个即插即用的修正层：一张 Workflow KG 表示可执行步骤、转移和政策规则；一张 Error–Fix KG 记录带类型的失败、已验证修复及其上下文。规划时从工作流图选出当前任务的政策特定子图，检索相关修复经验；执行时由 stage guard 检查中间结果，失败则定位并触发有界重生成、回溯或重规划；离线抽象器把同类错误记录蒸馏成修复摘要，复用时再由 LLM 裁判判断当前证据是否支持同一诊断与动作。模型权重始终固定，适应只改变外部知识和后续执行的引导。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文没有改模型参数，也没有只改提示词，而是把“修复经验的作用域”做成显式、可检索、可验证的外部状态。这样同一条修复可以带着它被验证过的上下文被复用，而不是被无条件套用到所有组织。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "SERG 是修正层，不是保证器。论文明确说 stage guard 的接受是操作性决定，不保证最终正确；修复在错误上下文复用仍可能引入错误，即使通过运行时检查。金融等高风险操作仍需授权、独立检查与人工监督。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "SERG 的输入是一个基础 agent、当前任务材料（自然语言请求、结构化输入、组织文档或平台导出等），以及两张持久知识图；输出是经过 stage guard 检查、必要时修复后的任务执行结果，同时把新的失败与验证过的修复写回图。基础模型参数不变，适应发生在外部知识和对后续执行的引导上。"
+        },
+        {
+          "type": "table",
+          "caption": "SERG 的输入、输出与持久状态",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "任务材料（请求、结构化输入、组织文档/导出）、基础 agent、Workflow KG、Error–Fix KG"
+            ],
+            [
+              "输出",
+              "任务执行结果（API 操作或填好的报告），以及更新后的两张知识图"
+            ],
+            [
+              "持久状态",
+              "Workflow KG：步骤节点、转移边、链接到步骤的政策规则；Error–Fix KG：错误类型节点、错误实例、修复、原因、流水线阶段、上下文与结果"
+            ],
+            [
+              "不改变的部分",
+              "基础模型权重固定；测试时每个 held-out 实例从同一图快照独立运行，测试期间的图改动不带到下一个实例"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "SERG 的执行流程",
+          "items": [
+            {
+              "title": "规划：选政策特定子图",
+              "text": "规划器检查整个累积的 Workflow KG 和 Error–Fix KG 中的 warm-up 修复摘要，用任务材料从当前 Workflow KG 选出候选节点；若缺少必要步骤，可提出新步骤节点及连接转移。选中的步骤、转移和适用政策规则构成活动工作流子图，连同链接的修复摘要形成该实例后续读取的政策特定子图。新提出的步骤与转移在 workflow updater 提升前只对当前任务局部有效。"
+            },
+            {
+              "title": "执行与 stage guard 检查",
+              "text": "stage guard 检查每个阶段的输出是否支持推进工作流，覆盖显式执行失败和静默错误。它结合对元数据和环境响应的机械检查与有证据支撑的 LLM 判断，任一可拒绝该步骤。变更操作要求已验证的目标选择。guard 使用 agent 可访问的证据，不使用 held-out 参考答案。"
+            },
+            {
+              "title": "失败记录与恢复",
+              "text": "失败被记录，恢复过程在当前实现、较早步骤或计划中定位疑似来源，触发有界重生成、回溯或重规划。Error–Fix KG 中每个错误实例直接链接到其修复、原因和流水线阶段，并记录上下文、动作、状态和修复结果（包括失败尝试）。"
+            },
+            {
+              "title": "warm-up 更新：修复与工作流",
+              "text": "error–fix updater 在 SERG 执行期检查通过且基准评分器确认该次执行所有适用单元格或检查正确时，把已验证修复附到失败记录。离线抽象器把同一错误类型的链接记录蒸馏成修复摘要，概括反复出现的原因、出错阶段和上下文中成功的动作，存到错误类型节点。workflow updater 保留成功 episode 支持的可执行结构：在成功且包含探索的 episode 后，可存储学到的代码步骤及其 API 与意图，添加来自支持性读取的转移，并在 Error–Fix KG 中链接探索记录。"
+            },
+            {
+              "title": "测试时复用",
+              "text": "测试时 agent 检索 warm-up 摘要，但单个 warm-up 错误实例不可访问。复用修复摘要前，LLM 裁判检查当前证据是否支持同一诊断和动作。测试期间 SERG 只依赖执行期检查，基准评分器在运行后独立评分交付输出。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "scope(repair) = { contexts c | repair validated in c }",
+          "plain": "白话解释：一条修复的作用域不是预先声明的，而是由它被验证过的上下文集合来刻画。论文没有给出更形式化的公式；这里用集合写法概括其核心思想：修复在哪些组织/任务上下文中被验证过，就构成判断它能否复用的证据。复用时还要由 LLM 裁判检查当前证据是否支持同一诊断与动作。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：OrgWorld-Ledger 的 TAX-9 捆绑销售税务修复",
+          "text": "任务：Foxtrot 公司要求对 5,000 美元的硬件、软件和培训捆绑销售做组件级税务分析。基础 agent 和 SERG 第一次执行都识别出三个组件并引用了政策文档，但生成的代码只创建了一条 5,000 美元、TaxCodeRef 为 NON 的发票行，所有 API 调用返回 HTTP 200，代码报告成功。机械检查通过，得分 7/8，与基础 agent 相同。stage guard 的 LLM 裁判读取创建的发票，指出“单条 Physical Goods 行、TaxCode NON，既没有拆分产品/服务组件，也没有计算任何税”，定位到 codegen 步骤，触发回溯到 codegen。第二次执行消费分析步骤产生的 line_plan，创建三条发票行（2000 产品 TAX、1500 产品 TAX、1500 服务 TAX），得分 8/8。论文指出：故障是 agent 自身分析与下一步动作之间的分歧，对所有机械信号不可见；裁判读取创建的文档，修复落在写代码的步骤上。代价是 2 次 codegen 调用（33.5k + 8.2k tokens）对 1 次（19.1k + 3.6k），外加 11 次裁判调用。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：在 OrgWorld-AdOps 和 OrgWorld-Ledger 上用三个骨干模型（Gemma 4 26B A4B、GPT-5.6 Luna、Claude Sonnet 5）评测；另在 AppWorld 和 SpreadsheetBench 2 上用 Luna 与 Sonnet 评测。OrgWorld 与 AppWorld 的基础 agent 是 ReAct，SpreadsheetBench 2 用 SWE-agent。OrgWorld 的 plain baseline 收到任务输入和完整文档；few-shot baseline 在 OrgWorld 上把训练集所有输入—输出对放进提示，在 AppWorld 上用基准提供的两个演示。SERG 默认先用训练集、再用开发集 warm-up 填充两张图；SERG (train-only) 只用训练集。每个 held-out 实例从同一图快照独立运行，测试期间的图改动不带到下一个实例。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1 关键结果（分数为百分比；OrgWorld-AdOps 为按 campaign 等权平均的单元格准确率，OrgWorld-Ledger 为任务成功率，AppWorld 为 Test-Challenge 成功率，SpreadsheetBench 2 为 full-task pass rate）",
+          "headers": [
+            "骨干",
+            "配置",
+            "OrgWorld-AdOps Cell acc.",
+            "OrgWorld-Ledger Success",
+            "AppWorld Challenge",
+            "SpreadsheetBench 2 Full pass"
+          ],
+          "rows": [
+            [
+              "Gemma 4 26B A4B",
+              "Baseline",
+              "23.4",
+              "12.5",
+              "—",
+              "—"
+            ],
+            [
+              "Gemma 4 26B A4B",
+              "Baseline + Few-shot",
+              "24.5",
+              "12.5",
+              "—",
+              "—"
+            ],
+            [
+              "Gemma 4 26B A4B",
+              "SERG (train-only)",
+              "39.5",
+              "20.8",
+              "—",
+              "—"
+            ],
+            [
+              "Gemma 4 26B A4B",
+              "SERG (ours)",
+              "39.5",
+              "24.2",
+              "—",
+              "—"
+            ],
+            [
+              "GPT-5.6 Luna",
+              "Baseline",
+              "44.7",
+              "20.8",
+              "19.0",
+              "29.0"
+            ],
+            [
+              "GPT-5.6 Luna",
+              "Baseline + Few-shot",
+              "44.1",
+              "29.2",
+              "29.8",
+              "—"
+            ],
+            [
+              "GPT-5.6 Luna",
+              "SERG (train-only)",
+              "44.8",
+              "29.2",
+              "48.2",
+              "31.0"
+            ],
+            [
+              "GPT-5.6 Luna",
+              "SERG (ours)",
+              "52.5",
+              "33.3",
+              "53.6",
+              "34.0"
+            ],
+            [
+              "Claude Sonnet 5",
+              "Baseline",
+              "71.3",
+              "17.5",
+              "45.2",
+              "32.0"
+            ],
+            [
+              "Claude Sonnet 5",
+              "Baseline + Few-shot",
+              "71.3",
+              "40.0",
+              "47.6",
+              "—"
+            ],
+            [
+              "Claude Sonnet 5",
+              "SERG (train-only)",
+              "69.0",
+              "43.3",
+              "57.7",
+              "34.0"
+            ],
+            [
+              "Claude Sonnet 5",
+              "SERG (ours)",
+              "77.0",
+              "49.2",
+              "60.1",
+              "37.0"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在 OrgWorld 两个基准上，SERG 对三个骨干都超过 plain 和 few-shot 中较强的一个。论文摘要给出的范围是 4.2–15.0 个百分点；正文按基准拆开是 OrgWorld-Ledger 4.2–11.7、OrgWorld-AdOps 5.7–15.0。在 OrgWorld-Ledger 的 23 个局部政策覆盖标准流程的冲突实例上，SERG 把合规数从 Luna 的 0 提到 12、从 Sonnet 的 2 提到 17（相对 few-shot）。外部基准上，AppWorld Test-Challenge 相对 few-shot 提升 12.5–23.8 个百分点，SpreadsheetBench 2 full-task pass rate 提升 5.0 个百分点。RQ3 显示，把 warm-up 从训练集扩展到训练+开发集后，OrgWorld 六个分数中五个提升、一个持平（Gemma 在 OrgWorld-AdOps 持平）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持 SERG 在 OrgWorld 两个基准上对三个骨干均超过较强基线；S2 支持局部政策冲突下的合规提升；S3 支持外部基准上的泛化。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 1 中破折号表示在该骨干上下文窗口内无法完成评测：Gemma 在 AppWorld 和 SpreadsheetBench 2 的所有配置，以及 Luna 和 Sonnet 在 SpreadsheetBench 2 的 few-shot 基线。OrgWorld-AdOps 的单元格准确率是按 10 个 campaign 等权平均，两种报告格式各占一半权重；测试 token 不含 warm-up 成本，warm-up 成本另见图 6。SERG 在 OrgWorld 上测试 token 少于 few-shot 基线，但 plain 基线通常比 SERG 用更少 token；SpreadsheetBench 2 上 SERG 比 SWE-agent 基线多用约 14.5%（Luna）和 10.2%（Sonnet）的每实例测试 token。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "修复抽象（repair abstraction）",
+              "setup": "对 Luna 和 Sonnet，在训练 warm-up、开发 warm-up 和测试全程禁用离线摘要步骤；保留失败记录、修复验证和工作流更新，且与完整 SERG 一样，测试 agent 不可访问单个 warm-up 错误实例。",
+              "result": "两个骨干在四个基准上性能均下降。最大降幅是 OrgWorld-Ledger 上 Sonnet 的 18.3 个百分点，从 120 个中解出 59 个降到 37 个。",
+              "conclusion": "在 stage guard 和运行时修复都保留的条件下，可复用修复摘要带来额外收益。",
+              "status": "reported"
+            },
+            {
+              "name": "工作流更新（workflow updates）",
+              "setup": "禁用学到的步骤与转移到 Workflow KG 的提升，并跳过 Error–Fix KG 中链接的探索记录；离线修复抽象保持启用。",
+              "result": "在 OrgWorld-Ledger 上对 Luna 和 Sonnet 都提升任务成功率；在 AppWorld Test-Challenge 上只对 Sonnet 提升；在 SpreadsheetBench 2 上只有 Sonnet 的单元格通过率提升；在 OrgWorld-AdOps 上 Sonnet 持平、Luna 启用工作流更新时略低。",
+              "conclusion": "工作流更新的收益依赖基准与骨干，并非一致正向；论文未报告其统计显著性。",
+              "status": "reported"
+            },
+            {
+              "name": "额外开发经验（RQ3，持续学习）",
+              "setup": "比较 SERG (train-only) 与 SERG (ours，训练+开发 warm-up) 在同一 held-out 测试实例上的表现，修正机制固定。",
+              "result": "OrgWorld 六个分数中五个提升、一个持平（Gemma 在 OrgWorld-AdOps）。在 OrgWorld-Ledger 上，即使禁用任一更新函数，额外开发经验仍提升两个骨干的任务成功率（附录 A.1 表 5）。",
+              "conclusion": "在不更新模型权重的情况下，累积修正经验可改善 held-out 表现；部分系统中持续改进仍可能。",
+              "status": "reported"
+            },
+            {
+              "name": "stage guard 与运行时修复的消融",
+              "setup": "材料未提供单独禁用 stage guard 或运行时修复的消融实验。",
+              "result": "材料未报告。",
+              "conclusion": "无法从现有材料判断这两个组件各自的独立贡献；论文的消融只覆盖修复抽象和工作流更新。",
+              "status": "not_reported"
+            },
+            {
+              "name": "LLM 裁判在修复摘要复用前的检查",
+              "setup": "材料描述了复用前由 LLM 裁判检查当前证据是否支持同一诊断与动作，但未提供禁用该检查的消融。",
+              "result": "材料未报告。",
+              "conclusion": "该检查对误用修复的抑制效果未被单独量化。",
+              "status": "not_reported"
+            },
+            {
+              "name": "OrgWorld-AdOps 上的工作流更新消融",
+              "setup": "表 2 报告了 OrgWorld-AdOps 上禁用工作流更新的结果。",
+              "result": "Luna 53.3 对完整 SERG 52.5，Sonnet 77.0 对 77.0。",
+              "conclusion": "在该基准上工作流更新没有一致收益，Luna 甚至略低；论文未解释原因。",
+              "status": "reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的核心结论是“修复抽象”在四个基准、两个骨干上一致有效，而“工作流更新”的收益更依赖基准和骨干。论文还做了错误分析：在 OrgWorld-Ledger 的 23 个局部政策冲突实例上，SERG 相对 few-shot 把合规数从 Luna 的 0 提到 12、从 Sonnet 的 2 提到 17；在 120 个 held-out 实例的修复轨迹中，有至少两次评分执行的实例里分数不变最常见，但改善多于退化，每个骨干有 8–10 个实例从严格失败转为通过。错误族分析显示政策合规错误净减少最多（Luna 少 20 个、Sonnet 少 14 个），机械错误也下降，语义错误减少较小或没有净减少。需要注意，修复轨迹描述的是修复过程，不等于相对基线多解决了任务。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限与风险提示",
+          "items": [
+            "stage guard 的接受是操作性决定，不保证最终正确（§4.2）。",
+            "修复在错误上下文复用时仍可能引入错误，即使通过运行时检查；金融等高风险操作需要授权、独立检查与人工监督（Impact Statement）。",
+            "合成基准存在真实性、标签正确性、多样性和对生成模型家族偏置等合理质疑；论文称围绕这些问题设计并报告了证据（§3.1、§3.4）。",
+            "OrgWorld-Ledger 的文档由 LLM 实现，论文用三个模型家族评测并分别报告结果（§3.4）。",
+            "测试 token 不含 warm-up 成本；考虑构建和使用系统的总成本时应计入 warm-up（附录 A.2）。",
+            "材料未明确列出论文自述局限的完整清单；以上是材料中可定位的风险与限制陈述。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "SERG 是一个训练无关的修正层，用 Workflow KG 和 Error–Fix KG 记录带类型的失败、已验证修复及其上下文，不更新模型权重。",
+            "在 OrgWorld-AdOps 和 OrgWorld-Ledger 上，SERG 对三个骨干都超过 plain 和 few-shot 中较强的一个，提升 4.2–15.0 个百分点。",
+            "在 OrgWorld-Ledger 的 23 个局部政策覆盖标准流程的冲突实例上，SERG 相对 few-shot 把合规数从 Luna 的 0 提到 12、从 Sonnet 的 2 提到 17。",
+            "在 AppWorld Test-Challenge 和 SpreadsheetBench 2 上，SERG 相对 few-shot 分别提升 12.5–23.8 个百分点和 5.0 个百分点。",
+            "把 warm-up 从训练集扩展到训练+开发集后，OrgWorld 六个分数中五个提升、一个持平，且不更新模型权重。",
+            "禁用修复抽象在两个骨干、四个基准上均降低性能；禁用工作流更新的效果依赖基准与骨干。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "评测在 OrgWorld 两个合成企业基准和两个外部基准上进行；OrgWorld 的规则 scope 由构造已知、对 agent 隐藏。",
+            "SERG 默认使用训练集加开发集 warm-up；与基线的比较包含累积的图知识，RQ3 才单独隔离额外开发经验。",
+            "每个 held-out 实例从同一图快照独立运行，测试期间的图改动不带到下一个实例。",
+            "OrgWorld-AdOps 的单元格准确率按 campaign 等权平均；测试 token 不含 warm-up 成本。",
+            "Gemma 在 AppWorld 和 SpreadsheetBench 2 上因上下文窗口无法完成评测；Luna 和 Sonnet 在 SpreadsheetBench 2 的 few-shot 基线也无法完成。",
+            "stage guard 的接受是操作性决定，不保证最终正确；修复复用仍可能引入错误。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告单独禁用 stage guard 或运行时修复的消融，无法判断这两个组件的独立贡献。",
+            "材料未报告复用前 LLM 裁判检查的消融，其抑制误用修复的效果未被单独量化。",
+            "工作流更新在 OrgWorld-AdOps 上对 Luna 略降、对 Sonnet 持平，论文未解释原因，也未报告统计显著性。",
+            "OrgWorld 是合成基准，论文承认真实性、标签正确性、多样性和生成模型偏置等问题，但材料未给出与真实企业部署的对照。",
+            "材料未报告 warm-up 成本与测试收益的完整权衡数字（图 6 给出 token 使用，但未在正文给出成本效益结论）。",
+            "材料未报告跨组织规则随时间变化的在线适应实验；论文的持续学习证据来自训练+开发 warm-up 的累积。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "SERG 的启示是：跨组织 agent 的持续适应不必改权重，但必须把“修复在哪些上下文被验证过”作为一等证据记录下来，并在复用时检查当前证据是否支持同一诊断与动作；它的收益在合成企业基准上明确，但工作流更新的收益依赖基准与骨干，且运行时检查不保证最终正确。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 4 句",
+      "quote": "On both OrgWorld benchmarks, SERG outperforms the stronger of the plain and few-shot baselines by 4.2-15.0 percentage points across three LLM backbones.",
+      "supports": "SERG 在 OrgWorld 两个基准上对三个骨干均超过较强基线，提升 4.2–15.0 个百分点。"
+    },
+    {
+      "id": "S2",
+      "locator": "§6.2 表 3 上方段落",
+      "quote": "SERG increases compliance from 0 to 12 instances for Luna and from 2 to 17 for Sonnet (Table 3), showing its benefit when organization-specific rules conflict with standard procedures.",
+      "supports": "在 23 个局部政策覆盖标准流程的冲突实例上，SERG 相对 few-shot 提升合规数。"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要第 5 句",
+      "quote": "SERG also generalizes well to external benchmarks, improving task success on AppWorld Test-Challenge and full-task pass rates on SpreadsheetBench 2.",
+      "supports": "SERG 在外部基准 AppWorld Test-Challenge 和 SpreadsheetBench 2 上也有提升。"
+    },
+    {
+      "id": "S4",
+      "locator": "§6.1 表 2 下方 Repair abstraction 段",
+      "quote": "Disabling repair abstraction lowered performance for both backbones on all four benchmarks (Table 2).",
+      "supports": "修复抽象消融在两个骨干、四个基准上均降低性能。"
+    },
+    {
+      "id": "S5",
+      "locator": "§6.1 表 2 下方 Workflow updates 段",
+      "quote": "Workflow updates improved task success for both Luna and Sonnet on OrgWorld-Ledger and for Sonnet alone on AppWorld Test-Challenge.",
+      "supports": "工作流更新的收益依赖基准与骨干，并非一致正向。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.2 Continual learning from accumulated experience (RQ3)",
+      "quote": "Adding development experience to the train-only warm-up improves five of six OrgWorld scores, with a tie for Gemma on OrgWorld-AdOps (Figure 4).",
+      "supports": "额外开发经验在 OrgWorld 六个分数中五个提升、一个持平。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.2 Stage Guard and Recovery 第 1 段",
+      "quote": "Acceptance is an operational decision, not a guarantee of final correctness.",
+      "supports": "stage guard 的接受是操作性决定，不保证最终正确。"
+    },
+    {
+      "id": "S8",
+      "locator": "Impact Statement",
+      "quote": "A repair can also introduce errors when applied in a different context, even when it passes runtime checks.",
+      "supports": "修复在错误上下文复用仍可能引入错误，即使通过运行时检查。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.1 Metrics and costs 段",
+      "quote": "Test-token counts sum input and output tokens, in millions across the test set for OrgWorld and in thousands per test instance for SpreadsheetBench 2.",
+      "supports": "测试 token 的统计口径，且表 1 注明不含 warm-up 成本。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.1 Two Complementary Knowledge Graphs 第 1 段",
+      "quote": "The Workflow KG represents executable steps as nodes and transitions between them as edges, with policy rules linked to the steps they constrain (Figure 3).",
+      "supports": "Workflow KG 的结构：步骤为节点、转移为边、政策规则链接到受约束步骤。"
+    },
+    {
+      "id": "S11",
+      "locator": "§4.1 Two Complementary Knowledge Graphs 第 2 段",
+      "quote": "Each error-type node groups error instances. Each instance links directly to its fix, cause, and pipeline stage (Figure 3).",
+      "supports": "Error–Fix KG 的结构：错误类型节点分组实例，实例链接修复、原因和流水线阶段。"
+    },
+    {
+      "id": "S12",
+      "locator": "§4.3 Two KG Updaters 第 1 段",
+      "quote": "Before reusing it, an LLM judge checks whether the current evidence supports the same diagnosis and action.",
+      "supports": "复用修复摘要前由 LLM 裁判检查当前证据是否支持同一诊断与动作。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.1 Conditions and correction experience 第 2 段",
+      "quote": "Within each configuration, every held-out instance runs independently from the same starting snapshot with fixed backbone parameters.",
+      "supports": "测试时每个 held-out 实例从同一图快照独立运行，测试期间的图改动不带到下一个实例。"
+    },
+    {
+      "id": "S14",
+      "locator": "§6.2 Error Analysis 第 2 段",
+      "quote": "Among instances with at least two scored executions, unchanged scores are the most common outcome, but improvements outnumber degradations.",
+      "supports": "修复轨迹中分数不变最常见，但改善多于退化。"
+    },
+    {
+      "id": "S15",
+      "locator": "§6.2 Error Analysis 第 4 段",
+      "quote": "Policy-compliance errors show the largest net reduction for both backbones, with 20 fewer errors for Luna and 14 fewer for Sonnet.",
+      "supports": "错误族分析中政策合规错误净减少最多。"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.2 Accuracy and token cost 段",
+      "quote": "Both SERG configurations use fewer test tokens than the few-shot baseline in every OrgWorld setting, and SERG with the default warm-up also achieves higher accuracy.",
+      "supports": "SERG 在 OrgWorld 上测试 token 少于 few-shot 基线，且默认 warm-up 的 SERG 准确率更高。"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.2 Accuracy and token cost 段",
+      "quote": "On SpreadsheetBench 2, SERG improves accuracy and uses approximately 14.5% more test tokens per instance with Luna and 10.2% more with Sonnet than the corresponding SWE-agent baseline.",
+      "supports": "SpreadsheetBench 2 上 SERG 比 SWE-agent 基线多用约 14.5%（Luna）和 10.2%（Sonnet）的每实例测试 token。"
+    },
+    {
+      "id": "S18",
+      "locator": "§6.1 Ablation Study 第 1 段",
+      "quote": "For Luna and Sonnet, we compare full SERG with two variants. Each disables one function throughout training warm-up, development warm-up, and testing.",
+      "supports": "消融设置：对 Luna 和 Sonnet 比较完整 SERG 与两个变体，每个变体在训练 warm-up、开发 warm-up 和测试全程禁用一个功能。"
+    },
+    {
+      "id": "S19",
+      "locator": "§6.1 Ablation Study 第 2 段",
+      "quote": "The repair-abstraction variant disables the offline step that summarizes validated repairs by error type. It retains failure logging, fix validation, and workflow updates.",
+      "supports": "修复抽象变体的具体设置：禁用离线摘要步骤，保留失败记录、修复验证和工作流更新。"
+    },
+    {
+      "id": "S20",
+      "locator": "§6.1 Ablation Study 第 3 段",
+      "quote": "The workflow-update variant disables promotion of learned steps and transitions to the Workflow KG and skips the linked exploration record in the Error–Fix KG.",
+      "supports": "工作流更新变体的具体设置：禁用学到的步骤与转移到 Workflow KG 的提升，并跳过 Error–Fix KG 中链接的探索记录。"
+    },
+    {
+      "id": "S21",
+      "locator": "§6.1 Repair abstraction 段",
+      "quote": "The largest drop was 18.3 percentage points on OrgWorld-Ledger with Sonnet, from 59 to 37 solved instances out of 120.",
+      "supports": "修复抽象消融的最大降幅是 OrgWorld-Ledger 上 Sonnet 的 18.3 个百分点。"
+    },
+    {
+      "id": "S22",
+      "locator": "§6.1 Correction experience and repair abstraction 段",
+      "quote": "On OrgWorld-Ledger, additional development experience improved task success for both backbones even when either update function was disabled, showing that continual improvement remains possible in the partial system (Appendix A.1, Table 5).",
+      "supports": "即使禁用任一更新函数，额外开发经验仍提升 OrgWorld-Ledger 上两个骨干的任务成功率。"
+    },
+    {
+      "id": "S23",
+      "locator": "§3.1 Why Synthetic Organizations 第 1 段",
+      "quote": "Synthetic organizations let us declare each rule’s scope before generating any data.",
+      "supports": "OrgWorld 的规则 scope 由构造已知、对 agent 隐藏。"
+    },
+    {
+      "id": "S24",
+      "locator": "§3.1 Why Synthetic Organizations 第 2 段",
+      "quote": "Synthetic benchmarks also raise reasonable questions about realism (Liu et al., 2024), label correctness (Zhu et al., 2025), diversity (Long et al., 2024), and bias toward the generating model family (Xu et al., 2026; Panickssery et al., 2024); see also Reuel et al. (2024).",
+      "supports": "论文承认合成基准存在真实性、标签正确性、多样性和生成模型偏置等合理质疑。"
+    },
+    {
+      "id": "S25",
+      "locator": "§5.1 Metrics and costs 段",
+      "quote": "On OrgWorld-AdOps, we compute the fraction of correct cells within each of the ten held-out campaigns, then take the unweighted mean of those ten accuracies.",
+      "supports": "OrgWorld-AdOps 的单元格准确率按 10 个 campaign 等权平均。"
+    },
+    {
+      "id": "S26",
+      "locator": "§5.1 Benchmarks, backbones, and agent frameworks 第 1 段",
+      "quote": "We evaluate OrgWorld-AdOps and OrgWorld-Ledger with Gemma 4 26B A4B, GPT-5.6 Luna, and Claude Sonnet 5.",
+      "supports": "OrgWorld 评测使用三个骨干模型。"
+    },
+    {
+      "id": "S27",
+      "locator": "§5.1 Benchmarks, backbones, and agent frameworks 第 1 段",
+      "quote": "We also evaluate Luna and Sonnet on AppWorld (Trivedi et al., 2024) and on the original release of SpreadsheetBench 2.",
+      "supports": "外部基准 AppWorld 和 SpreadsheetBench 2 只用 Luna 与 Sonnet 评测。"
+    },
+    {
+      "id": "S28",
+      "locator": "§5.1 Conditions and correction experience 第 1 段",
+      "quote": "On OrgWorld-AdOps and OrgWorld-Ledger, we include all input–output pairs from the corresponding training split in each few-shot prompt to narrow the information gap between the baseline and SERG.",
+      "supports": "OrgWorld 的 few-shot 基线把训练集所有输入—输出对放进提示。"
+    },
+    {
+      "id": "S29",
+      "locator": "§5.1 Conditions and correction experience 第 1 段",
+      "quote": "By default, SERG populates its two knowledge graphs by executing instances from the training split and then continuing on the development split of the same benchmark.",
+      "supports": "SERG 默认先用训练集、再用开发集 warm-up 填充两张图。"
+    },
+    {
+      "id": "S30",
+      "locator": "§5.1 Conditions and correction experience 第 2 段",
+      "quote": "RQ3 compares default SERG with SERG (train-only) on the same test instances to measure the effect of additional development experience with the correction mechanisms held fixed.",
+      "supports": "RQ3 通过比较默认 SERG 与 train-only 来隔离额外开发经验的效果。"
+    },
+    {
+      "id": "S31",
+      "locator": "§5.2 Improvement over base agents (RQ1) 段",
+      "quote": "SERG outperforms both the plain and few-shot baselines for all three backbones on both OrgWorld benchmarks (Table 1).",
+      "supports": "SERG 在 OrgWorld 两个基准上对三个骨干都超过 plain 和 few-shot 基线。"
+    },
+    {
+      "id": "S32",
+      "locator": "§5.2 Generalization beyond OrgWorld (RQ2) 段",
+      "quote": "On AppWorld, SERG improves on the plain baseline on both test splits with both backbones (Table 1).",
+      "supports": "SERG 在 AppWorld 两个测试划分上都超过 plain 基线。"
+    },
+    {
+      "id": "S33",
+      "locator": "§5.2 Generalization beyond OrgWorld (RQ2) 段",
+      "quote": "On SpreadsheetBench 2, adding SERG to SWE-agent improves both full-task and cell pass rates with both backbones.",
+      "supports": "SERG 在 SpreadsheetBench 2 上对两个骨干都提升 full-task 和 cell pass rate。"
+    },
+    {
+      "id": "S34",
+      "locator": "§6.2 Repair outcomes 段",
+      "quote": "During repair, 8–10 instances per backbone transition from failure to strict success.",
+      "supports": "修复轨迹中每个骨干有 8–10 个实例从严格失败转为通过。"
+    },
+    {
+      "id": "S35",
+      "locator": "§6.2 Error taxonomy on OrgWorld-Ledger 段",
+      "quote": "Mechanical errors also decline, while semantic errors show smaller or no net reductions (Figure 5).",
+      "supports": "机械错误也下降，语义错误减少较小或没有净减少。"
+    },
+    {
+      "id": "S36",
+      "locator": "§4.2 Stage Guard and Recovery 第 1 段",
+      "quote": "It combines mechanical checks against metadata and environment responses with an evidence-grounded LLM judgment; either can reject a step.",
+      "supports": "stage guard 结合机械检查与有证据支撑的 LLM 判断，任一可拒绝步骤。"
+    },
+    {
+      "id": "S37",
+      "locator": "§4.3 Two KG Updaters 第 1 段",
+      "quote": "During warm-up, the error–fix updater attaches a validated repair to its failure record when SERG’s execution-time checks pass and the benchmark grader confirms that every applicable cell or check in that execution is correct.",
+      "supports": "warm-up 时修复被附到失败记录的条件：执行期检查通过且基准评分器确认该次执行所有适用单元格或检查正确。"
+    },
+    {
+      "id": "S38",
+      "locator": "§4.3 Two KG Updaters 第 2 段",
+      "quote": "After an episode completes successfully under the execution checks and includes exploration, the updater can store a learned code step with its APIs and intent, add transitions from supporting reads, and link the learned step to a record of the exploration in the Error–Fix KG.",
+      "supports": "workflow updater 在成功且包含探索的 episode 后可存储学到的代码步骤、添加转移并链接探索记录。"
+    },
+    {
+      "id": "S39",
+      "locator": "§4.1 Two Complementary Knowledge Graphs 第 2 段",
+      "quote": "At test time the agent retrieves warm-up summaries, while individual warm-up instances remain inaccessible.",
+      "supports": "测试时 agent 检索 warm-up 摘要，但单个 warm-up 错误实例不可访问。"
+    },
+    {
+      "id": "S40",
+      "locator": "§4.1 Two Complementary Knowledge Graphs 第 1 段",
+      "quote": "Proposed steps and transitions remain local to the task until the workflow updater promotes them.",
+      "supports": "新提出的步骤与转移在 workflow updater 提升前只对当前任务局部有效。"
+    },
+    {
+      "id": "S41",
+      "locator": "§4.2 Stage Guard and Recovery 第 2 段",
+      "quote": "For Kindred Pet Care, the guard checked a recalled one-entry-per-item rule by counting packets instead of the items they contained. It rejected a correct extraction, and the subsequent repair assigned an item to the wrong row (Appendix B.3).",
+      "supports": "stage guard 可能误用回忆的规则并拒绝正确抽取，后续修复反而引入错误。"
+    },
+    {
+      "id": "S42",
+      "locator": "§4.2 Stage Guard and Recovery 第 2 段",
+      "quote": "For NovaBright Energy in OrgWorld-AdOps, the guard flagged missing required fields and then empty extractions. After two revisions, the report covered all eleven routed items.",
+      "supports": "stage guard 在 OrgWorld-AdOps 上通过两次修订恢复全部 11 个路由项。"
+    },
+    {
+      "id": "S43",
+      "locator": "§5.1 Metrics and costs 段",
+      "quote": "We compute differences in task success from pass counts before rounding.",
+      "supports": "任务成功率的差异在舍入前由通过计数计算。"
+    },
+    {
+      "id": "S44",
+      "locator": "§5.1 Metrics and costs 段",
+      "quote": "Test-token counts sum input and output tokens, in millions across the test set for OrgWorld and in thousands per test instance for SpreadsheetBench 2. Appendix A.2 gives the breakdown and the separate OrgWorld warm-up costs.",
+      "supports": "测试 token 的统计口径，且 warm-up 成本另在附录 A.2 报告。"
+    },
+    {
+      "id": "S45",
+      "locator": "§5.1 Metrics and costs 段",
+      "quote": "A task instance is one benchmark input assigned to the agent. It can yield multiple executions during repair and multiple scored output cells.",
+      "supports": "一个任务实例在修复期间可产生多次执行和多个评分输出单元格。"
+    },
+    {
+      "id": "S46",
+      "locator": "§5.1 Metrics and costs 段",
+      "quote": "On OrgWorld-AdOps, we compute the fraction of correct cells within each of the ten held-out campaigns, then take the unweighted mean of those ten accuracies. Five reports contain 279 scored cells in total. The other five require one row per placement per day and contain 14,462 cells in total. Averaging by campaign gives the two report formats equal weight.",
+      "supports": "OrgWorld-AdOps 按 campaign 等权平均，两种报告格式各占一半权重。"
+    },
+    {
+      "id": "S47",
+      "locator": "§5.1 Metrics and costs 段",
+      "quote": "OrgWorld-Ledger reports the fraction of 120 held-out company–scenario pairs solved, and AppWorld reports the same metric on 168 instances per test split.",
+      "supports": "OrgWorld-Ledger 报告 120 个 held-out 公司—场景对中解决的比例；AppWorld 每个测试划分 168 个实例。"
+    },
+    {
+      "id": "S48",
+      "locator": "§5.1 Metrics and costs 段",
+      "quote": "SpreadsheetBench 2 reports full-task pass rate as its primary metric and cell pass rate for partial correctness.",
+      "supports": "SpreadsheetBench 2 以 full-task pass rate 为主指标，cell pass rate 为部分正确性指标。"
+    },
+    {
+      "id": "S49",
+      "locator": "§5.1 Benchmarks, backbones, and agent frameworks 第 1 段",
+      "quote": "We use ReAct (Yao et al., 2023) as the base agent on OrgWorld-AdOps, OrgWorld-Ledger, and AppWorld, and SWE-agent (Yang et al., 2024) on SpreadsheetBench 2.",
+      "supports": "OrgWorld 与 AppWorld 用 ReAct，SpreadsheetBench 2 用 SWE-agent。"
+    },
+    {
+      "id": "S50",
+      "locator": "§5.1 Benchmarks, backbones, and agent frameworks 第 1 段",
+      "quote": "Our SpreadsheetBench 2 evaluation covers 192 Financial Modeling and Template (template filling) instances. Our split contains 41 training, 51 development, and 100 held-out test instances, with 50 test instances from each category.",
+      "supports": "SpreadsheetBench 2 评测覆盖 192 个 Financial Modeling 和 Template 实例，划分为 41 训练、51 开发、100 held-out 测试。"
+    },
+    {
+      "id": "S51",
+      "locator": "§5.1 Benchmarks, backbones, and agent frameworks 第 1 段",
+      "quote": "On AppWorld, Test-Challenge is the primary split and Test-Normal provides an easier comparison.",
+      "supports": "AppWorld 以 Test-Challenge 为主划分，Test-Normal 为较易比较。"
+    },
+    {
+      "id": "S52",
+      "locator": "§5.1 Conditions and correction experience 第 1 段",
+      "quote": "On AppWorld, the few-shot baseline uses the two demonstrations supplied by the benchmark.",
+      "supports": "AppWorld 的 few-shot 基线使用基准提供的两个演示。"
+    },
+    {
+      "id": "S53",
+      "locator": "§5.1 Conditions and correction experience 第 2 段",
+      "quote": "On AppWorld, training and additional development warm-up use 57 instances each. The corresponding SpreadsheetBench 2 splits contain 41 and 51 instances (Appendix A.4).",
+      "supports": "AppWorld 训练和额外开发 warm-up 各用 57 个实例；SpreadsheetBench 2 对应划分为 41 和 51 个实例。"
+    },
+    {
+      "id": "S54",
+      "locator": "§5.2 Continual learning from accumulated experience (RQ3)",
+      "quote": "On AppWorld, the additional development experience improves Test-Challenge success for both backbones, while Test-Normal success holds steady for Luna and declines slightly for Sonnet.",
+      "supports": "额外开发经验在 AppWorld 上提升两个骨干的 Test-Challenge 成功率，Test-Normal 上 Luna 持平、Sonnet 略降。"
+    },
+    {
+      "id": "S55",
+      "locator": "§5.2 Continual learning from accumulated experience (RQ3)",
+      "quote": "On SpreadsheetBench 2, both backbones solve more complete task instances, although Luna’s cell pass rate falls slightly.",
+      "supports": "额外开发经验在 SpreadsheetBench 2 上让两个骨干解出更多完整任务实例，但 Luna 的 cell pass rate 略降。"
+    },
+    {
+      "id": "S56",
+      "locator": "§5.2 Accuracy and token cost 段",
+      "quote": "The plain baseline generally uses fewer tokens than SERG.",
+      "supports": "plain 基线通常比 SERG 用更少 token。"
+    },
+    {
+      "id": "S57",
+      "locator": "§6.1 Workflow updates 段",
+      "quote": "Only Sonnet gained in cell pass rate on SpreadsheetBench 2, while on OrgWorld-AdOps Sonnet tied and Luna scored slightly lower with workflow updates enabled.",
+      "supports": "工作流更新在 SpreadsheetBench 2 上只有 Sonnet 的 cell pass rate 提升；在 OrgWorld-AdOps 上 Sonnet 持平、Luna 略低。"
+    },
+    {
+      "id": "S58",
+      "locator": "§6.1 Repair abstraction 段",
+      "quote": "Because the stage guard and runtime repair remain active in both conditions, this comparison shows the additional benefit of reusable repair abstractions.",
+      "supports": "修复抽象消融在 stage guard 和运行时修复都保留的条件下，显示可复用修复摘要的额外收益。"
+    },
+    {
+      "id": "S59",
+      "locator": "§6.2 Repair outcomes 段",
+      "quote": "Because SERG may ultimately deliver an earlier execution, these outcomes describe the repair trajectories rather than additional solved tasks relative to the baseline.",
+      "supports": "修复轨迹描述的是修复过程，不等于相对基线多解决了任务。"
+    },
+    {
+      "id": "S60",
+      "locator": "§6.2 Compliance under policy conflicts 段",
+      "quote": "We compare SERG and the few-shot baseline on the 23 OrgWorld-Ledger test instances in which a local policy overrides the documented workflow default, scoring their delivered actions or outputs against the applicable rule.",
+      "supports": "合规比较在 23 个局部政策覆盖标准流程的 OrgWorld-Ledger 测试实例上进行，按适用规则评分交付动作或输出。"
+    },
+    {
+      "id": "S61",
+      "locator": "§6.2 Error taxonomy on OrgWorld-Ledger 段",
+      "quote": "For Luna and Sonnet, we compare the final outputs of SERG and the few-shot baseline on the same test instances across three families: policy-compliance errors (violations of applicable organizational rules), mechanical errors (errors in execution or API use), and semantic errors (errors in what accounting operation is performed rather than in how it is executed).",
+      "supports": "错误族分析比较 SERG 与 few-shot 基线的最终输出，分政策合规、机械、语义三类错误。"
+    },
+    {
+      "id": "S62",
+      "locator": "§3.2 Data splits 段",
+      "quote": "Our experiments use 30 training, 30 development, and 120 test instances from OrgWorld-Ledger, covering two, two, and six companies, respectively (180 of the 500 generated instances).",
+      "supports": "OrgWorld-Ledger 实验使用 30 训练、30 开发、120 测试实例，分别覆盖 2、2、6 家公司。"
+    },
+    {
+      "id": "S63",
+      "locator": "§3.2 Data splits 段",
+      "quote": "For OrgWorld-AdOps, we use five training, five development, and ten test campaigns, with 14,741 scored cells in the test set.",
+      "supports": "OrgWorld-AdOps 实验使用 5 训练、5 开发、10 测试 campaign，测试集有 14,741 个评分单元格。"
+    },
+    {
+      "id": "S64",
+      "locator": "§3.2 Policy variation 段",
+      "quote": "In OrgWorld-Ledger, 23 of the 120 test instances contain a local policy that overrides the documented workflow default.",
+      "supports": "OrgWorld-Ledger 的 120 个测试实例中有 23 个包含覆盖文档化工作流默认值的局部政策。"
+    },
+    {
+      "id": "S65",
+      "locator": "§3.2 Policy variation 段",
+      "quote": "In OrgWorld-AdOps, advertiser-specific rules change the expected output in nine of the ten test campaigns, affecting 9.9% of the scored cells (median 9% per campaign).",
+      "supports": "OrgWorld-AdOps 的 10 个测试 campaign 中有 9 个的预期输出受广告主特定规则影响，影响 9.9% 的评分单元格。"
+    },
+    {
+      "id": "S66",
+      "locator": "§3.3 Construction 第 2 段",
+      "quote": "We extend this construction by declaring, for each rule, whether it is standard practice or a local policy. These scope labels are available to the evaluator but not to the agent.",
+      "supports": "每条规则被声明为标准做法或局部政策，scope 标签对评测者可用、对 agent 不可用。"
+    },
+    {
+      "id": "S67",
+      "locator": "§3.4 Validity 段",
+      "quote": "Inputs and labels are derived from the same specification; for OrgWorld-AdOps, a traceability checker verifies the generated inputs against the expected report.",
+      "supports": "输入和标签来自同一规格；OrgWorld-AdOps 有可追溯性检查器验证生成输入与预期报告。"
+    },
+    {
+      "id": "S68",
+      "locator": "§3.4 Validity 段",
+      "quote": "OrgWorld-AdOps inputs are produced by deterministic code; for OrgWorld-Ledger, whose documents are realized by LLMs, we evaluate backbones from three model families and report results for each (Table 1).",
+      "supports": "OrgWorld-AdOps 输入由确定性代码生成；OrgWorld-Ledger 文档由 LLM 实现，论文用三个模型家族评测并分别报告。"
+    },
+    {
+      "id": "S69",
+      "locator": "§4.1 Two Complementary Knowledge Graphs 第 1 段",
+      "quote": "The planner uses the task materials to select candidate nodes from the current Workflow KG. If a required step is missing, it proposes a new step node and the transitions that connect it to the plan.",
+      "supports": "规划器用任务材料从当前 Workflow KG 选候选节点；缺少必要步骤时可提出新步骤节点及连接转移。"
+    },
+    {
+      "id": "S70",
+      "locator": "§4.1 Two Complementary Knowledge Graphs 第 1 段",
+      "quote": "The selected steps, transitions, and applicable policy rules define the active workflow subgraph. Together with the linked repair abstractions, they form the policy-specific subgraph used for subsequent reads within that instance.",
+      "supports": "选中的步骤、转移和适用政策规则定义活动工作流子图，连同链接的修复摘要形成该实例后续读取的政策特定子图。"
+    },
+    {
+      "id": "S71",
+      "locator": "§4.1 Two Complementary Knowledge Graphs 第 2 段",
+      "quote": "The Error–Fix KG starts empty. Each error-type node groups error instances. Each instance links directly to its fix, cause, and pipeline stage (Figure 3).",
+      "supports": "Error–Fix KG 初始为空；错误类型节点分组实例，实例链接修复、原因和流水线阶段。"
+    },
+    {
+      "id": "S72",
+      "locator": "§4.1 Two Complementary Knowledge Graphs 第 2 段",
+      "quote": "Instances record context, actions, state, and repair outcomes, including failed attempts. Error types can be causally linked. Both instances and type-level summaries can reference workflow steps.",
+      "supports": "错误实例记录上下文、动作、状态和修复结果（包括失败尝试）；错误类型可因果链接；实例和类型级摘要可引用工作流步骤。"
+    },
+    {
+      "id": "S73",
+      "locator": "§4.2 Stage Guard and Recovery 第 1 段",
+      "quote": "The stage guard checks whether each stage’s output supports advancing the workflow, covering explicit execution failures and silent errors.",
+      "supports": "stage guard 检查每个阶段输出是否支持推进工作流，覆盖显式执行失败和静默错误。"
+    },
+    {
+      "id": "S74",
+      "locator": "§4.2 Stage Guard and Recovery 第 1 段",
+      "quote": "Mutations require verified target selection. The guard uses agent-accessible evidence, not held-out reference answers.",
+      "supports": "变更操作要求已验证的目标选择；guard 使用 agent 可访问的证据，不使用 held-out 参考答案。"
+    },
+    {
+      "id": "S75",
+      "locator": "§4.2 Stage Guard and Recovery 第 1 段",
+      "quote": "Failures are recorded, and recovery identifies a suspected source in the current implementation, an earlier step, or the plan. This triggers bounded regeneration, backtracking, or replanning.",
+      "supports": "失败被记录，恢复过程在当前实现、较早步骤或计划中定位疑似来源，触发有界重生成、回溯或重规划。"
+    },
+    {
+      "id": "S76",
+      "locator": "§4.3 Two KG Updaters 第 1 段",
+      "quote": "The offline abstractor distills each type’s linked records into a repair abstraction summarizing recurring causes, the stages where errors occurred, and the actions that succeeded in context. It stores this summary on the error-type node.",
+      "supports": "离线抽象器把同一错误类型的链接记录蒸馏成修复摘要，概括反复出现的原因、出错阶段和上下文中成功的动作，存到错误类型节点。"
+    },
+    {
+      "id": "S77",
+      "locator": "§4.3 Two KG Updaters 第 1 段",
+      "quote": "During testing, SERG relies on execution-time checks alone. The benchmark grader independently scores the delivered output after the run.",
+      "supports": "测试时 SERG 只依赖执行期检查，基准评分器在运行后独立评分交付输出。"
+    },
+    {
+      "id": "S78",
+      "locator": "§4.3 Two KG Updaters 第 2 段",
+      "quote": "The workflow updater retains executable structure supported by successful episodes. Bounded read-only probes can resolve missing information before action drafting.",
+      "supports": "workflow updater 保留成功 episode 支持的可执行结构；有界只读探测可在起草动作前解决缺失信息。"
+    },
+    {
+      "id": "S79",
+      "locator": "§4.3 Two KG Updaters 第 2 段",
+      "quote": "Later tasks can reuse the steps and repair abstractions accumulated during warm-up with the backbone parameters held fixed.",
+      "supports": "后续任务可在骨干参数固定下复用 warm-up 累积的步骤和修复摘要。"
+    },
+    {
+      "id": "S80",
+      "locator": "§1 Introduction 第 3 段",
+      "quote": "We introduce Scoped Error Repair Graph (SERG), a training-free correction layer that pairs a workflow representation (candidate steps, constraints, and verification structure) with an evolving error–fix store of typed failures and validated repairs, each attributed to its context.",
+      "supports": "SERG 是训练无关的修正层，配对工作流表示与演化的错误—修复存储，每条修复归属其上下文。"
+    },
+    {
+      "id": "S81",
+      "locator": "§1 Introduction 第 3 段",
+      "quote": "Validation across multiple contexts provides evidence of shared procedure. SERG retains the contexts in which repairs were validated and assesses their applicability to the current task before reuse.",
+      "supports": "跨多个上下文的验证提供共享流程的证据；SERG 保留修复被验证的上下文，并在复用前评估适用性。"
+    },
+    {
+      "id": "S82",
+      "locator": "§1 Introduction 第 2 段",
+      "quote": "We call the set of contexts in which a rule holds its scope. A rule encountered in one context carries no indication of whether its scope is global or local, and a mis-scoped rule typically surfaces only when misapplied elsewhere, often in output that is fluent and procedurally valid.",
+      "supports": "scope 的定义与难点：规则遇到时不知道其 scope 是全局还是局部，误用往往到别处才暴露。"
+    },
+    {
+      "id": "S83",
+      "locator": "§1 Introduction 第 1 段",
+      "quote": "The workflow is largely standard across contexts, but its rules vary and change over time: one client authorizes refunds under $50 without escalation, while another requires manager approval for any refund.",
+      "supports": "现实问题：工作流大体标准，但规则随上下文变化，例如退款审批阈值不同。"
+    },
+    {
+      "id": "S84",
+      "locator": "§1 Introduction 第 2 段",
+      "quote": "An agent must therefore retain procedure that holds everywhere while learning rules that hold only locally.",
+      "supports": "agent 必须同时保留到处成立的流程知识和只在本地的规则。"
+    },
+    {
+      "id": "S85",
+      "locator": "§1 Introduction 第 2 段",
+      "quote": "Because each workflow recurs, a correction learned once can be reused many times within its context, and a correction applied in the wrong context can cause the same error many times.",
+      "supports": "工作流反复执行，修复可在其上下文内多次复用，但错误上下文复用会重复造成错误。"
+    },
+    {
+      "id": "S86",
+      "locator": "§1 Introduction 第 2 段",
+      "quote": "This is an instance of the stability–plasticity dilemma (Grossberg, 1982; Mermillod et al., 2013) in which the boundary between stable and plastic knowledge is not observed.",
+      "supports": "这是稳定性—可塑性困境的一个实例，稳定知识与可塑知识的边界未被观察到。"
+    },
+    {
+      "id": "S87",
+      "locator": "§1 Introduction 第 4 段",
+      "quote": "Existing agent benchmarks have advanced evaluation across many tasks and domains, typically with a single policy per domain (e.g., the retail and airline domains of $\\tau$ -bench). They are designed primarily to measure breadth across tasks, and less often capture a single workflow executed repeatedly by organizations with different rules.",
+      "supports": "现有 agent 基准通常每个领域单一政策，较少捕捉不同规则组织反复执行同一工作流。"
+    },
+    {
+      "id": "S88",
+      "locator": "§1 Introduction 第 4 段",
+      "quote": "We complement them with OrgWorld, comprising OrgWorld-AdOps (20 advertisers) and OrgWorld-Ledger (10 companies), in which synthetic organizations execute shared workflows under different policies, and each rule’s scope is known to the evaluator but hidden from the agent.",
+      "supports": "OrgWorld 包含 OrgWorld-AdOps（20 个广告主）和 OrgWorld-Ledger（10 家公司），合成组织在共享工作流下执行不同政策，规则 scope 对评测者已知、对 agent 隐藏。"
+    },
+    {
+      "id": "S89",
+      "locator": "§1 Introduction 第 5 段",
+      "quote": "SERG outperforms plain and few-shot agents with every backbone, improving over the stronger baseline by 4.2–11.7 percentage points on OrgWorld-Ledger and 5.7–15.0 points on OrgWorld-AdOps.",
+      "supports": "SERG 在 OrgWorld-Ledger 提升 4.2–11.7 个百分点、在 OrgWorld-AdOps 提升 5.7–15.0 个百分点。"
+    },
+    {
+      "id": "S90",
+      "locator": "§1 Introduction 第 5 段",
+      "quote": "On the 23 OrgWorld-Ledger conflict instances, SERG raises compliance from 0 to 12 instances with Luna and from 2 to 17 with Sonnet relative to the few-shot baseline.",
+      "supports": "在 23 个 OrgWorld-Ledger 冲突实例上，SERG 相对 few-shot 把合规数从 Luna 的 0 提到 12、从 Sonnet 的 2 提到 17。"
+    },
+    {
+      "id": "S91",
+      "locator": "§1 Introduction 第 5 段",
+      "quote": "Additional development experience improves five of six OrgWorld scores (one tie), and removing repair abstraction lowers performance on all four benchmarks.",
+      "supports": "额外开发经验提升 OrgWorld 六个分数中的五个（一个持平）；移除修复抽象在四个基准上均降低性能。"
+    },
+    {
+      "id": "S92",
+      "locator": "§1 Introduction 第 5 段",
+      "quote": "With both evaluated backbones, SERG also improves AppWorld (Trivedi et al., 2024) Test-Challenge success by 12.5–23.8 points over few-shot agents and SpreadsheetBench 2 (Zhu et al., 2026) full-task pass rate by 5.0 points.",
+      "supports": "SERG 相对 few-shot 在 AppWorld Test-Challenge 提升 12.5–23.8 个百分点，在 SpreadsheetBench 2 full-task pass rate 提升 5.0 个百分点。"
+    },
+    {
+      "id": "S93",
+      "locator": "§1 Introduction 第 6 段",
+      "quote": "We define scoped procedural learning, in which an agent must learn from its own failures both a correction and the set of contexts in which it applies.",
+      "supports": "论文定义 scoped procedural learning：agent 必须从自身失败中同时学习修正及其适用上下文集合。"
+    },
+    {
+      "id": "S94",
+      "locator": "§2 Related Work Experience-accumulating agents 段",
+      "quote": "They typically organize memory by task or environment and retrieve entries by relevance to the current task, which provides an implicit form of scoping.",
+      "supports": "前作经验累积型 agent 通常按任务或环境组织记忆、按相关性检索，只提供隐式 scoping。"
+    },
+    {
+      "id": "S95",
+      "locator": "§2 Related Work Experience-accumulating agents 段",
+      "quote": "SERG builds on this design by recording each failure and validated repair together with the context in which it occurred, so that corrections validated across contexts can be distinguished from those validated in only one.",
+      "supports": "SERG 记录每次失败和已验证修复及其发生上下文，以区分跨上下文验证的修复与只在单一上下文验证的修复。"
+    },
+    {
+      "id": "S96",
+      "locator": "§2 Related Work Shared and context-specific knowledge in model parameters 段",
+      "quote": "The model editing literature has developed the notion of scope most explicitly: GRACE applies each stored edit only within a neighborhood of the edited input (Hartvigsen et al., 2023), and SERAC uses a learned scope classifier to decide whether a stored edit applies to a new input (Mitchell et al., 2022).",
+      "supports": "模型编辑文献中的 scope 概念：GRACE 在编辑输入邻域内应用编辑，SERAC 用学习到的 scope 分类器判断编辑是否适用。"
+    },
+    {
+      "id": "S97",
+      "locator": "§2 Related Work Shared and context-specific knowledge in model parameters 段",
+      "quote": "We adopt this notion of scope and carry it from factual edits to procedural rules in agent workflows, adding a complementary source of evidence: the set of contexts in which a correction has been validated.",
+      "supports": "论文把 scope 从事实编辑带到 agent 工作流的程序性规则，并增加“修复在哪些上下文被验证”这一证据来源。"
+    },
+    {
+      "id": "S98",
+      "locator": "§2 Related Work Policies supplied in context 段",
+      "quote": "We extend this setting to policies that vary across contexts sharing a workflow, where a local rule may be incompletely documented and may override standard practice in one organization but not another.",
+      "supports": "论文把政策设定扩展到共享工作流下跨上下文变化的政策，局部规则可能文档不全并覆盖标准做法。"
+    },
+    {
+      "id": "S99",
+      "locator": "§2 Related Work Verification and recovery during execution 段",
+      "quote": "Our verification component draws on these findings, combining mechanical checks with an evidence-grounded judge without requiring reference answers, and retains validated repairs so that a fix verified in one episode can be reused in later episodes when the current evidence supports reuse.",
+      "supports": "验证组件结合机械检查与有证据支撑的裁判，不要求参考答案，并保留已验证修复供后续在证据支持时复用。"
+    },
+    {
+      "id": "S100",
+      "locator": "§7 Conclusion 第 1 段",
+      "quote": "Together, these results show that context-aware correction reuse enables continual agent improvement while preserving policy-specific behavior.",
+      "supports": "论文总结：上下文感知的修复复用使 agent 在不更新权重下持续改进，同时保留政策特定行为。"
+    }
+  ],
+  "limits": [
+    "stage guard 的接受是操作性决定，不保证最终正确（§4.2）。",
+    "修复在错误上下文复用时仍可能引入错误，即使通过运行时检查；金融等高风险操作需要授权、独立检查与人工监督（Impact Statement）。",
+    "合成基准存在真实性、标签正确性、多样性和对生成模型家族偏置等合理质疑；论文称围绕这些问题设计并报告了证据（§3.1、§3.4）。",
+    "OrgWorld-Ledger 的文档由 LLM 实现，论文用三个模型家族评测并分别报告结果（§3.4）。",
+    "测试 token 不含 warm-up 成本；考虑构建和使用系统的总成本时应计入 warm-up（附录 A.2）。",
+    "材料未明确列出论文自述局限的完整清单；以上是材料中可定位的风险与限制陈述。"
+  ],
+  "suggestedValidation": [
+    "在真实企业部署中验证 SERG 的跨组织适应效果，尤其是局部政策文档不全或随时间变化的场景。",
+    "单独消融 stage guard 与运行时修复，量化这两个组件的独立贡献。",
+    "消融复用前 LLM 裁判检查，测量其对误用修复的抑制效果与成本。",
+    "报告工作流更新在 OrgWorld-AdOps 上对 Luna 略降、对 Sonnet 持平的原因，并做统计显著性检验。",
+    "在更多骨干模型和更多外部基准上验证泛化，尤其是 Gemma 因上下文窗口未能评测的 AppWorld 与 SpreadsheetBench 2。",
+    "评估 warm-up 成本与测试收益的完整权衡，包括图构建和更新的 token 成本。",
+    "测试规则随时间变化的在线适应，而不仅是训练+开发 warm-up 的累积。",
+    "在金融等高风险操作中验证人工监督与独立检查的必要性，并测量误用修复导致的实际损失。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51092.txt",
+    "materialChars": 75082,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 19882,
+      "completion_tokens": 16554,
+      "total_tokens": 36436
+    },
+    "generatedAt": "2027-01-02T00:49:55.018Z"
+  }
+}

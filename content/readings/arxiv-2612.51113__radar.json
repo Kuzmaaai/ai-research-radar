@@ -1,0 +1,514 @@
+{
+  "paperId": "arxiv-2612.51113",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:41:48.613Z",
+  "deck": "这项工作改了什么：证明符号对称是奖励无关优势中性的充要条件，并用冻结参考前提扰动实现免CoT评分的信用分配。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于 LLM 基础方向，任务签名是“带可验证奖励的结果监督强化学习（RLVR）”。RLVR 用确定性验证器给最终答案打分，不需要 critic 模型，GRPO 和 Dr.GRPO 是代表方法。但材料指出，当提示前提被扰动或反转时，均匀 token 信用会同时暴露两个耦合失败：一是模型口头复述规则却执行错误，二是负样本更新导致熵爆炸。"
+        },
+        {
+          "type": "p",
+          "text": "材料给出的具体现象是：在 Knights and Knaves 规则反转题上，Llama-3.1-8B-Instruct 有 63.4% 的轨迹口头复述了覆盖规则，却只解出 6.9%（Pass@8 为 42.0%）；Qwen3-8B 在标准规则下解出 81.5%，在覆盖规则下掉到 31.8%（Pass@8 为 85.5%），尽管 98.8% 的轨迹复述了规则。这说明“说对了规则”和“按规则执行”之间存在巨大缺口。"
+        },
+        {
+          "type": "p",
+          "text": "另一条路线是给思维链（CoT）文本打分，例如用过程奖励模型或 LLM 裁判，但这会引入对 CoT 的优化压力，材料引用多项工作指出这可能导致混淆和可监控性下降。论文因此提出两个问题：什么对称性可以防止无奖励信号下的 Goodhart 漂移？能否用冻结参考的对比来定位信用，而不对 CoT 打分？"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "为什么值得读",
+          "text": "论文把“信用分配对称性”从工程技巧提升为可证明的中性条件（Zero-Reward-Free-Bias Theorem），并给出一个只需一次冻结参考前向、零额外 rollout、零额外权重、零 CoT 评分的实现。它同时提供了理论、噪声审计和跨四个 4B–8B 模型的 44 次运行结果。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作 GRPO 和 Dr.GRPO 把同一个标量优势广播到所有 token，无法区分“与提示前提耦合的步骤”和“模板化脚手架”。材料指出这带来两个问题：正优势会强化捷径，负优势会侵蚀开放词表的模式 token，在稀有成功组和高准确率组都造成熵爆炸和截断。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "GRPO / Dr.GRPO：无 critic 的结果监督 RLVR，但均匀 token 信用在前提扰动下混淆提示耦合步骤与模板，且负样本更新导致双 regime 熵爆炸。",
+            "过程奖励模型 / LLM 裁判：避免均匀信用，但对 CoT 文本施加优化压力，材料引用工作指出会诱发混淆并损害可监控性。",
+            "对比解码 / CFG / CAD：在推理时对比提示，而本文把冻结参考对比放到训练时的信用分配中。",
+            "高熵掩码（High-Entropy 80/20）：按熵选 token，材料将其作为控制组，结果显示 Premise-Lift 在冲突分数上优于它。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有 RLVR 缺少一个在奖励与轨迹独立时保证期望梯度为零的 token 加权对称条件，也缺少不依赖 CoT 评分、不增加 rollout 的信用定位手段。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路分两层。理论上，论文证明在结果独立奖励下，符号对称（正负优势使用相同的非负权重函数）是条件优势中性和单轮 on-policy 期望梯度为零的充要条件；非对称加权会按 c+ 产生漂移，离策略 PPO 裁剪会破坏精确中性。方法上，论文用冻结参考模型 π_ref 在未标注的局部编辑 x̃ 上做一次前向，得到每个 token 的前提提升 Δ_ref，再构造符号对称、对数压缩、均值为 1 的权重 w，乘到优势上。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "改动落在“优势如何分配到 token”这一步，而不是改奖励函数或给 CoT 打分。冻结参考在 x 和 x̃ 上的对数概率差天然标记了哪些 token 对前提敏感；符号对称保证在奖励与轨迹独立时正负权重相同，从而期望梯度为零；均值 1 归一化保留 GRPO 的均值和 Dr.GRPO 的 token 和。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法需要训练时提供一个未标注的局部扰动 x̃，不需要其标签。论文自述：在符号数学、形式逻辑、代码测试和检索增强场景中容易构造；若语义反事实难构造，意义保持的局部改写也能捕获大部分增益。理论中性只对单轮全批 on-policy 更新成立，多轮离策略 PPO 裁剪会破坏精确中性。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Premise-Lift 的输入是训练提示 x、一个未标注的局部前提编辑 x̃（答案不同但从不访问其标签）、当前策略 π_θ 和冻结参考 π_ref。输出是每个 token 的加权优势 Ã_{i,t}，用于标准 PPO 裁剪目标和 k2 KL 惩罚。整个流程不需要额外 rollout、额外模型权重或 CoT 评分。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入 x",
+              "训练提示，带可验证最终答案"
+            ],
+            [
+              "输入 x̃",
+              "未标注的局部前提编辑，答案与 x 不同，不访问其标签"
+            ],
+            [
+              "rollout",
+              "从 π_old 采样 G=8 条轨迹，仅用 L0 验证器给最终答案打分 r∈{0,1}"
+            ],
+            [
+              "冻结参考",
+              "在 adapter 禁用的 KL 前向中，用 π_ref 对 x 和 x̃ 各做一次前向，得到 log π_ref(y|x) 和 log π_ref(y|x̃)"
+            ],
+            [
+              "输出",
+              "符号对称、均值 1 的 token 权重 w_{i,t}，加权优势 Ã_{i,t}=A_i w_{i,t}，送入裁剪 PPO 目标"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "采样与打分",
+              "text": "对每个提示 x 采样 G 条 rollout，用确定性 L0 验证器只检查最终答案，得到 r_i∈{0,1}。组内标准差小于 1e-6 的非活跃组设 A_i=0；活跃组用 Dr.GRPO 的 A_i=r_i-组均值，或 GRPO 的标准化版本。"
+            },
+            {
+              "title": "冻结参考前提提升",
+              "text": "在禁用 adapter 的 KL 前向中，用冻结 π_ref 对 x 和 x̃ 各做一次前向，计算 Δ_ref_{i,t}=log π_ref(y_{i,t}|x,y_{<t}) - log π_ref(y_{i,t}|x̃,y_{<t})，再乘有效 token 掩码。"
+            },
+            {
+              "title": "符号对称显著度与均值 1 权重",
+              "text": "令 s_{i,t}=log(1+|Δ_ref_{i,t}|)，按轨迹均值归一化并裁剪到 [0,w_max]，与下限 α 混合得 q，再除以轨迹均值得到 w，使每条轨迹的 w 均值为 1。"
+            },
+            {
+              "title": "加权优势与优化",
+              "text": "令 Ã_{i,t}=A_i w_{i,t}，代入裁剪 PPO 目标和 k2 KL 惩罚，用 float32 LoRA 做一步更新。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "Δ_ref_{i,t} = (log π_ref(y_{i,t}|x_i,y_{i,<t}) - log π_ref(y_{i,t}|x̃_i,y_{i,<t})) m_{i,t}",
+          "plain": "白话：同一个冻结参考模型，在原始提示和编辑提示下分别给当前 token 打分，对数概率差就是“这个 token 对前提有多敏感”。差接近 0 的是模板脚手架，差大的可能是前提分叉点。m 是有效 token 掩码。"
+        },
+        {
+          "type": "formula",
+          "expression": "s_{i,t}=log(1+|Δ_ref_{i,t}|),  w_{i,t}=(q_{i,t}/q̄_i) m_{i,t},  Ã_{i,t}=A_i w_{i,t}",
+          "plain": "白话：先对提升取绝对值再取 log(1+·)，既保留小差异的局部敏感度，又压缩大回声；q 是裁剪并混合下限后的显著度，除以轨迹均值后每条轨迹权重均值为 1，乘到优势上。正负优势用同一个 w，这就是符号对称。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：3 人 Knights and Knaves 规则反转题",
+          "text": "提示 x 声明“在这个反转岛上，骑士总说谎，无赖总说真话”，并给出 Scarlett、Aiden、Chloe 三人的陈述；孪生提示 x̃ 只把规则句改回标准规则，Aiden 的真值身份从无赖翻成骑士。Premise-Lift 在冻结参考下对 x 和 x̃ 各前向一次，规则句和依赖规则推理的 token 得到较大的 |Δ_ref|，而“Scarlett noted”这类模板 token 的 Δ_ref 接近 0，于是权重集中在前提分叉处。材料报告在 Qwen3-8B 三个种子上，Premise-Lift 解出 18/24 条 rollout，Dr.GRPO 为 11/24，Base 为 1/8。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验覆盖四个 4B–8B 模型（Qwen3-8B、Qwen3-4B、Llama-3.1-8B-Instruct、Qwen2.5-7B-Instruct），共 44 次运行（4 次 Base + 40 次训练）。所有运行共享提示顺序、种子、预算（P=16、G=8、100 步、L_max=1536）、PPO ε=0.2、k2 KL、float32 LoRA（r=32, α=64）和 Premise-Lift (α,w_max)=(0.4,2.5)，在 1,570 条冻结测试项上以 K=8 评估。"
+        },
+        {
+          "type": "table",
+          "caption": "Qwen3-8B 与 Qwen3-4B 主要结果（材料表 2，种子 2027；Composite Conflict 为 3 种子均值±SD）",
+          "headers": [
+            "方法",
+            "GSM-Main P@1",
+            "K&K-Conf. P@1/P@8",
+            "K&K-5p P@1/P@8",
+            "IFEval P@1",
+            "Comp. Conf. P@1",
+            "Len/RL"
+          ],
+          "rows": [
+            [
+              "Qwen3-8B Base",
+              "89.5",
+              "31.8/85.5",
+              "18.6/68.0",
+              "82.5",
+              "62.1",
+              "0.98×"
+            ],
+            [
+              "Qwen3-8B GRPO",
+              "89.2",
+              "51.8/98.5",
+              "30.8/84.5",
+              "82.5",
+              "71.3",
+              "1.00×"
+            ],
+            [
+              "Qwen3-8B Dr.GRPO",
+              "89.0",
+              "47.8/95.0",
+              "29.6/84.5",
+              "83.5",
+              "69.6±1.6",
+              "0.98×"
+            ],
+            [
+              "Qwen3-8B Premise-Lift (Dr.GRPO)",
+              "89.5",
+              "57.1/99.5",
+              "36.1/91.5",
+              "82.7",
+              "72.8±1.8**",
+              "0.99×"
+            ],
+            [
+              "Qwen3-8B Premise-Lift (GRPO)",
+              "89.5",
+              "57.9/99.5",
+              "36.2/89.5",
+              "82.7",
+              "74.2**",
+              "0.99×"
+            ],
+            [
+              "Qwen3-4B Base",
+              "85.8",
+              "19.4/68.0",
+              "11.2/46.5",
+              "80.7",
+              "52.7",
+              "0.98×"
+            ],
+            [
+              "Qwen3-4B GRPO",
+              "85.0",
+              "40.6/94.5",
+              "24.2/76.5",
+              "80.5",
+              "62.6",
+              "1.00×"
+            ],
+            [
+              "Qwen3-4B Dr.GRPO",
+              "85.2",
+              "28.6/83.5",
+              "15.8/57.5",
+              "80.2",
+              "57.0",
+              "1.00×"
+            ],
+            [
+              "Qwen3-4B Premise-Lift (Dr.GRPO)",
+              "84.8",
+              "41.9/93.0",
+              "25.2/77.0",
+              "81.5",
+              "63.2",
+              "1.01×"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "在 Qwen3-8B 上，Premise-Lift (Dr.GRPO) 相对 Dr.GRPO 在三个种子上全部胜出，Composite Conflict 提升 +3.2±1.1 pp（p≤0.005），K&K-Conflict 提升 +6.4±2.5 pp（p≤0.002），5p OOD 提升 +5.9±1.4 pp。在 Qwen3-4B 上，相对 Dr.GRPO 提升 +6.2 pp Composite、+13.4/+9.5 pp Conflict/5p（p<0.001），但相对 GRPO 只有 +0.6 pp 的方向性提升（p=0.473）。Llama-3.1-8B 和 Qwen2.5-7B 上增益较小：Llama 稳定学习率下 +0.5 pp（40.4±0.6% vs 39.9±1.1%），但 SD 低 1.8 倍；Qwen2.5 相对 Dr.GRPO 仅 +0.2 pp（p=0.730）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "支持“Premise-Lift 在 Qwen3-8B 上跨种子复现并优于 Dr.GRPO”以及“Qwen3-4B 上相对 Dr.GRPO 增益大、相对 GRPO 仅为方向性”的结论。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "表 2 的 per-split 列是种子 2027 的单种子结果，Composite Conflict 才是 3 种子均值±SD；Qwen3-4B 的 +13.4 pp 是对 Dr.GRPO 而非 GRPO；Llama 和 Qwen2.5 的增益是在稳定学习率（3e-6, β=0.08）下测得，匹配学习率（1e-5, β=0.04）下 GRPO/Premise-Lift 在第 60 步中止、Dr.GRPO 崩溃。论文也明确说冲突分数与 Pass@1 的关系是“非因果的缩放律”。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "符号对称 vs 非对称加权（Premise-Lift (Asym.)）",
+              "setup": "在匹配均值 1 缩放下，正负优势分别用 ReLU(±Δ_ref) 作为显著度，其余相同。",
+              "result": "材料报告对称性相对非对称将 KL 降低 11–20 倍，长度/截断从 1.08×/6.1% 和 39.0% 5p 截断降下来，并减少 Std 损失；非对称在随机奖励下 KL 膨胀 150×/158×。",
+              "conclusion": "符号对称是控制噪声漂移和熵爆炸的关键设计，非对称会引入奖励无关漂移。",
+              "status": "reported"
+            },
+            {
+              "name": "冻结参考 vs 漂移参考（Premise-Lift (Drifting, Sym.)）",
+              "setup": "用 π_θ_old 代替冻结 π_ref 计算 Δ，保持符号对称。",
+              "result": "在 Qwen3-8B 上，冻结 π_ref 相对漂移参考在 5p 上增加 +4.9 pp（p<0.001），Composite 增加 +1.2 pp。",
+              "conclusion": "冻结参考提供方向性增益，但增量不大。",
+              "status": "reported"
+            },
+            {
+              "name": "语义翻转 vs 意义保持编辑（Non-Semantic Edit）",
+              "setup": "用长度匹配、意义保持的局部改写代替语义翻转的前提编辑。",
+              "result": "Non-Semantic Edit 在 Qwen3-8B 上使 K&K-Conflict 提升 +7.4 pp（55.2%，p<0.001），Composite +2.9 pp；语义翻转和冻结锚定在其上再增加 +1.5 pp Composite（p=0.068，单种子）。",
+              "conclusion": "局部冻结参考扰动本身捕获了大部分增益，语义翻转的增量是单种子且温和的。",
+              "status": "reported"
+            },
+            {
+              "name": "空提示对比（Empty-CFG）与高熵掩码（High-Entropy 80/20）",
+              "setup": "Empty-CFG 用无实例前提的通用提示替代 x̃；High-Entropy 80/20 按 top-20% 熵选 token 并均值 1 归一化。",
+              "result": "Premise-Lift 在 Qwen3-8B 上比 Empty-CFG 高 +3.8 pp（p<0.001），比 High-Entropy 80/20 高 +4.3 pp Composite、+8.7/+8.0 pp Conflict/5p（p<0.001）。",
+              "conclusion": "局部前提扰动优于空提示对比和纯熵掩码。",
+              "status": "reported"
+            },
+            {
+              "name": "随机奖励噪声审计（Bernoulli(0.5)）",
+              "setup": "用与轨迹独立的 Bernoulli(0.5) 随机奖励替代真实奖励，在 Llama 和 Qwen3-8B 上检验 KL 和性能漂移。",
+              "result": "Premise-Lift 保持中性（KL 4.6e-4 / 3.6e-4，+0.4/+0.5 pp，p=0.596/0.500）；非对称版本 KL 膨胀 158×/150×，Llama 上 Std 降 -3.1 pp、长度/截断膨胀到 1.16×/16.7%，Qwen3 上 Std 降 -18.0 pp 但 Conf. 升 +30.4 pp。",
+              "conclusion": "实验验证了定理 1 的预测：符号对称在奖励独立时保持中性，非对称产生可测量的漂移。",
+              "status": "reported"
+            },
+            {
+              "name": "多轮离策略 PPO 裁剪下的中性",
+              "setup": "定理 1 只对单轮 on-policy 更新（ν≡1）证明精确中性；多轮离策略时 ν≠1，PPO 裁剪会不对称地置零正或负优势。",
+              "result": "材料在定理 1(iii) 中给出解析反例，但未报告多轮离策略的实测消融。",
+              "conclusion": "多轮离策略下精确中性不成立，这是理论边界而非实验结论。",
+              "status": "not_reported"
+            },
+            {
+              "name": "70B+ 全参数规模与更长训练 horizon 的消融",
+              "setup": "论文实验只覆盖四个 4B–8B 稠密模型、rank-32 LoRA、100 步在线 RLVR。",
+              "result": "材料未提供该规模下的实验。",
+              "conclusion": "规模外推性未验证。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "消融的整体图景是：符号对称是防止奖励无关漂移的必要条件，非对称版本在随机奖励下 KL 膨胀 150×/158×，并在 Llama 上造成长度和截断膨胀；局部冻结参考扰动本身（即使意义保持）捕获了相对 Dr.GRPO 的大部分增益（+7.4 pp K&K-Conflict）；语义翻转和冻结锚定只增加方向性、单种子的增量（+1.5 pp Composite，p=0.068）。论文也指出，Qwen3-8B 的分解显示冻结参考提示扰动敏感性占增益的大部分，语义前提翻转的额外增量是单种子且温和的。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "训练时需要未标注的局部扰动 x̃；语义反事实难构造时，意义保持改写可捕获大部分增益，但语义增量的多种子、跨域复现仍是未来工作。",
+            "虽然零额外 rollout、零额外权重、零反向传播，但每步增加一次教师强制前向：Llama 端到端 243.3 vs 226.4 分钟，Qwen3-8B 310.5 vs 291.2 分钟。",
+            "实验只覆盖四个 4B–8B 稠密模型、rank-32 LoRA、100 步在线 RLVR（12,800 条 rollout）；70B+ 全参数和更长 horizon 未验证。",
+            "CoT 可监控性代理（Δ_LB 和规则复述）只能检测 CoT 崩溃和复述-执行分歧，不是对抗压力下隐蔽编码的穷尽保证。",
+            "定理 1 的精确中性只对单轮全批 on-policy 更新成立；多轮离策略 PPO 裁剪破坏精确中性；语义 vs 非语义归因、骨干依赖和低余量 regime 仍需多种子跨家族复现。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在结果独立奖励下，符号对称是条件优势中性和单轮 on-policy 期望梯度为零的充要条件；非对称加权按 c+ 产生漂移，离策略 PPO 裁剪破坏精确中性。",
+            "冻结参考前提扰动信用（Premise-Lift）只需一次冻结参考前向，零额外 rollout、零额外权重、零 CoT 评分，即可在 Qwen3-8B 上跨三个种子复现相对 Dr.GRPO 的增益（+6.4 pp K&K-Conflict，+3.2 pp Composite）。",
+            "在 Qwen3-4B 上相对 Dr.GRPO 增益大（+13.4 pp Conflict），相对 GRPO 仅为方向性（+0.6 pp，p=0.473）；Llama 和 Qwen2.5 上增益温和但 KL/熵更低。",
+            "意义保持的局部改写已捕获大部分增益（+7.4 pp K&K-Conflict），语义翻转和冻结锚定只增加方向性增量。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "理论中性要求单轮全批 on-policy 更新（ν≡1），且奖励与轨迹独立；多轮离策略 PPO 裁剪不保证精确中性。",
+            "方法需要训练时提供一个未标注的局部扰动 x̃；不需要其标签，但需要能构造局部编辑。",
+            "实验结论限定在四个 4B–8B 稠密模型、rank-32 LoRA、100 步在线 RLVR、G=8、L_max=1536 的设定下。",
+            "Llama 和 Qwen2.5 的增益是在稳定学习率（3e-6, β=0.08）下测得；匹配学习率下出现中止或崩溃。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "70B+ 全参数规模和更长训练 horizon 下的行为未验证。",
+            "语义翻转相对意义保持改写的增量是单种子、温和的（+1.5 pp，p=0.068），多种子和跨家族复现未完成。",
+            "Qwen3-4B 相对 GRPO 的增益依赖骨干（p=0.473），低余量 regime（Llama、Qwen2.5）的增益有限。",
+            "Δ_LB 和规则复述只是 CoT 可监控性的代理，不是对抗压力下隐蔽编码的穷尽保证。",
+            "多轮离策略 PPO 裁剪下的中性行为只有解析反例，没有实测消融。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在单轮 on-policy、奖励与轨迹独立的条件下，符号对称的冻结参考前提扰动能把 RLVR 的 token 信用集中到前提分叉处，同时保持奖励无关中性；它的增益在 Qwen3-8B/4B 的冲突推理上可复现，但在 Llama/Qwen2.5 和更大规模上仍待验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§5.2 第 1 段",
+      "quote": "Premise-Lift beats Dr.GRPO on 3/3 seeds (2027–2029) by +3.2 $\\pm$ 1.1 pp Comp. ( $p\\leq 0.005$ ), +6.4 $\\pm$ 2.5 pp KK-Conflict ( $p\\leq 0.002$ ), and +5.9 $\\pm$ 1.4 pp 5p",
+      "supports": "Premise-Lift 在 Qwen3-8B 上跨三个种子复现并优于 Dr.GRPO。"
+    },
+    {
+      "id": "S2",
+      "locator": "§5.3 第 1 段",
+      "quote": "Premise-Lift hits 63.2%, beating Dr.GRPO by +6.2 pp Comp., +13.4/+9.5 pp Conf./5p ( $p<0.001$ ), and +1.4 pp IFEval ( $p=0.037$ ; 1.01 $\\times$ len), vs. a modest directional +0.6 pp over GRPO ( $p=0.473$",
+      "supports": "Qwen3-4B 上相对 Dr.GRPO 增益大，相对 GRPO 仅为方向性。"
+    },
+    {
+      "id": "S3",
+      "locator": "§3.2 Theorem 1",
+      "quote": "sign symmetry is necessary and sufficient for conditional advantage neutrality and gives zero expected pre-optimizer on-policy gradient (off-policy PPO clipping breaks it)",
+      "supports": "符号对称是条件优势中性和单轮 on-policy 期望梯度为零的充要条件，离策略裁剪破坏它。"
+    },
+    {
+      "id": "S4",
+      "locator": "§6.3 第 2 段",
+      "quote": "Premise-Lift stays neutral (KL $4.6\\times 10^{-4}$ , +0.4 pp, $p=0.596$ ); (2) Premise-Lift (Asym.) inflates KL 158 $\\times$ ( $7.3\\times 10^{-2}$ )",
+      "supports": "随机奖励噪声审计中，符号对称保持中性，非对称版本 KL 膨胀 158 倍。"
+    },
+    {
+      "id": "S5",
+      "locator": "§5.2 第 2 段",
+      "quote": "even meaning-preserving Non-Semantic Edit lifts KK-Conflict +7.4 pp (55.2%, $p<0.001$ ) and Comp. +2.9 pp by shielding boilerplate",
+      "supports": "意义保持的局部改写已捕获大部分增益，语义翻转的增量是方向性的。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5.3 第 2 段",
+      "quote": "Premise-Lift yields a modest +0.5 pp lift (40.4 $\\pm$ 0.6% vs. 39.9 $\\pm$ 1.1%) with 1.8 $\\times$ lower SD (2/3 wins, 3/3 lower KL 2–12 $\\times$ /entropy",
+      "supports": "Llama-3.1-8B 上增益温和但方差和 KL 更低。"
+    },
+    {
+      "id": "S7",
+      "locator": "§6.1 第 1 段",
+      "quote": "Premise-Lift delays $2.0$ nats 5 steps (step 50) yet aborts step 60 (idealized local contraction, not high-LR immunity)",
+      "supports": "Premise-Lift 在匹配学习率下只延迟熵爆炸 5 步，并非高学习率免疫。"
+    },
+    {
+      "id": "S8",
+      "locator": "Limitations 第 2 条",
+      "quote": "the single gradient-free counterfactual prefill under adapter-disabled $\\pi_{\\mathrm{ref}}$ adds one teacher-forced forward pass per step (243.3 vs. 226.4 min end-to-end on Llama-3.1-8B-Instruct; 310.5 vs. 291.2 min on Qwen3-8B",
+      "supports": "方法增加一次教师强制前向的计算开销。"
+    },
+    {
+      "id": "S9",
+      "locator": "Limitations 第 5 条",
+      "quote": "Theorem 1 establishes exact on-policy gradient neutrality for single-epoch full-batch updates ( $\\nu_{i,t}\\equiv 1$ in exact arithmetic; empirical bfloat16 clip fraction 0.008%–0.068%), whereas multi-epoch off-policy PPO clipping breaks exact neutrality.",
+      "supports": "精确中性只对单轮 on-policy 更新成立，多轮离策略裁剪破坏它。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.1 第 1 段",
+      "quote": "all four conflict splits lie on $\\bar{p}<0.5$ (4.4%–31.8%), with strong Dr.GRPO gains on Qwen3-4B (+13.4 pp) and Qwen3-8B (+6.4 pp) vs. saturated GSM-Main (89.5%, Figure 2b), not a causal scaling law.",
+      "supports": "冲突分数与 Pass@1 的关系是观察到的相关性，不是因果缩放律。"
+    }
+  ],
+  "limits": [
+    "训练时需要未标注的局部扰动 x̃；语义反事实难构造时，意义保持改写可捕获大部分增益，但语义增量的多种子、跨域复现仍是未来工作。",
+    "虽然零额外 rollout、零额外权重、零反向传播，但每步增加一次教师强制前向：Llama 端到端 243.3 vs 226.4 分钟，Qwen3-8B 310.5 vs 291.2 分钟。",
+    "实验只覆盖四个 4B–8B 稠密模型、rank-32 LoRA、100 步在线 RLVR（12,800 条 rollout）；70B+ 全参数和更长 horizon 未验证。",
+    "CoT 可监控性代理（Δ_LB 和规则复述）只能检测 CoT 崩溃和复述-执行分歧，不是对抗压力下隐蔽编码的穷尽保证。",
+    "定理 1 的精确中性只对单轮全批 on-policy 更新成立；多轮离策略 PPO 裁剪破坏精确中性；语义 vs 非语义归因、骨干依赖和低余量 regime 仍需多种子跨家族复现。"
+  ],
+  "suggestedValidation": [
+    "在 70B+ 全参数模型和更长训练 horizon 下复现 Premise-Lift 的增益与熵稳定性。",
+    "对语义翻转相对意义保持改写的增量做多种子、跨家族复现，检验 +1.5 pp 的方向性结论是否稳健。",
+    "在多轮离策略 PPO 设定下实测符号对称加权的中性偏差，验证定理 1(iii) 的解析预测。",
+    "在 Qwen3-4B 上增加种子和骨干，检验相对 GRPO 的增益是否稳定超过方向性水平。",
+    "在检索、代码和 agent 场景中构造局部扰动 x̃，验证方法在符号数学和形式逻辑之外的适用性。",
+    "用更直接的 token 级熵敏感度测量检验 Proposition 3 的协方差条件 Cov_t(w,ψ)<0 是否实际成立。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51113.txt",
+    "materialChars": 97245,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 35901,
+      "completion_tokens": 7873,
+      "total_tokens": 43774
+    },
+    "generatedAt": "2027-01-02T00:41:48.613Z"
+  }
+}

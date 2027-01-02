@@ -1,0 +1,731 @@
+{
+  "paperId": "arxiv-2612.51119",
+  "mode": "series",
+  "seriesId": "series-2027-01-02-vla",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T01:00:28.972Z",
+  "deck": "本篇主线：回放失败轨迹，在错误前与错误点双轨接管，掩码前缀与缺陷，迭代后训练VLA。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文处理的是视觉-语言-动作（VLA）策略在真实操作中失败后如何继续学习的问题。论文开篇给出的问题签名很直白：一次失败试验能告诉我们策略在哪里卡住，却没有给出“更好的动作”是什么。机器人抓取木桩时手指合拢又抬起，木桩留在桌上——这次失败暴露了抓取环节有问题，但轨迹里没有任何一段示范“应该怎样抓”。"
+        },
+        {
+          "type": "p",
+          "text": "为什么值得读：论文把“从失败中学习”拆成三个必须回答的决策——何时接管、谁来提供纠正、监督哪些动作——并给出一个可复用的后训练框架 RoboITT。它在 RoboTwin 2.0 全部 50 个双臂任务上把 $\\pi_{0.5}$ 的成功率从 70.68% 提到 83.28%（Clean）和从 43.74% 提到 57.14%（Random），在五个真实机器人任务上从 14% 提到 84%。这些数字背后是一套对“失败数据如何变成干净监督信号”的明确工程判断，而不是单纯堆数据。"
+        },
+        {
+          "type": "p",
+          "text": "需要先说明边界：本文是 arXiv 预印本（cs.RO），实验集中在 RoboTwin 2.0 仿真与五个硬件任务；论文没有报告与其他 VLA 后训练方法在统一协议下的横向对比，因此本篇只讲它自己的路线与约束，不与其他篇排名。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "它属于 VLA 后训练（post-training）这条线，具体是“失败驱动的数据引擎 + 迭代策略更新”。任务设定是语言条件的双臂操作：策略在每个重规划步接收任务指令 $g$、当前多视角 RGB 图像 $I_{t}$ 和双臂本体状态 $q_{t}$，输出一段 $H$ 个连续动作的动作块。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "要素",
+            "材料中的设定"
+          ],
+          "rows": [
+            [
+              "输入",
+              "任务指令 $g$、多视角 RGB 图像 $I_{t}$、双臂本体状态 $q_{t}$，合称上下文 $c_{t}=(g,I_{t},q_{t})$"
+            ],
+            [
+              "输出",
+              "长度为 $H=50$ 的连续动作块；执行前 10 个动作后重新规划"
+            ],
+            [
+              "训练目标",
+              "条件流匹配（conditional flow matching），与 $\\pi_{0}$ 系列 VLA 一致"
+            ],
+            [
+              "成功标准",
+              "环境报告任务是否成功；仿真中每个任务每个 regime 评估 100 次试验"
+            ],
+            [
+              "评估方式",
+              "策略完全自主运行，评估时不运行任何 agent 或执行器"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "仿真基准是 RoboTwin 2.0 的全部 50 个双臂任务，分 Clean（规范场景、见过的指令）和 Random（未见指令，背景纹理、干扰物、光照、桌面高度变化）两个 regime。硬件是 ALOHA–AgileX 平台上的五个任务：插木桩、挂耳机、搭积木、取架子并关抽屉、装磁带并按下播放。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现有做法卡在三个地方。第一，成功样本微调只复用策略自己成功的试验，失败轨迹被整体丢弃；强化学习用任务奖励更新策略，但奖励只告诉我们这次试验“好不好”，没有告诉我们“在出错那一刻应该做什么”。第二，交互式模仿学习让专家在机器人开始挣扎时接管并示范如何继续，但等专家看到错误时，预防它的机会可能已经过去；而且如果早期干预成功了，策略就得不到“错误已经发生之后如何恢复”的示范。第三，即使拿到一条成功的纠正轨迹，轨迹里也可能包含失败动作——比如先抓空一次再抓中——如果整段拿来模仿，会给策略互相冲突的训练目标。"
+        },
+        {
+          "type": "list",
+          "title": "既有路线及其局限（均来自论文 Related Work 与 Introduction 的表述）",
+          "items": [
+            "成功样本微调 / 拒绝采样（RFT）：只用策略自己成功的试验，失败轨迹不进入训练；论文表 1 中 RFT 在 Clean 上从 70.68% 降到 55.24%，说明只强化已经容易的 rollout 会退化。",
+            "强化学习（奖励驱动更新）：奖励说明试验整体好坏，但不指出出错时刻应该采取什么不同动作。",
+            "交互式模仿学习 / HG-DAgger 类人工门控：在策略执行时由专家提供纠正动作；局限是看到错误时预防机会可能已过，且早期干预成功会挤掉恢复示范。",
+            "Agentic-Teacher：用程序从失败试验的选定状态接管并生成程序；论文把它作为回放思路的前作，但 RoboITT 的差异在于同时做错误前与错误点两条接管轨道，并做段级监督筛选。",
+            "数据选择类工作：论文引用 Belkhale 等指出数据质量影响模仿学习，但未给出“成功轨迹内部仍含缺陷动作”的系统处理。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "失败轨迹只标出了“哪里错了”，没有给出“更好的动作”；而现有接管方法要么错过预防时机，要么拿到含缺陷的成功轨迹后不知道监督哪一段。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文选择改“失败轨迹的回放与监督”这个环节，而不是改策略结构或换更强的基座。理由来自问题签名本身：失败已经提供了状态分布（策略真实会走到的状态），缺的是这些状态上的正确动作。既然轨迹被完整记录，就可以重置场景、回放到任意中间步，在那里换一个执行器继续——这比在部署时实时等待专家接管更可控，因为可以回到“错误还没发生”的时刻。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑：一条失败轨迹拆成两种教学信号",
+          "text": "论文先定位“第一个可见错误信号” $\\ell_{\\tau}$，然后独立跑两条轨道：主动接管在 $b<\\ell_{\\tau}$ 搜索一个能阻止错误的更早状态，教“预防”；反应接管在 $b=\\ell_{\\tau}$ 尝试从错误已可见的状态完成任务，教“恢复”。两条轨道互不取消，所以即使早期干预成功，仍然保留恢复示范。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：回放依赖可重置的场景（仿真种子或硬件上重新摆放物体）和可验证的状态复现；纠正动作在仿真里可由冻结策略或状态感知程序提供，在硬件上由冻结策略或人提供。代价：需要离线失败归因 agent、接管选择 agent、数据 QC agent 和程序修复 agent（论文用 GPT-6 Sol），且每条失败轨迹要多次重置回放；硬件上还需要人工遥操作。适用边界：论文假设失败可被定位到第一个可见错误信号，且回放状态能与记录对齐；归因证据不足的试验会被搁置不标注。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "RoboITT 的一轮流程可以概括为：用当前策略收集失败 → 离线定位错误 → 在错误前和错误点分别回放并尝试接管 → 对成功的接管做段级筛选 → 把保留的纠正段与原始示范、历史纠正一起训练 → 用更新后的策略再收集失败。下面按输入输出、步骤、公式和例子展开。"
+        },
+        {
+          "type": "table",
+          "caption": "方法输入输出",
+          "headers": [
+            "阶段",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "失败收集",
+              "当前策略 $\\pi_{\\theta_{k}}$、任务指令、训练种子",
+              "失败试验 $\\tau$ 的记录（观测、执行动作、场景种子）"
+            ],
+            [
+              "错误定位",
+              "失败试验的多视角日志",
+              "错误区间 $[\\ell_{\\tau},u_{\\tau}]$，或搁置不标注"
+            ],
+            [
+              "双轨接管",
+              "验证过的回放状态、执行器（Model/Program 或 Model/Human）",
+              "成功的延续 $\\eta_{\\tau,b}^{e}$"
+            ],
+            [
+              "段级监督",
+              "成功延续与试验上下文",
+              "带掩码的连续训练段 $\\mathcal{N}_{k}$"
+            ],
+            [
+              "策略更新",
+              "原始示范 $\\mathcal{D}_{\\mathrm{demo}}$、历史纠正、本轮纠正",
+              "更新后的策略 $\\pi_{\\theta_{k+1}}$"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "一轮 RoboITT 的操作步骤",
+          "items": [
+            {
+              "title": "收集失败并定位错误",
+              "text": "用当前策略在训练种子上运行，仿真中每任务最多 200 次 rollout 或 50 次失败即停。Failure Attribution Agent 先稀疏采样帧缩小范围，再高时间分辨率检查该区间，结合多视角、物体位姿、夹爪开合和接触信号，输出错误区间 $[\\ell_{\\tau},u_{\\tau}]$；证据模糊则搁置。"
+            },
+            {
+              "title": "验证回放",
+              "text": "对选定步 $b$，仿真中重置到原场景种子并重放 $\\tau_{<b}$；硬件上先重新摆放物体到首帧位置，再执行记录命令到第 $b$ 帧。检查机器人构型、物体位姿和相机视角是否与记录一致，不一致则丢弃该次尝试。"
+            },
+            {
+              "title": "主动接管（预防）",
+              "text": "从近到远测试 $\\ell_{\\tau}$ 之前的 5、10、15、20、25 个控制步（索引截断到轨迹开头，每个不同步只测一次）。若都失败，Takeover Selection Agent 可再提最多两个未测步，并核对“物体被握住”等假设。第一个通过环境成功检查的延续即停止搜索。"
+            },
+            {
+              "title": "反应接管（恢复）",
+              "text": "在 $b=\\ell_{\\tau}$ 最多尝试 3 次，每次从同一验证状态重新回放；第一次成功即结束该轨道。两条轨道独立运行，一条成功不取消另一条。"
+            },
+            {
+              "title": "段级筛选与掩码",
+              "text": "Data QC Agent 以回放前缀为上下文，标记接管后的无效动作（如抓空、空拉），只保留连续的有效段；回放前缀不进入损失。每个动作块按段边界生成二值掩码，跨段的目标权重为零。"
+            },
+            {
+              "title": "迭代更新",
+              "text": "把本轮纠正段去重后加入训练池，与原始示范和之前各轮纠正一起训练；从当前权重初始化，用流匹配损失在有效偏移上平均。然后用更新后的策略重新收集失败，进入下一轮。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\tilde{\\tau}_{b,e}=\\underbrace{\\tau_{<b}}_{\\text{replayed actions}}\\oplus\\underbrace{\\eta_{\\tau,b}^{e}}_{\\text{new continuation}}$",
+          "plain": "白话：一条接管后的完整试验 = 回放到第 $b$ 步的原始动作前缀，拼接执行器 $e$ 从该状态继续产生的新动作序列。前缀只用于重建状态，不参与训练。"
+        },
+        {
+          "type": "formula",
+          "expression": "$w_{t,\\delta}=\\mathbf{1}\\!\\left\\{p\\leq t+\\delta<q\\right\\},\\quad 0\\leq\\delta<H$",
+          "plain": "白话：对从第 $t$ 步开始、长度为 $H$ 的动作块，第 $\\delta$ 个目标动作只有在它落在保留段 $[p,q)$ 内时权重才为 1，否则为 0。论文举例：一个 50 动作的块从某段结束前 8 步开始，只有前 8 个目标参与损失，其余补零权重，防止动作块跨过被剔除的缺陷段。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{D}_{\\mathrm{pool}}^{(k)}=\\mathcal{D}_{\\mathrm{demo}}\\cup\\bigcup_{i=0}^{k}\\mathcal{N}_{i}$",
+          "plain": "白话：第 $k$ 轮训练池 = 原始示范，加上第 0 轮到第 $k$ 轮收集到的所有纠正段。历史纠正保留在池中，避免新更新覆盖早期学到的恢复行为。"
+        },
+        {
+          "type": "formula",
+          "expression": "$L_{k}(\\theta)=\\mathbb{E}_{(c_{t},A_{t},w_{t})\\sim\\mathcal{P}_{k}}\\!\\left[\\frac{\\sum_{\\delta=0}^{H-1}w_{t,\\delta}\\,\\ell_{t,\\delta}(\\theta)}{\\sum_{\\delta=0}^{H-1}w_{t,\\delta}}\\right]$",
+          "plain": "白话：训练损失是在采样分布 $\\mathcal{P}_{k}$ 下，对每个动作块内“有效偏移”的流匹配误差取平均；$w_{t,\\delta}$ 决定哪些偏移算数，$\\ell_{t,\\delta}$ 是第 $\\delta$ 个动作的流匹配平方误差。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：抽屉任务里的一次抓空",
+          "text": "机器人打开抽屉时，夹爪在把手旁合拢并空拉一次，然后重新伸手、抓住把手、拉开抽屉。错误定位把“第一次合拢后空拉”标为错误区间。反应接管在错误可见点回放，执行器（人或冻结策略）重新抓取并完成；主动接管在更早的接近步回放，执行器调整接近角度直接抓中。QC 检查成功延续后，剔除第一次抓空和空拉，保留“调整—抓取—拉开”的连续段。若一个 50 动作块从被剔除段结束前 8 步开始，只有前 8 个目标有损失，后面 41 个偏移权重为零，策略不会学到“空拉之后立刻接上拉开”的跨段动作。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：仿真用 RoboTwin 2.0 全部 50 个双臂任务，每个策略每个 regime 评估 100 次；Base 是在官方 demo_clean 示范上行为克隆训练的 $\\pi_{0.5}$（60,000 步）；每轮后训练 20,000 步、固定学习率 $2.5\\times10^{-6}$、批大小 256 个动作块。硬件用五个任务、每个策略每任务 20 次自主试验。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1（材料）：50 个 RoboTwin 2.0 任务上的闭环成功率（%）",
+          "headers": [
+            "数据",
+            "方法",
+            "Clean ↑",
+            "Random ↑",
+            "Avg. ↑"
+          ],
+          "rows": [
+            [
+              "$\\mathcal{D}$",
+              "Base ($\\pi_{0.5}$)",
+              "70.68",
+              "43.74",
+              "57.21"
+            ],
+            [
+              "$\\mathcal{S}_{0}$",
+              "RFT",
+              "55.24",
+              "38.40",
+              "46.82"
+            ],
+            [
+              "$\\mathcal{D}^{\\dagger},\\mathcal{N}_{\\mathrm{self}}^{0}$",
+              "Self-R1",
+              "73.20",
+              "43.88",
+              "58.54"
+            ],
+            [
+              "$\\mathcal{D}^{\\dagger},\\mathcal{N}_{\\mathrm{exp}}^{0}$",
+              "Cap-R1",
+              "78.24",
+              "54.28",
+              "66.26"
+            ],
+            [
+              "$\\mathcal{D}^{\\dagger},\\mathcal{N}_{\\mathrm{hyb}}^{0}$",
+              "Hyb-R1",
+              "80.16",
+              "53.08",
+              "66.62"
+            ],
+            [
+              "$\\mathcal{D}^{\\dagger},\\mathcal{N}_{\\mathrm{hyb}}^{0},\\mathcal{N}_{\\mathrm{hyb}}^{1}$",
+              "Hyb-R2",
+              "83.28",
+              "57.14",
+              "70.21"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "数字解读：两轮后 Hyb-R2 相对 Base 在 Clean 上 +12.60 pp、Random 上 +13.40 pp，平均 70.21%。第一轮里，仅用冻结策略自采样的 Self-R1 在 Clean 上 +2.52 pp 但 Random 仅 +0.14 pp；用状态感知程序接管的 Cap-R1 在 Clean +7.56 pp、Random +10.54 pp；两者混合的 Hyb-R1 平均最高（66.62%），但 Random 上比 Cap-R1 低 1.20 pp。第二轮在 Hyb-R1 基础上再 +3.12 pp（Clean）和 +4.06 pp（Random）。论文解释：程序从物体位姿而非视觉外观规划，能绕过视觉域偏移；自采样后缀与基座运动学接近，在固定 20k 步预算下稀释了程序纠正的梯度份额。"
+        },
+        {
+          "type": "table",
+          "caption": "表 5（材料）：真实机器人五个任务的成功率（每任务 20 次试验）",
+          "headers": [
+            "方法",
+            "插木桩",
+            "挂耳机",
+            "搭积木",
+            "取架子关抽屉",
+            "装磁带按播放",
+            "平均"
+          ],
+          "rows": [
+            [
+              "$\\pi_{0.5}$ BC",
+              "5 (1/20)",
+              "35 (7/20)",
+              "10 (2/20)",
+              "10 (2/20)",
+              "10 (2/20)",
+              "14"
+            ],
+            [
+              "+QC",
+              "10 (2/20)",
+              "50 (10/20)",
+              "15 (3/20)",
+              "15 (3/20)",
+              "20 (4/20)",
+              "22"
+            ],
+            [
+              "+ HG-DAgger (Reactive)",
+              "25 (5/20)",
+              "65 (13/20)",
+              "40 (8/20)",
+              "30 (6/20)",
+              "45 (9/20)",
+              "41"
+            ],
+            [
+              "+ Proactive",
+              "40 (8/20)",
+              "65 (13/20)",
+              "40 (8/20)",
+              "35 (7/20)",
+              "25 (5/20)",
+              "41"
+            ],
+            [
+              "+ Dual track",
+              "45 (9/20)",
+              "65 (13/20)",
+              "50 (10/20)",
+              "50 (10/20)",
+              "60 (12/20)",
+              "54"
+            ],
+            [
+              "RoboITT (Round 1)",
+              "55 (11/20)",
+              "85 (17/20)",
+              "60 (12/20)",
+              "65 (13/20)",
+              "70 (14/20)",
+              "67"
+            ],
+            [
+              "RoboITT (Round 2)",
+              "85 (17/20)",
+              "90 (18/20)",
+              "80 (16/20)",
+              "80 (16/20)",
+              "85 (17/20)",
+              "84"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "硬件解读：仅对原始示范做 QC 就把平均成功率从 14% 提到 22%；单轨人工接管（反应或主动）都到 41%，但任务专长不同——主动在插木桩和取架子关抽屉领先，反应在装磁带按播放领先；双轨到 54%；加入模型接管的第一轮 RoboITT 到 67%；第二轮从该检查点继续训练到 84%，五个任务全部提升，插木桩 +30 pp、搭积木 +20 pp。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持仿真两轮提升的总体数字；S2 支持硬件两轮提升；S3 支持“第二轮在 Hyb-R1 上继续提升”的表述。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些结果是在特定条件下取得的：仿真基座是 $\\pi_{0.5}$、示范是官方 demo_clean、每轮固定 20,000 步、离线 agent 用 GPT-6 Sol 且评估时不运行 agent；硬件每任务只有 20 次试验，且第一轮接管变体都从 +QC 检查点出发。论文没有报告与其他后训练方法在统一协议下的对比，也没有报告跨基座或跨基准的泛化。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "双轨时机（Pro. / React. / Dual）",
+              "setup": "仿真中同一任务程序提供纠正，分别只在错误前接管、只在错误点接管、两者都做；每轮 20,000 步。",
+              "result": "第一轮 Dual 平均 66.26%，高于 Pro. 63.60% 和 React. 64.54%；第二轮 Dual 69.70%，高于 Pro. 67.88% 和 React. 68.24%。",
+              "conclusion": "两条轨道互补：React. 在 Clean 上更强，Pro. 在 Random 上更强，合并后平均最高。",
+              "status": "reported"
+            },
+            {
+              "name": "前缀监督（w/ Prefix）",
+              "setup": "在完整模型基础上，把回放前缀也纳入训练损失。",
+              "result": "Clean 从 80.16% 降到 62.64%，Random 从 53.08% 降到 46.44%；无示范回放时同样下降 16.08 pp 和 8.80 pp。",
+              "conclusion": "前缀监督显著有害；论文归因于失败前缀与有效流匹配目标冲突，抬高 $\\omega\\in[0.6,1.0]$ 的预测误差。",
+              "status": "reported"
+            },
+            {
+              "name": "段级质量筛选（w/o QC）",
+              "setup": "去掉 Data QC 对纠正段的缺陷剔除，其余与完整模型相同。",
+              "result": "Clean 76.92% vs 80.16%（+3.24 pp，$p=0.0153$），Random 51.16% vs 53.08%（+1.92 pp，$p=0.104$）。",
+              "conclusion": "QC 在 Clean 上统计显著，在 Random 上不显著；论文自述该对比无法把“剔除缺陷动作”与“改变段长度”分开。",
+              "status": "reported"
+            },
+            {
+              "name": "示范回放（w/o Demo）",
+              "setup": "只用纠正后缀训练，不加原始示范。",
+              "result": "Clean 75.72%、Random 53.24%、平均 64.48%，低于完整模型 66.62%；加示范后 Clean +4.44 pp，Random 基本不变（-0.16 pp）。",
+              "conclusion": "纠正后缀驱动随机化迁移，示范保留规范场景精度。",
+              "status": "reported"
+            },
+            {
+              "name": "历史纠正回放（No-Rep / Uni-Rep / Rew-1 / Rew-2）",
+              "setup": "第二轮从 Cap-R1 出发，比较省略第一轮纠正、自然频率回放、以及 40:30:30 和 30:30:40 的固定重加权采样。",
+              "result": "No-Rep 的 Random 比 Cap-R1 低 1.64 pp；Uni-Rep 恢复 0.96 pp；Rew-1/Rew-2 平均比 Uni-Rep 高 1.02/1.14 pp。",
+              "conclusion": "保留历史纠正可缓解遗忘；重加权采样有效，但论文自述无法分离两个来源比例的各自贡献。",
+              "status": "reported"
+            },
+            {
+              "name": "程序演化（Evo）",
+              "setup": "Cap-R1 中比较 Repair Agent 是否在批次间修订并验证任务程序。",
+              "result": "50 个 Clean 任务成功率从 76.26% 提到 78.24%（+1.98 pp）。",
+              "conclusion": "程序修订带来额外提升，但只在仿真程序接管设定下存在。",
+              "status": "reported"
+            },
+            {
+              "name": "硬件上的 QC 与单轨/双轨/模型接管",
+              "setup": "表 5 中逐级加入 QC、反应人工接管、主动人工接管、双轨、模型接管、第二轮。",
+              "result": "平均成功率 14% → 22% → 41% → 41% → 54% → 67% → 84%。",
+              "conclusion": "各组件在硬件上逐级叠加有效；单轨人工接管平均相同但任务专长不同。",
+              "status": "reported"
+            },
+            {
+              "name": "离线 agent 的消融（如去掉 Failure Attribution Agent 或 Takeover Selection Agent）",
+              "setup": "材料未给出单独移除某个离线 agent 的对照实验。",
+              "result": "材料没有提供。",
+              "conclusion": "现有材料不足以判断各 agent 的独立贡献。",
+              "status": "missing_material"
+            },
+            {
+              "name": "不同 VLA 基座或不同示范集上的消融",
+              "setup": "论文只报告 $\\pi_{0.5}$ 与官方 demo_clean。",
+              "result": "材料没有提供。",
+              "conclusion": "论文未报告跨基座或跨示范集的消融。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析段落：消融的主线很清楚——前缀监督是最大的负向因素（Clean -17.52 pp），说明“回放前缀只用于重建状态、不用于监督”不是细节而是关键设计；QC 在 Clean 上显著但在 Random 上不显著，且论文自己承认无法区分剔除缺陷与改变段长两种效应；示范回放主要保 Clean，纠正后缀主要驱动 Random；历史纠正回放缓解遗忘，重加权采样有效但两个比例耦合。诊断部分还给出：880 次配对扫描中，错误前 15 步接管的 branch 成功率 50.34%，高于错误点的 41.93%，但有 12 次扫描只有错误点尝试成功——这支持“两条轨道都要保留”。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料中明确写出的）",
+          "items": [
+            "QC 对比无法把“剔除缺陷动作”的效应与“改变段长度”的效应分开（§5.3）。",
+            "重加权采样实验同时改变两个来源比例，无法分离各自贡献（§5.5）。",
+            "开环速度预测 MSE 不能确定哪些误差会在闭环控制中导致失败（§5.4）。",
+            "聚合分数不能识别具体哪些技能发生了变化（§5.5）。",
+            "归因证据模糊的试验会被搁置不标注（§4.1）。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "在 RoboTwin 2.0 全部 50 个任务上，两轮 RoboITT 把 $\\pi_{0.5}$ 从 70.68%/43.74% 提到 83.28%/57.14%（Clean/Random），平均 70.21%。",
+            "在五个真实机器人任务上，平均成功率从 14% 提到第一轮 67%、第二轮 84%。",
+            "双轨接管（错误前预防 + 错误点恢复）在仿真和硬件上都优于任一单轨。",
+            "回放前缀不进入损失是关键：加入前缀监督使 Clean 从 80.16% 降到 62.64%。",
+            "段级 QC 在 Clean 上带来统计显著提升（+3.24 pp，$p=0.0153$），在 Random 上不显著。",
+            "保留历史纠正可缓解遗忘，重加权采样在固定预算下提升平均成功率。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "基座是 $\\pi_{0.5}$，示范是官方 demo_clean，每轮固定 20,000 步后训练。",
+            "仿真中纠正可由冻结策略或状态感知程序提供；硬件上由冻结策略或人工遥操作提供。",
+            "失败可被定位到第一个可见错误信号，且回放状态能与记录对齐验证。",
+            "离线 agent 使用 GPT-6 Sol，评估时策略完全自主、不运行 agent。",
+            "硬件结果基于每任务 20 次试验，第一轮接管变体从 +QC 检查点出发。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "论文未报告与其他后训练方法在统一协议下的横向对比；需与其他篇的证据对照后再比较。",
+            "未报告跨 VLA 基座、跨基准或跨示范集的泛化。",
+            "离线 agent 各角色的独立贡献缺少消融（材料不足）。",
+            "QC 的效应与段长度变化耦合，重加权两个比例耦合，均未分离。",
+            "硬件试验次数少（每任务 20 次），且人工接管成本未量化。",
+            "开环速度预测误差与闭环失败之间的因果关系未建立。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "失败轨迹的价值不在“失败”本身，而在于它能被回放到错误之前和错误点两个时刻，分别教预防与恢复；但前提是前缀不监督、缺陷段被剔除、历史纠正不丢——这三条掩码规则和双轨时机一样，都是方法成立的条件。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "Abstract 第 4 句",
+      "quote": "Across 50 RoboTwin 2.0 tasks, two rounds raise $π_{0.5}$ success from 70.68% to 83.28% on Clean and from 43.74% to 57.14% on Random.",
+      "supports": "仿真两轮提升的总体数字。"
+    },
+    {
+      "id": "S2",
+      "locator": "Abstract 第 5 句",
+      "quote": "On five physical tasks, average success rises from 14% to 67% in Round 1 and 84% in Round 2.",
+      "supports": "硬件两轮提升的总体数字。"
+    },
+    {
+      "id": "S3",
+      "locator": "§5.2.1 第 4 段",
+      "quote": "Starting from Hyb-R1, Hyb-R2 adds a further 3.12 pp on Clean and 4.06 pp on Random, bringing overall average success 13.00 pp above Base.",
+      "supports": "第二轮在 Hyb-R1 基础上继续提升。"
+    },
+    {
+      "id": "S4",
+      "locator": "§1 Introduction 第 1 段",
+      "quote": "A failed trial reveals where a vision-language-action (VLA) policy struggles but offers no example of a better action.",
+      "supports": "问题签名：失败只暴露困难，不提供更好的动作。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3.1 第 2 段",
+      "quote": "We call this procedure verified replay.",
+      "supports": "验证回放的定义。"
+    },
+    {
+      "id": "S6",
+      "locator": "§4.2 第 1 段",
+      "quote": "We first try 5, 10, 15, 20, and 25 control steps before $\\ell_{\\tau}$, clipping each index at the beginning of the trial and testing each distinct step once.",
+      "supports": "主动接管的固定回溯步长。"
+    },
+    {
+      "id": "S7",
+      "locator": "§4.2 第 3 段",
+      "quote": "We allow up to three attempts at $b=\\ell_{\\tau}$.",
+      "supports": "反应接管最多三次尝试。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4.4 第 2 段",
+      "quote": "For a 50-action chunk starting eight steps before the end of a segment, only the first eight targets contribute to the loss.",
+      "supports": "段级掩码的具体行为。"
+    },
+    {
+      "id": "S9",
+      "locator": "§5.3 第 1 段",
+      "quote": "Adding prefix supervision degrades both regimes substantially: by 17.52 pp (Clean) and 6.64 pp (Random) with demonstration replay, and by 16.08 pp and 8.80 pp without it (Table 3).",
+      "supports": "前缀监督显著有害。"
+    },
+    {
+      "id": "S10",
+      "locator": "§5.3 第 3 段",
+      "quote": "QC adds 3.24 pp on Clean ( $p=0.0153$ ) and 1.92 pp on Random ( $p=0.104$ ). Only the Clean gain is statistically significant at $\\alpha=0.05$.",
+      "supports": "QC 在 Clean 显著、Random 不显著。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.3 第 3 段",
+      "quote": "This comparison cannot isolate the effect of removing defective actions from that of changing segment lengths (Belkhale et al., 2023).",
+      "supports": "论文自述 QC 对比的局限。"
+    },
+    {
+      "id": "S12",
+      "locator": "§5.5 第 2 段",
+      "quote": "Omitting first-round corrections drops Random by 1.64 pp relative to Cap-R1 (Table 4), whereas replaying them in Uni-Rep recovers 0.96 pp and lifts average success back above Cap-R1.",
+      "supports": "历史纠正回放缓解遗忘。"
+    },
+    {
+      "id": "S13",
+      "locator": "§5.5 第 3 段",
+      "quote": "Because the reweighting changes two source proportions together, the experiment cannot separate their individual contributions.",
+      "supports": "重加权实验的局限。"
+    },
+    {
+      "id": "S14",
+      "locator": "§5.4 第 1 段",
+      "quote": "Across 880 paired sweeps, branch success rises from 41.93% at error onset to 46.70–50.34% at the five earlier offsets, peaking 15 steps before onset (Figure 5a). In 12 sweeps, only the attempt at onset succeeds.",
+      "supports": "错误前接管成功率更高，但错误点尝试仍有不可替代的情况。"
+    },
+    {
+      "id": "S15",
+      "locator": "§5.4 第 3 段",
+      "quote": "This open-loop MSE averages contact and free-space motion and varies little between $\\mathcal{D}$ and $\\mathcal{D}^{\\dagger}$. It cannot establish which errors cause failures in closed-loop control.",
+      "supports": "开环诊断的局限。"
+    },
+    {
+      "id": "S16",
+      "locator": "§5.6.1 第 1 段",
+      "quote": "Filtering the original demonstrations raises average success by 8 pp (Table 5).",
+      "supports": "硬件上 QC 原始示范的提升。"
+    },
+    {
+      "id": "S17",
+      "locator": "§5.6.2 第 1 段",
+      "quote": "Adding model takeovers to dual-track human corrections raises Round-1 success by 13 pp (67 of 100 trials), and continuing from this checkpoint in Round 2 yields 84 successes overall.",
+      "supports": "硬件第一轮与第二轮的具体提升。"
+    },
+    {
+      "id": "S18",
+      "locator": "§5.2.1 第 2 段",
+      "quote": "Self-R1 improves over Base by 2.52 pp on Clean but only 0.14 pp on Random.",
+      "supports": "自采样接管在 Random 上收益很小。"
+    },
+    {
+      "id": "S19",
+      "locator": "§5.2.1 第 3 段",
+      "quote": "Cap-R1 adds 7.56 pp on Clean and 10.54 pp on Random over Base.",
+      "supports": "程序接管在 Random 上收益大。"
+    },
+    {
+      "id": "S20",
+      "locator": "§5.3 第 4 段",
+      "quote": "Allowing the agent to revise and validate these programs between batches raises success on the 50 Clean tasks from 76.26% to 78.24% ( $+1.98$ pp).",
+      "supports": "程序演化带来的提升。"
+    },
+    {
+      "id": "S21",
+      "locator": "§5.1 第 1 段",
+      "quote": "Each VLA acts autonomously from local observations $c_{t}$ without runtime agents or executors.",
+      "supports": "评估时策略自主运行、不运行 agent。"
+    },
+    {
+      "id": "S22",
+      "locator": "§5.5 第 2 段",
+      "quote": "Because Round-2 corrections are collected only on failures of the stronger Round-1 policy, early failure modes already fixed in Round 1 vanish from the new pool; dropping Round-1 corrections removes the boundary anchor on those states, allowing new updates to overwrite earlier recovery behaviors—a forgetting effect (Rolnick et al., 2019) that hurts Random most, though aggregate scores do not identify which individual skills changed.",
+      "supports": "遗忘效应的解释及聚合分数无法识别具体技能变化的局限。"
+    },
+    {
+      "id": "S23",
+      "locator": "§4.1 第 2 段",
+      "quote": "If the evidence is ambiguous, the agent sets the trial aside.",
+      "supports": "归因证据模糊时搁置不标注。"
+    },
+    {
+      "id": "S24",
+      "locator": "§5.3 第 2 段",
+      "quote": "Adding demonstration replay raises Clean by 4.44 pp while leaving Random nearly unchanged ( $-0.16$ pp), indicating that demonstrations preserve canonical precision whereas corrective suffixes drive randomized transfer.",
+      "supports": "示范回放与纠正后缀的分工。"
+    }
+  ],
+  "limits": [
+    "QC 对比无法把“剔除缺陷动作”的效应与“改变段长度”的效应分开（§5.3）。",
+    "重加权采样实验同时改变两个来源比例，无法分离各自贡献（§5.5）。",
+    "开环速度预测 MSE 不能确定哪些误差会在闭环控制中导致失败（§5.4）。",
+    "聚合分数不能识别具体哪些技能发生了变化（§5.5）。",
+    "归因证据模糊的试验会被搁置不标注（§4.1）。"
+  ],
+  "suggestedValidation": [
+    "在统一协议下与其他 VLA 后训练方法做横向对比，需与其他篇的证据对照后再比较。",
+    "更换 VLA 基座（如非 $\\pi_{0.5}$）与示范集，验证双轨接管与掩码规则的泛化性。",
+    "单独移除 Failure Attribution Agent、Takeover Selection Agent、Data QC Agent，量化各离线角色的独立贡献。",
+    "设计能分离“剔除缺陷动作”与“改变段长度”的对照实验，验证 QC 的真实机制。",
+    "扩大硬件试验次数并记录人工接管耗时，评估真实场景下的成本与稳定性。",
+    "在闭环控制中测量错误与速度预测误差的因果关系，而不只依赖开环 MSE。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51119.txt",
+    "materialChars": 74855,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 21312,
+      "completion_tokens": 9331,
+      "total_tokens": 30643
+    },
+    "generatedAt": "2027-01-02T01:00:28.972Z"
+  }
+}

@@ -1,0 +1,569 @@
+{
+  "paperId": "arxiv-2612.51123",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:36:28.432Z",
+  "deck": "这项工作改了什么：I-Init仅用IMU在运动中初始化重力方向、速度与陀螺偏置，并复用同一网络做里程计。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "机器人导航与SLAM中，状态初始化是第一步，初始化误差会传播到整条估计轨迹。现实里初始化常发生在高度不确定的初始条件下，例如无人机已经在空中才开始工作，或机器人跟踪失败后需要重启状态估计器。现有系统要么把IMU与相机、LiDAR等外感知传感器融合来获得初始状态，要么直接假设真值初始状态已知。"
+        },
+        {
+          "type": "p",
+          "text": "问题签名写得很直接：SLAM中的状态初始化通常依赖外感知传感器或真值状态。但外感知传感器在挑战性条件下可能失效——相机在剧烈运动、光照差、低纹理时丢失跟踪，LiDAR配准在几何退化场景中变得病态；而真值在部署时不可得。IMU直接测量运动，不依赖场景外观和几何，因此论文提出一个根本问题：能否只用IMU完成状态初始化？"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它不只回答“能不能”，还把初始化与后续里程计串成一条完整流水线：同一个Transformer运动网络既提供初始化约束，又作为EKF的速度观测。对VLA/机器人方向而言，这意味着在视觉失效的剧烈旋转或近静止场景下，系统仍有一个可用的启动与恢复入口。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作在“初始化”这一环留下了缺口。学习式惯性里程计（IO）已经能用IMU回归运动、显著降低漂移，但它们仍依赖初始状态先验或外部姿态估计；经典IMU-only对准又需要静止区间，无法恢复非零初始速度。"
+        },
+        {
+          "type": "list",
+          "title": "前作及其局限",
+          "items": [
+            "TLIO：在EKF中融合学习到的位移与不确定性，但实验使用真值初始速度与姿态，假设状态已初始化。",
+            "AirIO：从IMU和姿态估计预测机体系速度，但网络输入包含上游姿态估计，用其速度约束初始状态会引入循环依赖。",
+            "VINS-Mono等视觉惯性初始化：先估陀螺偏置，再对齐视觉运动与IMU预积分恢复速度、重力与尺度，但依赖相机观测，在低光、低纹理、剧烈运动下退化。",
+            "LI-Init / D-LI-Init：用LiDAR估计运动约束惯性初始化，但仍需要LiDAR，且依赖足够的运动激励。",
+            "经典IMU-only对准：需要静止区间做静态平均，无法在运动中恢复非零初始速度。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有学习式IO把初始化当作已解决的前提，而经典IMU-only方法又要求静止；缺的是一个在运动中、不依赖外感知、也不依赖姿态先验的IMU-only初始化器。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是改“约束来源”而不是改滤波器：让一个统一的Transformer运动网络只从IMU测量预测机体系速度、roll & pitch及其不确定性，不需要姿态输入；初始化阶段把这些预测与IMU预积分对齐，联合估计重力方向、初始速度和陀螺偏置；初始化完成后，同一个网络的速度预测继续作为EKF的观测。机体系速度是关键借力点——它不需要知道全局姿态就能推断，因此预测从第一个窗口起就可用。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "初始化难在未知初始状态与惯性积分耦合。论文不去补外感知传感器，而是用学习到的机体系速度作为“无姿态先验的运动约束”，与预积分形成一致性残差；roll & pitch预测再单独约束重力方向与陀螺偏置。这样同一组预测先初始化、后更新，避免AirIO式的循环依赖。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "方法假设陀螺偏置在初始化窗口内恒定、加速度计偏置在短窗口内与重力耦合故不估计；yaw和位置不可观，只能任意固定。运动网络与AirIMU需按平台用真值运动数据分别训练，不跨平台泛化；陀螺偏置估计较粗，只作为滤波器初值而非标定。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "I-Init由四部分组成：IMU校正模型补偿系统性传感器误差；统一运动网络预测机体系速度、roll & pitch及其不确定性；初始化器把预测与IMU预积分对齐，估计初始状态；EKF复用同一预测做里程计。整个流程只用IMU测量，不需要相机、LiDAR或真值初始化。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "环节",
+            "输入",
+            "输出"
+          ],
+          "rows": [
+            [
+              "IMU校正（AirIMU）",
+              "原始加速度计与陀螺测量",
+              "校正后测量及预测不确定性"
+            ],
+            [
+              "运动网络",
+              "IMU测量窗口",
+              "各关键帧机体系速度、roll & pitch及协方差"
+            ],
+            [
+              "初始化器",
+              "网络预测 + 校正后IMU预积分",
+              "重力方向、初始机体系速度、陀螺偏置"
+            ],
+            [
+              "EKF",
+              "初始化状态 + 校正后IMU + 网络速度预测",
+              "完整状态（姿态、速度、位置、偏置）"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "校正IMU测量",
+              "text": "用学习到的校正模型对每个加速度计和陀螺测量预测加性修正与不确定性，校正后的测量同时用于初始化的预积分和EKF传播。"
+            },
+            {
+              "title": "预测机体系速度与roll & pitch",
+              "text": "运动网络以IMU窗口为输入，经ResNet嵌入和Transformer自注意力，在每个关键帧输出机体系速度、姿态及各自协方差；只监督和使用roll & pitch，因为yaw从IMU不可观。"
+            },
+            {
+              "title": "构造速度残差",
+              "text": "给定候选初始状态，用预积分把初始速度与重力传播到关键帧，再旋转到机体系，与网络预测的机体系速度比较；不同关键帧上初始速度是常偏移、重力项随时间增长，从而可区分二者。"
+            },
+            {
+              "title": "构造roll & pitch残差",
+              "text": "把候选重力方向经预积分旋转到关键帧机体系，再用预测姿态映射到重力对齐系，取水平分量；该条件不受任意航向影响，并通过旋转增量对陀螺偏置的依赖约束偏置。"
+            },
+            {
+              "title": "联合优化并启动EKF",
+              "text": "用Gauss–Newton最小化加权最小二乘目标，重力方向在S²切空间更新、模长固定；得到初始状态后启动EKF，网络速度预测作为机体系速度观测，其协方差作为测量噪声。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "\\mathbf{v}_{b_{k}}=\\Delta\\mathbf{R}_{0k}^{\\top}\\big(\\mathbf{v}_{b_{0}}+\\mathbf{g}^{b_{0}}\\Delta t_{0k}+\\Delta\\mathbf{v}_{0k}\\big),\\quad \\mathbf{r}^{v}_{k}=\\hat{\\mathbf{v}}_{b_{k}}-\\mathbf{v}_{b_{k}}",
+          "plain": "白话解释：左边是候选初始状态经预积分传播并转到第k帧机体系的速度；右边括号里，初始速度是常向量，重力项随经过时间线性增长，再加预积分速度增量。网络预测的速度与它相减得到残差。多个关键帧的残差一起，就能把初始速度和重力方向分开。"
+        },
+        {
+          "type": "formula",
+          "expression": "\\mathbf{r}^{\\text{rp}}_{k}=\\mathbf{S}\\hat{\\mathbf{R}}^{G}_{b_{k}}\\Delta\\mathbf{R}_{0k}^{\\top}\\mathbf{u},\\qquad\\mathbf{S}=\\begin{bmatrix}0&1&0\\\\ -1&0&0\\end{bmatrix}",
+          "plain": "白话解释：u是候选重力方向，经预积分旋转到第k帧机体系，再用网络预测的姿态映射到重力对齐系；S只取水平分量。如果重力方向估计正确，这个向量应当竖直，水平分量接近零。因为只取水平分量，任意航向不影响该条件。"
+        },
+        {
+          "type": "formula",
+          "expression": "\\mathcal{L}\\big(\\mathcal{X}^{\\text{init}}\\big)=\\sum_{k=1}^{K}\\big\\|\\mathbf{r}^{v}_{k}\\big\\|^{2}_{\\tilde{\\bm{\\Sigma}}^{v}_{k}}+\\sum_{k=1}^{K}\\big\\|\\mathbf{r}^{\\text{rp}}_{k}\\big\\|^{2}_{\\bm{\\Sigma}^{\\text{rp}}_{k}}",
+          "plain": "白话解释：初始化就是最小化两个加权残差平方和。速度残差用网络速度协方差与预积分速度增量协方差之和加权，roll & pitch残差用网络预测的roll & pitch协方差加权。两个残差都通过预积分旋转增量依赖陀螺偏置。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：无人机已在空中开始工作",
+          "text": "假设一架四旋翼已经在空中飞行，没有静止起飞阶段，相机因剧烈旋转暂时失效。I-Init从第一个IMU窗口开始：运动网络输出各关键帧的机体系速度和roll & pitch；初始化器把候选初始速度与重力经预积分传播到各关键帧，与网络速度比较，同时用roll & pitch检查重力方向是否竖直。优化后得到重力方向、初始速度和陀螺偏置，EKF据此启动；之后每个网络速度预测继续作为机体系速度观测更新滤波器。整个过程不需要相机，也不需要真值初始状态。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在三个数据集上进行：EuRoC（微型飞行器）、Blackbird（激进四旋翼飞行）和TLIO（头戴设备）。每个数据集分别训练一个运动网络和一个AirIMU模型。初始化对比VINS-Mono；里程计对比TLIO和AirIO的EKF变体。初始化在EuRoC评估序列的2.5 s片段上评测，成功定义为重力方向误差小于5°且速度RMSE小于0.5 m/s。"
+        },
+        {
+          "type": "table",
+          "caption": "EuRoC初始化结果（表I，2.5 s片段）",
+          "headers": [
+            "方法",
+            "平均速度RMSE (m/s)",
+            "平均重力方向误差 (°)",
+            "陀螺偏置相对误差 (%)",
+            "成功率"
+          ],
+          "rows": [
+            [
+              "VINS-Mono（视觉惯性）",
+              "0.169",
+              "1.611",
+              "7.180",
+              "0.51"
+            ],
+            [
+              "Network Init",
+              "0.285",
+              "5.757",
+              "–",
+              "0.25"
+            ],
+            [
+              "I-Init w/o AirIMU w/o rp aiding",
+              "0.279",
+              "6.048",
+              "–",
+              "0.13"
+            ],
+            [
+              "I-Init w/o AirIMU",
+              "0.274",
+              "3.042",
+              "4.630",
+              "0.86"
+            ],
+            [
+              "I-Init w/o rp aiding",
+              "0.268",
+              "1.454",
+              "0.017",
+              "0.95"
+            ],
+            [
+              "I-Init",
+              "0.267",
+              "1.445",
+              "0.017",
+              "0.95"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "惯性里程计ATE（表II，单位m）",
+          "headers": [
+            "方法",
+            "初始化",
+            "EuRoC",
+            "Blackbird",
+            "TLIO"
+          ],
+          "rows": [
+            [
+              "TLIO EKF",
+              "Oracle",
+              "4.279",
+              "8.294",
+              "1.702"
+            ],
+            [
+              "AirIO EKF",
+              "Oracle",
+              "3.245",
+              "2.331",
+              "1.834"
+            ],
+            [
+              "Ours EKF",
+              "Oracle",
+              "2.970",
+              "2.759",
+              "1.353"
+            ],
+            [
+              "Network Init",
+              "IMU-only",
+              "3.064",
+              "2.902",
+              "1.359"
+            ],
+            [
+              "I-Init w/o rp aiding",
+              "IMU-only",
+              "3.002",
+              "2.777",
+              "1.348"
+            ],
+            [
+              "I-Init",
+              "IMU-only",
+              "2.907",
+              "2.791",
+              "1.349"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "解读：初始化方面，I-Init在EuRoC上成功率95%，VINS-Mono为51%；平均重力方向误差1.445°对1.611°，陀螺偏置相对误差0.017%对7.18%。速度RMSE方面，材料表I中VINS-Mono为0.169 m/s、I-Init为0.267 m/s，正文表述为“comparable”。里程计方面，I-Init初始化的ATE在三个数据集上分别为2.907、2.791、1.349 m，与同一EKF的真值初始化（2.970、2.759、1.353 m）相差均在0.07 m以内。Oracle初始化下，本文运动网络在EuRoC和TLIO上ATE最低，但Blackbird上AirIO EKF更优（2.33对2.76 m）。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "支持初始化成功率、重力方向误差与里程计ATE差距的核心数字。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "初始化指标来自EuRoC的2.5 s片段，成功阈值是重力误差<5°且速度RMSE<0.5 m/s；VINS-Mono使用相机+IMU，I-Init只用IMU。里程计对比中，Oracle初始化轨迹不做对齐；IMU-only初始化只去掉首帧的初始航向和位置偏移，初始roll & pitch误差及其漂移仍计入分数。所有本文EKF运行都使用AirIMU校正传播，且每个数据集单独训练网络与AirIMU。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "去掉AirIMU校正",
+              "setup": "使用原始IMU测量做预积分与传播，保留rp aiding",
+              "result": "EuRoC平均重力方向误差从1.445°升至3.042°，成功率从95%降至86%，陀螺偏置相对误差4.630%",
+              "conclusion": "AirIMU校正对初始化精度和成功率有实质贡献，尤其在陀螺偏置补偿上",
+              "status": "reported"
+            },
+            {
+              "name": "去掉rp aiding",
+              "setup": "仅用速度残差，保留AirIMU校正",
+              "result": "EuRoC平均重力方向误差1.454°，成功率95%，与完整I-Init（1.445°，95%）几乎相同",
+              "conclusion": "在AirIMU校正后，速度约束已足够，rp aiding的边际增益很小",
+              "status": "reported"
+            },
+            {
+              "name": "同时去掉AirIMU与rp aiding",
+              "setup": "原始IMU测量且仅用速度残差",
+              "result": "EuRoC平均重力方向误差6.048°，成功率13%",
+              "conclusion": "两者同时缺失时初始化显著退化；rp aiding在无AirIMU时作用最大（重力误差从6.048°降至3.042°，成功率13%升至86%）",
+              "status": "reported"
+            },
+            {
+              "name": "Network Init（不做优化）",
+              "setup": "直接返回网络初始猜测，不做Gauss–Newton优化",
+              "result": "EuRoC平均重力方向误差5.757°，成功率25%；里程计ATE在三个数据集上为3.064、2.902、1.359 m",
+              "conclusion": "对齐优化对初始化精度和成功率贡献明显，对里程计ATE也有改善",
+              "status": "reported"
+            },
+            {
+              "name": "学习协方差R与Q的消融",
+              "setup": "将运动网络测量协方差R和AirIMU传播协方差Q分别替换为单位阵",
+              "result": "两者都学习时三个数据集ATE/AVE最低；仅学习Q而R为单位阵时Blackbird ATE达59.640 m；仅学习R而Q为单位阵时Blackbird AVE为1.184 m/s",
+              "conclusion": "R与Q需同时学习，只学一个可能比都不学更差，因为滤波器按两者相对尺度权衡更新与传播",
+              "status": "reported"
+            },
+            {
+              "name": "初始化窗口长度分析",
+              "setup": "EuRoC上窗口0.5–5.0 s，比较四种变体的重力误差、速度误差与成功率",
+              "result": "窗口从1 s增至5 s时，四个变体中三个重力误差下降；唯一例外是原始IMU仅速度对齐，误差从4.4°升至10.7°；速度RMSE在2–3 s最低；两个含AirIMU的变体在各窗口长度成功率最高；选用2.5 s作为两者均达95%的最短窗口",
+              "conclusion": "窗口长度存在权衡，AirIMU校正使较长窗口更可靠",
+              "status": "reported"
+            },
+            {
+              "name": "运动状态分箱分析",
+              "setup": "EuRoC匹配2.5 s片段按速度与角速度分箱，比较VINS-Mono与I-Init w/o rp aiding成功率",
+              "result": "快速旋转（>40°/s）下VINS-Mono任一格成功率至多12%，I-Init为62–100%；近静止（<0.1 m/s）下VINS-Mono为9%，I-Init为90%",
+              "conclusion": "I-Init在外感知初始化失效的运动状态下互补",
+              "status": "reported"
+            },
+            {
+              "name": "加速度计偏置估计消融",
+              "setup": "论文在初始化中不估计加速度计偏置，设为0",
+              "result": "材料未报告单独启用加速度计偏置估计的对比实验",
+              "conclusion": "论文明确说明短窗口内加速度计偏置与重力强耦合故不估计，但未给出该选择的消融数字",
+              "status": "not_reported"
+            },
+            {
+              "name": "跨平台泛化消融",
+              "setup": "运动网络与AirIMU按数据集分别训练",
+              "result": "材料未报告跨平台迁移实验",
+              "conclusion": "论文自述不跨平台泛化，但未提供迁移性能数据",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：消融的主线是“AirIMU校正”和“rp aiding”的分工。AirIMU在预积分前补偿陀螺偏置，限制了长时间窗口的漂移，因此一旦启用，速度残差已足以达到95%成功率，rp aiding只把重力误差再降0.009°。反过来，在原始IMU上，rp aiding把重力误差从6.048°降到3.042°、成功率从13%提到86%，说明它主要在缺少偏置补偿时提供重力方向约束。协方差消融则提醒：R和Q是相对尺度问题，只学一个可能让滤波器过度信任或过度怀疑某一侧，Blackbird上59.640 m的ATE就是这种失衡的体现。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "运动网络和AirIMU按平台用真值运动数据训练，不跨平台泛化，新平台需要自己的训练数据。",
+            "陀螺偏置估计较粗，只作为滤波器初值供其细化，不是标定。",
+            "yaw和位置不可观，加速度计偏置不估计。",
+            "未来工作才追求平台无关的运动学习，并把I-Init集成到多传感器SLAM中作为初始化与恢复模块。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "仅用IMU即可在运动中初始化重力方向、初始速度和陀螺偏置。",
+            "统一Transformer运动网络无需姿态输入即可预测机体系速度与roll & pitch，并同时服务初始化与里程计。",
+            "EuRoC上初始化成功率95%对VINS-Mono的51%，平均重力方向误差1.445°对1.611°。",
+            "三个数据集上I-Init初始化的里程计ATE与真值初始化相差在0.07 m以内。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "每个平台单独训练运动网络与AirIMU，并使用真值运动数据。",
+            "初始化窗口约2.5 s，陀螺偏置在窗口内恒定，加速度计偏置设为0。",
+            "IMU-only里程计评分只去掉首帧初始航向和位置偏移，初始roll & pitch误差仍计入。",
+            "对比的VINS-Mono使用相机+IMU，I-Init只用IMU，传感器配置不同。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "跨平台泛化能力未验证，论文自述不泛化。",
+            "加速度计偏置估计的消融未报告。",
+            "陀螺偏置估计精度只作为初值，未评估其对长期标定的影响。",
+            "Blackbird上Oracle初始化时AirIO EKF的ATE更低（2.33对2.76 m），本文方法并非所有数据集最优。",
+            "与LiDAR惯性初始化方法的直接对比未在材料中报告。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "I-Init用学习到的机体系速度与roll & pitch约束IMU预积分，在运动中仅凭IMU完成初始化，并在剧烈旋转和近静止等视觉初始化失效的场景下保持高成功率——前提是每个平台有对应的训练数据。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要",
+      "quote": "On EuRoC, I-Init achieves a higher initialization success rate, 95% versus VINS-Mono's 51%.",
+      "supports": "EuRoC初始化成功率95%对51%的核心结果。"
+    },
+    {
+      "id": "S2",
+      "locator": "摘要",
+      "quote": "It also attains a lower average gravity-direction error than VINS-Mono (1.45 degree versus 1.61 degree).",
+      "supports": "平均重力方向误差1.45°对1.61°的核心结果。"
+    },
+    {
+      "id": "S3",
+      "locator": "摘要",
+      "quote": "On EuRoC, Blackbird, and TLIO, odometry initialized by I-Init stays within 0.07~m absolute trajectory error of ground-truth-initialized odometry.",
+      "supports": "三个数据集上I-Init初始化里程计与真值初始化ATE差距在0.07 m以内。"
+    },
+    {
+      "id": "S4",
+      "locator": "§V-B 第2段",
+      "quote": "The additional constraints on gravity largely improves the gravity-direction error, from $6.048\\degree$ to $3.042\\degree$ , and raise the success rate from 13% to 86%.",
+      "supports": "无AirIMU时rp aiding对重力误差和成功率的提升。"
+    },
+    {
+      "id": "S5",
+      "locator": "§V-B 第2段",
+      "quote": "Once AirIMU compensates for gyroscope bias, velocity constraints alone suffice to reach 95% success.",
+      "supports": "AirIMU校正后速度约束已足够达到95%成功率。"
+    },
+    {
+      "id": "S6",
+      "locator": "§VI-B 第1段",
+      "quote": "learned $Q$ with identity $R$ reaches an ATE of 59.6 m on Blackbird.",
+      "supports": "协方差消融中只学Q不学R会导致Blackbird ATE严重退化。"
+    },
+    {
+      "id": "S7",
+      "locator": "§VI-C 第1段",
+      "quote": "Under fast rotation (above $40\\degree$ /s), VINS-Mono succeeds on at most 12% of the segments in any cell, whereas I-Init succeeds on 62–100%.",
+      "supports": "快速旋转下I-Init相对VINS-Mono的成功率优势。"
+    },
+    {
+      "id": "S8",
+      "locator": "§VI-C 第1段",
+      "quote": "Near standstill (below 0.1 m/s), where the camera observes little parallax, VINS-Mono succeeds on 9% of the segments and I-Init on 90%.",
+      "supports": "近静止下I-Init相对VINS-Mono的成功率优势。"
+    },
+    {
+      "id": "S9",
+      "locator": "§VII Conclusion 第2段",
+      "quote": "The Motion Network and AirIMU are trained for each platform with ground-truth motion and do not generalize across platforms, so a new platform requires its own training data.",
+      "supports": "论文自述的跨平台泛化局限。"
+    },
+    {
+      "id": "S10",
+      "locator": "§VII Conclusion 第2段",
+      "quote": "Its gyroscope-bias estimate is coarse and serves as an initial value for the filter to refine, not as a calibration.",
+      "supports": "陀螺偏置估计较粗、仅作滤波器初值的自述局限。"
+    },
+    {
+      "id": "S11",
+      "locator": "§V-C 第1段",
+      "quote": "Among the oracle-initialized EKF variants, our Motion Network attains the lowest ATE on EuRoC (2.97 m) and TLIO (1.35 m) without attitude input, whereas AirIO EKF is more accurate on Blackbird (2.33 versus 2.76 m).",
+      "supports": "Oracle初始化下本文EKF在EuRoC和TLIO最优，但Blackbird上AirIO更优。"
+    },
+    {
+      "id": "S12",
+      "locator": "§V-A Protocols",
+      "quote": "With IMU-only initialization, the initial heading and position are unobservable, so we remove only these offsets at the first frame; initial roll & pitch errors and the drift they cause remain in the scores.",
+      "supports": "IMU-only里程计评分的对齐条件。"
+    },
+    {
+      "id": "S13",
+      "locator": "§VI-A 第2段",
+      "quote": "We use 2.5 s, the shortest window at which both AirIMU variants reach 95% success.",
+      "supports": "初始化窗口长度选择为2.5 s的依据。"
+    },
+    {
+      "id": "S14",
+      "locator": "§V-B 第1段",
+      "quote": "The relative error in gyroscope bias magnitude is also lower (0.017% versus 7.18%).",
+      "supports": "陀螺偏置相对误差0.017%对7.18%的结果。"
+    }
+  ],
+  "limits": [
+    "运动网络和AirIMU按平台用真值运动数据训练，不跨平台泛化，新平台需要自己的训练数据。",
+    "陀螺偏置估计较粗，只作为滤波器初值供其细化，不是标定。",
+    "yaw和位置不可观，加速度计偏置不估计。",
+    "未来工作才追求平台无关的运动学习，并把I-Init集成到多传感器SLAM中作为初始化与恢复模块。"
+  ],
+  "suggestedValidation": [
+    "在未参与训练的新平台或新传感器配置上测试运动网络与AirIMU的迁移性能，验证跨平台泛化差距。",
+    "补充加速度计偏置估计的消融实验，量化短窗口内与重力耦合带来的误差。",
+    "在真实SLAM系统中把I-Init作为跟踪失败后的重初始化模块，验证恢复成功率与端到端轨迹精度。",
+    "与LiDAR惯性初始化方法（如LI-Init、D-LI-Init）在相同运动激励条件下做直接对比。",
+    "测试更长初始化窗口与不同运动激励水平下的成功率边界，验证2.5 s窗口选择的普适性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51123.txt",
+    "materialChars": 53506,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 15883,
+      "completion_tokens": 6710,
+      "total_tokens": 22593
+    },
+    "generatedAt": "2027-01-02T00:36:28.432Z"
+  }
+}

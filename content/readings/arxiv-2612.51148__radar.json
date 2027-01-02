@@ -1,0 +1,527 @@
+{
+  "paperId": "arxiv-2612.51148",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:31:45.842Z",
+  "deck": "这项工作改了什么：用ED小尺寸数据训练对称卷积NQS，无重训外推至更大尺寸的Hubbard链基态。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "强关联电子系统的数值求解长期受制于希尔伯特空间的指数增长。精确对角化（ED）能给出多体哈密顿量的精确本征态，但材料指出，半满Hubbard链每增加一个格点，构型数几乎增长四倍，到$L=14$时已超过$10^7$。量子蒙特卡洛和密度矩阵重整化群（DMRG）等近似方法虽能处理更大尺寸，但材料强调其成功率高度依赖系统是否接近有利条件——例如DMRG依赖（准）一维性，量子MC依赖无符号问题——这限制了它们的普适性。有限尺寸标度（FSS）则只能逐个观测量外推，且需要多个小$L$上的已知结果。"
+        },
+        {
+          "type": "p",
+          "text": "神经量子态（NQS）提供了另一条路线：神经网络$\\psi_{\\theta}(\\bm{n})$为每个构型$\\bm{n}$返回多体态的振幅，可通过变分优化或监督学习拟合已知波函数。当网络沿链做卷积时，其权重数与$L$无关，同一组权重可定义任意长度链上的态。材料指出，NQS在量子自旋系统中发展较为充分，包括将小尺寸训练的NQS迁移到大尺寸以加速变分优化；相比之下，在Hubbard模型等相互作用电子系统中应用NQS的研究较少，部分原因是学习费米子符号结构更为复杂。"
+        },
+        {
+          "type": "p",
+          "text": "本文的问题签名是：ED在不受指数增长限制时具有产生精确本征态的独特优势，但如何利用小尺寸ED数据外推到当前硬件无法企及的更大尺寸？作者将有限尺寸标度的思想从单个观测量推广到整个多体波函数，在$t$-$t'$-$U$ Hubbard链上训练一个单层卷积NQS，并检验其在未见过的$U$和更大$L$上的表现。这篇论文值得读的地方在于：它不追求变分能量最小化，而是用精确本征态做监督学习，且同一个网络同时外推相互作用强度和系统尺寸，并展示了对未参与训练的观测量（如自旋结构因子）的预测能力。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作在NQS与尺寸迁移方面已有若干探索，但材料指出的缺口集中在电子系统与监督外推的结合上。以下列出材料中明确提到的前作及其局限："
+        },
+        {
+          "type": "list",
+          "title": "材料中提到的前作及其局限",
+          "items": [
+            "变分NQS（Carleo & Troyer [7]；Nomura等 [8]）：通过变分优化拟合波函数，但材料指出本文不涉及变分最小化，且变分方法在电子系统中受符号结构学习困难制约。",
+            "监督学习拟合已知波函数（Cai & Liu [9]）：用神经网络近似多体波函数，但材料未报告其向更大系统尺寸的外推。",
+            "卷积NQS（Choo等 [10]）：权重数与$L$无关，但材料指出其应用于二维阻挫$J_1$-$J_2$模型，属于自旋系统。",
+            "迁移训练权重以初始化大尺寸变分优化（Zen等 [11]；Roth [17]）：材料指出这类工作主要作为加速变分优化的手段，而非直接外推波函数本身。",
+            "自旋系统中迁移态在哈密顿量参数范围内的精度（Westerhout等 [15]等）：材料指出这些研究集中在量子自旋模型，未涉及相互作用电子系统的费米子符号结构。",
+            "电子系统NQS（[18-21]）：材料指出相对自旋系统探索较少，部分原因是费米子符号结构的学习更复杂。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "材料指出的核心缺口是：在相互作用电子系统（如Hubbard模型）中，能否利用小尺寸ED的精确本征态训练NQS，并在不重新训练的情况下同时外推相互作用强度和系统尺寸，且外推的是整个波函数而非单个观测量。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是：将有限尺寸标度的思想从单个观测量推广到整个多体波函数。具体做法是训练一个单层卷积NQS，输入为每个格点的占据数编码、子格指标和相互作用强度$u$，输出为构型$\\bm{n}$的带符号振幅。网络权重与$L$无关，通过显式依赖$L$的激活参数（$\\Gamma^\\alpha$、$B^\\alpha$）将尺寸信息与可训练参数解耦，从而支持尺寸迁移。训练数据来自$L=6,8,10$的ED基态，在固定$t'/t=0.7$下覆盖多个$U$值；评估时在未见过的$U$和$L=12,14$（对ED）以及$L=16,20,24$（对DMRG）上直接使用同一组权重。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "材料给出的改动逻辑是：传统FSS逐个观测量外推，而NQS外推整个波函数，因此一次迁移即可获得所有可由波函数计算的观测量（包括训练中未出现的关联函数和纠缠度量）。此外，网络在每一$L$上精确满足空间反演和时间反演对称性，因此外推到训练尺寸之外时不会引入对称性破缺误差。作者还指出，由于训练数据是精确本征态而非变分近似，该方法不限于基态，激发态也可用类似方式学习。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "材料明确限定的条件包括：系统为开边界一维$t$-$t'$-$U$ Hubbard链，半满（$N_\\uparrow=N_\\downarrow=L/2$），固定$t'/t=0.7$，$\\tilde{U}\\in[6,12]$，训练尺寸仅$L=6,8,10$。材料指出该链在大$U$极限下接近Majumdar-Ghosh点（$J_2/J_1=0.49$），自旋和电荷激发有能隙、关联短程，这是用局域信息表示基态的前提。材料还说明，若放开$t'/t$作为第二个模型参数，输入需增加第七个通道；方法可推广到更高维晶格，但本文未做。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "方法的核心是一个对称约束的单层卷积神经网络量子态。在占据数基$\\ket{\\bm{n}}=\\ket{n_1,\\dots,n_L}$（$n_j\\in\\{0,\\uparrow,\\downarrow,\\uparrow\\downarrow\\}$）下，ED基态写为$\\ket{\\Psi_{\\rm ED}}=\\sum_{\\bm{n}}' A_{\\bm{n}}\\ket{\\bm{n}}$，其中求和限制在$N_\\uparrow=N_\\downarrow=L/2$的构型上，振幅$A_{\\bm{n}}$为实数。网络学习映射$\\ket{\\bm{n}}\\mapsto A_{\\bm{n}}$。每个格点的输入是六分量向量$X_j$：前四个分量对四种占据数做one-hot编码，第五个分量是子格指标$s_j=(-1)^{j+1}$，第六个分量是归一化相互作用强度$u=(\\tilde{U}-\\tilde{U}_0)/\\Delta\\tilde{U}$。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "每个格点$j$的六分量向量$X_j$：one-hot占据数（4维）、子格指标$s_j$、归一化$u$；卷积窗口$2r+1$（$r=2$，即5个格点），两端补零"
+            ],
+            [
+              "输出",
+              "构型$\\bm{n}$的带符号振幅$\\psi_\\theta(\\bm{n};U)=\\prod_{j=1}^L e^{\\zeta_j}\\tanh S_j$，其中$\\zeta_j=\\vec{h}_j\\cdot\\vec{v}_1+c_1$，$S_j=\\vec{h}_j\\cdot\\vec{v}_2+c_2$"
+            ],
+            [
+              "可训练参数",
+              "$\\theta=\\{\\mathcal{W},\\vec{\\gamma},\\vec{b}_1,\\vec{b}_2,\\vec{v}_1,\\vec{v}_2,c_1,c_2\\}$；对称约束后自由参数为$30f_0+5f_0+2$，$f_0=16$时为562个（无约束时为2242个）"
+            ],
+            [
+              "尺寸信息",
+              "通过$\\Gamma^\\alpha=1+\\lambda\\gamma^\\alpha$、$B^\\alpha=b_1^\\alpha+\\lambda b_2^\\alpha$，$\\lambda=L_0/L-1$显式进入激活函数，与可训练参数解耦"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "构造输入编码",
+              "text": "对每个构型$\\bm{n}$和每个格点$j$，将占据数$n_j$做one-hot编码（4维），加上子格指标$s_j=(-1)^{j+1}$和归一化相互作用强度$u$，组成六分量向量$X_j$。在链两端各补$r=2$个零向量，使卷积在边界处有定义。"
+            },
+            {
+              "title": "卷积与对称约束",
+              "text": "用核张量$\\mathcal{W}$在窗口$\\delta=-r,\\dots,r$上计算预激活$z_j^\\alpha=\\sum_{\\delta,c}\\mathcal{W}_\\delta^{\\alpha c}X_{j+\\delta}^c$。通过空间反演和时间反演对称性约束，将味道指标分解为$(a_I,a_T,a)$，只需学习$\\mathcal{W}^{(0,0,a)c}_\\delta$，其余块由式(10)确定。"
+            },
+            {
+              "title": "激活与尺寸调制",
+              "text": "对每个神经元计算$h_j^\\alpha=\\tanh(\\Gamma^\\alpha z_j^\\alpha+B^\\alpha)$，其中$\\Gamma^\\alpha=1+\\lambda\\gamma^\\alpha$，$B^\\alpha=b_1^\\alpha+\\lambda b_2^\\alpha$，$\\lambda=L_0/L-1$。将对称轨道上的神经元求和得到$y_j^a=\\sum_{a_I,a_T}h_j^{(a_I,a_T,a)}$。"
+            },
+            {
+              "title": "读出振幅",
+              "text": "计算$\\zeta_j=\\sum_a v_1^a y_j^a+c_1$和$S_j=\\sum_a v_2^a y_j^a+c_2$，输出$\\psi_\\theta(\\bm{n};U)=\\prod_{j=1}^L e^{\\zeta_j}\\tanh S_j$。指数项学习振幅大小，$\\tanh S_j$主要学习符号（也贡献大小）。"
+            },
+            {
+              "title": "训练与评估",
+              "text": "在$L=6,8,10$的ED基态上训练，损失为$\\mathcal{L}=-\\ln F/L+\\kappa(E-E_0)/L$，$\\kappa=0.1/t$。每个网络从10个随机种子训练，其中8个用于评估。评估时直接使用同一组权重在未见过的$U$和$L=12,14$（对ED）、$L=16,20,24$（对DMRG）上计算振幅和观测量。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\psi_{\\theta}(\\bm{n};U)=\\prod_{j=1}^{L}e^{\\zeta_{j}}\\tanh S_{j}$",
+          "plain": "白话解释：整个波函数振幅是每个格点贡献的乘积。$e^{\\zeta_j}$是正数，负责学习振幅的大小；$\\tanh S_j$取值在$-1$到$1$之间，主要负责学习振幅的符号（正负），同时也对大小有贡献。$\\zeta_j$和$S_j$都是卷积特征$\\vec{h}_j$的线性读出。这种乘积形式与关联乘积态（CPS）相同。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}=-\\frac{\\ln F}{L}+\\kappa\\,\\frac{E-E_{0}}{L}$",
+          "plain": "白话解释：训练损失由两项组成。第一项$-\\ln F/L$惩罚保真度$F$的损失，$F$是网络态与ED基态的重叠平方；第二项$\\kappa(E-E_0)/L$惩罚能量误差，$\\kappa=0.1/t$。材料说明保真度项惩罚每一个错误振幅，能量项额外惩罚那些代价能量的振幅错误，尤其是错误的符号。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一个构型的振幅如何算出",
+          "text": "取$L=14$、$\\tilde{U}=9$（训练中未出现）的一个半满构型$\\bm{n}$。对每个格点$j$，输入$X_j$的四个one-hot分量标记该格点是空、上自旋、下自旋还是双占据；第五分量$s_j=(-1)^{j+1}$交替为$+1,-1$；第六分量$u$由$\\tilde{U}=9$归一化得到。卷积核$\\mathcal{W}$在5格点窗口上读取这些输入，得到预激活$z_j^\\alpha$。由于$L=14$与训练尺寸$L_0$不同，$\\lambda=L_0/L-1$取相应值，通过$\\Gamma^\\alpha$和$B^\\alpha$调制$\\tanh$激活。对称约束保证$z_j^\\alpha$在空间反演下按式(11a)重排，因此$\\psi_\\theta$自动满足$\\psi_\\theta(\\hat{I}\\bm{n};U)=\\psi_\\theta(\\bm{n};U)$。最后对每个格点计算$\\zeta_j$和$S_j$，连乘得到该构型的带符号振幅。整个过程不需要重新训练，权重与$L=6,8,10$训练时完全相同。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：固定$(f_0,r)=(16,2)$，在$L=6,8,10$的ED基态上训练，每个尺寸随机抽取15个$\\tilde{U}\\in[6,12]$的值，共45个训练系统。测试在7个未参与训练的$\\tilde{U}$值上进行：$\\tilde{U}=9$以及$6.37,7.04,7.44,7.76,9.61,11.18$。评估尺寸为$L=12,14$（对照ED）和$L=16,20,24$（对照DMRG，TeNPy，键维512，截断误差$\\le 6.4\\times 10^{-11}$）。每个网络从10个随机种子训练，8个用于评估。$L\\le 14$时精确枚举所有构型（$L=14$有$1.2\\times 10^7$个），$L=24$时用Metropolis MC采样（$7.3\\times 10^{12}$个构型，256条独立马尔可夫链）。"
+        },
+        {
+          "type": "table",
+          "caption": "主要结果（材料中报告的数字）",
+          "headers": [
+            "指标",
+            "L=14（对ED）",
+            "L=24（对DMRG）"
+          ],
+          "rows": [
+            [
+              "保真度F",
+              "0.979–0.995",
+              "0.92–0.98"
+            ],
+            [
+              "能量/格点误差ΔẼ/L",
+              "0.0036–0.0093（占能量1.5–2.3%）",
+              "0.0065–0.0174（占DMRG能量2.6–4.3%）"
+            ],
+            [
+              "自旋结构因子S(π)低估",
+              "—",
+              "1.2–4.0%（种子平均）"
+            ],
+            [
+              "FSS对照（能量相对误差）",
+              "≤4.6×10⁻⁵",
+              "≤1.1×10⁻⁴"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在$L=14$（所有构型对网络都是新的），保真度在0.979–0.995之间，能量/格点误差为0.0036–0.0093，即能量的1.5–2.3%。在$L=24$（超过最大训练尺寸两倍以上），保真度为0.92–0.98，能量/格点误差为0.0065–0.0174，即DMRG能量的2.6–4.3%。材料指出误差在最小$U$处最大，这与电荷和自旋涨落的增加一致。能量误差随$L$线性增长但很慢：在$\\tilde{U}=9$时，$L=12$到$14$每增加两个格点增长$0.9\\times 10^{-3}t$；$L=16$到$24$平均每两个格点增长$0.8\\times 10^{-3}t$（八个格点共$3.3\\times 10^{-3}t$，种子间标准差$0.7\\times 10^{-3}t$）。"
+        },
+        {
+          "type": "p",
+          "text": "与有限尺寸标度（FSS）的对比：材料报告，用训练能量在$U$上插值后按$E/L=e_\\infty+a/L+b/L^2$拟合三个尺寸外推，在$L=14$的相对误差至多$4.6\\times 10^{-5}$，在$L=24$至多$1.1\\times 10^{-4}$，比网络好两个数量级。作者解释这一差距的原因：FSS使用的是精确的训练能量，而NQS在45个训练系统上本身就有非零的相对能量误差，即NQS是在外推含有内置误差的数据。但材料同时强调，FSS只能外推预先选定的单个观测量，而NQS外推整个波函数，可提供波函数包含的所有信息。"
+        },
+        {
+          "type": "p",
+          "text": "未训练观测量的外推：自旋结构因子$S(q)$在训练中未显式出现，但网络在$L=24$上重现了DMRG的两个特征——中间$q$处的权重压低和$q=\\pi$附近的增强（DMRG的$S(\\pi)=0.549$–$0.570$）。所有独立训练的网络在所有$L$和$U$上都在$q=\\pi$处取最大值，种子平均的$S(\\pi)$低估仅1.2–4.0%。材料据此指出，即使全局精度（如保真度）下降，物理观测量的大小迁移仍可能相对准确。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持L=14的保真度和能量误差范围；S2支持L=24的保真度和能量误差范围；S3支持自旋结构因子S(π)的低估幅度。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "上述数字的成立条件：开边界一维$t$-$t'$-$U$ Hubbard链，半满，固定$t'/t=0.7$，$\\tilde{U}\\in[6,12]$，训练尺寸仅$L=6,8,10$，测试$U$为7个未参与训练的值。$L\\le 14$的参考是ED，$L\\ge 16$的参考是DMRG（键维512，截断误差$\\le 6.4\\times 10^{-11}$）。$L=24$的观测量用MC采样（256条链），材料报告504个收敛值中496个满足$\\hat{R}<1.05$，最大1.078。误差在最小$U$处最大。材料未报告其他$t'/t$、掺杂或二维系统的结果。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "符号学习项（tanh S_j）的消融",
+              "setup": "对比完整网络（含tanh S_j）与“SYM-16”变体（架构上不能学习振幅符号），在$L=14$、多个$\\tilde{U}$上比较相对能量误差；同时对比ED波函数去掉符号（$A_{\\bm{n}}\\to|A_{\\bm{n}}|$）的能量代价。",
+              "result": "材料报告：负振幅构型在$L=6$–$14$携带约0.04–0.5%的总概率，但去掉符号使ED基态的相对能量误差达0.6–7.1%，在$L\\le 14$的35个$(L,U)$点中28个点上超过网络误差，且随$U$增长。网络学习符号后，在$\\tilde{U}\\gtrsim 7.4$时恢复了大部分符号能量。",
+              "conclusion": "符号学习项对能量精度是必要的；保真度对符号不敏感（去掉符号的ED态仍有$F\\ge 0.98$），但能量是一阶敏感。",
+              "status": "reported"
+            },
+            {
+              "name": "对称约束对参数量的影响",
+              "setup": "对比无对称约束的一般网络参数数$N_{\\rm params}=30N_h+5N_h+2$与施加空间反演和时间反演约束后的$30f_0+5f_0+2$。",
+              "result": "材料报告：$f_0=16$时自由参数为562个，而无约束时为2242个。材料还指出，网络在每一$L$上精确满足对称性，因此外推到训练尺寸之外不会引入对称性破缺误差。",
+              "conclusion": "对称约束将参数量减少约四分之三，并保证外推时的对称性精确性；材料未报告去掉对称约束后的精度对比实验。",
+              "status": "reported"
+            },
+            {
+              "name": "系统尺寸信息的输入方式",
+              "setup": "材料脚注3讨论两种将$L$告知网络的方式：一是通过激活参数$\\Gamma^\\alpha$、$B^\\alpha$显式依赖$\\lambda=L_0/L-1$（本文采用）；二是将$L$作为输入向量的第七个通道，与$U$同等对待。",
+              "result": "材料报告：将$L$作为输入通道的策略“found to lead to inferior performance of the network”。",
+              "conclusion": "显式尺寸调制优于将$L$作为输入通道；材料未给出具体的性能差距数字。",
+              "status": "reported"
+            },
+            {
+              "name": "局域读出与全局读出的对比",
+              "setup": "材料在式(4)后说明，$\\zeta_j$和$S_j$采用$j$依赖的局域策略学习振幅的大小和符号。",
+              "result": "材料报告：局域策略“was found to lead to better generalization at unseen $U$ and $L$ than a global strategy”。",
+              "conclusion": "局域读出在未见$U$和$L$上的泛化优于全局读出；材料未报告具体的对比数字或全局策略的详细设置。",
+              "status": "reported"
+            },
+            {
+              "name": "损失函数中能量项权重κ的选取",
+              "setup": "材料脚注4说明$\\kappa=0.1/t$是通过对$\\mathcal{L}$做类Pareto前沿优化确定的，目标是在最高保真度与最小能量/格点误差之间权衡。",
+              "result": "材料报告了$\\kappa=0.1/t$这一取值及其确定方式，但未报告不同$\\kappa$值的系统消融结果。",
+              "conclusion": "$\\kappa$的选取有优化依据，但材料未提供$\\kappa$的敏感性分析。",
+              "status": "reported"
+            },
+            {
+              "name": "网络深度与宽度（$f_0$、$r$）的消融",
+              "setup": "材料固定$(f_0,r)=(16,2)$，未报告不同$f_0$或$r$的系统对比。",
+              "result": "材料未提供不同$f_0$或$r$下的性能数据。",
+              "conclusion": "现有材料不足以判断网络容量对结果的影响。",
+              "status": "missing_material"
+            },
+            {
+              "name": "激发态的外推实验",
+              "setup": "材料在结论中提出方法可用于激发态，但未报告激发态的训练或外推实验。",
+              "result": "材料未报告激发态的具体结果。",
+              "conclusion": "激发态外推是论文提出的方向，但未在本文中验证。",
+              "status": "not_reported"
+            },
+            {
+              "name": "二维或更高维晶格的消融",
+              "setup": "材料指出方法可推广到更高维晶格，但本文只做了一维链。",
+              "result": "材料未报告二维或更高维的结果。",
+              "conclusion": "高维推广是论文声明的可能性，未在本文中验证。",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：材料中最关键的消融是符号学习项。作者用式(17)解释为什么保真度对符号不敏感而能量敏感：去掉符号的能量代价$E(|A_{\\bm{n}}|)-E_0=2\\sum_{\\bm{n}\\neq\\bm{n}',A_{\\bm{n}}A_{\\bm{n}'}<0}H_{\\bm{n}\\bm{n}'}|A_{\\bm{n}}||A_{\\bm{n}'}|$是一阶于负振幅的，而保真度损失是二阶的。材料还通过对比“网络符号+精确大小”与“精确符号+网络大小”推断，网络能量误差主要来自振幅大小的学习误差，而非符号误差。对称约束的消融显示参数量从2242降到562，但材料未报告去掉约束后的精度对比，因此无法从材料判断对称约束对精度的独立贡献。尺寸信息输入方式的对比只有定性结论（“inferior performance”），没有数字。局域与全局读出的对比同样只有定性结论。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限（材料中明确提到的）",
+          "items": [
+            "材料指出，NQS在45个训练系统上本身就有非零的相对能量误差，而FSS使用精确的训练能量，这导致NQS的能量外推精度比FSS差两个数量级。",
+            "材料指出，能量/格点误差随$L$线性增长（虽然很慢），在$\\tilde{U}=9$时$L=16$到$24$平均每两个格点增长$0.8\\times 10^{-3}t$。",
+            "材料指出，误差在最小$U$处最大，与电荷和自旋涨落的增加一致。",
+            "材料指出，将$L$作为输入通道的策略导致网络性能较差。",
+            "材料指出，本文只做了一维开边界链、固定$t'/t=0.7$、半满、$\\tilde{U}\\in[6,12]$；若放开$t'/t$需增加输入通道，高维推广未验证。",
+            "材料指出，激发态的学习和外推是提出的方向，但本文未报告具体实验。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "一个对称约束的单层卷积NQS（562个与尺寸无关的权重）在$L=6,8,10$的ED基态上训练后，无需重新训练即可在未见过的$U$和$L=12,14$（对ED）、$L=16,20,24$（对DMRG）上近似基态波函数。",
+            "在$L=14$，保真度为0.979–0.995，能量/格点误差为能量的1.5–2.3%；在$L=24$，保真度为0.92–0.98，能量/格点误差为DMRG能量的2.6–4.3%。",
+            "网络能重现未参与训练的自旋结构因子$S(q)$，在$L=24$上$S(\\pi)$的低估为1.2–4.0%。",
+            "符号学习项对能量精度是必要的：去掉符号的ED基态相对能量误差为0.6–7.1%，在35个点中28个点上超过网络误差。",
+            "对称约束将参数量从2242降到562，并保证外推时对称性精确。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "系统为开边界一维$t$-$t'$-$U$ Hubbard链，半满，固定$t'/t=0.7$，$\\tilde{U}\\in[6,12]$。",
+            "训练尺寸仅为$L=6,8,10$，每个尺寸15个随机$U$值；测试$U$为7个未参与训练的值。",
+            "系统在大$U$极限下接近Majumdar-Ghosh点（$J_2/J_1=0.49$），自旋和电荷激发有能隙、关联短程，这是用局域信息表示基态的前提。",
+            "评估参考：$L\\le 14$为ED，$L\\ge 16$为DMRG（键维512，截断误差$\\le 6.4\\times 10^{-11}$）；$L=24$的观测量用MC采样（256条链，496/504个$\\hat{R}<1.05$）。",
+            "网络在每一$L$上精确满足空间反演和时间反演对称性。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "材料未报告不同$f_0$或$r$的消融，网络容量对结果的影响不明确。",
+            "材料未报告去掉对称约束后的精度对比，对称约束对精度的独立贡献无法从材料判断。",
+            "材料未报告不同$\\kappa$值的敏感性分析。",
+            "激发态的学习和外推只有方向性讨论，没有实验数据。",
+            "二维或更高维晶格、其他$t'/t$值、掺杂情况均未验证。",
+            "材料未报告与并发工作[42,43]的定量对比。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "在开边界一维$t$-$t'$-$U$ Hubbard链（$t'/t=0.7$、半满、$\\tilde{U}\\in[6,12]$）上，用$L\\le 10$的ED基态训练一个562参数的对称卷积NQS，可在不重训的情况下外推到$L=24$，保真度0.92–0.98、能量误差2.6–4.3%，并重现未训练的自旋结构因子；但能量外推精度仍比FSS差两个数量级，且符号学习是能量精度的关键。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§IV.1 第1段",
+      "quote": "At $L=14$ , where all configurations of the Hubbard chain are new for the network, the fidelity with the exact (ED) ground state lies in the range $F=0.979$ – $0.995$ and $\\Delta\\tilde{E}/L=0.0036$ – $0.0093$ , i.e. $1.5$ - $2.3\\%$ of the energy.",
+      "supports": "L=14（对ED）的保真度和能量/格点误差范围。"
+    },
+    {
+      "id": "S2",
+      "locator": "§IV.1 第1段",
+      "quote": "At $L=24$ , more than twice the largest training size, the fidelity with the DMRG ground state is $F=0.92$ - $0.98$ and $\\Delta\\widetilde{E}/L={0.0065}$ - ${0.0174}$ , or $2.6$ - $4.3\\%$ of the DMRG energy.",
+      "supports": "L=24（对DMRG）的保真度和能量/格点误差范围。"
+    },
+    {
+      "id": "S3",
+      "locator": "§IV.4 第4段",
+      "quote": "The maximum of $S(q)$ is located at $q=\\pi$ for every independently trained network at all investigated values of $L$ and $U$ , leading to an underestimation of $S(\\pi)$ by only $1.2$ – $4.0\\%$ at $L=24$ in the seed-averaged results.",
+      "supports": "自旋结构因子S(π)在L=24上的低估幅度。"
+    },
+    {
+      "id": "S4",
+      "locator": "§IV.2 第1段",
+      "quote": "In the basis used here the configurations with negative amplitudes carry approximately $0.04$ - $0.5\\%$ of the total probability at $L=6$ - $14$ .",
+      "supports": "负振幅构型携带的总概率很小，但符号对能量重要。"
+    },
+    {
+      "id": "S5",
+      "locator": "§IV.2 第1段",
+      "quote": "In particular, the ED ground state with $A_{\\bm{n}}\\mapsto|A_{\\bm{n}}|$ has a relative energy error of $0.6$ – $7.1\\%$ , which exceeds the error of the network at $28$ of the $35$ points on the $(L,U)$ plain with $L\\leq 14$ and grows with $U$.",
+      "supports": "去掉符号的ED基态能量误差范围及其与网络误差的对比。"
+    },
+    {
+      "id": "S6",
+      "locator": "§IV.3 第1段",
+      "quote": "The result agrees with the exact energies to a relative error of at most $4.6\\times 10^{-5}$ at $L=14$ and $1.1\\times 10^{-4}$ at $L=24$ [dashed lines in Fig. 2(b)], two orders of magnitude better than the network.",
+      "supports": "FSS对照的能量相对误差及其比网络好两个数量级。"
+    },
+    {
+      "id": "S7",
+      "locator": "§II.2 第6段",
+      "quote": "Thus, the number of free parameters is reduced from $N_{\\rm params}=30N_{h}+5N_{h}+2$ to $30f_{0}+5f_{0}+2$ : for $f_{0}=16$ this is $562$ instead of the general network’s naive parameter count $2242$ .",
+      "supports": "对称约束将参数量从2242降到562。"
+    },
+    {
+      "id": "S8",
+      "locator": "§II.1 脚注3",
+      "quote": "But this strategy was found to lead to inferior performance of the network.",
+      "supports": "将L作为输入通道的策略性能较差。"
+    },
+    {
+      "id": "S9",
+      "locator": "§II.1 式(4)后",
+      "quote": "Here, we have chosen a local strategy (i.e. $j$ -dependent) for learning both features of $\\psi_{\\theta}$ because it was found to lead to better generalization at unseen $U$ and $L$ than a global strategy.",
+      "supports": "局域读出策略在未见U和L上的泛化优于全局策略。"
+    },
+    {
+      "id": "S10",
+      "locator": "§IV.1 第2段",
+      "quote": "Specifically, at $\\widetilde{U}=9$ it increases by $0.9\\times 10^{-3}t$ per two added sites between the exact sizes $L=12$ and $14$ , and on average by $0.8\\times 10^{-3}t$ per two sites between $L=16$ and $24$ ( $3.3\\times 10^{-3}t$ over eight sites, with a standard deviation of $0.7\\times 10^{-3}t$ over the seeds).",
+      "supports": "能量/格点误差随L的增长速率。"
+    },
+    {
+      "id": "S11",
+      "locator": "§III 第1段",
+      "quote": "We fix $(f_{0},r)=(16,2)$ and train the network on exact ground states at $L=6$ , $8$ and $10$ , with $15$ values of $\\widetilde{U}$ drawn at random in the interval $[6,12]$ at each size.",
+      "supports": "训练设置：固定(f0,r)=(16,2)，训练尺寸L=6,8,10，每个尺寸15个U值。"
+    },
+    {
+      "id": "S12",
+      "locator": "§III 第1段",
+      "quote": "We test at $\\widetilde{U}=9$ and at six held-out values, $\\widetilde{U}=6.37$ , $7.04$ , $7.44$ , $7.76$ , $9.61$ and $11.18$ ; none of the seven was used in training.",
+      "supports": "测试U值为7个未参与训练的值。"
+    },
+    {
+      "id": "S13",
+      "locator": "§III 第2段",
+      "quote": "For $L\\leq 14$ we evaluate Eq. (14) exactly, by enumerating all $1.2\\times 10^{7}$ configurations at $L=14$ . At $L=24$ there are $7.3\\times 10^{12}$ configurations, and we instead sample them with probability $p(\\bm{n})$ by Metropolis Monte Carlo (MC) [38], with $256$ independent Markov chains per point",
+      "supports": "L≤14精确枚举，L=24用MC采样（256条链）。"
+    },
+    {
+      "id": "S14",
+      "locator": "§III 脚注5",
+      "quote": "By the split- $\\hat{R}$ criterion [44, 45], $496$ of the $504$ convergence values satisfy $\\hat{R}<1.05$ , and the largest is $1.078$ .",
+      "supports": "MC收敛诊断：496/504满足R̂<1.05，最大1.078。"
+    },
+    {
+      "id": "S15",
+      "locator": "§IV.4 第4段",
+      "quote": "While the latter approximately follows $S_{\\mathrm{dimer}}(q)$ at small $q$ , it exhibits a depletion of weight at intermediate $q$ and an enhancement in the vicinity of the antiferromagnetic wave vector, $q=\\pi$ , where $S(\\pi)=0.549$ – $0.570$ across the seven held-out values of $U$ .",
+      "supports": "DMRG的S(π)值范围及S(q)的两个特征。"
+    },
+    {
+      "id": "S16",
+      "locator": "§IV.3 第1段",
+      "quote": "The limitation of the network is visible before any transfer in $L$ : on its own $45$ training systems the relative energy error is non-zero, which is in contrast to the “training” or fitting data that the FSS uses which are exact.",
+      "supports": "NQS在训练系统上本身就有非零能量误差，这是其能量外推精度低于FSS的原因。"
+    },
+    {
+      "id": "S17",
+      "locator": "§IV.2 第2段",
+      "quote": "We deduce that dropping the sign altogether costs more energy than the errors in the learned magnitudes for $\\tilde{U}\\gtrsim 7.4$ (cf. the “SYM-16” NQS and the ED wavefunction with $|A_{\\bm{n}}|$ ).",
+      "supports": "在Ũ≳7.4时，去掉符号的能量代价大于学习大小的误差。"
+    },
+    {
+      "id": "S18",
+      "locator": "§IV.2 第2段",
+      "quote": "Finally, since the lowest relative error is obtained for states with the magnitude of the weights pinned at the ED values and the signs matching $\\psi_{\\theta}(\\bm{n})$ , we conclude that the energy/site errors we encounter in our network [cf. Fig. 2(b)] mostly originate from the errors in learning the magnitude.",
+      "supports": "网络能量误差主要来自振幅大小的学习误差。"
+    },
+    {
+      "id": "S19",
+      "locator": "§II 第2段",
+      "quote": "Since $J_{2}/J_{1}=(t^{\\prime}/t)^{2}=0.49$ exceeds the critical value $0.2411$ [24] and it is close to the Majumdar-Ghosh point at $J_{2}/J_{1}=0.5$ [25, 26, 27], the system can be interpreted as a molten dimer with gapped spin and charge excitations [27].",
+      "supports": "系统接近Majumdar-Ghosh点，自旋和电荷激发有能隙。"
+    },
+    {
+      "id": "S20",
+      "locator": "§IV.1 第1段",
+      "quote": "The error is largest at the smallest $U$ , which tracks the increase in charge and spin fluctuations.",
+      "supports": "误差在最小U处最大。"
+    }
+  ],
+  "limits": [
+    "材料指出，NQS在45个训练系统上本身就有非零的相对能量误差，而FSS使用精确的训练能量，这导致NQS的能量外推精度比FSS差两个数量级。",
+    "材料指出，能量/格点误差随L线性增长（虽然很慢），在Ũ=9时L=16到24平均每两个格点增长0.8×10⁻³t。",
+    "材料指出，误差在最小U处最大，与电荷和自旋涨落的增加一致。",
+    "材料指出，将L作为输入通道的策略导致网络性能较差。",
+    "材料指出，本文只做了一维开边界链、固定t'/t=0.7、半满、Ũ∈[6,12]；若放开t'/t需增加输入通道，高维推广未验证。",
+    "材料指出，激发态的学习和外推是提出的方向，但本文未报告具体实验。"
+  ],
+  "suggestedValidation": [
+    "在不同t'/t值（如放开t'/t作为第二个模型参数）上重复训练和外推，检验方法对模型参数的泛化能力。",
+    "在二维或更高维Hubbard模型上验证卷积NQS的尺寸迁移，材料仅声明方法可推广但未做实验。",
+    "对激发态进行监督训练和尺寸外推，检验材料中提出的“不限于基态”的主张。",
+    "系统消融网络深度与宽度（f0、r）以及损失权重κ，量化网络容量和损失权衡对泛化精度的影响。",
+    "对比去掉对称约束后的精度与参数量，量化对称约束对精度的独立贡献。",
+    "在掺杂（非半满）Hubbard链上测试，检验半满条件对符号结构和外推精度的影响。",
+    "与并发工作[42,43]在相同系统上进行定量对比，材料未报告此类对比。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 2,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51148.txt",
+    "materialChars": 53549,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 42242,
+      "completion_tokens": 20444,
+      "total_tokens": 62686
+    },
+    "generatedAt": "2027-01-02T00:31:45.842Z"
+  }
+}

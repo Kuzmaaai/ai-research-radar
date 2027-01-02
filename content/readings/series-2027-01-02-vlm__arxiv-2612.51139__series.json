@@ -1,0 +1,676 @@
+{
+  "paperId": "arxiv-2612.51139",
+  "mode": "series",
+  "seriesId": "series-2027-01-02-vlm",
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:57:30.518Z",
+  "deck": "本篇主线：LEGO SAM 以原子级表示和链式拆解，把乐高模型分割成语义部件。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background"
+      ],
+      "title": "背景：这篇论文在回答什么现实问题",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "乐高模型是用离散积木拼出的三维装配体，常被用来复现现实世界中的物体。论文指出，现有乐高相关研究主要关注空间关系与积木连通性，例如自动搭建、积木分类、装配序列预测和生成，却忽略了装配体中的语义：局部积木组通常对应现实物体中有意义的部件。"
+        },
+        {
+          "type": "p",
+          "text": "这种语义缺失直接限制了应用。论文在引言中列举：没有部件语义，就无法自动生成带部件语义的拼装说明书，无法按自然语言定位或检索场景中的物体/部件，也无法在物体或部件层级编辑模型，只能逐块编辑。因此，把乐高模型分割成语义部件，是让乐高设计从“积木级”走向“部件级”的关键一步。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于，它没有把乐高模型当成普通三维形状直接套用现有分割器，而是同时处理三个乐高特有的难点：离散积木边界、被遮挡的内部结构，以及缺少专用分割数据。论文提出原子级表示、链式拆解、端到端快速模型和首个基准，形成一条从表示到评估的完整路线。"
+        }
+      ]
+    },
+    {
+      "id": "direction-task",
+      "floor": [
+        "direction_task"
+      ],
+      "title": "方向与任务：它属于哪条线，具体要完成什么",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "这篇论文属于三维部件分割与开放世界三维分割这条线，具体任务是乐高模型的三维语义部件分割。论文将其表述为：给定一个乐高装配体，把它划分成若干语义部件，例如室内场景中的墙、地板、家具，或汽车中的车轮、车灯、挡风玻璃。"
+        },
+        {
+          "type": "table",
+          "caption": "任务设定：输入、输出与成功标准",
+          "headers": [
+            "维度",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "一个乐高模型（由离散积木组成的装配体），经 LEGO-Atomizer 分解为原子集合 $\\mathcal{A}=\\{a_{i}\\}_{i=1}^{n}$"
+            ],
+            [
+              "输出",
+              "每个原子 $a_{i}$ 的语义部件标签 $p_{i}$，从而把 $\\mathcal{A}$ 划分为 $m$ 个语义部件 $\\bar{\\mathcal{P}}=\\{P_{j}\\}_{j=1}^{m}$"
+            ],
+            [
+              "成功标准",
+              "在 LEGO SAMBench 上，用 aabbIoU 与 asIoU 衡量预测部件与人工标注部件的一一匹配重叠度；论文还报告 precision、recall、F1，匹配 IoU 至少 0.3 记为真阳性"
+            ],
+            [
+              "评估条件",
+              "300 个模型、133,211 块积木、347,831 个原子、6,420 个部件标注；覆盖室内场景、人形玩偶、动物、汽车、船、飞机、飞船、植物、房屋、微型建筑十类"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "需要强调，这里的“语义部件”不是任意几何块。论文在基准构建时明确避免层级部件标注：例如桌子被定义为一个部件，桌腿不再单独算一个部件。这说明任务的成功标准是符合人类设计者语义划分的部件级分割，而不是纯几何上的凸块或连通分量。"
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "floor": [
+        "gap"
+      ],
+      "title": "问题与前作缺口：现有做法卡在哪",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文把现有做法分成两条主要路线，并指出它们都不能干净地迁移到乐高模型。第一条是多视图提升路线：把三维物体渲染成多视图，用二维基础模型或 MLLM 生成掩码，再提升到三维。第二条是前馈三维分割路线：直接在点云或网格面上学习部件表示。"
+        },
+        {
+          "type": "p",
+          "text": "乐高模型与常规三维形状有本质差异：它是由离散、相互连接的积木搭成的装配体，分割不仅要考虑外表面，还要考虑从外部观察时可能被遮挡的内部积木。多视图提升方法主要从可见表面推断标签，容易漏掉被遮挡的内部结构；前馈三维分割器在点或网格面上操作，容易把积木边界打碎。此外，论文指出此前没有专门的乐高分割数据。"
+        },
+        {
+          "type": "list",
+          "title": "前作/既有路线及其局限",
+          "items": [
+            "多视图提升路线（如 SAMesh、GeoSAM2）：依赖渲染视图和二维分割，主要覆盖可见表面，容易遗漏被遮挡的内部积木；论文的可见性分析显示这类方法在不可见原子上的 asIoU 明显低于可见原子。",
+            "前馈三维分割路线（如 PartField、P3-SAM、PartSAM）：在点或网格面上操作，能利用三维结构先验，但论文指出其直接用于乐高模型时容易产生碎片化或过度平滑的结果，且会打碎积木边界。",
+            "传统三维部件分割：多针对点云、网格或 CAD 模型，依赖闭集类别和昂贵人工标注，不直接处理乐高的离散装配与遮挡结构。",
+            "乐高相关学习工作：主要研究积木分类、指令 grounding、装配序列预测和生成，关注几何与积木连通性，基本忽略装配体中的语义部件。",
+            "数据缺口：论文称此前没有高质量的公开乐高分割基准，也没有专用训练数据。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有三维分割方法要么只看可见表面、漏掉被遮挡的内部积木，要么在点/网格面上操作、打碎积木边界，而且缺少乐高专用的语义分割数据与基准。"
+        }
+      ]
+    },
+    {
+      "id": "solution",
+      "floor": [
+        "solution"
+      ],
+      "title": "解决思路：为什么改这个环节，而不是别的",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文的解决思路不是简单换一个更强的分割骨干，而是同时改三个环节：表示粒度、分割流程和数据来源。首先，把分割单位从“点”或“整块积木”改成“原子”，即最小的不可再分乐高积木。这样既保留积木的几何与连通性，又避免一块积木横跨两个语义部件时无法归属的问题。"
+        },
+        {
+          "type": "p",
+          "text": "其次，论文不要求一次前向就分完整个模型，而是设计免训练的链式拆解：每一轮只把多视图一致性高的可靠部件拆下来，把剩余装配体送入下一轮。拆掉可靠部件会暴露原本被遮挡的结构，同时降低剩余部件关系的复杂度；不确定的部件先保留，避免早期错误沿链传播。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "改动逻辑",
+          "text": "乐高模型的可拆解性提供了一个天然杠杆：既然模型由离散积木装配而成，就可以像拆积木一样逐轮移除已确认的部件，让遮挡结构逐步暴露。这把“一次性分割整个遮挡装配体”的难题，转化成“多轮分割越来越简单的剩余装配体”。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "借力点、代价与适用边界",
+          "text": "借力点：二维 MLLM 提供语义视觉证据，预训练三维分割器 P3-SAM 提供结构先验，两者互补；原子化让标签可以细到部件边界，又能合并回大积木用于检索和编辑。代价：链式拆解是免训练但迭代的流程，论文报告 LEGO SAM 推理约 17 分钟，明显慢于端到端模型；因此论文再用它做数据引擎，蒸馏出约 6 秒的 LEGO SAM Flash。适用边界：方法依赖乐高积木可原子化、可拆解、多视图可渲染这些假设；论文在 Future Work 中提出可能推广到机器人搭建套件和机械 CAD 装配体，但这只是展望，尚未验证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "具体方法：从输入到输出怎么做",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "LEGO SAM 的完整流程可以概括为：输入一个乐高装配体，先用广义 LEGO-Atomizer 把每块积木分解成原子；然后通过链式拆解，联合 MLLM 的二维语义证据和 P3-SAM 的三维结构先验，逐轮分割并拆下可靠部件；最后聚合各轮结果得到原子级语义部件。论文还提供可选的 agentic 反馈循环，在需要时补充针对性视角。"
+        },
+        {
+          "type": "table",
+          "caption": "方法输入输出与关键组件",
+          "headers": [
+            "环节",
+            "输入",
+            "输出/作用"
+          ],
+          "rows": [
+            [
+              "LEGO-Atomizer",
+              "目标积木的体积 $V$ 与暴露的连接区域（studs 和 tubes）",
+              "把积木分解为最小不可再分原子；用 ILP 求解，预计算一次后查表使用"
+            ],
+            [
+              "LEGO SAM（CoD）",
+              "原子化装配体 $\\mathcal{A}$",
+              "免训练、迭代式原子级语义部件分割"
+            ],
+            [
+              "LEGO SAM Flash",
+              "原子化装配体与点云",
+              "端到端快速分割器，带残差适配器和原子级分割头"
+            ],
+            [
+              "LEGO SAMBench",
+              "300 个乐高模型",
+              "人工标注的原子级部件分割基准"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "LEGO SAM 的操作步骤",
+          "items": [
+            {
+              "title": "步骤 1：原子化",
+              "text": "用广义 LEGO-Atomizer 把每块积木分解成原子。论文把原子化建模为整数线性规划：枚举目标积木体积 $V$ 内所有合法的小积木放置，用二元变量 $x_{i}$ 表示是否选中第 $i$ 个放置，目标是找到一组最大放置，完整覆盖 $V$ 且不重叠，同时覆盖目标积木的所有 studs 和 tubes。若找不到可行分解，则保留原积木作为单个原子。原子化在每个积木上只预计算一次，推理时查表。"
+            },
+            {
+              "title": "步骤 2：MLLM 选视角并生成二维掩码",
+              "text": "从 24 个视点渲染输入模型，查询 MLLM 为每个视角预测物体类别；对可识别预测做多数投票确定主导类别，拒绝不一致视角。若多于 12 个视角，用最远点采样选 12 个；若少于 12 个，迭代补充使最小角距离最大的新视角。然后用同一 MLLM 为每个视角生成语义掩码。"
+            },
+            {
+              "title": "步骤 3：二维掩码提升为原子组并跨视角合并",
+              "text": "对每个视角中的可见原子，用其可见投影像素的多数投票确定部件 ID，把同 ID 原子分组。跨视角合并时，为每个组建图节点，若两组来自不同视角且三维包围盒 IoU 超过 $\\tau$ 则连边；用 Leiden 社区检测合并匹配的原子组，每个社区的并集形成一个全局三维提案 $P$。"
+            },
+            {
+              "title": "步骤 4：用提案提示三维结构分割",
+              "text": "从所有原子表面采样点云 $X$，从属于提案的点中选提示点，提示 P3-SAM 预测每个点属于该提示的掩码置信度。若置信度超过 $\\delta$，点归给得分最高的提示来源提案；否则保持未分配。最后对每个原子的采样点做多数投票恢复原子标签。设 $\\delta=0$ 可保证每个原子都得到标签。"
+            },
+            {
+              "title": "步骤 5：多视图一致性引导的渐进拆解",
+              "text": "对每个原子 $a$，统计它在可见视角中被分到同一全局提案的比例作为一致性分数；对每个提案，平均其组成原子的一致性分数得到 $S_{i}$。$S_{i}>\\theta$ 的提案被视为可靠并拆下，剩余装配体进入下一轮。每轮拆下可靠提案后，若剩余提案少于 5 个，或剩余提案占拆前预测提案的比例低于 20%，则终止；最后一轮设 $\\delta=0$ 确保所有原子被分配。"
+            },
+            {
+              "title": "步骤 6：可选 agentic 反馈循环",
+              "text": "每轮之后，MLLM 联合检查渲染视图和预测掩码，判断当前分割在语义和结构上是否合理。若发现分割不佳的区域，agent 针对该区域增加视角并重跑该轮，例如车辆底部不可靠时增加从下方看的视角。论文称这是可选组件，用于在分割质量和推理效率之间平衡。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$s_{i}(a)=\\frac{1}{|\\mathcal{V}(a)|}\\sum_{v_{k}\\in\\mathcal{V}(a)}\\mathbf{I}[\\bar{P}_{k}(a)=P_{i}]$",
+          "plain": "白话解释：对原子 $a$，看它在所有可见视角 $\\mathcal{V}(a)$ 中有多大比例被分到同一个全局提案 $P_{i}$。$\\mathbf{I}$ 是指示函数，条件成立记 1，否则记 0。这个分数越高，说明不同视角对“这个原子属于哪个部件”越一致。"
+        },
+        {
+          "type": "formula",
+          "expression": "$S_{i}=\\frac{1}{|P_{i}|}\\sum_{a\\in P_{i}}s_{i}(a)$",
+          "plain": "白话解释：一个提案 $P_{i}$ 的可靠性 $S_{i}$，是它包含的所有原子一致性分数的平均值。只有 $S_{i}>\\theta$ 的提案才会被拆下；不一致的提案先留在装配体里，等后续轮次再处理。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：室内场景中的墙与瓶子架",
+          "text": "假设输入是一个室内场景乐高模型，其中一块 $2\\times 4$ 板横跨墙（蓝色）和瓶子架（红色）。如果按整块积木分割，这块板只能归给一个部件：归给墙，拆瓶子架时墙上会留洞；归给瓶子架，墙就不完整。LEGO-Atomizer 把这块 $2\\times 4$ 板分解成两个 $2\\times 2$ 板或八个 $1\\times 1$ 板，于是属于墙的原子和属于瓶子架的原子可以分别打标签，同时保留原积木的几何与连接关系。进入链式拆解后，第一轮 MLLM 在多个视角给墙和瓶子架生成掩码，跨视角一致的墙提案被拆下；拆掉墙后，原本被墙挡住的内部结构暴露出来，下一轮再分割剩余装配体。最终把各轮拆下的部件聚合，得到完整语义分割。"
+        },
+        {
+          "type": "p",
+          "text": "LEGO SAM Flash 是另一条效率路线。论文用 LEGO SAM 作为离线标注引擎，在 4,000 个预处理后的乐高模型上生成原子级伪标签，得到 737,349 块积木、1,857,904 个原子和 67,466 个部件。Flash 基于 P3-SAM 架构，冻结预训练骨干，只训练轻量残差适配器和原子级分割头。适配器形式为 $\\mathrm{Ada}(\\mathbf{z})=\\mathbf{z}+sW_{\\mathrm{up}}(\\sigma(W_{\\mathrm{down}}(\\mathbf{z})))$，其中 $W_{\\mathrm{up}}$ 零初始化，使适配器初始为恒等映射，模型从预训练表示出发逐渐适应乐高空间。原子级分割头先把同一原子内采样点的特征和坐标做平均池化，再送入掩码解码器，每个原子预测一个掩码 logit，从而保证原子内一致性并提高效率。训练损失为 Dice、Focal 与置信度 MSE 之和。"
+        }
+      ]
+    },
+    {
+      "id": "main-result",
+      "floor": [
+        "main_result"
+      ],
+      "title": "主结果：整体取得了什么，在什么条件下",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文在自建的 LEGO SAMBench 上比较了 LEGO SAM、LEGO SAM Flash 与五个三维分割基线：SAMesh、GeoSAM2、PartField、P3-SAM、PartSAM，并额外加入一个在相同 4,000 个伪标签模型上微调的 LEGO-adapted P3-SAM，用来评估域内监督的影响。评价指标是平均轴对齐包围盒 IoU（aabbIoU）和平均原子集合 IoU（asIoU），两者都通过匈牙利匹配建立预测与真值部件的一一对应。"
+        },
+        {
+          "type": "table",
+          "caption": "表 1 主结果（材料 Table 1，百分比）",
+          "headers": [
+            "方法",
+            "运行时间",
+            "Overall aabbIoU",
+            "Overall asIoU",
+            "Figurines aabbIoU",
+            "Figurines asIoU",
+            "Indoor aabbIoU",
+            "Indoor asIoU",
+            "Others aabbIoU",
+            "Others asIoU"
+          ],
+          "rows": [
+            [
+              "SAMesh",
+              "~7 min",
+              "20.24",
+              "23.17",
+              "23.53",
+              "18.62",
+              "18.30",
+              "23.50",
+              "18.90",
+              "27.40"
+            ],
+            [
+              "GeoSAM2",
+              "~30 s",
+              "10.02",
+              "13.03",
+              "12.51",
+              "13.72",
+              "10.54",
+              "13.41",
+              "7.01",
+              "11.96"
+            ],
+            [
+              "PartField",
+              "~10 s",
+              "27.12",
+              "27.89",
+              "35.13",
+              "36.48",
+              "22.59",
+              "21.63",
+              "23.64",
+              "25.56"
+            ],
+            [
+              "P3-SAM",
+              "~8 s",
+              "32.24",
+              "36.21",
+              "41.57",
+              "46.35",
+              "29.31",
+              "31.67",
+              "25.84",
+              "30.61"
+            ],
+            [
+              "PartSAM",
+              "~12 s",
+              "36.22",
+              "38.45",
+              "48.10",
+              "45.96",
+              "31.15",
+              "34.02",
+              "29.40",
+              "35.36"
+            ],
+            [
+              "LEGO-adapted P3-SAM",
+              "~8 s",
+              "46.11",
+              "47.05",
+              "61.17",
+              "64.03",
+              "44.06",
+              "43.61",
+              "33.11",
+              "33.51"
+            ],
+            [
+              "LEGO SAM Flash (ours)",
+              "~6 s",
+              "66.69",
+              "62.83",
+              "85.92",
+              "84.31",
+              "58.51",
+              "56.91",
+              "55.64",
+              "47.26"
+            ],
+            [
+              "LEGO SAM (ours)",
+              "~17 min",
+              "67.40",
+              "61.41",
+              "71.45",
+              "68.65",
+              "69.57",
+              "61.54",
+              "61.18",
+              "54.05"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "从数字看，LEGO SAM 的 Overall aabbIoU 为 67.40、asIoU 为 61.41；LEGO SAM Flash 为 66.69 和 62.83。摘要称 LEGO SAM 比最强基线高出 31.18%，按表 1 的 Overall aabbIoU 计算，67.40 相对 36.22 的 PartSAM 约高 31.18 个百分点，与摘要一致。Flash 用约 6 秒达到与 LEGO SAM 接近的 Overall 指标，而 LEGO SAM 约需 17 分钟。分场景看，LEGO SAM 在室内场景上 aabbIoU 69.57、asIoU 61.54，明显高于 Flash 的 58.51 和 56.91；Flash 在人形玩偶上更高，aabbIoU 85.92、asIoU 84.31，而 LEGO SAM 为 71.45 和 68.65。论文解释 LEGO SAM 在室内场景这类结构复杂类别上受益于迭代分割流程。"
+        },
+        {
+          "type": "table",
+          "caption": "表 3 可见/不可见原子上的 asIoU（材料 Table 3，百分比）",
+          "headers": [
+            "方法",
+            "asIoUvis",
+            "asIoUinv"
+          ],
+          "rows": [
+            [
+              "SAMesh",
+              "24.17",
+              "13.88"
+            ],
+            [
+              "GeoSAM2",
+              "25.68",
+              "13.52"
+            ],
+            [
+              "PartField",
+              "28.83",
+              "42.33"
+            ],
+            [
+              "P3-SAM",
+              "36.45",
+              "47.44"
+            ],
+            [
+              "PartSAM",
+              "40.50",
+              "49.05"
+            ],
+            [
+              "LEGO-adapted P3-SAM",
+              "44.47",
+              "53.41"
+            ],
+            [
+              "LEGO SAM Flash (ours)",
+              "59.80",
+              "60.58"
+            ],
+            [
+              "LEGO SAM (ours)",
+              "60.13",
+              "57.05"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "可见性分析把原子分成在初始 12 个视角中至少可见一次的 $\\mathcal{A}_{\\mathrm{vis}}$ 和其余 $\\mathcal{A}_{\\mathrm{inv}}$。表 3 显示，提升式基线 SAMesh 和 GeoSAM2 的 asIoUvis 高于 asIoUinv，反映它们依赖渲染视图和二维分割；前馈三维方法 PartField、P3-SAM、PartSAM 的 asIoUinv 高于 asIoUvis，反映它们依赖学习到的三维结构先验。LEGO SAM 和 Flash 在可见与不可见原子上都超过所有基线；论文称 LEGO SAM 通过 CoD 逐步暴露遮挡结构，缓解了基于视图分割的局限。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些结果是在 LEGO SAMBench 上、按论文的原子级标注和匈牙利匹配协议得到的，不能直接外推到其他三维分割基准。LEGO SAM 是免训练迭代流程，约 17 分钟；Flash 约 6 秒，但依赖 LEGO SAM 生成的 4,000 个模型伪标签训练。LEGO-adapted P3-SAM 也在相同伪标签上微调，说明域内监督本身带来明显提升，但 LEGO SAM 仍高于它。表 1 只列了 aabbIoU 和 asIoU，F1、precision、recall 的完整结果论文称在附录，材料未提供。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1 支持主结果表与 31.18% 的对比；S2 支持 LEGO SAM 与 Flash 的推理时间和 Overall 指标；S3 支持可见/不可见原子上的 asIoU 结论。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "消融与分析结论：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "LEGO SAM 去掉提案提示三维结构分割（w/o Seg.）",
+              "setup": "在 LEGO SAM 中移除 proposal-prompted 3D structural segmentation 组件",
+              "result": "aabbIoU 29.61、aabbF1 29.02、asIoU 27.75、asF1 30.04；完整 LEGO SAM 为 67.40、42.11、61.41、48.35",
+              "conclusion": "该组件对分割质量贡献很大；论文解释它负责预测完整结构。",
+              "status": "reported"
+            },
+            {
+              "name": "LEGO SAM 去掉链式拆解（w/o CoD）",
+              "setup": "在 LEGO SAM 中移除 Chain of Disassembly",
+              "result": "aabbIoU 57.04、aabbF1 37.88、asIoU 54.11、asF1 39.05；完整 LEGO SAM 为 67.40、42.11、61.41、48.35",
+              "conclusion": "CoD 通过逐步暴露遮挡结构提升分割质量；去掉后各项指标下降。",
+              "status": "reported"
+            },
+            {
+              "name": "LEGO SAM Flash 去掉 LEGO 适配器（w/o adapter）",
+              "setup": "在相同伪标签数据上训练，移除 LEGO adapter",
+              "result": "aabbIoU 57.41、aabbF1 32.80、asIoU 56.72、asF1 34.42；完整 Flash 为 66.69、44.41、62.83、48.90",
+              "conclusion": "适配器保留 P3-SAM 的几何先验并学习乐高特定表示，去掉后质量下降。",
+              "status": "reported"
+            },
+            {
+              "name": "LEGO SAM Flash 去掉原子级分割头（w/o atom head）",
+              "setup": "在相同伪标签数据上训练，移除 atom-level segmentation head",
+              "result": "aabbIoU 52.83、aabbF1 32.03、asIoU 53.36、asF1 34.12；完整 Flash 为 66.69、44.41、62.83、48.90",
+              "conclusion": "原子级分割头保证原子内一致性，去掉后质量下降。",
+              "status": "reported"
+            },
+            {
+              "name": "agentic 反馈循环的消融",
+              "setup": "论文将 agentic LEGO segmentation loop 描述为可选组件，用于在需要时增加针对性视角",
+              "result": "材料未提供该组件的单独消融数字",
+              "conclusion": "现有材料不足以判断其定量贡献；不能写成无效或未报告。",
+              "status": "missing_material"
+            },
+            {
+              "name": "原子化粒度（原子级 vs 积木级/点级）的定量消融",
+              "setup": "论文在 §3 用图 3 论证积木级歧义、点级过度碎片化，并提出原子级表示",
+              "result": "材料未提供原子级与积木级/点级分割的定量对比表",
+              "conclusion": "原子级表示的动机有定性论证，但定量消融在现有材料中缺失。",
+              "status": "missing_material"
+            },
+            {
+              "name": "多视图一致性阈值 $\\theta$、置信度阈值 $\\delta$、合并阈值 $\\tau$ 的敏感性分析",
+              "setup": "这些阈值出现在 CoD 与跨视角合并步骤中",
+              "result": "材料未提供阈值敏感性实验",
+              "conclusion": "现有材料不足以判断阈值选择对结果的影响。",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "表 2 的消融说明，LEGO SAM 的两个核心组件都不是装饰：去掉提案提示三维结构分割后 asIoU 从 61.41 降到 27.75，去掉 CoD 后降到 54.11。论文的解释是，前者负责预测完整结构，后者负责逐步揭示遮挡结构。对 LEGO SAM Flash，去掉适配器后 asIoU 从 62.83 降到 56.72，去掉原子级分割头后降到 53.36；论文认为适配器保留 P3-SAM 几何先验，原子头保证原子内一致性。"
+        },
+        {
+          "type": "p",
+          "text": "需要区分观察与推测。表 2 是论文报告的实测消融；agentic 反馈循环、原子化粒度对比和阈值敏感性在现有材料中没有定量结果，属于材料不足，不能据此判断这些设计无效。论文在正文中把 agentic 循环称为可选组件，但没有给出其单独消融数字。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限与未来方向",
+          "items": [
+            "LEGO SAM Flash 在结构复杂装配体上的分割精度仍有提升空间；论文计划探索置信度感知蒸馏和复杂度感知重要性采样，以更好利用伪标签训练数据。",
+            "LEGO SAM 的迭代流程推理时间较长，论文通过蒸馏出 Flash 来改善质量与效率的权衡。",
+            "论文提出框架原则可能推广到机器人搭建套件和机械 CAD 装配体，但这是 Future Work 的展望，尚未验证。",
+            "论文提到可将 LEGO SAM 与现有乐高生成模型结合，实现语义部件感知的生成和端到端编辑，但材料未报告该方向的实验结果。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "带条件的总结：能带走什么，不能带走什么",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "LEGO SAM 是首个面向乐高模型语义部件分割的三维分割框架，提出原子级表示和广义 LEGO-Atomizer。",
+            "链式拆解 CoD 是免训练方法，联合二维 MLLM 语义证据与 P3-SAM 三维结构先验，按多视图一致性迭代拆下可靠部件。",
+            "LEGO SAM Flash 用 LEGO SAM 生成的 1.86M 原子、67K 部件伪标签训练，带残差适配器和原子级分割头，推理约 6 秒。",
+            "LEGO SAMBench 是首个乐高分割基准，含 300 个模型、347K 原子、6.4K 部件。",
+            "在 LEGO SAMBench 上，LEGO SAM 的 Overall aabbIoU 为 67.40、asIoU 为 61.41，摘要称比最强基线高 31.18%；Flash 为 66.69 和 62.83。",
+            "论文展示语义感知指令生成、文本引导 grounding、物体/部件检索与替换等下游应用。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "输入是乐高积木装配体，且积木能被 LEGO-Atomizer 分解为原子；若某块积木找不到可行分解，则保留为单个原子。",
+            "评估在 LEGO SAMBench 的原子级人工标注和匈牙利匹配协议下进行，匹配 IoU 至少 0.3 记为真阳性。",
+            "LEGO SAM 的免训练流程依赖 MLLM 的视角识别与二维掩码质量，以及 P3-SAM 的三维结构先验；论文使用 HunyuanImage-3.0-Instruct 和 P3-SAM。",
+            "LEGO SAM Flash 的精度依赖 LEGO SAM 生成的 4,000 个模型伪标签；论文报告训练约 40 小时、单张 NVIDIA H200。",
+            "链式拆解的终止条件为剩余提案少于 5 个或剩余提案占比低于 20%，最后一轮设 $\\delta=0$。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "agentic 反馈循环的单独消融数字、原子化粒度对比、阈值敏感性分析在现有材料中缺失。",
+            "表 1 的 F1、precision、recall 完整结果论文称在附录，材料未提供。",
+            "论文未报告 LEGO SAM 与 Flash 在 LEGO SAMBench 之外数据集上的泛化结果。",
+            "推广到机器人搭建套件、机械 CAD 装配体只是 Future Work 展望，材料没有实验验证。",
+            "与同方向其他工作的比较需与其他篇的证据对照后再比较；本篇材料不足以做跨论文排名。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "LEGO SAM 的关键不是把现成分割器直接搬到乐高上，而是用原子级表示解决积木级语义歧义，用链式拆解把遮挡问题变成逐轮可解的剩余装配体，再用它蒸馏出快速端到端模型。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要第 1 段",
+      "quote": "Experiments show that LEGO SAM achieves leading performance, outperforming the strongest baseline by 31.18%",
+      "supports": "主结果中 LEGO SAM 相对最强基线的 31.18% 提升主张。"
+    },
+    {
+      "id": "S2",
+      "locator": "§6.3 表 1",
+      "quote": "LEGO SAM Flash (ours) | $\\sim$ 6 s | 66.69 | 62.83",
+      "supports": "LEGO SAM Flash 约 6 秒达到 Overall aabbIoU 66.69、asIoU 62.83。"
+    },
+    {
+      "id": "S3",
+      "locator": "§6.3 表 3",
+      "quote": "LEGO SAM (ours) | 60.13 | 57.05",
+      "supports": "LEGO SAM 在可见与不可见原子上的 asIoU 分别为 60.13 和 57.05。"
+    },
+    {
+      "id": "S4",
+      "locator": "§3 原子级形式化",
+      "quote": "we propose to formulate 3D LEGO® segmentation at atom level to resolve the brick-level ambiguity while retaining the connectivity and assemblability of parts.",
+      "supports": "原子级表示的动机：解决积木级歧义并保留连通性与可装配性。"
+    },
+    {
+      "id": "S5",
+      "locator": "§4.2 多视图一致性",
+      "quote": "Proposals with $S_{i}>\\theta$ are disassembled, where $\\theta$ is the reliability threshold.",
+      "supports": "链式拆解按多视图一致性阈值拆下可靠提案。"
+    },
+    {
+      "id": "S6",
+      "locator": "§6.3 表 2",
+      "quote": "w/o CoD | 57.04 | 37.88 | 54.11 | 39.05",
+      "supports": "去掉 CoD 后 LEGO SAM 的 aabbIoU 与 asIoU 下降。"
+    },
+    {
+      "id": "S7",
+      "locator": "§6.3 表 2",
+      "quote": "w/o atom head | 52.83 | 32.03 | 53.36 | 34.12",
+      "supports": "去掉原子级分割头后 LEGO SAM Flash 的指标下降。"
+    },
+    {
+      "id": "S8",
+      "locator": "§5.1 标注引擎",
+      "quote": "The obtained training set contains 737,349 bricks, 1,857,904 atoms, and 67,466 parts.",
+      "supports": "LEGO SAM 作为数据引擎生成的训练集规模。"
+    },
+    {
+      "id": "S9",
+      "locator": "§6.1 LEGO SAMBench",
+      "quote": "LEGO SAMBench contains 133,211 bricks (347,831 atoms after atomization) and 6,420 part annotations.",
+      "supports": "LEGO SAMBench 的规模与标注数量。"
+    },
+    {
+      "id": "S10",
+      "locator": "§4.1 步骤 1",
+      "quote": "we render the input LEGO® model from 24 viewpoints and query the MLLM to predict an object category for each view",
+      "supports": "MLLM 视角选择流程从 24 个视点渲染并预测类别。"
+    },
+    {
+      "id": "S11",
+      "locator": "§5.2 LEGO 适配器",
+      "quote": "We initialize $W_{\\mathrm{up}}$ to zero, making the adapter an identity mapping.",
+      "supports": "残差适配器零初始化，使模型从预训练表示出发。"
+    },
+    {
+      "id": "S12",
+      "locator": "§6.2 实现细节",
+      "quote": "Training takes approximately 40 hours on one NVIDIA H200 GPU.",
+      "supports": "LEGO SAM Flash 的训练成本条件。"
+    },
+    {
+      "id": "S13",
+      "locator": "§7 Future Work",
+      "quote": "For LEGO SAM Flash, improving segmentation accuracy on structurally complex assemblies remains an important direction.",
+      "supports": "论文自述 Flash 在结构复杂装配体上的精度仍有提升空间。"
+    }
+  ],
+  "limits": [
+    "论文自述 LEGO SAM Flash 在结构复杂装配体上的分割精度仍有提升空间，计划探索置信度感知蒸馏和复杂度感知重要性采样。",
+    "论文自述 LEGO SAM 的迭代流程推理时间较长，因此提出 Flash 来改善质量与效率的权衡。",
+    "论文将推广到机器人搭建套件和机械 CAD 装配体列为 Future Work，尚未验证。",
+    "论文提到与乐高生成模型结合实现语义部件感知生成和端到端编辑，但材料未报告该方向实验结果。"
+  ],
+  "suggestedValidation": [
+    "在 LEGO SAMBench 之外的数据集上验证 LEGO SAM 与 Flash 的泛化能力，尤其是未参与伪标签生成的乐高模型。",
+    "补充 agentic 反馈循环、原子化粒度（原子级 vs 积木级/点级）以及阈值 $\\theta$、$\\delta$、$\\tau$ 的定量消融与敏感性分析。",
+    "验证论文提出的推广方向：在机器人搭建套件或机械 CAD 装配体上测试原子级分割与链式拆解是否仍然有效。",
+    "检查 LEGO SAM 生成的伪标签噪声对 Flash 训练的影响，并验证论文提出的置信度感知蒸馏等改进。",
+    "在相同基准和协议下与其他乐高/三维分割工作对照后再做跨论文比较；本篇材料不足以单独完成排名。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51139.txt",
+    "materialChars": 63421,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 18771,
+      "completion_tokens": 8639,
+      "total_tokens": 27410
+    },
+    "generatedAt": "2027-01-02T00:57:30.518Z"
+  }
+}

@@ -1,0 +1,487 @@
+{
+  "paperId": "arxiv-2612.51179",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:26:17.721Z",
+  "deck": "这项工作改了什么：Clio 在神经记忆上加入分段缓存与稀疏检索，以可控代价提升长视频一致性。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "长视频生成的核心难点不是单帧画质，而是跨越多场景的视觉保真、时间连贯与语义一致。论文把问题签名概括为：模型必须在许多场景之间维持视觉保真、时间连贯和语义一致。现实需求是角色身份、物体状态、环境布局和故事线在分钟级视频中不漂移；但视频是长上下文媒介，随着分辨率、帧率和时长增加，token 序列迅速变长。"
+        },
+        {
+          "type": "p",
+          "text": "主流视频生成器基于 Diffusion Transformer，用自注意力建模潜空间时空 token 的依赖。自注意力能直接比较时空 token，利于局部视觉关系，但全局自注意力的代价随序列长度二次增长。论文指出，许多注意力式视频生成器因此只能在较小时间上下文上工作，难以在不降分辨率、不缩短上下文或不使用昂贵近似的情况下扩展到长视频。"
+        },
+        {
+          "type": "p",
+          "text": "另一条路线用循环或线性时间神经记忆替代全局注意力：把历史压缩进固定大小的演化状态，使长序列处理可行。但固定大小记忆会随视频变长而被迫吸收更多角色、物体、布局、运动和事件，早期细节可能被覆盖、稀释或压缩掉，表现为角色外观漂移、物体跨场景变化、背景不一致。论文的切入点是：循环解决了可扩展性，却制造了长程一致性的新瓶颈；Clio 试图在注意力与循环之间加入“可增长的缓存记忆”。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "前作大致分三类。第一类保留注意力范式但让注意力更稀疏或结构化，例如分块流式生成、长上下文适配、块级注意力、时空稀疏化，以及把长视频生成视为检索问题的 Mixture-of-context。第二类用循环或线性时间记忆，例如线性注意力、状态空间模型、门控 delta 模型，以及基于 TTT 层和线性复杂度模块的长视频生成器。第三类直接做跨镜头一致性，例如共享生成特征或镜头转场条件。"
+        },
+        {
+          "type": "list",
+          "title": "前作与局限",
+          "items": [
+            "注意力稀疏/结构化方法：降低长历史注意力的成本，但仍绑定注意力式上下文访问，视频增长到分钟级或更长时可能变贵。",
+            "循环/线性记忆方法：用固定大小状态压缩历史，计算可扩展，但早期视觉细节和语义线索可能被反复覆盖，长程召回隐式且脆弱。",
+            "TTT 长视频生成：在预训练视频 Diffusion Transformer 中插入 TTT 层，用局部注意力和持续更新的神经记忆传播信息，证明神经记忆可支持分钟级生成；但记忆仍是单一演化状态。",
+            "跨镜头一致性方法：更直接地处理角色持续性和转场，但论文材料未给出它们与 Clio 在同一实验设置下的定量对比。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有神经记忆长视频方法把记忆当作单一演化状态，早期信息必须挤进有界表示并被新内容反复覆盖；当后续镜头需要恢复很久以前的具体信息时，长程召回变得隐式且脆弱。"
+        },
+        {
+          "type": "p",
+          "text": "Clio 的改动逻辑是：不把整个视频历史压进一个状态，而是在每个时间分段结束时把神经记忆参数存成检查点，形成随分段数增长的可复用记忆集合；生成后续分段时，用稀疏路由选出相关缓存记忆，再与当前在线记忆做门控聚合。这样，长程信息不必只靠最新在线状态存活，也不需要全历史注意力。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这个环节",
+          "text": "论文把记忆缓存视为注意力与循环之间的中间地带：标准循环线性复杂度但有效记忆固定，全注意力记忆增长但二次代价；Clio 让有效记忆随视频长度通过缓存增长，同时用稀疏路由控制检索成本。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "Clio 仍依赖预训练视频 Diffusion Transformer 的局部建模能力，并在其内部插入记忆分支；它面向的是分段式长视频生成与微调场景。材料没有报告在非 Transformer 骨干、极长时长或不同分辨率/帧率下的表现，也没有给出缓存规模与检索预算的完整敏感性分析。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "Clio 是一个可扩展的长视频生成框架：在预训练视频 Diffusion Transformer 上加入 Titans∗ 神经记忆和 Memory Caching。视频被表示为有序时间分段序列；分段内保留预训练骨干的局部自注意力，分段间由神经记忆模块在线更新，并把中间记忆状态缓存起来供后续检索。设计原则有两条：预训练 Transformer 继续负责密集局部交互；长程通信交给容量可随分段数增长的记忆机制。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "文本提示与噪声潜视频 token 序列 $X\\in\\mathbb{R}^{L\\times d}$，被切分为 $N$ 个时间分段 $S^{(1)},\\ldots,S^{(N)}$"
+            ],
+            [
+              "分段内处理",
+              "对每个分段做块对角掩码的局部自注意力，保留预训练骨干的局部建模"
+            ],
+            [
+              "跨分段记忆",
+              "Titans∗ 在线记忆按 token 更新；每个分段结束后把最终记忆参数写入缓存"
+            ],
+            [
+              "检索",
+              "用 token 路由向量与缓存分段摘要做 TopK 稀疏选择，再与在线记忆门控聚合"
+            ],
+            [
+              "输出",
+              "更新后的隐藏状态 $H_{\\mathrm{out}}$，继续进入扩散去噪流程；最终由 VAE 解码为视频"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "操作步骤",
+          "items": [
+            {
+              "title": "分段与局部注意力",
+              "text": "把进入去噪块的 token 序列按时间切成 $N$ 段，每段内做标准自注意力，段间不直接做全历史注意力。这样保留短程视觉细节，避免全局二次代价。"
+            },
+            {
+              "title": "在线 Titans∗ 记忆更新",
+              "text": "对每个 token 形成 key、value、query、routing 投影；用当前 key-value 关联构造内层平方损失，按学习到的步长和遗忘门更新记忆 MLP 参数，再用 query 读出在线记忆。"
+            },
+            {
+              "title": "分段边界写缓存",
+              "text": "处理完一个分段后，把该分段最终的 Titans∗ 记忆参数存为检查点，并计算该分段 key 的平均向量作为路由摘要。缓存随分段数增长，但每个检查点仍是同一在线优化轨迹的中间状态。"
+            },
+            {
+              "title": "稀疏检索与门控聚合",
+              "text": "对当前 token，用路由向量与各历史分段摘要的归一化内积打分，取 TopK 个缓存分段；把在线记忆分数和选中缓存分数做 softmax 门控，聚合在线记忆与选中缓存记忆的读出。"
+            },
+            {
+              "title": "双向扫描并插入扩散块",
+              "text": "由于去噪骨干是非因果的，记忆层按正向和反向时间顺序各扫描一次，使用独立缓存和可学习通道门控，再与局部注意力输出相加，最后经过 MLP 输出。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$\\ell^{(s)}_{t}(\\theta)=\\left\\|\\mathcal{M}_{\\theta}(\\boldsymbol{k}^{(s)}_{t})-\\boldsymbol{v}^{(s)}_{t}\\right\\|_{2}^{2}$；$\\theta^{(s)}_{t}=(1-\\alpha^{(s)}_{t})\\odot\\theta^{(s)}_{t-1}-\\eta^{(s)}_{t}\\nabla_{\\theta}\\ell^{(s)}_{t}(\\theta^{(s)}_{t-1})$",
+          "plain": "白话解释：记忆是一个 MLP，参数 $\\theta$ 就是循环状态。对当前 token，先要求记忆把 key 映射到 value，用平方误差衡量；然后按学习到的步长 $\\eta$ 做一步梯度更新，并用遗忘门 $\\alpha$ 决定保留多少旧参数。读出时用更新后的记忆对 query 做前向。"
+        },
+        {
+          "type": "formula",
+          "expression": "$r^{(i)}_{t}=\\left\\langle\\operatorname{LN}(\\boldsymbol{u}^{(s)}_{t}),\\operatorname{LN}(\\bar{\\boldsymbol{k}}^{(i)})\\right\\rangle$；$\\mathcal{R}^{(s)}_{t}=\\operatorname{TopK}(\\{r^{(i)}_{t}\\}_{i=1}^{s-1},k)$；$\\boldsymbol{y}^{\\mathrm{mem},(s)}_{t}=\\gamma^{\\mathrm{on}}_{t}\\mathcal{M}_{\\theta^{(s)}_{t}}(\\boldsymbol{q}^{(s)}_{t})+\\sum_{i\\in\\mathcal{R}^{(s)}_{t}}\\gamma^{(i)}_{t}\\mathcal{M}_{\\theta^{(i)}_{L_{i}}}(\\boldsymbol{q}^{(s)}_{t})$",
+          "plain": "白话解释：路由向量 $u$ 与每个历史分段摘要 $\\bar{k}$ 做归一化内积打分，只保留分数最高的 $k$ 个分段；softmax 门控决定在线记忆和每个选中缓存记忆各贡献多少。检索预算由 $k$ 控制，而不是由历史 token 总数控制。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：第一段出现的红色自行车在第五段再次出现",
+          "text": "假设视频第一段出现一辆红色自行车，第二到第四段是街道和人物。处理第一段后，Clio 把当时的 Titans∗ 记忆参数 $\\theta^{(1)}_{L_1}$ 和该段 key 平均摘要 $\\bar{k}^{(1)}$ 写入缓存。到第五段生成时，当前 token 的路由向量与 $\\bar{k}^{(1)}$ 打分较高，TopK 选中第一段缓存；门控聚合同时读取当前在线记忆和第一段检查点，于是红色自行车的压缩表示可以重新进入生成，而不必让最新在线状态独自记住它。若没有缓存，第一段信息只能靠不断被后续分段覆盖的单一状态传递。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验在两个长视频基准上评估：VBench-Long 和 LoCoT2V-Bench。VBench-Long 使用 946 个提示，覆盖动物、建筑、食物、人类活动、生活方式、植物、风景、车辆等类别，并针对 16 个评估维度设置子套件；按官方协议每个提示用不同随机种子生成 5 个视频，报告分维度和聚合分数。为评估长时程生成，每个片段扩展到约一分钟（约 1,440 帧、24 fps），分辨率 720×480。LoCoT2V-Bench 面向复杂提示的长视频生成，提示来自真实视频并带角色设定、场景转场、相机行为和事件动态等层级元数据。"
+        },
+        {
+          "type": "p",
+          "text": "基线设置是：把 Clio 的记忆模块替换为 Titans∗、DeltaNet 或 TTT，其余架构固定；CogVideoX1.5-5B 的数值来自官方 VBench-Long 排行榜。Clio 构建在 CogVideoX1.5-5B 上，使用其作为初始化而非固定黑盒，允许插入的记忆模块与去噪骨干的选定部分一起训练。"
+        },
+        {
+          "type": "table",
+          "caption": "VBench-Long 定量比较（数值来自材料表 1）",
+          "headers": [
+            "Method",
+            "Total Score ↑",
+            "Quality Score ↑",
+            "Semantic Score ↑",
+            "Subject Consistency ↑"
+          ],
+          "rows": [
+            [
+              "CogVideoX1.5-5B",
+              "82.01",
+              "82.72",
+              "79.17",
+              "96.56"
+            ],
+            [
+              "TTT",
+              "82.09",
+              "82.83",
+              "79.15",
+              "96.79"
+            ],
+            [
+              "DeltaNet",
+              "82.14",
+              "82.80",
+              "79.52",
+              "96.75"
+            ],
+            [
+              "Titans∗",
+              "82.83",
+              "83.73",
+              "79.24",
+              "97.03"
+            ],
+            [
+              "Clio (Ours)",
+              "83.21",
+              "84.02",
+              "79.98",
+              "97.54"
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "caption": "LoCoT2V-Bench 定量比较（数值来自材料表 2）",
+          "headers": [
+            "Method",
+            "Perceptual Quality ↑",
+            "Text–Video Alignment ↑",
+            "Temporal Quality ↑"
+          ],
+          "rows": [
+            [
+              "CogVideoX1.5-5B",
+              "76.38",
+              "68.25",
+              "71.19"
+            ],
+            [
+              "TTT",
+              "76.47",
+              "68.33",
+              "71.74"
+            ],
+            [
+              "DeltaNet",
+              "76.55",
+              "69.06",
+              "72.02"
+            ],
+            [
+              "Titans∗",
+              "76.98",
+              "69.38",
+              "72.37"
+            ],
+            [
+              "Clio (Ours)",
+              "77.41",
+              "71.26",
+              "73.82"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "在 VBench-Long 上，Clio 在材料报告的全部指标上取得最好成绩：Total Score 83.21、Quality Score 84.02、Semantic Score 79.98、Subject Consistency 97.54。相对 Titans∗，Total 从 82.83 到 83.21，Subject Consistency 从 97.03 到 97.54。在 LoCoT2V-Bench 上，Clio 的 Perceptual Quality 77.41、Text–Video Alignment 71.26、Temporal Quality 73.82，均高于 Titans∗ 的 76.98、69.38、72.37。论文据此认为，直接检索缓存记忆有助于更好保留长视频中的视觉和语义一致性，并指出缓存让模型能直接访问过去分段，增强从过去检索的能力。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字来自特定设置：VBench-Long 上约一分钟、720×480、24 fps，每个提示 5 个随机种子；LoCoT2V-Bench 使用其 LoCoT2V-Eval 协议。CogVideoX1.5-5B 的 VBench-Long 数值来自官方排行榜，而 Clio 与其他序列模型变体是替换记忆模块、其余架构固定的比较。材料没有报告方差、置信区间、推理时延或缓存显存开销，因此不能仅凭这些分数推断任意时长或任意骨干下的优势。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2"
+          ],
+          "note": "表 1 和表 2 支持 Clio 在两个基准上相对 Titans∗ 等基线取得更高分数；正文同时说明这些比较是在替换记忆模块、其余架构固定的条件下进行。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "记忆模块替换：Titans∗ vs TTT vs DeltaNet",
+              "setup": "在相同架构中把 Clio 的记忆模块替换为 Titans∗、DeltaNet 或 TTT，其余部分固定；在 VBench-Long 和 LoCoT2V-Bench 上比较。",
+              "result": "VBench-Long Total：TTT 82.09、DeltaNet 82.14、Titans∗ 82.83；LoCoT2V-Bench Temporal Quality：TTT 71.74、DeltaNet 72.02、Titans∗ 72.37。",
+              "conclusion": "论文认为更强的记忆更新可改善性能，因为记忆模块负责压缩帧，更好的记忆管理有助于理解帧动态；这是材料明确报告的序列模型替换比较。",
+              "status": "reported"
+            },
+            {
+              "name": "缓存机制：Clio vs Titans∗",
+              "setup": "Clio 在 Titans∗ 记忆上加入分段缓存与稀疏检索；Titans∗ 作为无缓存的记忆模块基线，其余架构固定。",
+              "result": "VBench-Long Total 83.21 vs 82.83，Subject Consistency 97.54 vs 97.03；LoCoT2V-Bench Text–Video Alignment 71.26 vs 69.38，Temporal Quality 73.82 vs 72.37。",
+              "conclusion": "论文认为 Clio 超过其基础模型 Titans∗，说明压缩帧时需要增长记忆，缓存帮助直接访问过去分段并增强检索。",
+              "status": "reported"
+            },
+            {
+              "name": "检索预算 k 的敏感性",
+              "setup": "论文在复杂度分析中定义 k 为检索预算，k=0 时只用当前在线记忆，k 增大可读取更多缓存检查点；但材料未给出不同 k 的定量实验。",
+              "result": "材料没有提供 k 取不同值时的分数、时延或缓存开销表。",
+              "conclusion": "无法判断检索预算在实测中的饱和点或代价曲线；这是材料未报告的分析，不是“无效”。",
+              "status": "not_reported"
+            },
+            {
+              "name": "缓存检查点数量/分段长度的消融",
+              "setup": "方法按时间分段并在分段边界写缓存，但材料未报告改变分段数、分段长度或缓存检查点数量的对照实验。",
+              "result": "材料没有提供相关数字。",
+              "conclusion": "无法判断缓存粒度对一致性和成本的影响；论文未报告该消融。",
+              "status": "not_reported"
+            },
+            {
+              "name": "双向扫描与门控初始化的消融",
+              "setup": "方法使用正向和反向两次记忆扫描，并用可学习通道门控；材料未报告去掉反向扫描或改变门控初始化的对照。",
+              "result": "材料没有提供相关数字。",
+              "conclusion": "无法判断双向扫描和门控初始化各自的贡献；论文未报告该消融。",
+              "status": "not_reported"
+            },
+            {
+              "name": "非 Transformer 骨干或不同分辨率/帧率下的组件消融",
+              "setup": "Clio 构建在 CogVideoX1.5-5B 上；材料未报告在其他骨干或不同分辨率、帧率下的组件消融。",
+              "result": "材料没有提供相关实验。",
+              "conclusion": "该组件在这些设定下是否存在、是否可迁移，材料不足以判断；不能当作已做消融。",
+              "status": "missing_material"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "从材料能确认的消融结论有两条：第一，在相同架构下，Titans∗ 记忆比 TTT 和 DeltaNet 取得更高的聚合分数，论文将其解释为更强记忆更新带来的收益；第二，Clio 相对 Titans∗ 的提升被论文归因于缓存机制，因为两者主要差别是分段缓存与稀疏检索。需要区分的是，这些是替换记忆模块和加入缓存后的整体比较，不是对缓存内部每个设计（TopK 大小、分段长度、双向扫描、门控初始化）的逐项消融。材料没有报告这些内部组件的单独贡献，也没有报告推理时延或缓存显存的实际测量。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "虽然 Clio 原则上可通过扩展记忆缓存支持更长时长，但生成、存储和评估极长视频非常消耗资源；实验受可用计算、内存和存储资源限制，具体见附录 A。",
+            "Clio 的长期神经记忆是测试时记忆器，上下文信息可在生成过程中被压缩进参数；这可能在某些场景引入安全、隐私和对齐挑战，未来需研究长期记忆是否存储或暴露敏感、不安全或不对齐信息，并开发缓解策略。",
+            "附录 A 仅说明实验在 4 块 NVIDIA A6000 GPU（48GB RAM）上进行，材料没有给出更细的资源开销表。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "Clio 通过在分段边界缓存 Titans∗ 记忆检查点，并用稀疏路由检索相关缓存，使长视频生成不必对全历史做注意力。",
+            "在 VBench-Long 上，Clio 的 Total Score 83.21、Quality Score 84.02、Semantic Score 79.98、Subject Consistency 97.54，均高于材料中列出的基线。",
+            "在 LoCoT2V-Bench 上，Clio 的 Perceptual Quality 77.41、Text–Video Alignment 71.26、Temporal Quality 73.82，均高于 Titans∗ 等基线。",
+            "论文将 Clio 相对 Titans∗ 的提升归因于缓存带来的过去分段直接访问和检索能力增强。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "结论基于 CogVideoX1.5-5B 骨干，并把记忆模块替换为 Titans∗、DeltaNet 或 TTT 的受控比较；不能直接外推到其他视频生成骨干。",
+            "VBench-Long 评估约为 1,440 帧、24 fps、720×480，每个提示 5 个随机种子；LoCoT2V-Bench 使用其 LoCoT2V-Eval 协议。",
+            "CogVideoX1.5-5B 的 VBench-Long 数值来自官方排行榜，不是在同一实验流程中重新训练得到。",
+            "材料没有报告方差、置信区间、推理时延或缓存显存，因此“更优”是就报告的平均分数而言。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "检索预算 k、分段长度、缓存检查点数量对一致性和成本的影响没有定量消融。",
+            "双向扫描、门控初始化、TopK 路由等内部组件的单独贡献没有报告。",
+            "没有报告推理时延、显存占用或缓存存储开销的实测数字。",
+            "没有报告在更长时长、不同分辨率/帧率或其他骨干上的表现。",
+            "长期记忆可能带来的隐私、安全和版权风险只在局限与附录中讨论，没有实验评估。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "Clio 的贡献不是让记忆无限大，而是把循环记忆的中间状态变成可检索的分段缓存；在约一分钟、720×480、CogVideoX1.5-5B 的设置下，这比单一在线记忆更能保住跨场景一致性，但缓存粒度、检索预算和真实开销仍需后续验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "§4.1 表 1",
+      "quote": "Clio (Ours) | 83.21 | 84.02 | 79.98 | 97.54",
+      "supports": "Clio 在 VBench-Long 的 Total、Quality、Semantic 和 Subject Consistency 上取得材料报告的最高分。"
+    },
+    {
+      "id": "S2",
+      "locator": "§4.1 表 2",
+      "quote": "Clio (Ours) | 77.41 | 71.26 | 73.82",
+      "supports": "Clio 在 LoCoT2V-Bench 的 Perceptual Quality、Text–Video Alignment 和 Temporal Quality 上高于材料列出的基线。"
+    },
+    {
+      "id": "S3",
+      "locator": "§4.1 表 1 图注",
+      "quote": "Our method (Clio) and the other sequence-model variants replace the memory module while keeping the rest of the architecture fixed.",
+      "supports": "表 1 的比较是在替换记忆模块、其余架构固定的条件下进行。"
+    },
+    {
+      "id": "S4",
+      "locator": "§4.1 第 2 段",
+      "quote": "On the other hand, Clio even outperform its base model, which is Titans∗.",
+      "supports": "论文明确把 Clio 与基础模型 Titans∗ 比较，并报告 Clio 更优。"
+    },
+    {
+      "id": "S5",
+      "locator": "§3 复杂度与实现",
+      "quote": "The parameter $k$ controls the retrieval budget. When $k=0$ , the model uses only the current online memory.",
+      "supports": "检索预算由 k 控制，k=0 时退化为仅用在线记忆；但材料未报告不同 k 的实测。"
+    },
+    {
+      "id": "S6",
+      "locator": "§5 Limitations 第 1 条",
+      "quote": "In practice, however, generating, storing, and evaluating very long videos is highly resource-intensive.",
+      "supports": "论文自述实验受计算、内存和存储资源限制。"
+    },
+    {
+      "id": "S7",
+      "locator": "§5 Limitations 第 2 条",
+      "quote": "While this enables long-range recall, it may also introduce security, safety, privacy, and alignment challenges in some settings.",
+      "supports": "论文自述长期神经记忆可能带来安全、隐私和对齐风险。"
+    },
+    {
+      "id": "S8",
+      "locator": "§4 Dataset: VBench-Long",
+      "quote": "every clip is extended to approximately one minute ( $\\approx$ 1,440 frames at 24 fps) at a resolution of $720{\\times}480$",
+      "supports": "VBench-Long 评估的时长、帧率和分辨率条件。"
+    }
+  ],
+  "limits": [
+    "论文自述：虽然 Clio 原则上可通过扩展记忆缓存支持更长时长，但生成、存储和评估极长视频非常消耗资源；实验受可用计算、内存和存储资源限制，具体见附录 A。",
+    "论文自述：Clio 的长期神经记忆是测试时记忆器，上下文信息可在生成过程中被压缩进参数；这可能在某些场景引入安全、隐私和对齐挑战，未来需研究长期记忆是否存储或暴露敏感、不安全或不对齐信息，并开发缓解策略。",
+    "附录 A 仅说明实验在 4 块 NVIDIA A6000 GPU（48GB RAM）上进行，材料没有给出更细的资源开销表。"
+  ],
+  "suggestedValidation": [
+    "在相同骨干和相同评估协议下，系统改变检索预算 k（包括 k=0、较小 k 和较大 k），报告分数、推理时延和缓存显存，以确认检索预算的饱和点与代价曲线。",
+    "改变分段长度、分段数和缓存检查点数量，做缓存粒度的消融，判断一致性收益是否来自更细的分段缓存而非其他因素。",
+    "分别去掉反向记忆扫描、改变门控初始化、替换 TopK 路由，做内部组件消融，确认双向扫描和稀疏路由各自的贡献。",
+    "在更长时长、不同分辨率/帧率以及不同视频生成骨干上复现，检验结论是否只在约一分钟、720×480、CogVideoX1.5-5B 的设置下成立。",
+    "报告多次随机种子的方差或置信区间，并补充推理时延、显存和缓存存储开销的实测数字。",
+    "针对长期记忆的隐私、安全和版权风险做专门评估，例如检查缓存是否可恢复敏感身份信息或受版权保护内容，并验证删除缓存用户上下文等控制措施。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51179.txt",
+    "materialChars": 51835,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 14362,
+      "completion_tokens": 6470,
+      "total_tokens": 20832
+    },
+    "generatedAt": "2027-01-02T00:26:17.721Z"
+  }
+}

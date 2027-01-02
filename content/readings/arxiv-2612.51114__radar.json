@@ -1,0 +1,466 @@
+{
+  "paperId": "arxiv-2612.51114",
+  "mode": "radar",
+  "seriesId": null,
+  "reader": "llm:deepseek-v4.1-flash-1214",
+  "readingStatus": "full",
+  "generatedAt": "2027-01-02T00:40:42.240Z",
+  "deck": "这项工作改了什么：EHR-State用语义感知事件分词与两阶段训练，从纵向EHR学可迁移患者状态表示。",
+  "sections": [
+    {
+      "id": "background",
+      "floor": [
+        "background",
+        "direction_task"
+      ],
+      "title": "背景介绍：方向、任务与问题签名",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "现实中的患者健康是一个只能被部分观测的演化系统：临床测量在离散时间点采集，治疗干预穿插其间，而电子健康记录（EHR）把诊断、治疗和重复测量按就诊顺序串成很长的、时间间隔不规则的异质事件序列。论文的问题签名是：医学世界模型为表示演化中的患者状态、预判未来临床结局提供了框架。也就是说，目标不是只做一次静态预测，而是把纵向观察和干预映射成一个统一的患者状态表示，从而支持对后续事件、生理测量和健康结局的预测。"
+        },
+        {
+          "type": "p",
+          "text": "这篇论文值得读的地方在于它把“世界模型”这个说法落到了可检验的工程选择上：用语义感知的事件分词保留临床条目描述、数值、单位和OMOP域，用带连续时间位置编码的因果Transformer融合不规则间隔的事件，再用两阶段训练（自监督轨迹建模 + 多任务预测学习）把表示对齐到临床目标。模型规模超过1B参数，在MIMIC-IV和eICU上训练，并在150个临床任务、五个数据源上做冻结编码器的线性探测评估。"
+        },
+        {
+          "type": "callout",
+          "tone": "note",
+          "title": "方向与任务定位",
+          "text": "方向为WAM（世界模型/世界模型相关），任务标注为WAM · arXiv cs.LG。论文的核心主张是：纵向EHR可以支撑一个可迁移的患者状态世界模型，其表示在域内和三个外部场景（EHRSHOT、仁济儿童肝移植队列、Project Data Sphere肿瘤试验）上都能被简单线性分类器读出有用信息。"
+        }
+      ]
+    },
+    {
+      "id": "problem-solution",
+      "floor": [
+        "gap",
+        "solution"
+      ],
+      "title": "问题及解决思路：前作缺口与改动逻辑",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "论文指出的前作缺口有两个层面。第一是语义丢失的事件分词：以往模型通常把事件类型和离散化数值映射到固定词表的token，这会掩盖数值之间的定量关系以及测量与干预之间的语义联系，也可能限制模型向编码习惯或数值分布不同的中心泛化。第二是过度依赖下一事件预测：多数EHR模型优先做next-token prediction，患者轨迹中大量监督信号（死亡率、连续临床测量的纵向变化、对干预的反应）没有被充分利用，聚焦即时下一事件也可能限制对较长程健康状态的捕捉。"
+        },
+        {
+          "type": "list",
+          "title": "论文提到的前作及其侧重",
+          "items": [
+            "HealthFlux：建模多模态观测之间潜在健康状态的变化。",
+            "Clin-JEPA：在潜在空间中预测患者轨迹。",
+            "PORTER：结合事件描述与数值，支持跨临床词表迁移。",
+            "EHR-WM：以记录的临床动作为条件预测轨迹。",
+            "SMB-Structure：用多目标状态转移预训练重构序列化结构化临床历史。",
+            "传统基线：LightGBM、逻辑回归、LSTM、GRU-D等表格或循环模型。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "缺口一句话",
+          "text": "现有EHR世界模型要么在分词阶段丢失数值与语义关系，要么只靠下一事件预测而浪费轨迹中的临床监督信号；论文要同时补上“语义感知的事件表示”和“多任务临床监督”这两个环节。"
+        },
+        {
+          "type": "p",
+          "text": "解决思路是：不改Transformer主干的基本范式，而是改输入表示和训练目标。输入侧，每个事件被表示成（临床条目、值、单位、OMOP域）四元组，条目描述用冻结的生物医学文本编码器编码，连续数值用基于周期-线性-ReLU嵌入的数值编码器编码，单位用文本编码器编码，域用可学习嵌入表，四者相加成一个事件token；时间位置用实际时间戳的旋转位置编码（RoPE）而非离散序号。训练侧，第一阶段用下一事件与间隔预测、未来值排序、值-单位等价学习三个自监督目标；第二阶段把临床预测统一成文本检索问题，用InfoNCE把患者状态与候选标签描述对齐。"
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "为什么改这两个环节",
+          "text": "分词决定了模型“看见”什么：把数值和单位显式编码，模型不必从离散ID中重新发现1 g与1000 mg的等价关系，也能让语义相近的条目和数值相近的测量共享统计强度。训练目标决定了模型“被要求”学到什么：加入未来值排序补上离散化丢失的数值大小监督，加入多任务预测把死亡率、再入院、后续测量状态等临床信号直接压进患者状态表示。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "适用边界",
+          "text": "论文的训练数据来自美国成人住院和ICU记录（MIMIC-IV与eICU），评估虽覆盖三个外部场景，但作者自述对初级保健和更广泛门诊人群的适用性仍不确定；所有评估都是回顾性记录，且线性探测仍需目标中心的部分标注样本。因此“可迁移”是在冻结表示+线性探测这一协议下的结论，不等于已在真实临床工作流中验证。"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "floor": [
+        "method"
+      ],
+      "title": "方法：从输入到输出如何操作",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "EHR-State是一个约1B参数（补充表7给出总参数1.2B）的EHR世界模型。它把患者截至预测时间t的临床历史编码成一个高维患者状态表示，再支持对后续临床事件、生理测量和健康结局的预测。模型由两个子模块组成：语义感知的事件分词器，以及用于事件序列融合的时间因果Transformer。"
+        },
+        {
+          "type": "table",
+          "caption": "输入与输出",
+          "headers": [
+            "项目",
+            "内容"
+          ],
+          "rows": [
+            [
+              "输入",
+              "按时间排序的事件序列 $\\mathcal{S}_{t}=\\{(t_{1},e_{1}),\\ldots,(t_{N},e_{N})\\}$，$t_{1}\\leq\\cdots\\leq t_{N}\\leq t$；每个事件 $e_{i}=(m_{i},v_{i},u_{i},c_{i})$，含临床条目、值、单位、OMOP域"
+            ],
+            [
+              "输出",
+              "患者状态表示 $\\mathbf{s}_{t}=\\Phi_{\\mathrm{state}}(\\mathcal{S}_{t})$，取Transformer最后一层最后一个有效事件位置的输出"
+            ],
+            [
+              "下游用法",
+              "冻结编码器，用线性探测拟合任务特定分类器，输出AUROC/AUPRC"
+            ]
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "方法操作步骤",
+          "items": [
+            {
+              "title": "事件分词",
+              "text": "对每个事件分别编码四个成分：条目描述 $m_{i}$ 用冻结的BioLORD-2023文本编码器加线性投影；数值 $v_{i}$ 若为文本则用同一文本编码器，若为连续数值则用PLR(lite)数值编码器；单位 $u_{i}$ 用文本编码器加线性投影；OMOP域 $c_{i}$ 用可学习嵌入表。四者相加得到事件token $f_{i}$。"
+            },
+            {
+              "title": "时间序列融合",
+              "text": "把事件token按时间顺序送入GPT式因果Transformer，用实际时间戳 $t_{i}$ 做旋转位置编码（RoPE），使注意力内积显式依赖事件间相对时间差；取最后一层最后一个有效事件位置的输出作为患者状态 $\\mathbf{s}_{t}$。"
+            },
+            {
+              "title": "第一阶段：自监督轨迹建模",
+              "text": "联合优化三个目标：下一事件分类与间隔回归、未来值排序（在48小时内找同一数值条目的下一次测量，用分位数分层构造排序损失）、值-单位等价学习（对可互换单位构造等价数值对，用KL散度对齐嵌入相似度与对数数值距离）。"
+            },
+            {
+              "title": "第二阶段：多任务预测学习",
+              "text": "把临床预测统一为文本检索：患者状态经线性投影和L2归一化得到查询，候选标签描述用冻结BioLORD编码，用InfoNCE损失对齐。训练样本覆盖临床结局、常规监测下的后续测量、给药后的首次测量。"
+            },
+            {
+              "title": "下游评估",
+              "text": "冻结编码器，对每个任务用带L2正则的线性分类器在训练划分上拟合，验证集选超参，测试集报告AUROC和AUPRC。"
+            }
+          ]
+        },
+        {
+          "type": "formula",
+          "expression": "$f_{i}=f^{\\mathrm{item}}_{i}+f^{\\mathrm{value}}_{i}+f^{\\mathrm{unit}}_{i}+f^{\\mathrm{domain}}_{i}$",
+          "plain": "白话解释：一个临床事件被拆成条目、值、单位、域四个嵌入，直接相加成一个事件token。条目和单位走文本语义，数值走连续数值编码，域走查表嵌入；相加而不是拼接，意味着四类信息在同一个向量空间里叠加。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\big(R(t_{i})\\mathbf{q}_{i}\\big)^{\\top}\\big(R(t_{j})\\mathbf{k}_{j}\\big)=\\mathbf{q}_{i}^{\\top}R(t_{j}-t_{i})\\mathbf{k}_{j}$",
+          "plain": "白话解释：查询和键各自按事件时间戳做旋转后，内积只依赖两个事件的时间差 $t_{j}-t_{i}$。这样注意力能直接感知“这两个事件相隔多久”，而不需要把不规则时间间隔离散成序号。"
+        },
+        {
+          "type": "formula",
+          "expression": "$\\mathcal{L}_{\\mathrm{traj}}=\\mathcal{L}_{\\mathrm{event}}+\\mathcal{L}_{\\mathrm{interval}}+0.05\\,\\mathcal{L}_{\\mathrm{ranking}}+0.005\\,\\mathcal{L}_{\\mathrm{equivalence}}$",
+          "plain": "白话解释：第一阶段总损失是四项加权和。下一事件和间隔预测权重为1，未来值排序权重0.05，值-单位等价权重0.005。排序和等价项的权重明显更小，说明它们被当作辅助正则而非主监督。"
+        },
+        {
+          "type": "example",
+          "title": "贯穿例子：一次血糖测量事件",
+          "text": "假设某患者在某时刻记录了一条事件：条目为“血糖”，值为“180”，单位为“mg/dL”，OMOP域为“测量”。分词时，条目描述经BioLORD编码后投影，数值180经PLR数值编码器编码（用该条目-单位对的可学习频率向量生成周期特征），单位“mg/dL”经文本编码器编码，域“测量”查嵌入表，四者相加成一个token。该token与患者此前的事件token一起送入因果Transformer，时间戳用实际时间做RoPE。若下一阶段要预测“给药后首次血糖是否高于参考范围”，第二阶段会把患者状态投影成查询，与候选描述“下一次血糖测量高于参考范围”等做相似度匹配，用InfoNCE对齐真实标签。"
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "floor": [
+        "main_result"
+      ],
+      "title": "实验及结果：整体表现与成立条件",
+      "blocks": [
+        {
+          "type": "p",
+          "text": "实验设置：训练数据来自MIMIC-IV和eICU，共约249,000名患者（正文给出248,913名患者用于两阶段训练；第二阶段使用10.65 million训练样本、约150 million目标标签）。评估覆盖五个数据源、150个临床任务：MIMIC-IV 101个任务、eICU 7个、EHRSHOT 14个、仁济儿童肝移植19个、九项肿瘤试验各1个。测试队列合计49,296名患者。所有模型在冻结编码器后用线性探测评估，报告AUROC和AUPRC。域内对比包括LightGBM、逻辑回归、LSTM、GRU-D、PORTER、Clin-JEPA、SMB-Structure、EHR-WM；外部评估对比四个世界模型。"
+        },
+        {
+          "type": "table",
+          "caption": "主要结果（数字均来自材料）",
+          "headers": [
+            "评估场景",
+            "指标",
+            "EHR-State",
+            "最强对比",
+            "备注"
+          ],
+          "rows": [
+            [
+              "150任务总体",
+              "最高AUROC任务数",
+              "110/150（73.3%）",
+              "—",
+              "141/150（94.0%）在最佳对比0.05 AUROC以内"
+            ],
+            [
+              "MIMIC-IV临床结局（18任务）",
+              "平均AUROC / AUPRC",
+              "0.901 / 0.647",
+              "LightGBM 0.863 / 0.579",
+              "25个结局任务中21个AUROC最高"
+            ],
+            [
+              "eICU临床结局（7任务）",
+              "平均AUROC / AUPRC",
+              "0.762 / 0.285",
+              "LightGBM 0.752 / 0.283",
+              "—"
+            ],
+            [
+              "MIMIC-IV常规监测（83任务）",
+              "平均AUROC / AUPRC",
+              "0.772 / 0.627",
+              "0.729 / 0.586",
+              "全部Holm校正P<0.001"
+            ],
+            [
+              "MIMIC-IV给药后（83任务）",
+              "平均AUROC / AUPRC",
+              "0.805 / 0.669",
+              "PORTER AUROC、GRU-D AUPRC",
+              "分别高出6.4和6.5个百分点"
+            ],
+            [
+              "EHRSHOT 14任务",
+              "平均AUROC",
+              "0.739",
+              "EHR-WM 0.683",
+              "—"
+            ],
+            [
+              "仁济19项肝移植标志物",
+              "平均AUROC",
+              "0.805",
+              "Clin-JEPA 0.773",
+              "18/19标志物AUROC和AUPRC最高"
+            ],
+            [
+              "九项肿瘤试验SAE",
+              "平均AUROC",
+              "0.691",
+              "Clin-JEPA 0.684",
+              "5/9试验AUROC最高"
+            ]
+          ]
+        },
+        {
+          "type": "p",
+          "text": "结果解读：在域内，EHR-State在MIMIC-IV和eICU的临床结局任务上平均AUROC和AUPRC都最高；在MIMIC-IV的83个后续测量任务上，常规监测和给药后两种设定都领先全部八个对比。一个值得注意的机制证据是给药事件掩蔽实验：把记录的给药事件从输入中遮掉后，83个任务中78个（94.0%）AUROC下降、76个（91.6%）AUPRC下降，平均AUROC从0.805降到0.787，平均AUPRC从0.669降到0.646。这说明模型确实在利用治疗动作信息来修正对后续状态的预测，而不只是靠历史测量外推。外部场景中，EHRSHOT上平均AUROC 0.739对0.683，仁济队列0.805对0.773，肿瘤试验0.691对0.684，三个外部场景都领先第二名，但领先幅度不同：仁济和EHRSHOT差距较明显，肿瘤试验差距较小。"
+        },
+        {
+          "type": "evidence",
+          "refs": [
+            "S1",
+            "S2",
+            "S3"
+          ],
+          "note": "S1支持150任务总体领先面；S2支持MIMIC-IV临床结局的AUROC/AUPRC数字；S3支持给药事件掩蔽后性能下降的机制证据。"
+        },
+        {
+          "type": "callout",
+          "tone": "warn",
+          "title": "读数字前先看条件",
+          "text": "这些数字是在“冻结编码器+线性探测”协议下得到的，不是端到端微调结果；线性分类器仍需目标中心的标注训练样本。域内任务中有一部分也出现在第二阶段多任务训练里，但论文为每个任务重新训练了线性分类器。外部场景的对比对象是四个世界模型，不是全部八个基线。肿瘤试验的领先幅度（0.691对0.684）较小，且论文报告在另一项乳腺癌试验中EHR-State的AUROC为0.548，低于SMB-Structure的0.735，说明跨试验表现并不一致。"
+        }
+      ]
+    },
+    {
+      "id": "ablation",
+      "floor": [
+        "ablation_analysis"
+      ],
+      "title": "关键消融：哪些设计有效、无效、饱和或有代价",
+      "blocks": [
+        {
+          "type": "ablation",
+          "items": [
+            {
+              "name": "去掉未来值排序（future-value ranking）",
+              "setup": "保留下一事件与间隔预测，从自监督预训练中移除未来值排序，四个变体同初始化、每阶段1000次更新，冻结表示线性探测",
+              "result": "平均AUPRC下降，MIMIC-IV降0.38个百分点，eICU降0.51个百分点",
+              "conclusion": "未来值排序是主要的数值监督来源，移除后AUPRC下降幅度大于移除值-单位等价",
+              "status": "reported"
+            },
+            {
+              "name": "去掉值-单位等价（value–unit equivalence）",
+              "setup": "保留下一事件与间隔预测，移除值-单位等价学习",
+              "result": "平均AUPRC下降，MIMIC-IV降0.16个百分点，eICU降0.27个百分点",
+              "conclusion": "单独移除的下降幅度小于未来值排序；论文指出单独加入等价学习并未提升平均AUPRC，其收益依赖与未来值排序联合使用",
+              "status": "reported"
+            },
+            {
+              "name": "同时去掉两个数值目标",
+              "setup": "只保留下一事件与间隔预测",
+              "result": "论文报告四个变体中全部三个目标联合时平均AUPRC最高；同时去掉两项的变体低于完整模型",
+              "conclusion": "两个数值目标联合使用效果最好，但论文未单独给出同时去掉两项的具体下降数值",
+              "status": "reported"
+            },
+            {
+              "name": "第二阶段多任务预测学习的有无",
+              "setup": "对用全部三个目标预训练的EHR-State，比较第二阶段训练前后的冻结表示",
+              "result": "MIMIC-IV平均AUROC提升1.51个百分点、AUPRC提升2.34个百分点；eICU平均AUROC提升1.23个百分点、AUPRC提升0.75个百分点",
+              "conclusion": "多任务预测学习在自监督预训练之上进一步改善临床预测，支持两阶段设计的必要性",
+              "status": "reported"
+            },
+            {
+              "name": "语义感知分词器 vs 离散词表分词",
+              "setup": "论文在方法部分对比了传统离散token ID嵌入与本文的语义+数值编码，但未报告单独替换分词器的消融实验",
+              "result": "材料未提供该消融的数值结果",
+              "conclusion": "分词器设计的贡献在材料中只有机制论证和与PORTER等模型的整体对比，没有独立消融",
+              "status": "not_reported"
+            },
+            {
+              "name": "连续时间RoPE vs 离散位置编码",
+              "setup": "论文描述了用实际时间戳做RoPE的机制，但未报告替换为离散序号位置编码的消融",
+              "result": "材料未提供该消融的数值结果",
+              "conclusion": "时间位置编码的独立贡献未被消融验证",
+              "status": "not_reported"
+            }
+          ]
+        },
+        {
+          "type": "p",
+          "text": "分析：论文的消融集中在第一阶段的两个数值目标和第二阶段多任务学习上。结论是：未来值排序是数值监督的主力，值-单位等价单独使用不提升AUPRC、需要与排序联合才体现互补；多任务预测学习在预训练之上再带来AUROC和AUPRC提升。论文对“值-单位等价单独加入不提升”给出的可能解释是：等价学习单独使用可能过度约束嵌入，限制对测量值细微变化的敏感性——这是作者的解释，材料中没有进一步的机制实验验证。分词器和连续时间位置编码是方法的核心设计，但材料中没有报告单独替换它们的消融，因此不能从现有材料判断各自贡献大小。"
+        },
+        {
+          "type": "list",
+          "title": "论文自述局限",
+          "items": [
+            "两阶段训练都依赖美国两个数据库中成人住院和ICU患者记录；虽然表示迁移到多个外部队列，但对初级保健和更广泛门诊人群的适用性仍不确定。",
+            "线性探测虽冻结预训练表示，但拟合任务特定分类器仍需目标中心的部分标注样本；当地标签稀缺或不可得时，通过自然语言指令或少量标注样本的上下文学习可能是更灵活的本地适配方式，值得进一步研究。",
+            "所有评估都基于回顾性记录，发现主要是方法学的概念验证；要在真实临床实践中确立有效性，需要更严格的前瞻性、多中心临床试验。"
+          ],
+          "ordered": false
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "floor": [
+        "conditional_summary"
+      ],
+      "title": "总结：这篇论文的带条件结论",
+      "blocks": [
+        {
+          "type": "list",
+          "title": "论文主张（限定在材料证据内）",
+          "items": [
+            "EHR-State用语义感知事件分词（条目描述、值、单位、OMOP域）和带连续时间RoPE的因果Transformer，从纵向EHR学习统一患者状态表示。",
+            "两阶段训练（自监督轨迹建模 + 多任务预测学习）在MIMIC-IV和eICU上带来可测量的表示质量提升。",
+            "在150个临床任务、五个数据源上，冻结表示加线性探测达到110/150任务最高AUROC，141/150在最佳对比0.05 AUROC以内。",
+            "表示迁移到三个外部场景：EHRSHOT平均AUROC 0.739对0.683，仁济儿童肝移植0.805对0.773，肿瘤试验SAE 0.691对0.684。",
+            "给药事件掩蔽后83个任务中78个AUROC下降，支持模型利用治疗动作信息预测后续状态。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "结论成立的条件",
+          "items": [
+            "评估协议是冻结编码器+线性探测，结论针对表示的可读出性，不是端到端微调或临床部署效果。",
+            "训练数据为美国成人住院和ICU记录；外部迁移结论覆盖EHRSHOT、仁济儿童肝移植和Project Data Sphere肿瘤试验这三个特定场景。",
+            "线性探测需要目标中心的部分标注样本；无标注或极少标注场景下的适配未被验证。",
+            "所有评估为回顾性，论文自述需要前瞻性多中心试验才能确立临床有效性。",
+            "消融结论仅覆盖两个数值目标和第二阶段多任务学习；分词器与时间位置编码的独立贡献未被消融验证。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "list",
+          "title": "仍不确定或未覆盖的部分",
+          "items": [
+            "分词器设计（语义+数值编码 vs 离散词表）和连续时间RoPE的独立消融未报告，无法从材料判断各自贡献。",
+            "肿瘤试验中跨试验表现不一致：论文报告一项乳腺癌试验EHR-State AUROC 0.548，低于SMB-Structure的0.735。",
+            "值-单位等价单独使用不提升AUPRC的原因只有作者的可能解释，缺少机制验证。",
+            "对初级保健、门诊人群和儿科以外特殊人群的适用性未验证。",
+            "材料未报告模型推理成本、延迟或与临床工作流的集成方式。"
+          ],
+          "ordered": false
+        },
+        {
+          "type": "callout",
+          "tone": "insight",
+          "title": "带走一句话",
+          "text": "EHR-State的贡献不是发明新主干，而是把“数值和单位怎么进模型”与“轨迹里哪些临床信号该被监督”这两个环节同时做对；在冻结表示+线性探测的回顾性评估下，它在150个任务和三个外部场景中领先，但临床有效性仍需前瞻性验证。"
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "S1",
+      "locator": "摘要",
+      "quote": "EHR-State achieves the highest AUROC on 110 tasks (73.3%) and matches or comes within 0.05 AUROC of the best comparator on 141 tasks (94.0%).",
+      "supports": "150任务总体领先面：110/150最高AUROC，141/150在最佳对比0.05 AUROC以内。"
+    },
+    {
+      "id": "S2",
+      "locator": "§2.3 第3段",
+      "quote": "In MIMIC-IV, mean AUROC and AUPRC of EHR-State were 0.901 and 0.647, compared with 0.863 and 0.579 for the second-best model (LightGBM).",
+      "supports": "MIMIC-IV临床结局任务上EHR-State平均AUROC/AUPRC为0.901/0.647，高于LightGBM的0.863/0.579。"
+    },
+    {
+      "id": "S3",
+      "locator": "§2.3 第5段",
+      "quote": "After masking medication administration, AUROC decreased for 78 of 83 tasks (94.0%) and AUPRC decreased for 76 of 83 tasks (91.6%).",
+      "supports": "给药事件掩蔽后多数任务性能下降，支持模型利用治疗动作信息预测后续状态。"
+    },
+    {
+      "id": "S4",
+      "locator": "§2.7 第2段",
+      "quote": "Removing either numerical objective reduced mean AUPRC, with a larger reduction after removing ‘future-value ranking’ (0.38 and 0.51 percentage points in MIMIC-IV and eICU, respectively) than after removing ‘value–unit equivalence’ (0.16 and 0.27 percentage points).",
+      "supports": "消融：移除未来值排序的AUPRC下降大于移除值-单位等价。"
+    },
+    {
+      "id": "S5",
+      "locator": "§2.7 第3段",
+      "quote": "For EHR-State pretrained with all three objectives, mean AUROC increased by 1.51 percentage points in MIMIC-IV and 1.23 percentage points in eICU following the second stage of training.",
+      "supports": "第二阶段多任务预测学习在预训练之上提升平均AUROC。"
+    },
+    {
+      "id": "S6",
+      "locator": "§3 Limitations",
+      "quote": "First, Both training stages relied on records from adult hospital and intensive care patients in two US databases.",
+      "supports": "论文自述局限：训练数据仅来自美国两个数据库的成人住院和ICU患者。"
+    },
+    {
+      "id": "S7",
+      "locator": "§3 Limitations",
+      "quote": "Finally, because all evaluations relied on retrospective records, our findings primarily serve as a proof-of-concept validation of the methodology.",
+      "supports": "论文自述局限：所有评估为回顾性，结论是概念验证。"
+    },
+    {
+      "id": "S8",
+      "locator": "§2.6 第3段",
+      "quote": "In another trial of adjuvant chemotherapy for node-positive breast cancer (Trial 127), which evaluated the addition of docetaxel, EHR-State achieved an AUROC of 0.548 compared with 0.735 for the best-performing model, SMB-Structure.",
+      "supports": "肿瘤试验中跨试验表现不一致，EHR-State在Trial 127低于SMB-Structure。"
+    }
+  ],
+  "limits": [
+    "两阶段训练都依赖美国两个数据库中成人住院和ICU患者记录；虽然表示迁移到多个外部队列，但对初级保健和更广泛门诊人群的适用性仍不确定。",
+    "线性探测虽冻结预训练表示，但拟合任务特定分类器仍需目标中心的部分标注样本；当地标签稀缺或不可得时，通过自然语言指令或少量标注样本的上下文学习可能是更灵活的本地适配方式，值得进一步研究。",
+    "所有评估都基于回顾性记录，发现主要是方法学的概念验证；要在真实临床实践中确立有效性，需要更严格的前瞻性、多中心临床试验。"
+  ],
+  "suggestedValidation": [
+    "在初级保健和门诊人群上验证冻结表示的迁移能力，检验论文自述的适用性边界。",
+    "在目标中心标注样本极少或不可得的条件下，测试上下文学习或少量样本适配能否替代线性探测。",
+    "开展前瞻性、多中心临床研究，评估模型在真实临床工作流中的有效性和安全性。",
+    "补充分词器设计（语义+数值编码 vs 离散词表）和连续时间RoPE的独立消融，量化各自贡献。",
+    "在更多肿瘤试验和不同癌种上检验SAE预测的跨试验稳定性，解释Trial 127等表现不一致的原因。",
+    "报告推理延迟、计算成本和与临床系统的集成方式，评估部署可行性。"
+  ],
+  "generation": {
+    "readerKind": "llm",
+    "model": "deepseek-v4.1-flash-1214",
+    "promptVersion": "paper-reader-protocol-v1",
+    "attempts": 1,
+    "materialKind": "fulltext",
+    "materialSource": "file:content/fulltext/arxiv-2612.51114.txt",
+    "materialChars": 127157,
+    "materialTruncated": false,
+    "usage": {
+      "prompt_tokens": 30620,
+      "completion_tokens": 6490,
+      "total_tokens": 37110
+    },
+    "generatedAt": "2027-01-02T00:40:42.240Z"
+  }
+}
